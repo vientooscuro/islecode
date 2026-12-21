@@ -23,6 +23,8 @@ pub(super) struct Board {
 struct Lane {
     value: Value,
     title: String,
+    inferred_title: bool,
+    revision: Arc<()>,
     cards: Vec<Card>,
     height: f32,
 }
@@ -34,6 +36,16 @@ struct Card {
     lines: Vec<usize>,
     editable: bool,
     tools: bool,
+}
+
+impl Card {
+    fn compare(&self, other: &Card) -> std::cmp::Ordering {
+        self.rank.unwrap_or(0.).total_cmp(&other.rank.unwrap_or(0.)).then_with(|| self.row.cmp(&other.row))
+    }
+
+    fn height(&self, actions: bool) -> f32 {
+        (16. + 32. * self.lines.len() as f32).max(MIN_CARD_HEIGHT) + 8. + if actions { 40. } else { 0. }
+    }
 }
 
 impl Model {
@@ -154,6 +166,104 @@ impl Board {
             })
     }
 
+    // The worker already projected the supplied rows. Splice their cards into
+    // the sorted lanes. A changed binding invalidates drags independently of
+    // the per-lane list state, which can survive changes in other columns.
+    pub(super) fn apply_patch(&mut self, old: &Model, page: &mut Model, patch: &super::realtime::Patch) -> Option<()> {
+        // Without a declared field, the first row determines both key
+        // normalization and whether a reference pun supplies the title.
+        let kind = Self::group_kind(old, self.group, 0);
+        let first = match patch.order.first() {
+            Some(&index) if index < old.rows.len() => Self::group_kind(old, self.group, index),
+            Some(&index) => Self::group_kind(page, self.group, index - old.rows.len()),
+            None => Self::group_kind(page, self.group, 0),
+        };
+        if first != kind || !page.rows.is_empty() && Self::group_kind(page, self.group, 0) != kind {
+            return None;
+        }
+        let supplied = page.board.take().unwrap_or_else(|| Self::project(page)).ok()?;
+        if self.group != supplied.group || self.order != supplied.order || self.lanes.len() != supplied.lanes.len() {
+            return None;
+        }
+        self.generation = Arc::new(());
+        let sparse = patch.replacements && patch.indices.len() <= 32;
+        if sparse {
+            for &row in &patch.indices {
+                let value = old.value(row, self.group);
+                let Some(lane) = self.lanes.iter_mut().find(|lane| {
+                    lane.value == *value || value.is_number() && lane.value.as_f64() == value.as_f64()
+                }) else { continue };
+                let rank = self.order.and_then(|col| old.value(row, col).as_f64()).unwrap_or(0.);
+                let pos = lane.cards.binary_search_by(|card| {
+                    card.rank.unwrap_or(0.).total_cmp(&rank).then_with(|| card.row.cmp(&row))
+                }).ok()?;
+                let card = lane.cards.remove(pos);
+                lane.height -= card.height(!old.row_actions[row].is_empty());
+                lane.revision = self.generation.clone();
+            }
+        }
+        for (lane, incoming) in self.lanes.iter_mut().zip(supplied.lanes) {
+            if lane.value != incoming.value {
+                return None;
+            }
+            if !sparse {
+                lane.cards.retain_mut(|card| {
+                    let Some(to) = patch.reverse[card.row] else {
+                        lane.height -= card.height(!old.row_actions[card.row].is_empty());
+                        lane.revision = self.generation.clone();
+                        return false;
+                    };
+                    if card.row != to {
+                        card.row = to;
+                        lane.revision = self.generation.clone();
+                    }
+                    true
+                });
+            }
+            if !incoming.cards.is_empty() {
+                lane.revision = self.generation.clone();
+                lane.height += incoming.height;
+                for mut card in incoming.cards {
+                    card.row = patch.indices[card.row];
+                    if sparse {
+                        let pos = lane.cards.binary_search_by(|other| other.compare(&card)).err()?;
+                        lane.cards.insert(pos, card);
+                    } else {
+                        lane.cards.push(card);
+                    }
+                }
+            }
+            if !sparse && Arc::ptr_eq(&lane.revision, &self.generation) {
+                lane.cards.sort_unstable_by(Card::compare);
+            }
+        }
+        Some(())
+    }
+
+    pub(super) fn update_titles(&mut self, model: &Model) {
+        for lane in &mut self.lanes {
+            if !lane.inferred_title || !Arc::ptr_eq(&lane.revision, &self.generation) {
+                continue;
+            }
+            // Reference titles without a declared name or a domain label use
+            // the first visible pun in source order, regardless of card rank.
+            let raw = lane.value.to_string();
+            let first = lane.cards.iter().map(|card| card.row).filter(|&r| {
+                let cell = &model.rows[r][self.group];
+                !cell.dirty && !cell.display.is_empty() && cell.display != raw
+            }).min();
+            lane.title = first.map(|r| model.rows[r][self.group].display.clone()).unwrap_or(raw);
+        }
+    }
+
+    fn group_kind(model: &Model, group: usize, row: usize) -> &Value {
+        let column = &model.column_info[group];
+        column["mainField"]["field"]
+            .get("fieldType")
+            .or_else(|| model.rows.get(row).map(|r| &r[group].kind).filter(|k| k.is_object()))
+            .unwrap_or(&column["valueType"])
+    }
+
     fn project(model: &Model) -> Result<Self, &'static str> {
         let group = model
             .column_attrs
@@ -161,10 +271,7 @@ impl Board {
             .position(|attrs| attrs["board_group"] == true)
             .ok_or("Choose a grouping field with the board_group attribute.")?;
         let column = &model.column_info[group];
-        let kind = column["mainField"]["field"]
-            .get("fieldType")
-            .or_else(|| model.rows.first().map(|r| &r[group].kind).filter(|k| k.is_object()))
-            .unwrap_or(&column["valueType"]);
+        let kind = Self::group_kind(model, group, 0);
         let order = model
             .column_attrs
             .iter()
@@ -189,6 +296,8 @@ impl Board {
                 .unwrap_or_else(|| value.to_string());
             groups.insert(value.clone(), lanes.len());
             lanes.push(Lane {
+                inferred_title: kind["type"] == "reference" && title == value.to_string(),
+                revision: Arc::new(()),
                 value,
                 title,
                 cards: Vec::new(),
@@ -221,12 +330,13 @@ impl Board {
             let rank = order.and_then(|col| model.value(row, col).as_f64());
             let actions = !model.row_actions[row].is_empty();
             let tools = model.can_delete(row) || model.is_new(row) || actions;
-            lane.height += (16. + 32. * lines.len() as f32).max(MIN_CARD_HEIGHT) + 8. + if actions { 40. } else { 0. };
-            lane.cards.push(Card { row, rank, lines, editable, tools });
+            let card = Card { row, rank, lines, editable, tools };
+            lane.height += card.height(actions);
+            lane.cards.push(card);
         }
         if order.is_some() {
             for lane in &mut lanes {
-                lane.cards.sort_by(|a, b| a.rank.unwrap_or(0.).total_cmp(&b.rank.unwrap_or(0.)));
+                lane.cards.sort_unstable_by(Card::compare);
             }
         }
         let width = &model.attrs["board_column_width"];
@@ -389,6 +499,91 @@ pub(super) mod tests {
             assert_eq!(Arc::ptr_eq(&generation, &board.generation), !text.is_empty());
             assert_eq!(board.lanes[0].cards[1].lines.is_empty(), text.is_empty());
             assert_eq!(model.rows[0][2].card_text(), text);
+        }
+    }
+
+    #[test]
+    fn board_patch_relocates_one_card_and_keeps_other_lists_live() {
+        use super::super::{Grid, realtime::Patch};
+        use gpui::{ListOffset, px};
+        let mut model = Model::parse(&data()).unwrap();
+        let grid = Grid::default();
+        let board = Board::get(&model).unwrap();
+        let previous = board.generation.clone();
+        let untouched = grid.board_scroll.viewport(&model, board, 0.).list(1).unwrap();
+        for (group, rank, text, expected) in [
+            ("done", 3, "", vec![2]),
+            ("new", 2, "Updated", vec![0, 2]),
+            ("new", 5, "Updated", vec![2, 0]),
+            ("unassigned", 1, "Missing", vec![2]),
+        ] {
+            let mut patch = data();
+            patch["result"]["rows"].as_array_mut().unwrap().truncate(1);
+            patch["result"]["rows"][0]["values"] = json!([{"value":group},{"value":rank},{"value":text}]);
+            let delta = Patch::parse(json!({"base":"a","length":3,"indices":[0],"moves":[]}), "a", 3, 3, 1).unwrap();
+            model.apply_rows(Model::parse(&patch).unwrap(), &delta);
+            let board = Board::get(&model).unwrap();
+            assert!(!Arc::ptr_eq(&previous, &board.generation));
+            assert_eq!(board.lanes[0].cards.iter().map(|c| c.row).collect::<Vec<_>>(), expected);
+            assert_eq!(board.lanes[2].cards.len(), usize::from(group == "done"));
+            let current = grid.board_scroll.viewport(&model, board, 0.).list(1).unwrap();
+            let offset = ListOffset { item_ix: 0, offset_in_item: px(rank as f32) };
+            untouched.scroll_to(offset);
+            assert_eq!(current.logical_scroll_top(), offset, "{group}");
+        }
+    }
+
+    #[test]
+    fn board_patch_uses_the_group_kind_of_the_first_result_row() {
+        use super::super::realtime::Patch;
+        let mut page = data();
+        page["info"]["columns"][0] = json!({"name":"stage","valueType":{"type":"int"}});
+        page["result"]["attributes"]["board_columns"] = json!([7]);
+        page["result"]["rows"].as_array_mut().unwrap().truncate(1);
+        page["result"]["rows"][0]["values"][0] = json!({"value":7});
+        page["result"]["rows"][0]["domainId"] = Value::Null;
+        let reference = json!({"type":"reference","entity":{"schema":"crm","name":"stage"}});
+        page["info"]["domains"]["0"]["stage"]["field"]["fieldType"] = reference.clone();
+        page["permissions"]["crm.deal"]["columnFields"]["stage"]["fieldType"] = reference;
+        let mut model = Model::parse(&page).unwrap();
+        assert_eq!(Board::get(&model).unwrap().lanes[0].title, "7");
+        page["result"]["rows"][0]["domainId"] = json!(0);
+        page["result"]["rows"][0]["values"][0]["pun"] = json!("Review");
+        let patch = Patch::parse(json!({"base":"a","length":1,"indices":[0],"moves":[]}), "a", 1, 1, 1).unwrap();
+        model.apply_rows(Model::parse(&page).unwrap(), &patch);
+        assert_eq!(Board::project(&model).unwrap().lanes[0].title, "Review");
+        assert_eq!(Board::get(&model).unwrap().lanes[0].title, "Review");
+    }
+
+    #[test]
+    fn board_patches_move_references_and_derive_the_new_title_in_source_order() {
+        use super::super::realtime::Patch;
+        let mut data = data();
+        data["info"]["columns"][0]["mainField"]["field"]["fieldType"] = json!({"type":"reference","entity":{"schema":"crm","name":"stage"}});
+        data["result"]["attributes"]["board_columns"] = json!([7, {"id":8,"name":"Approved"}]);
+        for (i, (id, title)) in [(7, "First"), (8, "Ignored"), (7, "Last")].into_iter().enumerate() {
+            data["result"]["rows"][i]["values"][0] = json!({"value":id,"pun":title});
+        }
+        let mut model = Model::parse(&data).unwrap();
+        assert_eq!(Board::get(&model).unwrap().lanes[0].title, "First");
+        for (size, moves, indices, source, expected) in [
+            (3, json!([[2,0],[0,2]]), json!([]), json!([]), "Last"),
+            (2, json!([[1,2]]), json!([]), json!([]), "Last"),
+            (3, json!([[1,0],[2,1]]), json!([0]), json!([data["result"]["rows"][0]]), "First"),
+        ] {
+            let mut partial = data.clone();
+            partial["result"]["rows"] = source;
+            let page = Model::parse(&partial).unwrap();
+            let delta = Patch::parse(json!({"base":"a","length":size,"indices":indices,"moves":moves}), "a", model.rows.len(), 3, page.rows.len()).unwrap();
+            model.apply_rows(page, &delta);
+            let board = Board::get(&model).unwrap();
+            let full = Board::project(&model).unwrap();
+            assert_eq!(board.lanes[0].title, expected);
+            assert_eq!(board.lanes[1].title, "Approved");
+            for (a, b) in board.lanes.iter().zip(&full.lanes) {
+                assert_eq!(a.height, b.height);
+                assert!(a.cards.iter().map(|c| c.row).eq(b.cards.iter().map(|c| c.row)));
+            }
         }
     }
 

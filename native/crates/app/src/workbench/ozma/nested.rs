@@ -730,6 +730,8 @@ impl View {
         let children = self.nested.entries.values().filter(|c| c.parent == scope).map(|c| c.row).collect::<BTreeSet<_>>();
         let detail = self.detail_at(scope);
         let grid = self.grid_at(scope);
+        let mut events = events;
+        let timeline = patch.as_ref().and_then(|delta| grid.timeline.patched(old, &page, delta, events.take()));
         let widths = patch.as_ref()
             .filter(|p| p.replacements && children.is_empty() && detail.is_none() && grid.can_replace_cells(old, &page, &p.indices))
             .map(|p| grid.replacement_widths(old, &page, p));
@@ -792,9 +794,10 @@ impl View {
             }
         } else if let (Some(patch), Some(widths)) = (&patch, widths) {
             grid.replace_cells(&patch.indices, widths);
-            if model.board.get().is_none() {
-                grid.board_scroll.restore(&model, board, |row| patch.reverse[row].or_else(|| remap.get(&row).copied()));
-            }
+            grid.board_scroll.restore(&model, board, |row| patch.reverse[row].or_else(|| remap.get(&row).copied()));
+        }
+        if let Some(timeline) = timeline {
+            grid.timeline = timeline;
         }
         *current = Some(model);
         *committed = query;

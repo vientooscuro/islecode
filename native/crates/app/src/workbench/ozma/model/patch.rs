@@ -14,11 +14,36 @@ fn reorder<T: Default>(rows: &mut Vec<T>, order: &[usize]) {
 }
 
 impl Model {
-    pub(in crate::workbench::ozma) fn apply_rows(&mut self, page: Self, patch: &Patch) {
+    pub(in crate::workbench::ozma) fn apply_rows(&mut self, mut page: Self, patch: &Patch) {
+        let mut board = self.board.take().and_then(Result::ok).filter(|_| {
+            page.board_labels.iter().all(|(id, label)| self.board_labels.get(id) == Some(label))
+        });
+        let reuse = patch.replacements && board.as_ref().is_some_and(|board| {
+            patch.indices.iter().enumerate().all(|(i, &r)| {
+                self.main_ids[r] == page.main_ids[i] && self.records[r] == page.records[i]
+                    && self.rows[r].iter().zip(&page.rows[i]).enumerate().all(|(col, (a, b))| {
+                        a.field == b.field && (self.column_attrs[col]["entry_id"] != true || a.initial == b.initial)
+                    })
+                    && board.same_card_layout(self, r, &page, i)
+            })
+        });
+        if !reuse && let Some(projection) = &mut board && projection.apply_patch(self, &mut page, patch).is_none() {
+            board = None;
+        }
         if patch.replacements {
             self.replace_rows(page, &patch.indices);
-            return;
+        } else {
+            self.reorder_rows(page, patch);
         }
+        if let Some(mut board) = board {
+            if !reuse {
+                board.update_titles(self);
+            }
+            self.board = std::sync::OnceLock::from(Ok(board));
+        }
+    }
+
+    fn reorder_rows(&mut self, page: Self, patch: &Patch) {
         self.append(page);
         markup::release(self, patch.reverse.iter().enumerate().filter_map(|(r, to)| to.is_none().then_some(r)));
         self.original_rows = patch.order.len();
@@ -41,23 +66,7 @@ impl Model {
     }
 
     fn replace_rows(&mut self, mut page: Self, indices: &[usize]) {
-        // A text-only patch can reuse the sorted cards. Keep the drag generation
-        // only when the row identities and their writable field bindings also match.
-        let board = self.board.take().filter(|entry| {
-            let Ok(board) = entry else { return false };
-            page.board_labels.iter().all(|(id, label)| self.board_labels.get(id) == Some(label))
-                && indices.iter().enumerate().all(|(i, &r)| {
-                    self.main_ids[r] == page.main_ids[i] && self.records[r] == page.records[i]
-                        && self.rows[r].iter().zip(&page.rows[i]).enumerate().all(|(col, (a, b))| {
-                            a.field == b.field && (self.column_attrs[col]["entry_id"] != true || a.initial == b.initial)
-                        })
-                        && board.same_card_layout(self, r, &page, i)
-                })
-        });
         self.merge_metadata(&mut page);
-        if let Some(board) = board {
-            self.board = std::sync::OnceLock::from(board);
-        }
         markup::release(self, indices.iter().copied());
         for &row in indices {
             for (col, cell) in self.rows[row].iter().enumerate() {

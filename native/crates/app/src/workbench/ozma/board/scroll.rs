@@ -67,7 +67,7 @@ pub(super) struct Viewport {
     padding: f32,
     stride: f32,
     pub(super) horizontal: ScrollHandle,
-    lanes: Vec<(Value, Option<ListState>)>,
+    lanes: Vec<(Value, Option<ListState>, Arc<()>)>,
 }
 
 impl Scroll {
@@ -79,6 +79,11 @@ impl Scroll {
         if let Some(mut position) = position.filter(|p| p.scope == model.scope && p.main == model.main
             && model.column_attrs.get(p.group).is_some_and(|a| a["board_group"] == true))
         {
+            if let (Some(state), Some(Ok(board))) = (self.0.get(), model.board.get())
+                && state.borrow().generation.as_ref().is_some_and(|g| Arc::ptr_eq(g, &board.generation))
+            {
+                return;
+            }
             for card in position.cards.values_mut() {
                 card.row = card.row.and_then(&remap);
             }
@@ -119,14 +124,14 @@ impl Viewport {
             // In the gap, anchor to the next lane with a negative inset.
             let left = x - self.padding;
             let index = ((left + GAP) / self.stride).floor() as usize;
-            self.lanes.get(index).map(|(key, _)| (key.clone(), left - self.stride * index as f32))
+            self.lanes.get(index).map(|(key, _, _)| (key.clone(), left - self.stride * index as f32))
         } else {
             None
         };
         // Only an already-rendered projection can resolve the list's old indices.
         let board = model.board.get().and_then(|result| result.as_ref().ok())
             .filter(|board| self.generation.as_ref().is_some_and(|g| Arc::ptr_eq(g, &board.generation)));
-        let cards: HashMap<_, _> = self.lanes.iter().enumerate().filter_map(|(index, (key, list))| {
+        let cards: HashMap<_, _> = self.lanes.iter().enumerate().filter_map(|(index, (key, list, _))| {
             let top = list.as_ref()?.logical_scroll_top();
             if top == ListOffset::default() {
                 return None;
@@ -148,12 +153,17 @@ impl Viewport {
         self.padding = padding;
         self.stride = board.width + GAP;
         let mut x = 0.;
-        self.lanes.clear();
+        let mut previous = std::mem::take(&mut self.lanes).into_iter();
         self.lanes = board.lanes.iter().enumerate().map(|(index, lane)| {
             if let Some((key, inset)) = saved.as_ref().and_then(|p| p.first.as_ref())
                 && *key == lane.value
             {
                 x = padding + index as f32 * self.stride + inset.min(board.width);
+            }
+            if let Some(existing) = previous.next()
+                && existing.0 == lane.value && Arc::ptr_eq(&existing.2, &lane.revision)
+            {
+                return existing;
             }
             let list = (!lane.cards.is_empty()).then(|| {
                 let state = ListState::new(lane.cards.len(), ListAlignment::Top, px(100.));
@@ -163,7 +173,7 @@ impl Viewport {
                 }
                 state
             });
-            (lane.value.clone(), list)
+            (lane.value.clone(), list, lane.revision.clone())
         }).collect();
         self.horizontal.set_offset(point(px(-x.max(0.)), px(0.)));
     }

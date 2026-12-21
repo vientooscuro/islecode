@@ -1,6 +1,7 @@
 //! OzmaCRM views/Timeline.vue, views/timeline/Phenom.vue and Avatar.vue.
 use super::{Model, View, Workbench};
 use crate::workbench::hover::{HoverContent, HoverOptions};
+use crate::workbench::ozma::realtime::Patch;
 use chrono::{DateTime, Datelike, Local, NaiveDateTime, TimeZone};
 use gpui::{AnyElement, ClickEvent, Context, Div, FontWeight, ListAlignment, ListState, Role, Window, div, hsla, list, prelude::*, px, white};
 use serde_json::Value;
@@ -83,12 +84,22 @@ fn datetime(text: &str) -> Option<DateTime<Local>> {
     Local.from_local_datetime(&local).earliest()
 }
 
+fn event_date(model: &Model, cols: Columns, row: usize) -> Option<DateTime<Local>> {
+    if model.deleted(row) {
+        return None;
+    }
+    datetime(model.value(row, cols.datetime).as_str()?)
+}
+
+fn event_key(&(row, date): &(usize, DateTime<Local>)) -> (std::cmp::Reverse<DateTime<Local>>, usize) {
+    (std::cmp::Reverse(date), row)
+}
+
 fn ordered_rows(model: &Model, cols: Columns) -> Vec<(usize, DateTime<Local>)> {
     let mut rows: Vec<_> = (0..model.rows.len())
-        .filter(|&row| !model.deleted(row))
-        .filter_map(|row| Some((row, datetime(model.value(row, cols.datetime).as_str()?)?)))
+        .filter_map(|row| Some((row, event_date(model, cols, row)?)))
         .collect();
-    rows.sort_by_key(|(_, date)| std::cmp::Reverse(*date));
+    rows.sort_unstable_by_key(event_key);
     rows
 }
 
@@ -98,6 +109,10 @@ pub(in crate::workbench::ozma) struct Events {
 }
 
 impl Events {
+    fn position(&self, row: usize, date: DateTime<Local>) -> Result<usize, usize> {
+        self.order.binary_search_by_key(&event_key(&(row, date)), event_key)
+    }
+
     pub(in crate::workbench::ozma) fn build(model: &Model) -> Result<Self, &'static str> {
         let columns = Columns::find(model)?;
         Ok(Self { columns, order: ordered_rows(model, columns) })
@@ -119,6 +134,71 @@ impl Default for Timeline {
 }
 
 impl Timeline {
+    // A push contains just the supplied rows. Their indices are local to
+    // that payload. Sorting it as a new page discards unchanged events.
+    pub(in crate::workbench::ozma) fn patched(
+        &self, old: &Model, page: &Model, delta: &Patch, supplied: Option<Events>,
+    ) -> Option<Self> {
+        let mut events = self.events.take()?;
+        let list = self.list.clone();
+        let top = list.logical_scroll_top();
+        let anchor = events.order.get(top.item_ix).copied();
+        let cols = events.columns;
+        if delta.replacements && delta.indices.len() <= 32 {
+            for (index, &row) in delta.indices.iter().enumerate() {
+                let before = event_date(old, cols, row);
+                let after = event_date(page, cols, index);
+                if let Some(date) = before {
+                    let pos = events.position(row, date).ok()?;
+                    if after == before {
+                        list.remeasure_items(pos..pos + 1);
+                        continue;
+                    }
+                    events.order.remove(pos);
+                    list.splice(pos..pos + 1, 0);
+                }
+                if let Some(date) = after {
+                    let pos = events.position(row, date).unwrap_or_else(|pos| pos);
+                    events.order.insert(pos, (row, date));
+                    list.splice(pos..pos, 1);
+                }
+            }
+        } else {
+            // Moves remap existing dates without parsing their text again. Equal
+            // instants use the new source order, including anonymous rows.
+            events.order.retain_mut(|(row, _)| {
+                let Some(to) = delta.reverse[*row] else { return false };
+                *row = to;
+                true
+            });
+            let supplied = supplied.unwrap_or_else(|| Events { columns: cols, order: ordered_rows(page, cols) });
+            events.order.extend(supplied.order.into_iter().map(|(i, date)| (delta.indices[i], date)));
+            events.order.sort_unstable_by_key(event_key);
+            list.reset(events.order.len());
+        }
+        let mut restored = top;
+        if top != Default::default()
+            && let Some((row, time)) = anchor
+            && let Some(to) = delta.reverse[row].or_else(|| {
+                // A replacement has no reverse edge. When several changes
+                // move it, only a unique row identity can disambiguate ties.
+                if delta.replacements && delta.indices.len() == 1 {
+                    return Some(row);
+                }
+                if delta.indices.is_empty() {
+                    return None;
+                }
+                let remap = page.restored_rows(old, &std::collections::BTreeSet::from([row]));
+                Some(delta.indices[*remap.get(&row)?])
+            })
+            && let Ok(pos) = events.position(to, time)
+        {
+            restored.item_ix = pos;
+        }
+        list.scroll_to(restored);
+        Some(Self { events: RefCell::new(Some(events)), list })
+    }
+
     pub(in crate::workbench::ozma) fn invalidate(&mut self) {
         *self.events.get_mut() = None;
     }
@@ -350,6 +430,7 @@ impl Workbench {
         }
         div()
             .id(("ozma-event", row))
+            .debug_selector(move || format!("ozma-event-{row}"))
             .role(Role::ListItem)
             .flex()
             .items_start()
@@ -367,6 +448,60 @@ impl Workbench {
 mod tests {
     use super::*;
     use serde_json::json;
+
+    #[test]
+    fn timeline_keeps_a_replaced_anchor_when_the_wire_row_moves() {
+        use gpui::ListOffset;
+        let page = |entries: &[(i64, u8, &str)]| {
+            let rows = entries.iter().map(|(id, hour, body)| {
+                json!({"mainId":id,"values":[{"value":format!("2025-01-01T{hour:02}:00:00Z")},{"value":body}]})
+            }).collect::<Vec<_>>();
+            Model::parse(&json!({
+                "info":{"mainEntity":{"entity":{"schema":"crm","name":"log"}},
+                    "columns":[{"name":"when","valueType":{"type":"datetime"}},{"name":"body"}]},
+                "result":{"columnAttributes":[{"timeline_datetime":true},{}],"rows":rows}
+            })).unwrap()
+        };
+        let old = page(&[(71, 10, "First"), (72, 9, "Here"), (73, 8, "Last")]);
+        let timeline = Timeline::default();
+        timeline.prepare(&old).unwrap();
+        let top = ListOffset { item_ix: 1, offset_in_item: px(12.) };
+        timeline.list.scroll_to(top);
+        let incoming = page(&[(72, 9, "Updated"), (74, 11, "Earlier")]);
+        let patch = Patch::parse(json!({"base":"a","length":4,"indices":[0,2],"moves":[[1,0],[3,2]]}), "a", 3, 4, 2).unwrap();
+        let timeline = timeline.patched(&old, &incoming, &patch, Events::build(&incoming).ok()).unwrap();
+        assert_eq!(timeline.list.logical_scroll_top(), ListOffset { item_ix: 2, ..top });
+    }
+
+    #[test]
+    fn timeline_anchor_survives_a_newer_event_and_a_batch_with_duplicate_times() {
+        use gpui::ListOffset;
+        let page = |hours: &[usize]| {
+            let rows = hours.iter().map(|hour| {
+                json!({"values":[{"value":format!("2025-01-01T{hour:02}:00:00Z")}]})
+            }).collect::<Vec<_>>();
+            Model::parse(&json!({
+                "info":{"columns":[{"name":"when","valueType":{"type":"datetime"}}]},
+                "result":{"columnAttributes":[{"timeline_datetime":true}],"rows":rows}
+            })).unwrap()
+        };
+        let old = page(&[8, 9, 7, 6]);
+        let timeline = Timeline::default();
+        timeline.prepare(&old).unwrap();
+        let top = ListOffset { item_ix: 1, offset_in_item: px(12.) };
+        timeline.list.scroll_to(top);
+        let newer = page(&[10]);
+        let delta = Patch::parse(json!({"base":"first","length":4,"indices":[3],"moves":[]}), "first", 4, 4, 1).unwrap();
+        let timeline = timeline.patched(&old, &newer, &delta, None).unwrap();
+        assert_eq!(timeline.list.logical_scroll_top(), ListOffset { item_ix: 2, ..top });
+
+        let old = page(&[8, 9, 7, 10]);
+        let inserted = page(&[9, 10]);
+        let delta = Patch::parse(json!({"base":"next","length":6,"indices":[2,4],"moves":[[1,0],[0,1],[5,2]]}), "next", 4, 6, 2).unwrap();
+        let timeline = timeline.patched(&old, &inserted, &delta, Events::build(&inserted).ok()).unwrap();
+        assert_eq!(timeline.list.logical_scroll_top(), ListOffset { item_ix: 4, ..top });
+        assert!(timeline.events.borrow().as_ref().unwrap().order.iter().map(|(row, _)| *row).eq([3, 4, 0, 2, 1, 5]));
+    }
 
     #[test]
     fn comment_prefills_skip_computed_and_noninsertable_metadata() {
