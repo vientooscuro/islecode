@@ -173,5 +173,11 @@ fn settings_files_edited_outside_the_app_reach_the_watcher(cx: &mut TestAppConte
     std::thread::sleep(std::time::Duration::from_millis(200));
     std::fs::write(folder.join(".vscode/settings.json"), r#"{ "editor.tabSize": 5 }"#).unwrap();
     wait_for(5.into(), cx);
+    let private = config::service::folder_config_dir(&dir.join("User"), &folder);
+    std::fs::create_dir_all(&private).unwrap();
+    std::fs::write(private.join("settings.json"), r#"{ "editor.tabSize": 6 }"#).unwrap();
+    wait_for(6.into(), cx);
+    std::fs::remove_file(private.join("settings.json")).unwrap();
+    wait_for(5.into(), cx);
     std::fs::remove_dir_all(dir).unwrap();
 }

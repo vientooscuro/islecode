@@ -1211,8 +1211,8 @@ impl Workbench {
     pub(super) fn extensions_configs(&self) -> Vec<recommendations::ExtensionsConfig> {
         let settings = self.settings.lock().unwrap();
         let Some(workspace) = &settings.workspace else { return Vec::new() };
-        let mut configs: Vec<_> = workspace.file.as_deref().and_then(recommendations::read_workspace_file_config).into_iter().collect();
-        configs.extend(workspace.folders.iter().filter_map(|folder| folder.local_path()).map(recommendations::read_folder_config));
+        let mut configs: Vec<_> = workspace.file.as_deref().map(|file| recommendations::workspace_config(settings.user_home(), file)).into_iter().collect();
+        configs.extend(workspace.folders.iter().filter_map(|folder| folder.local_path()).map(|folder| recommendations::read_folder_config(settings.user_home(), folder)));
         configs
     }
 

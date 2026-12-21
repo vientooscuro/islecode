@@ -123,12 +123,13 @@ impl Workbench {
             let bogus_warning = self.extension_development.then(|| format!("[{}]: One or more snippets from the extension '{name}' very likely confuse snippet-variables and snippet-placeholders (see https://code.visualstudio.com/docs/editor/userdefinedsnippets#_snippet-syntax for more details)", extension.id));
             sources.extend(locations.into_iter().map(|file| FileSource { location: file.location, source: SnippetSource::Extension, default_scopes: file.default_scopes, extension: Some((label.clone(), extension.location.clone())), bogus_warning: bogus_warning.clone() }));
         }
-        let user_folder = self.settings.lock().unwrap().user_home().join("snippets");
+        let home = self.settings.lock().unwrap().user_home().to_path_buf();
+        let user_folder = home.join("snippets");
         sources.extend(folder_sources(&user_folder, SnippetSource::User));
         for folder in self.search_folders() {
             let mut names = HashSet::new();
-            for dir in config::service::FOLDER_CONFIG_DIRS.iter().rev() {
-                sources.extend(folder_sources(&folder.join(dir), SnippetSource::Workspace).into_iter().filter(|file| file.location.file_name().is_some_and(|name| names.insert(name.to_owned()))));
+            for dir in config::service::folder_config_dirs(&home, &folder).rev() {
+                sources.extend(folder_sources(&dir, SnippetSource::Workspace).into_iter().filter(|file| file.location.file_name().is_some_and(|name| names.insert(name.to_owned()))));
             }
         }
         sources

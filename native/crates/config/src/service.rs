@@ -59,13 +59,21 @@ enum Editable {
     WorkspaceFolder,
 }
 
-const FOLDER_WRITE_DIR: &str = ".islecode";
+/// Project directories are read only for compatibility, with later values winning per key.
+pub const FOLDER_CONFIG_DIRS: [&str; 4] = [".vscode", ".vsrustium", ".rscode", ".islecode"];
 
-/// Port decision: later directories win per key. Legacy directories are read only for compatibility.
-pub const FOLDER_CONFIG_DIRS: [&str; 4] = [".vscode", ".vsrustium", ".rscode", FOLDER_WRITE_DIR];
+/// A folder keeps the same identity when opened alone or as part of a workspace.
+pub fn folder_config_dir(user_home: &Path, folder: &Path) -> PathBuf {
+    use md5::Digest;
+    let digest = md5::Md5::digest(folder.as_os_str().as_encoded_bytes());
+    let id = format!("{:032x}", u128::from_be_bytes(digest.into()));
+    user_home.join("projectSettings").join(id).join(".islecode")
+}
 
-pub fn folder_config_dir(folder: &Path) -> PathBuf {
-    folder.join(FOLDER_WRITE_DIR)
+pub fn folder_config_dirs(user_home: &Path, folder: &Path) -> impl DoubleEndedIterator<Item = PathBuf> + use<> {
+    let private = folder_config_dir(user_home, folder);
+    let folder = folder.to_path_buf();
+    FOLDER_CONFIG_DIRS.into_iter().map(move |dir| folder.join(dir)).chain(std::iter::once(private))
 }
 
 /// `TASKS_DEFAULT`: what configurationEditing.ts writes into a new tasks.json before editing it.
@@ -303,6 +311,9 @@ impl Settings {
                 changed_files.push(path.clone());
             }
         }
+        if changed_files.is_empty() {
+            return None;
+        }
         let mut changes = Vec::new();
         if changed_files.iter().any(|path| self.is_user_file(path)) {
             changes.push(self.reload_user_layers());
@@ -312,13 +323,18 @@ impl Settings {
             if self.workspace.as_ref().is_some_and(|workspace| workspace.folders != folders) {
                 changes.push(self.set_workspace_folders(folders));
             }
-            let workspace = self.load_workspace();
-            changes.push(self.configuration.compare_and_update_workspace(workspace));
+        }
+        if let Some(file) = self.workspace_file() {
+            let private = folder_config_dir(&self.user_home, file);
+            if changed_files.iter().any(|path| path == file || path.parent() == Some(&private)) {
+                let workspace = self.load_workspace();
+                changes.push(self.configuration.compare_and_update_workspace(workspace));
+            }
         }
         let single_folder = self.workspace_file().is_none();
         let folders: Vec<PathBuf> = self.configuration.folders.iter().map(|(folder, _)| folder.clone()).collect();
         for folder in folders {
-            if changed_files.iter().any(|path| FOLDER_CONFIG_DIRS.iter().any(|dir| path.parent() == Some(folder.join(dir).as_path()))) {
+            if folder_config_dirs(&self.user_home, &folder).any(|dir| changed_files.iter().any(|path| path.parent() == Some(&dir))) {
                 let model = self.load_folder(&folder);
                 changes.push(self.configuration.compare_and_update_folder(&folder, model, single_folder));
             }
@@ -384,7 +400,7 @@ impl Settings {
     }
 
     /// preferencesService.ts `getEditableSettingsURI` then `createSettingsIfNotExists`: the target's settings file,
-    /// written as `{\n}` when missing, or the workspace file given a `settings` object. `None` without a folder.
+    /// written as `{\n}` when missing. `None` without a folder.
     pub fn create_settings_if_not_exists(&self, target: Target, resource: Option<&Path>) -> Option<Result<PathBuf, String>> {
         let editable = match target {
             Target::Workspace => Editable::Workspace,
@@ -396,18 +412,6 @@ impl Settings {
             (Target::Application, Some(default_settings)) => default_settings.clone(),
             _ => self.file_for(editable, "settings.json", resource)?,
         };
-        if self.is_workspace_file(Some(&path)) {
-            let content = std::fs::read_to_string(&path).unwrap_or_default();
-            let parsed = json::parse(&content, &mut Vec::new(), ParseOptions { allow_trailing_comma: true, allow_empty_content: true, ..ParseOptions::default() });
-            if parsed.is_some_and(|workspace| workspace.get("settings").is_none()) {
-                let options = formatting_options(&content, &self.configuration, &path);
-                let edits = set_property(&content, &[Segment::Key("settings".into())], Some(&Value::Object(Map::new())), &options);
-                if let Err(error) = write_file(&path, &crate::json_edit::apply_edits(&content, &edits)) {
-                    return Some(Err(format!("Unable to create '{}' ({error}).", path.display())));
-                }
-            }
-            return Some(Ok(path));
-        }
         if !path.exists()
             && let Err(error) = self.write_settings_file(&path, "{\n}")
         {
@@ -493,10 +497,15 @@ impl Settings {
     pub fn watched_files(&self) -> Vec<PathBuf> {
         let user_files = &self.user_files;
         let mut files: Vec<PathBuf> = [&user_files.settings, &user_files.tasks, &user_files.mcp].into_iter().chain(&user_files.default_settings).cloned().collect();
-        files.extend(self.workspace_file().map(Path::to_path_buf));
+        let names = ["settings.json", "tasks.json", "launch.json", "mcp.json"];
+        if let Some(file) = self.workspace_file() {
+            files.push(file.to_path_buf());
+            let private = folder_config_dir(&self.user_home, file);
+            files.extend(names.map(|name| private.join(name)));
+        }
         for (folder, _) in self.configuration.folders.iter().filter(|(folder, _)| !self.provider_folders.contains_key(folder)) {
-            for dir in FOLDER_CONFIG_DIRS {
-                files.extend(["settings.json", "tasks.json", "launch.json", "mcp.json"].iter().map(|name| folder.join(dir).join(name)));
+            for dir in folder_config_dirs(&self.user_home, folder) {
+                files.extend(names.map(|name| dir.join(name)));
             }
         }
         files
@@ -528,25 +537,25 @@ impl Settings {
         settings.merge(&standalone.into_iter().flatten().collect::<Vec<_>>())
     }
 
-    /// `FolderConfiguration` of each of FOLDER_CONFIG_DIRS, the later winning per key.
+    /// `FolderConfiguration` merges project files first, then the private settings of local folders.
     fn load_folder(&self, folder: &Path) -> ConfigurationModel {
         if let Some(files) = self.provider_folders.get(folder) {
-            let models: Vec<ConfigurationModel> = FOLDER_CONFIG_DIRS.iter().map(|dir| self.folder_dir_model(&|name| files.get(&format!("{dir}/{name}")).cloned())).collect();
+            let models: Vec<ConfigurationModel> = FOLDER_CONFIG_DIRS.iter().map(|dir| self.folder_dir_model(self.workspace_file().is_some(), &|name| files.get(&format!("{dir}/{name}")).cloned())).collect();
             return models[0].merge(&models[1..]);
         }
-        let models: Vec<ConfigurationModel> = FOLDER_CONFIG_DIRS.iter().map(|dir| self.load_folder_dir(&folder.join(dir))).collect();
+        let models: Vec<ConfigurationModel> = folder_config_dirs(&self.user_home, folder).map(|dir| self.load_folder_dir(&dir, self.workspace_file().is_some())).collect();
         models[0].merge(&models[1..])
     }
 
     /// Each directory's `settings.json` with WORKSPACE_SCOPES in a folder window and FOLDER_SCOPES in a workspace (the window
     /// is trusted, as the reference runs with workspace trust off), plus tasks.json, launch.json and mcp.json.
-    fn load_folder_dir(&self, directory: &Path) -> ConfigurationModel {
-        self.folder_dir_model(&|name| std::fs::read_to_string(directory.join(name)).ok())
+    fn load_folder_dir(&self, directory: &Path, folder_scope: bool) -> ConfigurationModel {
+        self.folder_dir_model(folder_scope, &|name| std::fs::read_to_string(directory.join(name)).ok())
     }
 
     /// `load_folder_dir` of the files `read` answers by name.
-    fn folder_dir_model(&self, read: &dyn Fn(&str) -> Option<String>) -> ConfigurationModel {
-        let scopes = if self.workspace_file().is_some() { FOLDER_SCOPES.to_vec() } else { WORKSPACE_SCOPES.to_vec() };
+    fn folder_dir_model(&self, folder_scope: bool, read: &dyn Fn(&str) -> Option<String>) -> ConfigurationModel {
+        let scopes = if folder_scope { FOLDER_SCOPES.to_vec() } else { WORKSPACE_SCOPES.to_vec() };
         let filter = ParseFilter { scopes: Some(scopes), skip_restricted: !self.trusted, skip_unregistered: !self.trusted, ..ParseFilter::default() };
         let settings = read("settings.json").filter(|content| !content.is_empty()).unwrap_or_else(|| "{}".into());
         let settings = parse_content(&settings, Some(&self.registry), &filter).model;
@@ -587,7 +596,9 @@ impl Settings {
         let settings = raw.get("settings").and_then(Value::as_object).cloned().unwrap_or_default();
         let (settings, _) = parse_raw(settings, Some(&self.registry), &filter);
         let standalone = ["launch", "tasks"].map(|name| raw.get(name).and_then(Value::as_object).map(|section| standalone_section(name, section)));
-        settings.merge(&standalone.into_iter().flatten().collect::<Vec<_>>())
+        let inherited = standalone.into_iter().flatten();
+        let private = self.load_folder_dir(&folder_config_dir(&self.user_home, file), false);
+        settings.merge(&inherited.chain([private]).collect::<Vec<_>>())
     }
 
     /// `getConfigurationEditOperation`.
@@ -597,18 +608,11 @@ impl Settings {
             _ => &["tasks", "launch", "mcp"],
         };
         for name in standalone {
-            let path = self.file_for(editable, &format!("{name}.json"), resource);
-            // In the workspace file the standalone sections are top-level keys.
-            let section = match self.is_workspace_file(path.as_deref()) {
-                true => vec![Segment::Key(name.to_string())],
-                false => Vec::new(),
-            };
-            if key == *name {
-                return Operation { key: key.to_owned(), json_path: section, path, standalone: Some(name) };
-            }
-            if let Some(rest) = key.strip_prefix(&format!("{name}.")) {
-                let json_path = section.into_iter().chain([Segment::Key(rest.to_owned())]).collect();
-                return Operation { key: rest.to_owned(), json_path, path, standalone: Some(name) };
+            let rest = key.strip_prefix(*name).and_then(|suffix| suffix.strip_prefix('.'));
+            if key == *name || rest.is_some() {
+                let path = self.file_for(editable, &format!("{name}.json"), resource);
+                let json_path = rest.map(|key| Segment::Key(key.to_owned())).into_iter().collect();
+                return Operation { key: rest.unwrap_or(key).to_owned(), json_path, path, standalone: Some(name) };
             }
         }
         let mut json_path = vec![Segment::Key(key.to_owned())];
@@ -622,13 +626,10 @@ impl Settings {
             },
             _ => self.file_for(editable, "settings.json", resource),
         };
-        if self.is_workspace_file(path.as_deref()) {
-            json_path.insert(0, Segment::Key("settings".into()));
-        }
         Operation { key: key.to_owned(), json_path, path, standalone: None }
     }
 
-    /// `getConfigurationFileResource`: the user file, the workspace file, or the file in a folder's `folder_config_dir`.
+    /// `getConfigurationFileResource`: the user file or a private file for the workspace or folder.
     fn file_for(&self, editable: Editable, name: &str, resource: Option<&Path>) -> Option<PathBuf> {
         match editable {
             Editable::UserLocal => Some(match name {
@@ -637,16 +638,11 @@ impl Settings {
                 _ => self.user_files.settings.clone(),
             }),
             Editable::Workspace => match self.workspace_file() {
-                Some(file) => Some(file.to_path_buf()),
-                None => self.configuration.folders.first().map(|(folder, _)| folder_config_dir(folder).join(name)),
+                Some(file) => Some(folder_config_dir(&self.user_home, file).join(name)),
+                None => self.workspace.as_ref()?.folders.first()?.local_path().map(|folder| folder_config_dir(&self.user_home, folder).join(name)),
             },
-            Editable::WorkspaceFolder => self.folder_of(resource).map(|folder| folder_config_dir(folder).join(name)),
+            Editable::WorkspaceFolder => self.folder_of(resource).map(|folder| folder_config_dir(&self.user_home, folder).join(name)),
         }
-    }
-
-    /// `isWorkspaceConfigurationResource`.
-    fn is_workspace_file(&self, path: Option<&Path>) -> bool {
-        path.is_some() && path == self.workspace_file()
     }
 
     /// `ConfigurationEditing.validate`.
@@ -721,7 +717,7 @@ impl Settings {
         Ok(())
     }
 
-    /// A profile's settings and tasks files are written atomically (`updateAtomicReadWritesResources`), the rest in place.
+    /// Settings and tasks under user data are written atomically (`updateAtomicReadWritesResources`), the rest in place.
     fn write_settings_file(&self, path: &Path, content: &str) -> std::io::Result<()> {
         let atomic = path.starts_with(&self.user_home) && path.file_name().is_some_and(|name| name == "settings.json" || name == "tasks.json");
         match atomic {
@@ -757,7 +753,9 @@ impl Settings {
             (_, Editable::UserLocal) => "Unable to write into user settings. Please open the user settings to correct errors/warnings in it and try again.".into(),
             (_, Editable::Workspace) => "Unable to write into workspace settings. Please open the workspace settings to correct errors/warnings in the file and try again.".into(),
             (_, Editable::WorkspaceFolder) => {
-                let folder = operation.path.as_deref().and_then(|path| self.folder_of(Some(path)));
+                let folder = operation.path.as_deref().and_then(Path::parent).and_then(|dir| {
+                    self.workspace.as_ref()?.folders.iter().filter_map(|folder| folder.local_path()).find(|folder| folder_config_dir(&self.user_home, folder) == dir)
+                });
                 let name = folder.and_then(|folder| folder.file_name()).map_or("<<unknown>>".into(), |name| name.to_string_lossy());
                 format!("Unable to write into folder settings. Please open the '{name}' folder settings to correct errors/warnings in it and try again.")
             }
@@ -938,7 +936,7 @@ mod tests {
         }
 
         fn folder(&self, name: &str) -> PathBuf {
-            self.root.join("folder/.islecode").join(name)
+            folder_config_dir(self.settings.user_home(), &self.root.join("folder")).join(name)
         }
 
         fn write(&mut self, key: &str, value: Option<Value>, target: Target) -> Result<Change, String> {
@@ -995,7 +993,7 @@ mod tests {
 
     #[test]
     #[cfg(unix)]
-    fn user_settings_are_written_atomically_and_folder_settings_in_place() {
+    fn user_and_private_folder_settings_are_written_atomically() {
         use std::os::unix::fs::MetadataExt;
         let mut fixture = Fixture::new("atomic", true);
         write_file(&fixture.user("settings.json"), "{}");
@@ -1005,7 +1003,7 @@ mod tests {
         fixture.write("configurationEditing.service.testSetting", Some(json!("value")), Target::UserLocal).unwrap();
         fixture.write("configurationEditing.service.testSetting", Some(json!("value")), Target::Workspace).unwrap();
         assert_ne!(inode(&fixture.user("settings.json")), user, "renamed over");
-        assert_eq!(inode(&fixture.folder("settings.json")), folder, "written in place");
+        assert_ne!(inode(&fixture.folder("settings.json")), folder, "renamed over");
         assert!(!fixture.user("settings.json.vsctmp").exists());
 
         let target = fixture.root.join("linked.json");
@@ -1083,12 +1081,30 @@ mod tests {
     }
 
     #[test]
-    fn islecode_overrides_legacy_settings_without_modifying_them() {
+    fn private_settings_survive_reopening_without_touching_the_project() {
+        let mut fixture = Fixture::new("private", true);
+        let folder = fixture.root.join("folder");
+        let other = fixture.root.join("other/folder");
+        std::fs::create_dir_all(&other).unwrap();
+        let key = "files.trimFinalNewlines";
+        fixture.write(key, Some(json!(true)), Target::Workspace).unwrap();
+        fixture.write("tasks.version", Some(json!("2.0.0")), Target::Workspace).unwrap();
+        let reopen = |path: &Path| Settings::load(Registry::with_extensions(&[]), fixture.root.join("User"), Some(Workspace::folder(path.to_path_buf())));
+        let reopened = reopen(&folder);
+        assert_eq!(reopened.get_value(Some(key), &Overrides::default()), Some(json!(true)));
+        assert_eq!(reopened.get_value(Some("tasks.version"), &Overrides::default()), Some(json!("2.0.0")));
+        assert_eq!(reopen(&other).get_value(Some(key), &Overrides::default()), Some(json!(false)));
+        assert!(std::fs::read_dir(folder).unwrap().next().is_none());
+        assert!(std::fs::read_dir(other).unwrap().next().is_none());
+    }
+
+    #[test]
+    fn private_settings_override_legacy_settings_without_modifying_them() {
         let mut fixture = Fixture::new("islecode", true);
         let key = "configurationEditing.service.testSetting";
         let two = "configurationEditing.service.testSettingTwo";
         let value = |fixture: &Fixture| fixture.settings.get_value(Some(key), &Overrides::default());
-        for dir in [".vscode", ".vsrustium", ".rscode"] {
+        for dir in [".vscode", ".vsrustium", ".rscode", ".islecode"] {
             let path = fixture.root.join("folder").join(dir).join("settings.json");
             write_file(&path, &json!({ key: dir }).to_string());
             fixture.settings.reload_changed_files().expect("legacy settings are watched");
@@ -1098,13 +1114,13 @@ mod tests {
         fixture.write(key, Some(json!("written")), Target::Workspace).unwrap();
         assert_eq!(parsed(&fixture.folder("settings.json"))[key], "written");
         assert_eq!(value(&fixture), Some(json!("written")));
-        for dir in [".vscode", ".vsrustium", ".rscode"] {
+        for dir in [".vscode", ".vsrustium", ".rscode", ".islecode"] {
             assert_eq!(parsed(&fixture.root.join("folder").join(dir).join("settings.json")), json!({ key: dir }));
         }
 
         write_file(&fixture.folder("settings.json"), &json!({ two: "new" }).to_string());
-        fixture.settings.reload_changed_files().expect(".islecode settings are watched");
-        assert_eq!(value(&fixture), Some(json!(".rscode")));
+        fixture.settings.reload_changed_files().expect("private settings are watched");
+        assert_eq!(value(&fixture), Some(json!(".islecode")));
         assert_eq!(fixture.settings.get_value(Some(two), &Overrides::default()), Some(json!("new")));
     }
 
@@ -1116,7 +1132,7 @@ mod tests {
         assert_eq!(parsed(&fixture.user("settings.json"))["[language]"], value);
         fixture.write("[language]", Some(value.clone()), Target::Workspace).unwrap();
         assert_eq!(parsed(&fixture.folder("settings.json"))["[language]"], value);
-        let resource = fixture.folder("settings.json");
+        let resource = fixture.root.join("folder/file.txt");
         fixture.settings.update_value("[language]", Some(&value), Target::WorkspaceFolder, Some(&resource), &[]).unwrap();
         assert_eq!(parsed(&fixture.folder("settings.json"))["[language]"], value);
     }
@@ -1294,17 +1310,29 @@ mod tests {
         fixture.write("configurationEditing.service.testSetting", Some(json!("value")), Target::Workspace).unwrap();
         fixture.write("tasks.version", Some(json!("2.0.0")), Target::Workspace).unwrap();
         let file = parsed(&fixture.root.join("test.code-workspace"));
-        assert_eq!(file["settings"]["configurationEditing.service.testSetting"], "value");
-        assert_eq!(file["tasks"]["version"], "2.0.0");
+        assert!(file["settings"].get("configurationEditing.service.testSetting").is_none());
+        assert!(file.get("tasks").is_none());
+        let private = folder_config_dir(fixture.settings.user_home(), &fixture.root.join("test.code-workspace"));
+        assert_eq!(parsed(&private.join("settings.json"))["configurationEditing.service.testSetting"], "value");
+        assert_eq!(parsed(&private.join("tasks.json"))["version"], "2.0.0");
+        assert_eq!(fixture.settings.get_value(Some("tasks.version"), &Overrides::default()), Some(json!("2.0.0")));
+        write_file(&private.join("settings.json"), r#"{ "configurationEditing.service.windowSetting": "private" }"#);
+        fixture.settings.reload_changed_files().unwrap();
+        assert_eq!(fixture.settings.get_value(window, &Overrides::default()), Some(json!("private")));
+        write_file(&private.join("settings.json"), r#"{ "configurationEditing.service.testSetting": "value" }"#);
+        fixture.settings.reload_changed_files().unwrap();
         assert_eq!(file["folders"][1]["path"], "folder2");
         assert_eq!(fixture.settings.get_value(Some("configurationEditing.service.testSetting"), &Overrides::default()), Some(json!("value")));
 
         let resource = fixture.root.join("folder2/a.txt");
         fixture.settings.update_value("configurationEditing.service.languageSetting", Some(&json!("two")), Target::WorkspaceFolder, Some(&resource), &[]).unwrap();
         assert_eq!(parsed(&folder2)["configurationEditing.service.languageSetting"], "folder2");
-        assert_eq!(parsed(&fixture.root.join("folder2/.islecode/settings.json"))["configurationEditing.service.languageSetting"], "two");
+        assert_eq!(parsed(&folder_config_dir(fixture.settings.user_home(), &fixture.root.join("folder2")).join("settings.json"))["configurationEditing.service.languageSetting"], "two");
         let error = fixture.settings.update_value("configurationEditing.service.testSetting", Some(&json!("two")), Target::WorkspaceFolder, Some(&resource), &[]).unwrap_err();
         assert_eq!(error, "Unable to write to Folder Settings because configurationEditing.service.testSetting does not support the folder resource scope.");
+        write_file(&folder_config_dir(fixture.settings.user_home(), &fixture.root.join("folder2")).join("settings.json"), "{");
+        let error = fixture.settings.update_value("configurationEditing.service.languageSetting", Some(&json!("three")), Target::WorkspaceFolder, Some(&resource), &[]).unwrap_err();
+        assert!(error.contains("'folder2'"), "{error}");
     }
 
     #[test]
@@ -1346,6 +1374,8 @@ mod tests {
         fixture.settings.update_workspace_trust(true);
         assert_eq!(value(&fixture), Some(json!("provider")), "read again from the provider's files, not the disk");
         assert!(fixture.settings.watched_files().iter().all(|file| !file.starts_with(&folder)));
+        assert!(!fixture.settings.watched_files().contains(&fixture.folder("settings.json")));
+        assert_eq!(fixture.settings.create_settings_if_not_exists(Target::Workspace, None), None);
         assert!(Settings::folder_config_files().contains(&".vscode/settings.json".to_owned()));
         assert!(Settings::folder_config_files().contains(&".islecode/settings.json".to_owned()));
     }
@@ -1400,7 +1430,7 @@ mod tests {
         fixture.settings = Settings::load(Registry::with_extensions(&[]), root.join("User"), Some(workspace(&root)));
         let resource = root.join("folder/vfs/a.txt");
         assert_eq!(fixture.settings.get_value(Some("files.trimFinalNewlines"), &Overrides { resource: Some(&resource), ..Overrides::default() }), Some(json!(true)));
-        assert_eq!(fixture.settings.create_settings_if_not_exists(Target::WorkspaceFolder, Some(&resource)), Some(Ok(root.join("folder/.islecode/settings.json"))));
+        assert_eq!(fixture.settings.create_settings_if_not_exists(Target::WorkspaceFolder, Some(&resource)), Some(Ok(fixture.folder("settings.json"))));
         // preferences.contribution.ts `_workbench.action.openFolderSettings` of the vfs folder targets that folder, not the
         // `file` folder around it.
         let vfs = root.join("folder/vfs");
@@ -1411,6 +1441,6 @@ mod tests {
         let mut both = workspace(&root);
         both.folders.push(WorkspaceFolder::file(vfs.clone(), "local".into()));
         fixture.settings = Settings::load(Registry::with_extensions(&[]), root.join("User"), Some(both));
-        assert_eq!(fixture.settings.create_settings_if_not_exists(Target::WorkspaceFolder, Some(&vfs)), Some(Ok(vfs.join(".islecode/settings.json"))));
+        assert_eq!(fixture.settings.create_settings_if_not_exists(Target::WorkspaceFolder, Some(&vfs)), Some(Ok(folder_config_dir(fixture.settings.user_home(), &vfs).join("settings.json"))));
     }
 }

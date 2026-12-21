@@ -254,10 +254,7 @@ impl Workbench {
     fn write_dynamic_configuration(&mut self, launch: Launch, debug_type: &str, config: Value, window: &mut Window, cx: &mut Context<Self>) {
         let outcome = match &launch {
             Launch::Folder(folder) => self.open_folder_launch_json(folder, window, cx),
-            Launch::Workspace(file) => {
-                self.open_file(file.clone(), true, window, cx);
-                crate::commands::Outcome::done()
-            }
+            Launch::Workspace(_) => crate::commands::Outcome::done(),
             Launch::User => self.execute_command("workbench.action.openSettingsJson", vec![json!({ "revealSetting": { "key": "launch" } })], window, cx),
         };
         super::quick_access::show_failure(crate::nls::localize_key(Some("vs/workbench/contrib/debug/browser/debugConfigurationManager#editLaunchConfig"), "Edit Debug Configuration in launch.json").into_owned(), outcome, window, cx);
@@ -284,6 +281,10 @@ impl Workbench {
         drop(settings);
         if let Err(error) = written {
             return self.notify_error(error);
+        }
+        if let Launch::Workspace(file) = &launch {
+            let path = config::service::folder_config_dir(self.settings.lock().unwrap().user_home(), file).join("launch.json");
+            self.open_file(path, true, window, cx);
         }
         self.debug.selected = Some((folder, name.clone()));
         self.debug.selected_type = None;

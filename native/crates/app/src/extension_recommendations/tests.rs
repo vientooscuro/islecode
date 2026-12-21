@@ -18,7 +18,7 @@ fn rscode_wins_per_key_over_vscode() {
     write(&folder, ".vscode", r#"{ // comment
         "recommendations": ["a.vscode"], "unwantedRecommendations": ["b.vscode"], }"#);
     write(&folder, ".rscode", r#"{ "recommendations": ["a.rscode"] }"#);
-    let config = read_folder_config(&folder);
+    let config = read_folder_config(&folder.join("User"), &folder);
     assert_eq!(config.recommendations, Some(vec!["a.rscode".into()]));
     assert_eq!(config.unwanted_recommendations, Some(vec!["b.vscode".into()]), "a key only .vscode has stays");
     std::fs::remove_dir_all(&folder).unwrap();
@@ -27,7 +27,7 @@ fn rscode_wins_per_key_over_vscode() {
 #[test]
 fn missing_files_give_no_recommendations() {
     let folder = temp_folder("missing");
-    assert_eq!(read_folder_config(&folder), ExtensionsConfig::default());
+    assert_eq!(read_folder_config(&folder.join("User"), &folder), ExtensionsConfig::default());
     std::fs::remove_dir_all(&folder).unwrap();
 }
 
