@@ -8,6 +8,7 @@ use serde_json::Value;
 use std::{
     cell::{Cell, OnceCell},
     collections::{BTreeMap, BTreeSet, VecDeque},
+    hash::{DefaultHasher, Hash, Hasher},
     rc::Rc,
 };
 
@@ -490,6 +491,43 @@ impl View {
         None
     }
 
+    // Keep only the identity of this placement in its parent's route. Scope
+    // numbers can be reassigned on a fresh read, including after cache expiry.
+    fn panel_key(&self, mut parent: usize, mut row: usize, mut col: usize, target: &Value, defaults: &Value) -> u64 {
+        let mut key = DefaultHasher::new();
+        (target, defaults).hash(&mut key);
+        loop {
+            let id = self.model_at(parent).and_then(|model| model.main_id(row));
+            (id, id.is_none().then_some(row), col).hash(&mut key);
+            let Some(child) = self.nested.entries.get(&parent) else { break };
+            child.target.hash(&mut key);
+            (parent, row, col) = (child.parent, child.row, child.col);
+        }
+        key.finish()
+    }
+
+    // UserView.vue keeps the parent mounted after linkHandler opens a window.
+    // Leave a normal Load affordance for the panel that opened it, so returning
+    // never reopens that same window automatically.
+    pub(super) fn defer_modal_panel(&mut self, scope: usize) -> bool {
+        let Some(child) = self.nested.entries.get(&scope) else { return false };
+        let (parent, row, col) = (child.parent, child.row, child.col);
+        let Some(model) = self.model_at(parent) else { return false };
+        if !self.visible() || child.soft_disabled || self.nested.placements.get(&(parent, row, col)) != Some(&scope)
+            || !self.nested_target(model, row, col).is_some_and(|target| child.matches(&target, model.value(row, col)))
+            || model.field_disabled(row, col) || !model.form_visible(row, col)
+        {
+            return false;
+        }
+        let key = self.panel_key(parent, row, col, &child.target, &child.defaults);
+        self.route.deferred_panels.insert(key);
+        if child.model.is_none() {
+            self.nested.placements.remove(&(parent, row, col));
+            self.nested.remove_entry(scope);
+        }
+        true
+    }
+
     fn enqueue(&mut self, parent: usize, row: usize, col: usize, manual: bool) {
         if !manual && !self.nested.can_auto_load(parent) {
             return;
@@ -519,6 +557,14 @@ impl View {
             self.nested.prune(s);
             self.nested.remove_entry(s);
             self.frames.remove_scope(s);
+        }
+        if !self.route.deferred_panels.is_empty() {
+            let key = self.panel_key(parent, row, col, &target, &defaults);
+            if manual {
+                self.route.deferred_panels.remove(&key);
+            } else if self.route.deferred_panels.contains(&key) {
+                return;
+            }
         }
         if !manual && parent != 0 {
             self.nested.recursive_loads += 1;

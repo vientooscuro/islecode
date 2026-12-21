@@ -264,3 +264,96 @@ fn escape_dismisses_columns_and_local_record_before_the_window(cx: &mut gpui::Te
     at(&wb, cx, "Home", false);
     assert!(pending.try_recv().unwrap().is_none());
 }
+
+fn child_window(wb: &Entity<Workbench>, cx: &mut VisualTestContext, mut lookup: Request, target: &str) -> Request {
+    assert_eq!(sent(&mut lookup)["target"]["name"], "lookup");
+    let mut report = load(wb, cx, redirect(json!({"ref":{"name":"report"},"target":target})));
+    assert_eq!(sent(&mut report)["target"]["name"], "report");
+    let request = load(wb, cx, card("Report"));
+    at(wb, cx, "Report", true);
+    request
+}
+
+#[gpui::test]
+fn child_modal_returns_to_the_loaded_parent_and_can_be_opened_again(cx: &mut gpui::TestAppContext) {
+    let (wb, cx) = fixture(cx);
+    let parent = project(7, "Parent", json!({"ref":{"name":"lookup"}}));
+    let mut request = open(&wb, cx, parent.clone());
+    for target in ["modal", "modal-auto"] {
+        request = child_window(&wb, cx, request, target);
+        if target == "modal" {
+            click(cx, "ozma-modal-close");
+        } else {
+            cx.simulate_keystrokes("escape");
+        }
+        at(&wb, cx, "Parent", false);
+        assert!(request.try_recv().unwrap().is_none());
+        click(cx, "ozma-related-0-2-load");
+    }
+    assert_eq!(sent(&mut request)["target"]["name"], "lookup");
+    let mut loaded = load(&wb, cx, card("Ordinary panel"));
+    click(cx, "ozma-reload");
+    assert_eq!(sent(&mut loaded)["scope"], 0);
+    let mut refreshed = load(&wb, cx, parent);
+    assert_eq!(sent(&mut refreshed)["target"]["name"], "lookup", "manual loading must resume normal refresh");
+}
+
+#[gpui::test]
+fn child_modal_after_eviction_restores_its_own_parent_without_a_redirect_loop(cx: &mut gpui::TestAppContext) {
+    for expire in [false, true] {
+        let (wb, cx) = fixture(cx);
+        let mut first = open(&wb, cx, card("Home"));
+        wb.update_in(cx, |wb, w, cx| wb.ozma_link(json!({"ref":{"name":"parent"}}), None, w, cx));
+        assert_eq!(sent(&mut first)["target"]["name"], "parent");
+        let parent = project(7, "Parent", json!({"ref":{"name":"lookup"}}));
+        let lookup = load(&wb, cx, parent.clone());
+        let mut request = child_window(&wb, cx, lookup, "modal");
+        if expire {
+            cx.executor().advance_clock(std::time::Duration::from_secs(46));
+        } else {
+            invalidate(&wb, cx, "schema");
+        }
+        click(cx, if expire { "ozma-back" } else { "ozma-modal-close" });
+        assert_eq!(sent(&mut request)["target"]["name"], "parent");
+        let mut restored = load(&wb, cx, parent.clone());
+        at(&wb, cx, "Parent", false);
+        assert!(restored.try_recv().unwrap().is_none());
+        assert!(cx.debug_bounds("ozma-related-0-2-load").is_some());
+        click(cx, "ozma-back");
+        assert!(sent(&mut restored).get("target").is_none());
+        let mut previous = load(&wb, cx, parent);
+        assert_eq!(sent(&mut previous)["target"]["name"], "lookup", "only the returning parent defers the panel");
+    }
+}
+
+#[gpui::test]
+fn child_modal_does_not_suppress_a_sibling_or_a_different_lookup(cx: &mut gpui::TestAppContext) {
+    let (wb, cx) = fixture(cx);
+    let mut parent = project(7, "Parent", json!({"ref":{"name":"lookup"}}));
+    parent["info"]["columns"].as_array_mut().unwrap().push(json!({"name":"second"}));
+    parent["result"]["columnAttributes"].as_array_mut().unwrap().push(json!({"control":"user_view","caption":false}));
+    parent["result"]["rows"][0]["values"].as_array_mut().unwrap().push(json!({"value":{"ref":{"name":"second"}}}));
+    let lookup = open(&wb, cx, parent.clone());
+    let mut request = child_window(&wb, cx, lookup, "modal");
+    click(cx, "ozma-modal-close");
+    assert_eq!(sent(&mut request)["type"], "load");
+    let mut second = load(&wb, cx, parent);
+    assert_eq!(sent(&mut second)["target"]["name"], "second");
+    let mut loaded = load(&wb, cx, card("Sibling"));
+    click(cx, "ozma-reload");
+    assert_eq!(sent(&mut loaded)["scope"], 0);
+    let mut changed = load(&wb, cx, project(7, "Parent", json!({"ref":{"name":"lookup"},"args":{"id":9}})));
+    assert_eq!(sent(&mut changed)["target"]["args"], json!({"id":9}));
+}
+
+#[gpui::test]
+fn disconnect_cannot_revive_a_revoked_modal_caption(cx: &mut gpui::TestAppContext) {
+    let (wb, cx) = fixture(cx);
+    cx.simulate_accessibility_activation();
+    let initial = open(&wb, cx, card("Previous caption"));
+    let mut pending = go(&wb, cx, initial, "card", "modal");
+    invalidate(&wb, cx, "access");
+    reply(&wb, cx, json!({"session":"related","closed":true}));
+    assert_eq!(sent(&mut pending), Value::Null);
+    assert!(!cx.update(|window, _| window.debug_a11y_tree_json()).unwrap().contains("Previous caption"));
+}

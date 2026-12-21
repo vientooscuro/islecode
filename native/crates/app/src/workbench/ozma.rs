@@ -285,6 +285,7 @@ impl View {
         self.frames.clear();
         self.search = Search::default();
         self.live = Default::default();
+        self.modals.clear();
         self.cache = Default::default();
         self.phase = Phase::Closed;
         self.copied_refs = None;

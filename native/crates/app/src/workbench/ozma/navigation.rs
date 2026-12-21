@@ -22,6 +22,7 @@ pub(super) struct Route {
     // should also create a local draft from those defaults.
     pub seed_draft: bool,
     pub window: WindowTarget,
+    pub deferred_panels: std::collections::BTreeSet<u64>,
     pub query: PageQuery,
 }
 
@@ -282,6 +283,22 @@ impl View {
         self.reset_navigation();
     }
 
+    fn push_route(&mut self, route: Route, cx: &mut Context<Workbench>) -> bool {
+        let grid = self.model.as_ref().map(|m| self.grid.remember(m, self.detail));
+        self.remember_related();
+        let related = self.nested.take_saved();
+        let cached = self.cache_page(cx);
+        self.history.push(Location {
+            route: std::mem::replace(&mut self.route, route),
+            layout: self.layout,
+            grid,
+            related,
+            cached,
+        });
+        self.return_to = None;
+        cached.is_some()
+    }
+
     fn reset_navigation(&mut self) {
         self.filters = None;
         self.frames.clear();
@@ -473,20 +490,9 @@ impl Workbench {
             cx.notify();
             return;
         }
-        let grid = view.model.as_ref().map(|m| view.grid.remember(m, view.detail));
-        view.remember_related();
-        let related = view.nested.take_saved();
-        let cached = view.cache_page(cx);
-        view.history.push(Location {
-            route: std::mem::replace(&mut view.route, route),
-            layout: view.layout,
-            grid,
-            related,
-            cached,
-        });
-        view.return_to = None;
+        let cached = view.push_route(route, cx);
         view.navigate();
-        if cached.is_some() {
+        if cached {
             self.trim_ozma_cache();
         }
         cx.notify();

@@ -111,16 +111,35 @@ impl View {
         Some(false)
     }
 
-    // A type.link chain never committed an intermediate view. Its source
-    // cannot be a return location: reading that link again would loop.
-    pub(in crate::workbench::ozma) fn redirected_route(&mut self, mut route: Route) {
+    // The parent of a redirecting panel is already loaded. A root redirect
+    // instead replaces an intermediate query that must never be replayed.
+    pub(in crate::workbench::ozma) fn redirected_route(
+        &mut self, mut route: Route, scope: usize, cx: &mut Context<Workbench>,
+    ) -> Result<(), &'static str> {
         if route.window.opens(self) {
+            if scope != 0 {
+                if self.modals.len() >= MAX_WINDOWS {
+                    return Err("Close a window before opening another one.");
+                }
+                if self.dirty() || self.input.view.marked.is_some() {
+                    return Err("Save or discard changes before following the UserView link.");
+                }
+                if !self.defer_modal_panel(scope) {
+                    return Err("This panel is no longer available.");
+                }
+                self.mark_window(self.history.len());
+                route.window = WindowTarget::Current;
+                self.push_route(route, cx);
+                self.reset_navigation();
+                return Ok(());
+            }
             if !self.at_modal_start() && self.modals.len() < MAX_WINDOWS && let Some(parent) = self.history.len().checked_sub(1) {
                 self.mark_window(parent);
             }
             route.window = WindowTarget::Current;
         }
         self.result_route(route, true);
+        Ok(())
     }
 
     pub(in crate::workbench::ozma) fn can_go_back(&self) -> bool {
