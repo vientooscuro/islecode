@@ -299,6 +299,193 @@ fn unchanged_permissions_advance_only_the_page_token(cx: &mut gpui::TestAppConte
 }
 
 #[gpui::test]
+fn cache_weight_back_after_one_hundred_live_patches(cx: &mut gpui::TestAppContext) {
+    let (wb, cx) = fixture(cx);
+    open(&wb, cx, "one");
+    let mut page = table(&[(7, "000")]);
+    page["result"]["attributes"]["description"] = "x".repeat(128 * 1024).into();
+    let mut token = FIRST.to_owned();
+    let mut pending = reply(&wb, cx, json!({"session":"one","view":page,"pageToken":token}));
+    let bytes = |cx: &mut VisualTestContext| wb.read_with(cx, |wb, _| wb.ozma.as_ref().unwrap().model_at(0).unwrap().snapshot_bytes());
+    let start = bytes(cx);
+    for i in 1..=100 {
+        event(&wb, cx, &token, "patch");
+        advance(cx, 280);
+        assert_eq!(sent(&mut pending)["realtime"], token);
+        let next = format!("01234567-89ab-4cde-8fab-{:012}", i + 1);
+        page["result"]["rows"][0]["values"][0]["value"] = format!("{i:03}").into();
+        pending = reply(
+            &wb,
+            cx,
+            json!({
+                "session":"one","view":page,"pageToken":next,
+                "rowPatch":{"base":token,"length":1,"moves":[],"indices":[0]}
+            }),
+        );
+        token = next;
+    }
+    let end = bytes(cx);
+    wb.update_in(cx, |wb, w, cx| wb.ozma_link(json!({"ref":{"name":"other"}}), None, w, cx));
+    assert_eq!(sent(&mut pending)["target"]["name"], "other");
+    let mut other = reply(&wb, cx, json!({"session":"one","view":table(&[(8,"other")])}));
+    click(cx, "ozma-back");
+    assert!(
+        other.try_recv().unwrap().is_none(),
+        "Back reloaded a page after identical-size patches: {start} -> {end} bytes"
+    );
+    assert_eq!(start, end);
+    wb.read_with(cx, |wb, _| {
+        let model = wb.ozma.as_ref().unwrap().model_at(0).unwrap();
+        assert_eq!(model.value(0, 0), "100");
+        assert_eq!(model.page_token, Some(token));
+    });
+}
+
+fn measured(view: Value) -> Model {
+    let mut model = Model::parse(&view).unwrap();
+    model.measure_page(&mut json!({"view":view}));
+    model.index_labels("crm", false);
+    model
+}
+
+#[test]
+fn cache_weight_follows_live_rows_through_append_move_replace_and_delete() {
+    use super::super::realtime::Patch;
+    let long = "x".repeat(64 * 1024);
+    let page = |rows: &[(i64, &str)]| measured(table(rows));
+    let mut model = page(&[(1, "a")]);
+    let start = model.snapshot_bytes();
+    model.append(page(&[(2, &long)]));
+    assert!(model.snapshot_bytes() > start + long.len());
+    assert_eq!(model.snapshot_bytes(), page(&[(1, "a"), (2, &long)]).snapshot_bytes());
+    let large = model.snapshot_bytes();
+    let reorder = Patch::parse(json!({"base":FIRST,"length":2,"moves":[[1,0],[0,1]],"indices":[]}), FIRST, 2, 2, 0).unwrap();
+    model.apply_rows(page(&[]), &reorder);
+    assert_eq!(model.snapshot_bytes(), large);
+    let replace = Patch::parse(json!({"base":FIRST,"length":2,"moves":[],"indices":[0]}), FIRST, 2, 2, 1).unwrap();
+    model.apply_rows(page(&[(2, "b")]), &replace);
+    assert_eq!(model.snapshot_bytes(), page(&[(2, "b"), (1, "a")]).snapshot_bytes());
+    model.apply_rows(page(&[(2, &long)]), &replace);
+    assert_eq!(model.snapshot_bytes(), large);
+    let remove = Patch::parse(json!({"base":FIRST,"length":1,"moves":[[0,1]],"indices":[]}), FIRST, 2, 2, 0).unwrap();
+    model.apply_rows(page(&[]), &remove);
+    assert_eq!(model.snapshot_bytes(), start);
+}
+
+#[test]
+fn cache_weight_tracks_retained_translations_and_reference_names_only_once() {
+    use super::super::realtime::Patch;
+    let page = |strings: Value| {
+        let mut data = table(&[(7, "a")]);
+        data["userStrings"] = json!({"crm":strings});
+        data["info"]["columns"][2]["valueType"] = json!({"type":"array","subtype":{"type":"reference","entity":{"schema":"crm","name":"people"}}});
+        data["result"]["rows"][0]["values"][2] = json!({"value":[9]});
+        measured(data)
+    };
+    let mut model = page(json!({"key":"a"}));
+    let initial = model.snapshot_bytes();
+    let long = "x".repeat(64 * 1024);
+    model.next_labels(&[]).unwrap().apply(&mut model, &json!({"options":[{"id":9,"label":long}]}));
+    let resolved = model.snapshot_bytes();
+    assert!(resolved >= initial + long.len() * 2);
+    let patch = Patch::parse(json!({"base":FIRST,"length":1,"moves":[],"indices":[0]}), FIRST, 1, 1, 1).unwrap();
+    let update = |model: &mut Model, strings: Value| {
+        let mut next = page(strings);
+        next.reuse_labels(model);
+        model.apply_rows(next, &patch);
+        assert_eq!(model.rows[0][2].display, long);
+        model.snapshot_bytes()
+    };
+    assert_eq!(update(&mut model, json!({"key":"a"})), resolved);
+    let extended = update(&mut model, json!({"other":long}));
+    assert!(extended >= resolved + long.len());
+    assert_eq!(update(&mut model, json!({"key":"a"})), extended);
+    assert!(update(&mut model, json!({"other":"b"})) < extended);
+}
+
+#[test]
+fn cache_weight_refuses_unmeasured_or_private_deltas_even_after_removing_the_rows() {
+    use super::super::realtime::Patch;
+    let patch = Patch::parse(json!({"base":FIRST,"length":1,"moves":[],"indices":[0]}), FIRST, 1, 1, 1).unwrap();
+    let remove = Patch::parse(json!({"base":FIRST,"length":0,"moves":[],"indices":[]}), FIRST, 1, 1, 0).unwrap();
+    for mut flags in [Value::Null, json!({"restricted":true}), json!({"error":"failed"})] {
+        let mut model = measured(table(&[(1, "visible")]));
+        let view = table(&[(1, "delta")]);
+        let mut delta = Model::parse(&view).unwrap();
+        if !flags.is_null() {
+            flags["view"] = view;
+            delta.measure_page(&mut flags);
+        }
+        model.apply_rows(delta, &patch);
+        model.apply_rows(measured(table(&[])), &remove);
+        assert_eq!(model.snapshot_bytes(), usize::MAX);
+    }
+    // A missing projection charge must not borrow the cost of a different row.
+    let mut inconsistent = measured(table(&[(1, "a"), (2, "b")]));
+    inconsistent.adjust_row(0, inconsistent.cache_rows[0] + 1, 0);
+    assert_eq!(inconsistent.snapshot_bytes(), usize::MAX);
+}
+
+#[test]
+fn cache_weight_releases_pending_lookups_and_retains_new_ancestors() {
+    use super::super::realtime::Patch;
+    let page = |ids: &[i64], parents: bool| {
+        let mut data = table(&ids.iter().map(|&id| (id, "item")).collect::<Vec<_>>());
+        data["info"]["columns"][2]["valueType"] = json!({"type":"array","subtype":{"type":"reference","entity":{"schema":"crm","name":"people"}}});
+        for (i, id) in ids.iter().enumerate() {
+            data["result"]["rows"][i]["values"][2] = json!({"value":[9,id]});
+        }
+        if parents {
+            data["permissions"]["crm.items"] = json!({"parents":[{"schema":"crm","name":"x".repeat(4096)}]});
+        }
+        measured(data)
+    };
+    let mut model = page(&[1, 2], false);
+    let before = model.snapshot_bytes();
+    let replace = Patch::parse(json!({"base":FIRST,"length":2,"moves":[],"indices":[0]}), FIRST, 2, 2, 1).unwrap();
+    for _ in 0..5 {
+        model.apply_rows(page(&[1], false), &replace);
+        assert_eq!(model.snapshot_bytes(), before);
+    }
+    let drop_first = Patch::parse(json!({"base":FIRST,"length":1,"moves":[[0,1]],"indices":[]}), FIRST, 2, 2, 0).unwrap();
+    model.apply_rows(page(&[], false), &drop_first);
+    assert_eq!(model.snapshot_bytes(), page(&[2], false).snapshot_bytes());
+    let empty = page(&[], false).snapshot_bytes();
+    let drop_all = Patch::parse(json!({"base":FIRST,"length":0,"moves":[],"indices":[]}), FIRST, 1, 1, 0).unwrap();
+    model.apply_rows(page(&[], false), &drop_all);
+    assert_eq!(model.snapshot_bytes(), empty);
+    model.append(page(&[], true));
+    let added = model.snapshot_bytes();
+    assert!(added > empty + 4096);
+    model.append(page(&[], true));
+    assert_eq!(model.snapshot_bytes(), added);
+}
+
+#[gpui::test]
+fn cache_weight_budget_includes_retained_reference_data(cx: &mut gpui::TestAppContext) {
+    let (wb, cx) = fixture(cx);
+    open(&wb, cx, "one");
+    let mut page = table(&[(7, "item")]);
+    page["info"]["columns"][2]["valueType"] = json!({"type":"array","subtype":{"type":"reference","entity":{"schema":"crm","name":"people"}}});
+    page["result"]["rows"][0]["values"][2] = json!({"value":[9]});
+    let mut names = reply(&wb, cx, json!({"session":"one","view":page}));
+    assert_eq!(sent(&mut names)["type"], "options");
+    let _pending = reply(&wb, cx, json!({"session":"one","options":[{"id":9,"label":"Alice"}]}));
+    wb.update(cx, |wb, cx| {
+        let view = wb.ozma.as_mut().unwrap();
+        let budget = 24 * 1024 * 1024;
+        let model = view.model_at_mut(0).unwrap();
+        let reference = model.reference_bytes();
+        assert!(reference > 0);
+        model.cache_bytes = budget - reference + 1;
+        assert!(view.cache_page(cx).is_none());
+        view.model_at_mut(0).unwrap().cache_bytes -= 1;
+        let key = view.cache_page(cx).expect("a page at the budget fits");
+        assert!(view.restore_cached(Some(key), cx));
+    });
+}
+
+#[gpui::test]
 fn cached_back_preserves_the_grid_until_a_change_to_the_previous_page(cx: &mut gpui::TestAppContext) {
     let (wb, cx) = fixture(cx);
     open(&wb, cx, "one");
@@ -610,7 +797,7 @@ fn named_frame_live_rows_release_the_preview_only_after_the_last_reference_leave
         for (i, (_, name)) in rows.iter().enumerate() {
             data["result"]["rows"][i]["values"][2]["attributes"] = json!({"iframe_markup_name":name});
         }
-        let mut model = Model::parse(&data).unwrap();
+        let mut model = measured(data);
         let pending = markup::Markup::pending(&mut model);
         (model, pending)
     };
@@ -626,6 +813,7 @@ fn named_frame_live_rows_release_the_preview_only_after_the_last_reference_leave
     model.apply_rows(empty, &patch);
     let (_, original) = parse(&[(2, "same")]);
     assert!(!original[0].resolved(&model), "a departed row retained its markup");
+    assert_eq!(model.snapshot_bytes(), parse(&[(1, "other")]).0.snapshot_bytes());
 }
 
 #[gpui::test]

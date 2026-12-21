@@ -19,6 +19,7 @@ enum Position {
 
 #[derive(Default)]
 struct Source {
+    bytes: usize,
     targets: BTreeMap<i64, Vec<Position>>,
     known: HashMap<i64, Option<Box<str>>>,
 }
@@ -42,6 +43,9 @@ impl Batch {
     pub fn apply(self, model: &mut Model, reply: &Value) -> Updates {
         let options = reply["options"].as_array();
         if let Some(index) = model.directory.as_mut().filter(|d| Arc::ptr_eq(&d.revision, &self.revision)) {
+            if cache::forbidden(reply) {
+                model.cache_bytes = usize::MAX;
+            }
             // Retry the exact failed IDs once. An empty options array is a real
             // negative answer. A second error is never cached as one.
             if index.retry.take().is_none() && options.is_none() {
@@ -69,24 +73,22 @@ impl Batch {
             model.directory = Some(index);
             return changes;
         };
-        let mut source_bytes = if cache && group.known.is_empty() {
-            cache::response_bytes(&self.source).saturating_add(std::mem::size_of::<Source>())
-        } else {
-            0
-        };
+        let mut source_bytes = if cache && group.known.is_empty() { group.bytes } else { 0 };
         for id in self.ids {
             let Some(targets) = group.targets.remove(&id) else { continue };
+            cache::adjust(&mut index.storage, target_bytes(targets.len()), 0);
             let name = lookup(id);
             let weight = name.map_or(0, str::len);
             let cost = source_bytes.saturating_add(64).saturating_add(weight);
             if cache && group.known.len() < SOURCE_CACHE && index.cached < MODEL_CACHE && cost <= CACHE_BYTES - index.bytes {
-                index.cached += 1;
+                let previous = group.known.insert(id, name.map(Into::into));
+                index.cached += usize::from(previous.is_none());
+                let old = previous.map_or(0, |s| 64 + s.as_ref().map_or(0, |name| name.len()));
                 index.bytes += cost;
+                index.bytes -= old;
+                cache::adjust(&mut index.storage, old, 64 + weight);
                 source_bytes = 0;
-                group.known.insert(id, name.map(Into::into));
             }
-            // Count the cached string, cell maps and expanded display text for Back.
-            model.cache_bytes = model.cache_bytes.saturating_add(weight.saturating_mul(1 + targets.len()));
             for target in targets {
                 let Some(slot) = index.pending.get_mut(&target) else { continue };
                 if !slot.ids.remove(&id) {
@@ -106,6 +108,7 @@ impl Batch {
             }
         }
         if group.known.is_empty() && group.targets.is_empty() {
+            cache::adjust(&mut index.storage, group.bytes, 0);
             index.sources.remove(&self.source);
         }
         model.directory = Some(index);
@@ -123,15 +126,18 @@ impl Position {
     fn remember(self, model: &mut Model, id: i64, name: &str) {
         match self {
             Self::Board => {
-                model.board_labels.insert(id, name.to_owned());
+                model.remember_board_label(id, name.to_owned());
             }
             Self::Argument(i) => {
                 if let Some(args) = &mut model.arguments {
-                    args.fields[i].names.entry(id).or_insert_with(|| name.to_owned());
+                    args.fields[i].names.entry(id).or_insert_with(|| {
+                        model.cache_bytes = model.cache_bytes.saturating_add(64 + name.len());
+                        name.to_owned()
+                    });
                 }
             }
             Self::Cell(row, col) => {
-                model.names.entry((row, col)).or_default().insert(id, name.to_owned());
+                model.remember_cell_label(row, col, id, name.to_owned());
             }
         }
     }
@@ -144,7 +150,13 @@ impl Position {
             }
             Self::Argument(i) => {
                 if let Some(args) = &mut model.arguments {
-                    args.fields[i].format();
+                    let field = &mut args.fields[i];
+                    field.format();
+                    if let Some(value) = &field.value {
+                        let labels = value.as_array().map(Vec::as_slice).unwrap_or(std::slice::from_ref(value));
+                        let expanded = labels.iter().filter_map(|v| field.names.get(&v.as_i64()?)).map(String::len).sum::<usize>();
+                        model.cache_bytes = model.cache_bytes.saturating_add(expanded);
+                    }
                 }
             }
             Self::Cell(row, col) => {
@@ -154,12 +166,13 @@ impl Position {
                 let empty = before.card_text().trim().is_empty();
                 model.format_cell(row, col);
                 let after = &model.rows[row][col];
-                model.cache_bytes = model.cache_bytes.saturating_add(after.display.len().saturating_sub(displayed));
+                let new_len = after.display.len();
                 // Board card lines have fixed height. A line appears or disappears
                 // only when the resolved text crosses the empty-string boundary.
                 if empty != after.card_text().trim().is_empty() {
                     model.board.take();
                 }
+                model.adjust_row(row, displayed * 2, new_len * 2);
             }
         }
     }
@@ -194,6 +207,13 @@ pub(super) struct Directory {
     pending: BTreeMap<Position, Slot>,
     cached: usize,
     bytes: usize,
+    // Sources, memoized names and outstanding reverse links have different
+    // lifetimes from the server rows. Charge shared entries just once.
+    storage: usize,
+}
+
+fn target_bytes(count: usize) -> usize {
+    if count == 0 { 0 } else { 160 + count * 96 }
 }
 
 impl Directory {
@@ -207,14 +227,20 @@ impl Directory {
         self.pending = std::mem::take(&mut self.pending).into_iter().filter_map(|(p, slot)| Some((p.moved(&map)?, slot))).collect();
         self.sources.retain(|_, group| {
             group.targets.retain(|_, targets| {
+                let old = target_bytes(targets.len());
                 targets.retain_mut(|p| {
                     let Some(to) = p.moved(&map) else { return false };
                     *p = to;
                     true
                 });
+                cache::adjust(&mut self.storage, old, target_bytes(targets.len()));
                 !targets.is_empty()
             });
-            !group.targets.is_empty() || !group.known.is_empty()
+            if group.targets.is_empty() && group.known.is_empty() {
+                cache::adjust(&mut self.storage, group.bytes, 0);
+                return false;
+            }
+            true
         });
     }
 
@@ -224,18 +250,20 @@ impl Directory {
         }
     }
 
-    fn intern(&mut self, source: Value) -> Arc<Value> {
+    fn intern(&self, source: Value) -> Arc<Value> {
         if let Some((key, _)) = self.sources.get_key_value(&source) {
             return key.clone();
         }
-        let key = Arc::new(source);
-        self.sources.insert(key.clone(), Source::default());
-        key
+        Arc::new(source)
     }
 
     fn add(&mut self, position: Position, source: Arc<Value>, ids: impl Iterator<Item = i64>) {
         self.invalidate();
-        let group = self.sources.entry(source.clone()).or_default();
+        let group = self.sources.entry(source.clone()).or_insert_with(|| {
+            let bytes = cache::response_bytes(&source).saturating_add(size_of::<Source>());
+            self.storage = self.storage.saturating_add(bytes);
+            Source { bytes, ..Source::default() }
+        });
         let slot = self.pending.entry(position).or_insert_with(|| Slot {
             source,
             ids: BTreeSet::new(),
@@ -243,7 +271,10 @@ impl Directory {
         });
         for id in ids {
             if slot.ids.insert(id) {
-                group.targets.entry(id).or_default().push(position);
+                let targets = group.targets.entry(id).or_default();
+                let old = target_bytes(targets.len());
+                targets.push(position);
+                cache::adjust(&mut self.storage, old, target_bytes(targets.len()));
             }
         }
     }
@@ -254,13 +285,16 @@ impl Directory {
         let Some(group) = self.sources.get_mut(&slot.source) else { return };
         for id in slot.ids {
             if let Some(targets) = group.targets.get_mut(&id) {
+                let old = target_bytes(targets.len());
                 targets.retain(|&p| p != position);
+                cache::adjust(&mut self.storage, old, target_bytes(targets.len()));
                 if targets.is_empty() {
                     group.targets.remove(&id);
                 }
             }
         }
         if group.targets.is_empty() && group.known.is_empty() {
+            cache::adjust(&mut self.storage, group.bytes, 0);
             self.sources.remove(&slot.source);
         }
     }
@@ -439,20 +473,39 @@ impl Model {
         if let Some(index) = self.directory.as_mut() {
             index.remove(Position::Cell(row, col));
         }
-        self.names.entry((row, col)).or_default().extend(names);
+        for (id, name) in names {
+            self.remember_cell_label(row, col, id, name);
+        }
+    }
+
+    pub(super) fn remember_board_label(&mut self, id: i64, name: String) {
+        let bytes = 64 + name.len();
+        let prior = self.board_labels.insert(id, name);
+        cache::adjust(&mut self.cache_bytes, prior.map_or(0, |old| 64 + old.len()), bytes);
+    }
+
+    fn remember_cell_label(&mut self, row: usize, col: usize, id: i64, name: String) {
+        let bytes = 64 + name.len();
+        let prior = self.names.entry((row, col)).or_default().insert(id, name);
+        self.adjust_row(row, prior.map_or(0, |old| 64 + old.len()), bytes);
+    }
+
+    pub(in crate::workbench::ozma) fn charge_initial_names(&mut self) {
+        for (&(row, _), names) in &self.names {
+            let bytes = names.values().map(|name| 64 + name.len()).sum::<usize>();
+            self.cache_rows[row] = self.cache_rows[row].saturating_add(bytes);
+            self.cache_bytes = self.cache_bytes.saturating_add(bytes);
+        }
+    }
+
+    pub(in crate::workbench::ozma) fn reference_bytes(&self) -> usize {
+        self.directory.as_ref().map_or(0, |index| {
+            index.storage.saturating_add(size_of::<Directory>() + index.home.len() + index.pending.len() * 256)
+        })
     }
 
     pub(in crate::workbench::ozma) fn index_labels(&mut self, home: &str, full: bool) {
-        let index = Directory::collect(self, home, full);
-        // Include the sparse indexes and eventual memoized IDs in the page cache budget.
-        let mut bytes = index.pending.len() * 256;
-        for (source, group) in &index.sources {
-            bytes = bytes.saturating_add(cache::response_bytes(source));
-            bytes = bytes.saturating_add(group.targets.len() * 160);
-            bytes = bytes.saturating_add(group.targets.values().map(|v| v.len() * 96).sum());
-        }
-        self.cache_bytes = self.cache_bytes.saturating_add(bytes);
-        self.directory = Some(Box::new(index));
+        self.directory = Some(Box::new(Directory::collect(self, home, full)));
     }
 
     pub(in crate::workbench::ozma) fn labels_pending(&self) -> bool {

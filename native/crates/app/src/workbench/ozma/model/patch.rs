@@ -50,6 +50,14 @@ impl Model {
         }
         markup::release(self, patch.reverse.iter().enumerate().filter_map(|(r, to)| to.is_none().then_some(r)));
         self.original_rows = patch.order.len();
+        if self.cache_rows.len() == patch.reverse.len() {
+            for (row, to) in patch.reverse.iter().enumerate() {
+                if to.is_none() {
+                    super::super::cache::adjust(&mut self.cache_bytes, self.cache_rows[row], 0);
+                }
+            }
+            reorder(&mut self.cache_rows, &patch.order);
+        }
         reorder(&mut self.rows, &patch.order);
         reorder(&mut self.row_attrs, &patch.order);
         reorder(&mut self.row_actions, &patch.order);
@@ -75,6 +83,7 @@ impl Model {
             }
         }
         self.merge_labels(&mut page, |row| indices[row]);
+        self.merge_cache_rows(&mut page, Some(indices));
         self.merge_metadata(&mut page);
         markup::release(self, indices.iter().copied());
         for &row in indices {
