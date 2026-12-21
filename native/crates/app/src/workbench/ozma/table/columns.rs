@@ -91,7 +91,7 @@ impl Workbench {
             .hover(|d| d.bg(p.selected).border_r_2().border_color(p.accent))
             .on_mouse_down(
                 MouseButton::Left,
-                cx.listener(move |wb, event: &MouseDownEvent, _, cx| {
+                self.ozma_listener(cx, move |wb, event: &MouseDownEvent, _, cx| {
                     cx.stop_propagation();
                     if event.click_count == 2
                         && let Some(view) = wb.ozma.as_mut()
@@ -112,7 +112,7 @@ impl Workbench {
                 },
                 |r, _, _, cx| cx.new(|_| r.clone()),
             )
-            .on_drag_move::<Resize>(cx.listener(move |wb, event: &DragMoveEvent<Resize>, _, cx| {
+            .on_drag_move::<Resize>(self.ozma_listener(cx, move |wb, event: &DragMoveEvent<Resize>, _, cx| {
                 let drag = event.drag(cx);
                 if drag.scope != scope || drag.col != col {
                     return;
@@ -183,7 +183,7 @@ impl Workbench {
                     .tab_index(0)
                     .cursor_pointer()
                     .hover(|d| d.bg(p.hover))
-                    .on_click(cx.listener(move |wb, _: &ClickEvent, _, cx| {
+                    .on_click(self.ozma_listener(cx, move |wb, _: &ClickEvent, _, cx| {
                         if let Some(v) = wb.ozma.as_mut().filter(|v| v.idle())
                             && let Some(m) = &v.model
                         {

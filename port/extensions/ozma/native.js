@@ -2,8 +2,29 @@
 
 const { randomUUID } = require('node:crypto');
 
-// The workbench holds one reply while idle. No public extension command accepts transactions.
-async function open({ vscode, worker, actions, item, text, args, connection }) {
+// The worker outlives the catalog while a native tab is open. Route each reply to one tab.
+const channels = new WeakMap();
+function subscribe(worker, session, receive) {
+	let channel = channels.get(worker);
+	if (!channel) {
+		const listeners = new Map();
+		const dispatch = data => listeners.get(data.session)?.(data);
+		channel = { listeners, dispatch };
+		channels.set(worker, channel);
+		worker.on('message', dispatch);
+	}
+	channel.listeners.set(session, receive);
+	return () => {
+		channel.listeners.delete(session);
+		if (!channel.listeners.size) {
+			worker.off('message', channel.dispatch);
+			channels.delete(worker);
+		}
+	};
+}
+
+// The workbench holds one reply per idle tab. No public extension command accepts transactions.
+async function open({ vscode, worker, actions, item, text, args, connection, canDispatch }) {
 	const parameters = JSON.parse(args || '{}');
 	if (!parameters || Array.isArray(parameters) || typeof parameters !== 'object') throw Error('Expected JSON view arguments.');
 	if (text !== undefined && !text.trim()) throw Error('Enter FunQL to open the draft.');
@@ -16,28 +37,35 @@ async function open({ vscode, worker, actions, item, text, args, connection }) {
 	function dispose() {
 		if (disposed) return;
 		disposed = true;
-		worker.off('message', receive);
+		unsubscribe();
 		finish();
 		void invoke({ closed: true }).then(undefined, () => {});
 	}
-	function dispatch(operation) {
+	async function dispatch(operation) {
+		if (disposed) return;
+		if (operation && canDispatch && !await canDispatch()) return dispose();
 		if (disposed) return;
 		if (!operation || !vscode.workspace.isTrusted) return dispose();
 		worker.postMessage({ type: 'userView', session, item, text, args: parameters, language: vscode.env.language, operation });
 	}
 	async function receive(data) {
-		if (disposed || data.session !== session) return;
+		if (disposed) return;
 		try {
-			dispatch(await invoke(data));
+			await dispatch(await invoke(data));
 		} catch (error) {
 			dispose();
 			void vscode.window.showErrorMessage(error.message);
 		}
 	}
 	const initial = await invoke({ open: true, title, actions, schema: item.schema, args: parameters });
-	worker.on('message', receive);
-	dispatch(initial);
-	return { dispose, closed, disconnect: () => invoke({ disconnect: true }) };
+	const unsubscribe = subscribe(worker, session, receive);
+	try {
+		await dispatch(initial);
+	} catch (error) {
+		dispose();
+		throw error;
+	}
+	return { session, dispose, closed, disconnect: sessions => invoke({ disconnect: true, sessions }) };
 }
 
 module.exports = { open };

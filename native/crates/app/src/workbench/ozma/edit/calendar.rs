@@ -65,7 +65,7 @@ impl Calendar {
 
 impl Workbench {
     pub(super) fn ozma_calendar_key(&mut self, key: &str, cx: &mut Context<Self>) -> bool {
-        let Some(view) = &mut self.ozma else { return false };
+        let Some(view) = self.ozma.as_mut() else { return false };
         let Some(cal) = &mut view.calendar else { return false };
         let date = match key {
             "escape" => {
@@ -169,7 +169,7 @@ impl Workbench {
                         .when(selected, |el| el.bg(p.accent).text_color(p.on_accent))
                         .cursor_pointer()
                         .when(!selected, |el| el.hover(|el| el.bg(p.hover)))
-                        .on_click(cx.listener(move |wb, _: &ClickEvent, _, cx| {
+                        .on_click(self.ozma_listener(cx, move |wb, _: &ClickEvent, _, cx| {
                             if immediate {
                                 wb.ozma_apply(&target, Value::from(date.to_string()), None, cx);
                             } else {
@@ -224,7 +224,7 @@ impl Workbench {
                     el.child(self.ozma_button("cal-null", "Clear", false, cx, move |wb, _, cx| wb.ozma_apply(&clear, Value::Null, None, cx)))
                 })
                 .child(self.ozma_button("cal-cancel", "Cancel", false, cx, |wb, _, cx| {
-                    if let Some(view) = &mut wb.ozma {
+                    if let Some(view) = wb.ozma.as_mut() {
                         view.calendar = None;
                         cx.notify();
                     }

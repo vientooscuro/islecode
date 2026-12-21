@@ -199,7 +199,7 @@ impl Workbench {
                 .tab_index(0)
                 .cursor_pointer()
                 .hover(|el| el.bg(if note { p.surface } else { p.hover }).border_color(p.accent))
-                .on_click(cx.listener(move |wb, _: &ClickEvent, w, cx| wb.ozma_edit_at(scope, row, col, w, cx)));
+                .on_click(self.ozma_listener(cx, move |wb, _: &ClickEvent, w, cx| wb.ozma_edit_at(scope, row, col, w, cx)));
         } else if linked {
             content = content
                 .role(if link["action"].is_object() { Role::Button } else { Role::Link })
@@ -207,7 +207,7 @@ impl Workbench {
                 .cursor_pointer()
                 .text_color(p.link)
                 .hover(|el| el.underline())
-                .on_click(cx.listener(move |wb, _: &ClickEvent, w, cx| wb.ozma_cell_link(scope, row, col, w, cx)));
+                .on_click(self.ozma_listener(cx, move |wb, _: &ClickEvent, w, cx| wb.ozma_cell_link(scope, row, col, w, cx)));
         }
         if form {
             let (bg, fg) = self.ozma_cell_colors(model, row, col, &p);

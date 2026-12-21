@@ -166,7 +166,7 @@ impl Workbench {
                         .cursor_pointer()
                         .hover(|el| el.bg(self.color("toolbar.hoverBackground")))
                         .focus_visible(move |s| s.border_1().border_color(focus))
-                        .on_click(cx.listener(move |wb, _: &ClickEvent, window, cx| wb.create_board_card(scope, lane_index, window, cx))),
+                        .on_click(self.ozma_listener(cx, move |wb, _: &ClickEvent, window, cx| wb.create_board_card(scope, lane_index, window, cx))),
                 );
             }
             let count = lane.cards.len();
@@ -193,7 +193,7 @@ impl Workbench {
             if editable {
                 column = column
                     .drag_over::<DraggedCard>(move |s, _, _, _| s.border_1().border_color(focus))
-                    .on_drop(cx.listener(move |wb, card: &DraggedCard, _, cx| wb.drop_board_card(scope, card, lane_index, count, cx)));
+                    .on_drop(self.ozma_listener(cx, move |wb, card: &DraggedCard, _, cx| wb.drop_board_card(scope, card, lane_index, count, cx)));
             }
             if count == 0 {
                 column = column.child(
@@ -214,7 +214,7 @@ impl Workbench {
                     lane: lane_index,
                     count,
                     generation: board.generation.clone(),
-                    render_item: Box::new(cx.processor(move |wb, pos, _, cx| wb.board_card(scope, lane_index, pos, colors, cx))),
+                    render_item: Box::new(self.ozma_processor(cx, move |wb, pos, _, cx| wb.board_card(scope, lane_index, pos, colors, cx))),
                 };
                 column = column.child(div().h(px(lane.height.max(100.))).min_h_0().flex_shrink(1.).child(cards));
             }
@@ -319,7 +319,7 @@ impl Workbench {
             .when(hc, |v| v.border_1().border_color(self.color("contrastBorder")))
             .when(accepts_drop, |item| {
                 item.drag_over::<DraggedCard>(move |s, _, _, _| s.border_t_2().border_color(focus))
-                    .on_drop(cx.listener(move |wb, drag: &DraggedCard, _, cx| wb.drop_board_card(scope, drag, index, pos, cx)))
+                    .on_drop(self.ozma_listener(cx, move |wb, drag: &DraggedCard, _, cx| wb.drop_board_card(scope, drag, index, pos, cx)))
             });
         if active && accepts_drop && (model.rows[row][board.group].editable || board.order.is_some_and(|order| model.rows[row][order].editable)) {
             let payload = DraggedCard {
@@ -337,7 +337,7 @@ impl Workbench {
                 .aria_description("Move Card With Alt+Arrow Keys")
                 .cursor_grab()
                 .on_drag(payload, |drag, _, _, cx| cx.new(|_| drag.clone()))
-                .on_key_down(cx.listener(move |wb, event: &KeyDownEvent, _, cx| {
+                .on_key_down(self.ozma_listener(cx, move |wb, event: &KeyDownEvent, _, cx| {
                     let mods = event.keystroke.modifiers;
                     if !mods.alt || mods.platform || mods.shift || mods.control {
                         return;
@@ -368,7 +368,7 @@ impl Workbench {
                 .aria_label("Open Card")
                 .cursor_pointer()
                 .focus_visible(move |s| s.border_1().border_color(focus))
-                .on_click(cx.listener(move |wb, _: &ClickEvent, window, cx| wb.ozma_link_at(scope, link.clone(), None, window, cx)));
+                .on_click(self.ozma_listener(cx, move |wb, _: &ClickEvent, window, cx| wb.ozma_link_at(scope, link.clone(), None, window, cx)));
         }
         for &col in &card.lines {
             let cell = &model.rows[row][col];
@@ -406,7 +406,7 @@ impl Workbench {
                     .focus_visible(move |s| s.border_1().border_color(focus))
                     .cursor_pointer()
                     .hover(|s| s.bg(color_mix(line.fg, 0.08, line.bg)))
-                    .on_click(cx.listener(move |wb, _: &ClickEvent, window, cx| {
+                    .on_click(self.ozma_listener(cx, move |wb, _: &ClickEvent, window, cx| {
                         cx.stop_propagation();
                         wb.ozma_edit_at(scope, row, col, window, cx);
                     }));

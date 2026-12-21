@@ -21,10 +21,17 @@ pub(super) enum Source {
 
 #[derive(Default)]
 pub(super) struct Frames {
+    window: Option<gpui::AnyWindowHandle>,
     open: BTreeMap<Address, Box<Frame>>,
 }
 
 impl Frames {
+    pub(super) fn hide(&self) {
+        for frame in self.open.values() {
+            frame.hide();
+        }
+    }
+
     pub(super) fn clear(&mut self) {
         self.open.clear();
     }
@@ -159,8 +166,27 @@ fn initial_height(value: &Value, viewport: f32) -> f32 {
 }
 
 impl Workbench {
+    // A native child view cannot follow an editor to a different platform window.
+    pub(super) fn sync_ozma_frame_windows(&mut self) {
+        if !self.ozma.iter().any(|view| !view.frames.open.is_empty()) {
+            return;
+        }
+        for group in self.editors.group_ids_mru() {
+            let window = self.group_window(group);
+            for tab in self.editors.group_tabs(group).0.iter().filter_map(super::TabId::of) {
+                let Some(view) = self.ozma.get_mut(tab) else { continue };
+                if view.frames.window != window && !view.frames.open.is_empty() {
+                    for address in view.frames.open.keys() {
+                        view.remeasure_frame(address.scope);
+                    }
+                    view.frames.clear();
+                }
+            }
+        }
+    }
+
     pub(in crate::workbench) fn restyle_ozma_frames(&mut self, styles: &Value) {
-        if let Some(view) = self.ozma.as_mut() {
+        for view in self.ozma.iter_mut() {
             for frame in view.frames.open.values_mut() {
                 frame.webview.send("styles", styles.clone());
             }
@@ -168,17 +194,17 @@ impl Workbench {
     }
 
     pub(in crate::workbench) fn hide_ozma_frame_for_project_switch(&self) {
-        if let Some(view) = &self.ozma {
-            for frame in view.frames.open.values() {
-                frame.hide();
-            }
+        for view in self.ozma.iter() {
+            view.frames.hide();
         }
     }
 
     fn ozma_frame_available(&self, window: &Window, cx: &Context<Self>) -> bool {
         window.is_visible()
+            && !self.ozma.draining()
             && !self.editor_groups.drawing_inactive
             && Self::owns_window_focus(window, cx)
+            && self.group_window(self.editors.id).is_none_or(|owner| owner == window.window_handle())
             && self.workspace_trust.is_trusted()
             && self.editors.active().is_some_and(|editor| editor.document().scheme == SCHEME)
             && !self.webview_covered()
@@ -186,7 +212,7 @@ impl Workbench {
             && self.quick_inputs.current().is_none()
             && self.context_menu.is_none()
             && self.dialogs.is_empty()
-            && self.ozma.as_ref().is_some_and(|v| v.idle() && v.calendar.is_none())
+            && self.ozma.as_ref().is_some_and(|v| self.ozma.selected(v.tab) && v.idle() && v.calendar.is_none())
     }
 
     pub(super) fn ozma_open_frame(&mut self, scope: usize, row: usize, col: usize, source: Source, window: &mut Window, cx: &mut Context<Self>) {
@@ -194,7 +220,9 @@ impl Workbench {
             return;
         }
         let address = Address { scope, row, col };
-        let Some(model) = self.ozma.as_ref().and_then(|view| address.model(view)) else { return };
+        let Some(view) = self.ozma.as_ref() else { return };
+        let tab = view.tab;
+        let Some(model) = address.model(view) else { return };
         let height = initial_height(model.attr(row, col, "control_height"), f32::from(window.viewport_size().height));
         if !webview::supported() {
             return self.ozma_error("Embedded pages are unavailable on this platform.", cx);
@@ -210,7 +238,7 @@ impl Workbench {
         let (events, mut receiver) = unbounded();
         cx.spawn_in(window, async move |workbench, cx| {
             while let Some(event) = receiver.next().await {
-                if workbench.update_in(cx, |wb, window, cx| wb.ozma_frame_event(address, event, window, cx)).is_err() {
+                if workbench.update_in(cx, |wb, window, cx| wb.with_ozma_tab(tab, |wb| wb.ozma_frame_event(address, event, window, cx))).is_err() {
                     break;
                 }
             }
@@ -229,6 +257,7 @@ impl Workbench {
             }),
         );
         let view = self.ozma.as_mut().expect("checked the current UserView");
+        view.frames.window = Some(window.window_handle());
         view.frames.open.insert(
             address,
             Box::new(Frame {
@@ -259,7 +288,7 @@ impl Workbench {
         let key = format!("ozma-frame-{scope}-{row}-{col}");
         let id = frame.id.clone();
         let close = self.ozma_icon_button(format!("{key}-close"), "close", "Close Embedded Page", cx, move |wb, window, cx| {
-            if let Some(view) = &mut wb.ozma
+            if let Some(view) = wb.ozma.as_mut()
                 && view.frames.open.get(&address).is_some_and(|frame| frame.id == id)
             {
                 view.frames.open.remove(&address);
@@ -306,7 +335,7 @@ impl Workbench {
     }
 
     pub(in crate::workbench) fn update_ozma_frames(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        let Some(view) = self.ozma.as_ref().filter(|v| !v.frames.open.is_empty()) else { return };
+        let Some(view) = self.ozma.as_ref().filter(|v| !v.frames.open.is_empty() && v.frames.window == Some(window.window_handle())) else { return };
         let show = self.ozma_frame_available(window, cx);
         let trusted = self.workspace_trust.is_trusted();
         let mut stale = Vec::new();
@@ -340,8 +369,13 @@ impl Workbench {
             frame.visible.set(false);
             if frame.clip.is_some() || frame.pending_ready.is_some() || frame.version.is_some() && frame.revision != Some(view.revision) {
                 let workbench = cx.weak_entity();
+                let tab = view.tab;
                 window.defer(cx, move |window, cx| {
-                    let _ = workbench.update(cx, |wb, cx| wb.sync_ozma_frame(address, window, cx));
+                    let _ = workbench.update(cx, |wb, cx| {
+                        if wb.ozma.selected(tab) {
+                            wb.sync_ozma_frame(address, window, cx);
+                        }
+                    });
                 });
             }
         }
@@ -367,7 +401,9 @@ impl Workbench {
             return (read.respond)(None);
         }
         let available = self.ozma_frame_available(window, cx);
-        let Some(view) = &mut self.ozma else { return };
+        // Readiness can arrive while input is paused. Only a visible frame may make requests.
+        let Some(tab) = self.ozma.as_ref().map(|view| view.tab) else { return };
+        let Some(view) = self.ozma.get_mut(tab) else { return };
         let Some(frame) = view.frames.open.get(&address).filter(|frame| frame.id == event.id) else {
             return;
         };

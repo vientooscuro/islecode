@@ -689,8 +689,8 @@ impl Workbench {
             return self.multi_diff_dirty(input);
         }
         let model = self.editors.editor_model(tab);
-        if self.ozma.is_some() && model.document().scheme == super::ozma::SCHEME {
-            return self.ozma.as_ref().is_some_and(super::ozma::View::dirty);
+        if model.document().scheme == super::ozma::SCHEME {
+            return self.ozma.for_path(&model.document().path).is_some_and(super::ozma::View::dirty);
         }
         model.is_dirty() && !self.editor_is_saving(model)
     }

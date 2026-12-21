@@ -40,14 +40,15 @@ impl super::Workbench {
         }
         let Some(view) = self.ozma.as_ref() else { return };
         let Some(note) = view.text_edit.as_ref().and_then(|e| e.note.as_ref()) else { return };
+        let tab = view.tab;
         let target = note.editor.paste_target(&view.input.input);
         let session = std::rc::Rc::downgrade(&note.session);
         let image = image.clone();
         let source = cx.background_executor().spawn(async move { clipboard_source(image) });
         cx.spawn(async move |wb, cx| {
             let result = source.await;
-            let _ = wb.update(cx, |wb, cx| {
-                let Some(view) = wb.ozma.as_mut() else { return };
+            let _ = wb.update(cx, |wb, cx| wb.with_ozma_tab(tab, |wb| {
+                let Some(view) = wb.ozma.as_mut().filter(|v| v.visible()) else { return };
                 let Some(note) = view
                     .text_edit
                     .as_mut()
@@ -73,7 +74,7 @@ impl super::Workbench {
                 } else {
                     wb.edit_ozma_input(|input| input.insert_separate(None, &format!("![Image]({url})")), cx);
                 }
-            });
+            }));
         })
         .detach();
     }

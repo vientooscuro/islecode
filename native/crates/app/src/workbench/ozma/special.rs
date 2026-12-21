@@ -88,7 +88,7 @@ impl Workbench {
                         .tab_index(0)
                         .cursor_pointer()
                         .hover(|el| el.bg(self.color("toolbar.hoverBackground")))
-                        .on_click(cx.listener(move |wb, _: &ClickEvent, window, cx| wb.ozma_link_at(scope, link.clone(), None, window, cx))),
+                        .on_click(self.ozma_listener(cx, move |wb, _: &ClickEvent, window, cx| wb.ozma_link_at(scope, link.clone(), None, window, cx))),
                 );
             }
             if view.idle() && view.can_edit_at(scope) && model.can_delete(row) {
@@ -100,7 +100,7 @@ impl Workbench {
                         .tab_index(0)
                         .cursor_pointer()
                         .hover(|el| el.bg(self.color("toolbar.hoverBackground")))
-                        .on_click(cx.listener(move |wb, _: &ClickEvent, window, cx| wb.ozma_delete_at(scope, vec![row], window, cx))),
+                        .on_click(self.ozma_listener(cx, move |wb, _: &ClickEvent, window, cx| wb.ozma_delete_at(scope, vec![row], window, cx))),
                 );
             }
             selected = selected.child(chip);
@@ -115,7 +115,7 @@ impl Workbench {
                     .h(px(27.))
                     .flex_1()
                     .cursor_pointer()
-                    .on_click(cx.listener(move |wb, _: &ClickEvent, window, cx| wb.ozma_add_field(scope, col, window, cx))),
+                    .on_click(self.ozma_listener(cx, move |wb, _: &ClickEvent, window, cx| wb.ozma_add_field(scope, col, window, cx))),
             );
         }
         if view.idle() && view.can_edit_at(scope) && !empty && rows.iter().all(|&r| model.can_delete(r)) {
@@ -145,7 +145,7 @@ impl Workbench {
                     .text_color(muted)
                     .when(empty, |d| d.child("Select…"))
                     .child(self.icon("chevron-down", 16., 14., muted))
-                    .on_click(cx.listener(move |wb, _: &ClickEvent, window, cx| wb.ozma_add_field(scope, col, window, cx))),
+                    .on_click(self.ozma_listener(cx, move |wb, _: &ClickEvent, window, cx| wb.ozma_add_field(scope, col, window, cx))),
             );
         }
         div().id("ozma-selected-values").p(px(4.)).min_h_0().overflow_y_scroll().child(selected).into_any_element()

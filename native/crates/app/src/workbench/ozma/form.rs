@@ -40,8 +40,8 @@ impl Workbench {
         let width = view.grid_at(scope).forms.viewport_bounds().size.width;
         let records = list(
             view.grid_at(scope).forms.clone(),
-            cx.processor(move |wb, index: usize, window, cx| {
-                let Some(view) = &wb.ozma else { return div().into_any_element() };
+            self.ozma_processor(cx, move |wb, index: usize, window, cx| {
+                let Some(view) = wb.ozma.as_ref() else { return div().into_any_element() };
                 let Some(model) = view.model_at(scope).filter(|m| index < m.rows.len()) else {
                     return div().into_any_element();
                 };
@@ -156,8 +156,8 @@ impl Workbench {
                             .aria_label(title.clone())
                             .cursor_pointer()
                             .child(self.icon(if collapsed { "chevron-right" } else { "chevron-down" }, 16., 14., p.muted))
-                            .on_click(cx.listener(move |wb, _: &ClickEvent, _, cx| {
-                                if let Some(view) = &mut wb.ozma
+                            .on_click(self.ozma_listener(cx, move |wb, _: &ClickEvent, _, cx| {
+                                if let Some(view) = wb.ozma.as_mut()
                                     && view.text_edit.is_none()
                                     && let Some((_, grid)) = view.grid_data(scope)
                                 {

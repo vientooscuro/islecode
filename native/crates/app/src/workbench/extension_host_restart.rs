@@ -66,7 +66,7 @@ impl Workbench {
     /// restart anyway; true when the host stopped.
     pub(crate) fn stop_extension_hosts(&mut self, reason: &str, window: &mut Window, cx: &mut Context<Self>) -> Task<bool> {
         let mut vetoes = Vec::new();
-        if self.ozma.as_ref().is_some_and(super::ozma::View::dirty) {
+        if self.ozma.iter().any(|view| view.dirty() || view.blocks_close()) {
             vetoes.push("Restarting will disconnect the UserView with unsaved changes.".to_owned());
         }
         // debugService.ts
@@ -156,7 +156,7 @@ impl Workbench {
         self.register_builtin_providers();
         self.folding_providers = Default::default();
         self.scm_extension_host_stopping();
-        if let Some(view) = &mut self.ozma {
+        for view in self.ozma.iter_mut() {
             view.disconnect();
         }
         self.scm.model = Default::default();

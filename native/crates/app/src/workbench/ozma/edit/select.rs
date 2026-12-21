@@ -162,7 +162,7 @@ impl View {
             ..Default::default()
         };
         let name = label(&model.attrs["title"]).or_else(|| choice.target["name"].as_str()).unwrap_or("Related Record");
-        let mut child = Self::new(self.session.clone(), name.to_owned(), self.schema.clone(), route, cx);
+        let mut child = Self::new(self.tab, self.session.clone(), name.to_owned(), self.schema.clone(), route, cx);
         child.layout = Layout::Form;
         child.design = self.design;
         child.compact = self.compact;
@@ -284,7 +284,7 @@ impl Workbench {
     }
 
     pub(in crate::workbench::ozma) fn ozma_close_overlay(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        if let Some(view) = &mut self.ozma {
+        if let Some(view) = self.ozma.as_mut() {
             if view.resolving_creation().is_some() {
                 return;
             }
@@ -437,7 +437,7 @@ impl Workbench {
                     .cursor_pointer()
                     .when(pos == s.active, |d| d.bg(p.selected))
                     .hover(|d| d.bg(p.hover))
-                    .on_click(cx.listener(move |wb, _: &ClickEvent, _, cx| wb.ozma_choose(id, cx))),
+                    .on_click(self.ozma_listener(cx, move |wb, _: &ClickEvent, _, cx| wb.ozma_choose(id, cx))),
             );
         }
         if s.filtered.is_empty() && s.message.is_empty() {

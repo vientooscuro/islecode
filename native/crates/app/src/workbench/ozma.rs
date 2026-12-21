@@ -16,6 +16,7 @@ mod pictures;
 mod preview;
 mod special;
 mod table;
+mod tabs;
 mod transaction;
 mod widgets;
 use edit::Calendar;
@@ -23,6 +24,7 @@ use navigation::Route;
 use pages::{PageQuery, PageRequest, Search};
 use palette::{Design, variant};
 use table::Grid;
+pub(super) use tabs::{Draft, Drafts, TabId, Tabs};
 use transaction::Confirmation;
 
 mod view;
@@ -34,6 +36,7 @@ use futures::channel::oneshot;
 use gpui::Context;
 use model::{Action, Model};
 use serde_json::{Value, json};
+#[cfg(test)]
 use std::path::Path;
 
 pub(super) const SCHEME: &str = "isle-userview";
@@ -85,13 +88,14 @@ impl Layout {
     }
 }
 
-#[derive(Clone, PartialEq, Eq)]
+#[derive(Clone, Copy, PartialEq, Eq)]
 struct Ticket {
-    session: String,
+    tab: TabId,
     revision: u64,
 }
 
 pub(super) struct View {
+    pub(super) tab: TabId,
     // A linked creation form borrows the session, never the parent's pending transaction.
     parent: Option<Box<View>>,
     focus: gpui::FocusHandle,
@@ -136,8 +140,9 @@ impl Drop for View {
 }
 
 impl View {
-    fn new(session: String, title: String, schema: String, route: Route, cx: &mut Context<Workbench>) -> Self {
+    fn new(tab: TabId, session: String, title: String, schema: String, route: Route, cx: &mut Context<Workbench>) -> Self {
         Self {
+            tab,
             parent: None,
             focus: cx.focus_handle(),
             layout: Layout::Table,
@@ -187,13 +192,13 @@ impl View {
 
     fn ticket(&self) -> Ticket {
         Ticket {
-            session: self.session.clone(),
+            tab: self.tab,
             revision: self.revision,
         }
     }
 
     fn matches(&self, ticket: &Ticket) -> bool {
-        self.idle() && self.revision == ticket.revision && self.session == ticket.session
+        self.idle() && self.revision == ticket.revision && self.tab == ticket.tab
     }
 
     fn changed(&mut self, cx: &mut Context<Workbench>) {
@@ -225,6 +230,9 @@ impl View {
     }
 
     pub(super) fn disconnect(&mut self) {
+        if matches!(self.phase, Phase::Closed) {
+            return;
+        }
         let created = self.resolving_creation();
         self.frames.clear();
         self.search = Search::default();
@@ -238,7 +246,9 @@ impl View {
             Some(id) => format!("Record #{id} was created but could not be linked. Reopen this UserView and check the field options."),
             None => "Disconnected. Reopen this UserView from Databases.".into(),
         };
-        self.save_result.take();
+        if let Some(result) = self.save_result.take() {
+            let _ = result.send(false);
+        }
         if let Some(reply) = self.reply.take() {
             let _ = reply.send(Ok(Value::Null));
         }
@@ -382,13 +392,18 @@ impl Workbench {
                 return Outcome::done();
             };
             if data["open"] == true {
+                if wb.ozma.draining() {
+                    return Outcome::done();
+                }
                 if !wb.workspace_trust.is_trusted() {
                     return Outcome::error("Trust the workspace to open a UserView.");
                 }
-                if wb.ozma.as_ref().is_some_and(|view| view.dirty() || !(view.idle() || matches!(view.phase, Phase::Closed))) {
-                    return Outcome::error("Finish the current UserView request or save or discard its changes first.");
+                if wb.ozma.session(session).is_some() {
+                    return Outcome::error("This UserView session is already open.");
                 }
+                let tab = wb.ozma.allocate();
                 let mut view = View::new(
+                    tab,
                     session.into(),
                     data["title"].as_str().unwrap_or(PATH).to_owned(),
                     data["schema"].as_str().unwrap_or_default().to_owned(),
@@ -406,75 +421,104 @@ impl Workbench {
                     .filter_map(|a| Some((a["schema"].as_str()?.to_owned(), a["name"].as_str()?.to_owned())))
                     .collect();
                 let request = view.load();
-                wb.ozma = Some(view);
-                let path = Path::new(PATH);
-                wb.leave_locked_group(SCHEME, path);
-                if let Some(index) = wb.editors.editors.iter().position(|e| e.document().is(SCHEME, path)) {
-                    wb.editors.activate(index);
-                } else {
-                    let document = TextDocument::from_text(SCHEME, path, "", "utf8".into(), None, &wb.languages, &wb.settings.lock().unwrap());
-                    wb.editors.open(document, false);
-                }
+                let path = tab.path();
+                wb.leave_locked_group(SCHEME, &path);
+                let document = TextDocument::from_text(SCHEME, &path, "", "utf8".into(), None, &wb.languages, &wb.settings.lock().unwrap());
+                wb.editors.open(document, false);
+                wb.ozma.insert(view);
                 wb.editors_changed(cx);
+                window.focus(&wb.editor_focus, cx);
                 window.refresh();
                 cx.notify();
                 return Outcome::Ready(Ok(request));
             }
-            let Some(view) = wb.ozma.as_mut().filter(|v| v.session == session) else {
+            if !wb.workspace_trust.is_trusted() {
+                wb.revoke_ozma_trust();
                 return Outcome::done();
-            };
-            cx.notify();
+            }
             if data["disconnect"] == true {
-                if !view.idle() || view.dirty() {
-                    return Outcome::Ready(Ok(json!(false)));
-                }
-                view.disconnect();
-                return Outcome::Ready(Ok(json!(true)));
+                let disconnected = wb.ozma.disconnect(session, &data["sessions"]);
+                cx.notify();
+                return Outcome::Ready(Ok(Value::Bool(disconnected)));
             }
-            if data["closed"] == true || !wb.workspace_trust.is_trusted() {
-                view.disconnect();
+            let Some(tab) = wb.ozma.session(session) else { return Outcome::done() };
+            if data["closed"] == true {
+                if let Some(view) = wb.ozma.get_mut(tab) {
+                    view.disconnect();
+                    cx.notify();
+                }
                 return Outcome::done();
             }
-            if matches!(view.phase, Phase::Markup(_)) {
-                return wb.ozma_markup_received(data, window, cx);
-            }
-            if matches!(view.phase, Phase::Options) {
-                return wb.ozma_options_received(&data, window, cx);
-            }
-            match view.phase {
-                Phase::Selecting | Phase::Loading(_) | Phase::Labels(_) => view.prepare(data, cx),
-                Phase::Resolve(id) => {
-                    let result = view.resolve_selection(id, &data, cx);
-                    if view.selection.is_none() && (view.focus.contains_focused(window, cx) || view.input.focus.is_focused(window)) {
-                        window.focus(&wb.editor_focus, cx);
+            // A pending lookup can still commit a selection. Keep its command channel
+            // alive in case another window prevents the application from quitting.
+            if let Some(wait) = wb.ozma.wait_for_drain() {
+                let (tx, rx) = oneshot::channel();
+                cx.spawn_in(window, async move |wb, cx| {
+                    let _ = wait.await;
+                    while let Ok(Some(wait)) = wb.read_with(cx, |wb, _| wb.ozma.wait_for_drain()) {
+                        let _ = wait.await;
                     }
-                    result
-                }
-                Phase::Preparing => Outcome::done(),
-                _ => view.accept(&data),
+                    let Ok(outcome) = wb.update_in(cx, |wb, window, cx| {
+                        if !wb.workspace_trust.is_trusted() {
+                            return Outcome::done();
+                        }
+                        wb.with_ozma_tab(tab, |wb| wb.ozma_reply(data, window, cx))
+                    }) else { return };
+                    let result = match outcome {
+                        Outcome::Ready(result) => result,
+                        Outcome::Pending(pending) => pending.await.unwrap_or(Ok(Value::Null)),
+                    };
+                    let _ = tx.send(result);
+                })
+                .detach();
+                return Outcome::Pending(rx);
             }
+            wb.with_ozma_tab(tab, |wb| wb.ozma_reply(data, window, cx))
         });
     }
 
-    // A select_view creation commits separately. A generic save/discard prompt can
-    // neither save its parent nor express which of the two forms to abandon.
-    pub(super) fn veto_linked_ozma_close(&mut self, window: &mut gpui::Window, cx: &mut Context<Self>) -> bool {
-        let Some(child) = self.ozma.as_ref() else { return false };
-        let Some(parent) = child.parent.as_deref() else { return false };
+    fn ozma_reply(&mut self, data: Value, window: &mut gpui::Window, cx: &mut Context<Self>) -> Outcome {
+        let Some(view) = self.ozma.as_mut().filter(|v| !matches!(v.phase, Phase::Closed)) else {
+            return Outcome::done();
+        };
+        cx.notify();
+        match view.phase {
+            Phase::Markup(_) => self.ozma_markup_received(data, window, cx),
+            Phase::Options => self.ozma_options_received(&data, window, cx),
+            Phase::Selecting | Phase::Loading(_) | Phase::Labels(_) => view.prepare(data, cx),
+            Phase::Resolve(id) => {
+                let result = view.resolve_selection(id, &data, cx);
+                let tab = view.tab;
+                if view.selection.is_none() && (view.focus.contains_focused(window, cx) || view.input.focus.is_focused(window)) && self.ozma.selected(tab) {
+                    window.focus(&self.editor_focus, cx);
+                }
+                result
+            }
+            Phase::Preparing | Phase::Confirming | Phase::Idle | Phase::Closed => Outcome::done(),
+            Phase::Saving { .. } | Phase::Running => view.accept(&data),
+        }
+    }
+
+    // A linked form borrows a live parent transaction, and in-flight writes cannot be undone.
+    pub(super) fn veto_ozma_close(&mut self, tab: TabId, window: &mut gpui::Window, cx: &mut Context<Self>) -> bool {
+        let Some(view) = self.ozma.get(tab).filter(|v| v.blocks_close()) else { return false };
         if self.dialogs.is_empty() {
-            let action = if matches!(child.phase, Phase::Closed) {
-                "Choose Cancel"
-            } else if child.uncertain {
-                "Choose Return to Parent"
+            let (title, detail) = if let Some(parent) = view.parent.as_deref() {
+                let action = if matches!(view.phase, Phase::Closed) {
+                    "Choose Cancel"
+                } else if view.uncertain {
+                    "Choose Return to Parent"
+                } else {
+                    "Choose Save and Select or Cancel"
+                };
+                (
+                    format!("Finish the linked form \"{}\" first", view.title),
+                    format!("{action} to return to \"{}\". Its unsaved changes stay in the parent form.", parent.title),
+                )
             } else {
-                "Choose Save and Select or Cancel"
+                (format!("Wait for \"{}\" to finish", view.title), "A UserView operation is still in progress.".into())
             };
-            let mut prompt = view::dialog(
-                format!("Finish the linked form \"{}\" first", child.title),
-                format!("{action} to return to \"{}\". Its unsaved changes stay in the parent form.", parent.title),
-                None,
-                "Keep Editing",
-            );
+            let mut prompt = view::dialog(title, detail, None, "Keep Editing");
             prompt.buttons.truncate(1);
             prompt.cancel = Some(0);
             drop(self.show_input_dialog(prompt, window, cx));
@@ -484,7 +528,7 @@ impl Workbench {
 
     pub(super) fn save_ozma(&mut self, cx: &mut Context<Self>) -> oneshot::Receiver<bool> {
         let (tx, rx) = oneshot::channel();
-        if let Some(view) = &mut self.ozma
+        if let Some(view) = self.ozma.as_mut()
             && self.workspace_trust.is_trusted()
             && matches!(view.phase, Phase::Idle)
             && !view.uncertain
@@ -515,7 +559,7 @@ impl Workbench {
             }
             return;
         }
-        if let Some(view) = &mut self.ozma
+        if let Some(view) = self.ozma.as_mut()
             && matches!(view.phase, Phase::Idle | Phase::Closed)
             && let Some(model) = &mut view.model
         {

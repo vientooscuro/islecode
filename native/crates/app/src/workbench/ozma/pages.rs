@@ -296,6 +296,16 @@ impl View {
         self.resume_search(cx);
     }
 
+    pub(super) fn pause_search(&mut self, cx: &mut Context<Workbench>) {
+        let marked = self.input.view.marked.is_some();
+        self.input.view.reset();
+        if marked && self.text_edit.is_none() && self.selection.is_none() && self.picker.is_none() {
+            self.search_changed(cx);
+        }
+        self.search.timer = None;
+        self.search.queued = false;
+    }
+
     pub(super) fn resume_search(&mut self, cx: &mut Context<Workbench>) {
         let scope = self.search.scope;
         if self.model_at(scope).is_none() || !self.grid_at(scope).pending_search || self.page_dirty(scope) || self.input.view.marked.is_some() {
@@ -384,7 +394,7 @@ impl View {
         let grid = self.grid_at(scope);
         for (layout, state) in [(Layout::Table, &grid.list), (Layout::Form, &grid.forms)] {
             let workbench = cx.weak_entity();
-            let source = std::rc::Rc::new((self.session.clone(), query.continuation.clone()));
+            let source = std::rc::Rc::new((self.tab, query.continuation.clone()));
             state.set_scroll_handler(move |event, _, cx| {
                 if !event.is_scrolled {
                     return;
@@ -396,7 +406,7 @@ impl View {
                 let visible = event.visible_range.len();
                 cx.defer(move |cx| {
                     let _ = workbench.update(cx, |wb, cx| {
-                        let Some(v) = wb.ozma.as_ref().filter(|v| v.session == source.0 && v.model_at(scope).is_some()) else { return };
+                        let Some(v) = wb.ozma.get(source.0).filter(|v| v.model_at(scope).is_some()) else { return };
                         if v.layout_at(scope) != layout || v.query_at(scope).continuation != source.1 || v.grid_at(scope).failed.is_some() {
                             return;
                         }
@@ -404,7 +414,7 @@ impl View {
                         let state = if layout == Layout::Table { &grid.list } else { &grid.forms };
                         let top = state.logical_scroll_top();
                         if (top.item_ix > 0 || top.offset_in_item > px(0.)) && top.item_ix + visible + 3 >= state.item_count() {
-                            wb.ozma_load_more(scope, cx);
+                            wb.with_ozma_tab(source.0, |wb| wb.ozma_load_more(scope, cx));
                         }
                     });
                 });
@@ -415,7 +425,11 @@ impl View {
 
 impl Workbench {
     pub(super) fn ozma_load_more(&mut self, scope: usize, cx: &mut Context<Self>) {
-        if !self.workspace_trust.is_trusted() || !self.editors.active().is_some_and(|e| e.document().scheme == super::SCHEME) {
+        if !self.workspace_trust.is_trusted() {
+            return;
+        }
+        let Some(tab) = self.ozma.as_ref().map(|v| v.tab) else { return };
+        if !self.ozma.selected(tab) && !self.editors.group_ids_mru().into_iter().any(|group| self.editors.group_active_tab(group).and_then(super::TabId::of) == Some(tab)) {
             return;
         }
         let Some(view) = self.ozma.as_mut().filter(|v| v.idle() && v.calendar.is_none() && v.input.view.marked.is_none()) else { return };

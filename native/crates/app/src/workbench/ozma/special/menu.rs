@@ -259,7 +259,7 @@ impl Workbench {
                                 .cursor_pointer()
                                 .hover(|el| el.bg(self.color("list.hoverBackground")))
                                 .focus(|el| el.bg(self.color("list.inactiveSelectionBackground")))
-                                .on_click(cx.listener(move |wb, _: &ClickEvent, window, cx| wb.ozma_link_at(scope, target.clone(), None, window, cx)))
+                                .on_click(self.ozma_listener(cx, move |wb, _: &ClickEvent, window, cx| wb.ozma_link_at(scope, target.clone(), None, window, cx)))
                         });
                     button = if let Some(emoji) = icon.filter(|v| !v.is_ascii()) {
                         button.child(div().w(px(20.)).text_center().child(emoji.to_owned()))

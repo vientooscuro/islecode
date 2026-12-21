@@ -1,5 +1,6 @@
 use super::*;
 mod related;
+mod tabs;
 
 fn fixture(cx: &mut gpui::TestAppContext) -> (gpui::Entity<Workbench>, &mut gpui::VisualTestContext) {
     let app_root = Path::new(env!("VSCODE_SRC")).to_path_buf();

@@ -354,7 +354,7 @@ impl Workbench {
             .items_center()
             .justify_center()
             .cursor_pointer()
-            .on_click(cx.listener(move |wb, _: &ClickEvent, _, cx| {
+            .on_click(self.ozma_listener(cx, move |wb, _: &ClickEvent, _, cx| {
                 if let Some(view) = wb.ozma.as_mut().filter(|v| v.idle())
                     && let Some((model, grid)) = view.grid_data(scope)
                 {
@@ -429,7 +429,7 @@ impl Workbench {
             .cursor_pointer()
             .gap(px(6.))
             .hover(|el| el.bg(p.selected))
-            .on_click(cx.listener(move |wb, _: &ClickEvent, _, cx| {
+            .on_click(self.ozma_listener(cx, move |wb, _: &ClickEvent, _, cx| {
                 if let Some(view) = wb.ozma.as_mut().filter(|v| v.idle())
                     && let Some((model, grid)) = view.grid_data(scope)
                 {
@@ -574,8 +574,8 @@ impl Workbench {
         } else {
             let rows = list(
                 grid.list.clone(),
-                cx.processor(move |wb, index: usize, window, cx| {
-                    let Some(view) = &wb.ozma else { return div().into_any_element() };
+                self.ozma_processor(cx, move |wb, index: usize, window, cx| {
+                    let Some(view) = wb.ozma.as_ref() else { return div().into_any_element() };
                     let Some(model) = view.model_at(scope) else { return div().into_any_element() };
                     let grid = view.grid_at(scope);
                     let Some(&r) = grid.rows.get(index) else { return div().into_any_element() };

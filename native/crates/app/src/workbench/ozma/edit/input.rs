@@ -101,7 +101,12 @@ impl View {
     }
 
     pub(in crate::workbench) fn input_id(&self) -> InputId {
-        InputId::Ozma(self.text_edit.as_ref().is_some_and(|e| e.multiline))
+        InputId::Ozma(self.tab, self.text_edit.as_ref().is_some_and(|e| e.multiline))
+    }
+
+    pub(in crate::workbench::ozma) fn draft_input(&self) -> Option<super::super::tabs::DraftInput<&str>> {
+        let edit = self.text_edit.as_ref()?;
+        Some((edit.target.scope, edit.target.row, edit.target.col, edit.text(&self.input.input)))
     }
 
     pub(in crate::workbench::ozma) fn text_dirty(&self) -> bool {
@@ -234,10 +239,9 @@ impl View {
 
 impl Workbench {
     pub(in crate::workbench) fn recolor_ozma_input(&mut self) {
-        if let Some(view) = self.ozma.as_mut()
-            && let Some(edit) = view.text_edit.as_mut()
-            && let Some(source) = edit.source.as_mut()
-        {
+        for view in self.ozma.iter_mut() {
+            let Some(edit) = view.text_edit.as_mut() else { continue };
+            let Some(source) = edit.source.as_mut() else { continue };
             source.invalidate();
             if !edit.note.as_ref().is_some_and(|n| n.visual()) {
                 source.update(&view.input.input.value, &self.theme);
@@ -253,7 +257,7 @@ impl Workbench {
     }
 
     pub(in crate::workbench) fn edit_ozma_input(&mut self, edit: impl FnOnce(&mut InputBox), cx: &mut Context<Self>) {
-        if let Some(view) = &mut self.ozma {
+        if let Some(view) = self.ozma.as_mut() {
             let failed_query = view.picker.as_ref().filter(|p| p.error.is_some()).map(|_| view.input.input.value.clone());
             if let Some(note) = view.text_edit.as_mut().and_then(|edit| edit.note.as_mut()) {
                 let changed = note.edit(&mut view.input.input, edit);
@@ -295,7 +299,7 @@ impl Workbench {
 
     pub(in crate::workbench::ozma) fn ozma_finish_input(&mut self, apply: Option<bool>, window: &mut Window, cx: &mut Context<Self>) {
         let trusted = self.workspace_trust.is_trusted();
-        let Some(view) = &mut self.ozma else { return };
+        let Some(view) = self.ozma.as_mut() else { return };
         if let Some(set_null) = apply {
             if !trusted || !view.apply_input(set_null, cx) {
                 window.focus(&view.input.focus, cx);
@@ -311,13 +315,13 @@ impl Workbench {
     }
 
     pub(in crate::workbench) fn ozma_input_key(&mut self, key: &Keystroke, window: &mut Window, cx: &mut Context<Self>) -> bool {
-        if self.quick_inputs.current().is_some() || !self.editors.active().is_some_and(|editor| editor.document().scheme == super::super::SCHEME) {
+        if !self.workspace_trust.is_trusted() || self.ozma.as_ref().is_none_or(|v| !v.visible()) || self.quick_inputs.current().is_some() || !self.editors.active().is_some_and(|editor| editor.document().scheme == super::super::SCHEME) {
             return false;
         }
         if !self.editor_focus.is_focused(window) && !self.ozma.as_ref().is_some_and(|v| v.input.focus.is_focused(window) || v.focus.contains_focused(window, cx)) {
             return false;
         }
-        if self.ozma_note_shortcut(key, window, cx) {
+        if self.ozma.draining() || self.ozma_note_shortcut(key, window, cx) {
             return true;
         }
         if self.ozma.as_ref().is_some_and(|v| v.picker.is_some()) {
@@ -369,7 +373,7 @@ impl Workbench {
             "escape" if view.text_edit.is_some() => self.ozma_finish_input(None, window, cx),
             "escape" if !view.input.input.value.is_empty() => {
                 self.edit_ozma_input(|input| input.set_value(String::new()), cx);
-                if self.workspace_trust.is_trusted() && let Some(view) = &mut self.ozma {
+                if self.workspace_trust.is_trusted() && let Some(view) = self.ozma.as_mut() {
                     view.submit_search();
                 }
             }
@@ -377,7 +381,7 @@ impl Workbench {
             "enter" if view.composing_comment() => self.ozma_send_comment(window, cx),
             "enter" if view.text_edit.is_some() => self.ozma_finish_input(Some(false), window, cx),
             "enter" if self.workspace_trust.is_trusted() => {
-                if let Some(view) = &mut self.ozma {
+                if let Some(view) = self.ozma.as_mut() {
                     view.submit_search();
                     cx.notify();
                 }
@@ -438,7 +442,7 @@ impl Workbench {
             } else {
                 draft.clone()
             }))
-            .on_click(cx.listener(move |wb, _: &ClickEvent, window, cx| {
+            .on_click(self.ozma_listener(cx, move |wb, _: &ClickEvent, window, cx| {
                 if let Some(view) = wb.ozma.as_mut().filter(|v| v.idle() && v.model_at(scope).is_some() && v.input.view.marked.is_none()) {
                     view.search = Default::default();
                     view.search.scope = scope;

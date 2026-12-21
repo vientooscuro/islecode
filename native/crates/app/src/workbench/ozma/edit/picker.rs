@@ -227,7 +227,7 @@ impl Workbench {
     }
 
     pub(in crate::workbench::ozma) fn ozma_options_received(&mut self, data: &Value, window: &mut Window, cx: &mut Context<Self>) -> Outcome {
-        let Some(view) = &mut self.ozma else { return Outcome::done() };
+        let Some(view) = self.ozma.as_mut() else { return Outcome::done() };
         view.phase = Phase::Idle;
         let outcome = view.wait_for_request();
         let ticket = view.ticket();
@@ -324,11 +324,12 @@ impl Workbench {
     }
 
     fn ozma_finish_picker(&mut self, value: Value, label: Option<String>, window: &mut Window, cx: &mut Context<Self>) {
+        let selected = self.ozma.as_ref().is_some_and(|view| self.ozma.selected(view.tab));
         let Some(view) = self.ozma.as_mut().filter(|v| matches!(v.phase, Phase::Idle)) else {
             return;
         };
         let Some(picker) = view.picker.take() else { return };
-        if view.input.focus.is_focused(window) || view.focus.contains_focused(window, cx) {
+        if selected && (view.input.focus.is_focused(window) || view.focus.contains_focused(window, cx)) {
             window.focus(&self.editor_focus, cx);
         }
         view.reset_input();
@@ -390,7 +391,7 @@ impl Workbench {
     }
 
     fn ozma_option_row(&self, pos: usize, cx: &mut Context<Self>) -> AnyElement {
-        let Some(view) = &self.ozma else { return div().into_any_element() };
+        let Some(view) = self.ozma.as_ref() else { return div().into_any_element() };
         let Some(picker) = &view.picker else { return div().into_any_element() };
         let Some(&i) = picker.filtered.get(pos) else { return div().into_any_element() };
         let choice = &picker.choices[i];
@@ -415,7 +416,7 @@ impl Workbench {
             .cursor_pointer()
             .when(picker.active == pos, |d| d.bg(p.selected))
             .hover(|d| d.bg(p.hover))
-            .on_click(cx.listener(move |wb, _: &ClickEvent, w, cx| wb.ozma_toggle_option(i, w, cx)));
+            .on_click(self.ozma_listener(cx, move |wb, _: &ClickEvent, w, cx| wb.ozma_toggle_option(i, w, cx)));
         if picker.multiple {
             row = row.child(
                 div()
@@ -481,7 +482,7 @@ impl Workbench {
                 uniform_list(
                     "ozma-options-list",
                     count,
-                    cx.processor(|wb, range: std::ops::Range<usize>, _, cx| range.map(|pos| wb.ozma_option_row(pos, cx)).collect::<Vec<_>>()),
+                    self.ozma_processor(cx, |wb, range: std::ops::Range<usize>, _, cx| range.map(|pos| wb.ozma_option_row(pos, cx)).collect::<Vec<_>>()),
                 )
                 .track_scroll(&picker.scroll)
                 .h(px(height))

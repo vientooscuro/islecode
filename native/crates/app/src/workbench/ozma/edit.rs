@@ -99,7 +99,7 @@ impl View {
 
 impl Workbench {
     pub(super) fn ozma_error(&mut self, message: impl Into<String>, cx: &mut Context<Self>) {
-        if let Some(view) = &mut self.ozma {
+        if let Some(view) = self.ozma.as_mut() {
             view.status = message.into();
             cx.notify();
         }
@@ -107,7 +107,7 @@ impl Workbench {
 
     fn ozma_apply(&mut self, target: &FieldEdit, value: Value, label: Option<String>, cx: &mut Context<Self>) {
         if self.workspace_trust.is_trusted()
-            && let Some(view) = &mut self.ozma
+            && let Some(view) = self.ozma.as_mut()
         {
             if let Err(message) = view.commit_field(target, value, label, cx) {
                 view.status = message;

@@ -210,7 +210,7 @@ impl Workbench {
     }
 
     fn ozma_note_link(&mut self, image: bool, window: &mut Window, cx: &mut Context<Self>) {
-        let Some(view) = &self.ozma else { return };
+        let Some(view) = self.ozma.as_ref() else { return };
         let Some(note) = view.text_edit.as_ref().and_then(|edit| edit.note.as_ref()) else {
             return;
         };
@@ -249,7 +249,10 @@ impl Workbench {
             }
             let [url, label] = result.values.as_slice() else { return };
             let _ = wb.update(cx, |wb, cx| {
-                let Some(view) = &mut wb.ozma else { return };
+                if !wb.workspace_trust.is_trusted() {
+                    return;
+                }
+                let Some(view) = wb.ozma.as_mut().filter(|v| v.visible()) else { return };
                 let Some(note) = view
                     .text_edit
                     .as_mut()

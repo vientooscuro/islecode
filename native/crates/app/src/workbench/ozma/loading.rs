@@ -111,8 +111,12 @@ impl View {
         });
         cx.spawn(async move |wb, cx| {
             let page = parse.await;
+            // A prepared page can start a draft when the route creates a record.
+            while let Ok(Some(wait)) = wb.read_with(cx, |wb, _| wb.ozma.wait_for_drain()) {
+                let _ = wait.await;
+            }
             let _ = wb.update(cx, |wb, cx| {
-                let Some(view) = wb.ozma.as_mut().filter(|v| matches!(v.phase, Phase::Preparing) && v.ticket() == ticket) else {
+                let Some(view) = wb.ozma.get_mut(ticket.tab).filter(|v| matches!(v.phase, Phase::Preparing) && v.ticket() == ticket) else {
                     return;
                 };
                 if !wb.workspace_trust.is_trusted() {

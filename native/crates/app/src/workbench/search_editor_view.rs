@@ -143,7 +143,7 @@ impl Workbench {
             }
             None if editor.document().scheme == super::extension_editor::EXTENSION_EDITOR_SCHEME => self.extension_editor_name(&editor.document().path),
             None if editor.document().scheme == super::welcome_page::WALKTHROUGH_SCHEME => self.walkthrough_editor_name(&editor.document().path),
-            None if editor.document().scheme == super::ozma::SCHEME => self.ozma.as_ref().map_or_else(|| "UserView".into(), |view| view.title.clone()),
+            None if editor.document().scheme == super::ozma::SCHEME => super::ozma::TabId::of(editor).map_or_else(|| "UserView".into(), |tab| self.ozma_tab_name(tab)),
             None if editor.document().scheme == super::disassembly_view::DISASSEMBLY_SCHEME => crate::nls::localize_key(Some("vs/workbench/contrib/debug/common/disassemblyViewInput#disassemblyInputName"), "Disassembly").into_owned(),
             None if editor.document().scheme == super::terminal_editor::TERMINAL_EDITOR_SCHEME => self.terminal_editor_name(&editor.document().path),
             None if editor.document().scheme == super::modal_editor_group::PREFERENCES_EDITOR_SCHEME => match editor.document().path.to_str() {

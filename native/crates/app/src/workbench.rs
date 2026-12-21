@@ -512,7 +512,7 @@ pub struct Workbench {
     debug_inline_values: debug_inline_values::DebugInlineValues,
     debug_hover: debug_hover::DebugHover,
     disassembly_view: disassembly_view::DisassemblyView,
-    ozma: Option<ozma::View>,
+    ozma: ozma::Tabs,
     color_detector: color_detector::ColorDetector,
     inline_completions: inline_completions::InlineCompletions,
     language_detection: language_detection::LanguageDetection,
@@ -999,7 +999,7 @@ impl Workbench {
             debug_inline_values: Default::default(),
             debug_hover: debug_hover::DebugHover::new(cx),
             disassembly_view: disassembly_view::DisassemblyView::new(cx),
-            ozma: None,
+            ozma: Default::default(),
             color_detector: Default::default(),
             inline_completions: Default::default(),
             language_detection: Default::default(),
@@ -1482,9 +1482,7 @@ impl Workbench {
         self.init_notebook_variables_view(None, cx);
         self.notebook_variables_editor_changed(cx);
         self.drop_closed_search_editors();
-        if self.ozma.is_some() && !self.editors.all_editors().any(|editor| editor.document().scheme == ozma::SCHEME) {
-            self.ozma = None;
-        }
+        self.sync_ozma_tabs(cx);
         self.drop_closed_playground();
         self.sync_terminal_editors(terminal, cx);
         self.sync_preferences_editors(cx);

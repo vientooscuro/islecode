@@ -86,7 +86,7 @@ impl Workbench {
         cx.spawn(async move |wb, cx| {
             let approved = matches!(answer.await,Ok(r) if r.button==0);
             let _ = wb.update(cx, |wb, cx| {
-                let Some(view) = wb.ozma.as_mut().filter(|v| v.ticket() == ticket && matches!(v.phase, Phase::Confirming)) else {
+                let Some(view) = wb.ozma.get_mut(ticket.tab).filter(|v| v.ticket() == ticket && matches!(v.phase, Phase::Confirming)) else {
                     return;
                 };
                 view.phase = Phase::Idle;
@@ -242,7 +242,7 @@ impl Workbench {
             .text_color(if primary { p.on_accent } else { p.text })
             .when(primary, |el| el.bg(p.accent))
             .hover(|el| el.bg(if primary { crate::theme::color_mix(p.accent, 0.9, p.text) } else { p.selected }))
-            .on_click(cx.listener(move |wb, _: &ClickEvent, window, cx| run(wb, window, cx)))
+            .on_click(self.ozma_listener(cx, move |wb, _: &ClickEvent, window, cx| run(wb, window, cx)))
             .child(label)
     }
 
@@ -318,7 +318,7 @@ impl Workbench {
             .rounded(px(6.))
             .cursor_pointer()
             .hover(|d| d.bg(p.selected))
-            .on_click(cx.listener(move |wb, _: &ClickEvent, w, cx| {
+            .on_click(self.ozma_listener(cx, move |wb, _: &ClickEvent, w, cx| {
                 cx.stop_propagation();
                 run(wb, w, cx)
             }))
@@ -439,7 +439,7 @@ impl Workbench {
         }
         if view.detail.is_some() {
             toolbar = toolbar.child(self.ozma_button("ozma-done", "Back to View", false, cx, |wb, _, cx| {
-                if let Some(view) = &mut wb.ozma {
+                if let Some(view) = wb.ozma.as_mut() {
                     view.detail = None;
                     view.calendar = None;
                     cx.notify();
@@ -451,7 +451,7 @@ impl Workbench {
                     .child(div().flex_none().text_color(p.link).px(px(6.)).child(format!("{} selected", view.grid.selected.len())))
                     .child(self.ozma_selected_actions(view, model, cx));
                 toolbar = toolbar.child(self.ozma_button("ozma-unselect", "Clear Selection", false, cx, |wb, _, cx| {
-                    if let Some(view) = &mut wb.ozma {
+                    if let Some(view) = wb.ozma.as_mut() {
                         view.grid.clear_selection();
                         cx.notify();
                     }
@@ -527,7 +527,7 @@ impl Workbench {
                         .rounded(px(7.))
                         .text_color(if selected { p.link } else { p.muted })
                         .when(selected, |el| el.bg(p.selected))
-                        .on_click(cx.listener(move |wb, _: &ClickEvent, _, cx| {
+                        .on_click(self.ozma_listener(cx, move |wb, _: &ClickEvent, _, cx| {
                             if let Some(view) = wb.ozma.as_mut().filter(|v| v.idle()) {
                                 view.layout = layout;
                                 view.grid.columns.layouts = false;
@@ -544,7 +544,7 @@ impl Workbench {
             if view.layout == Layout::Table {
                 bar = bar.child(
                     self.ozma_button("ozma-density", if view.compact { "Comfortable" } else { "Compact" }, false, cx, |wb, _, cx| {
-                        if let Some(view) = &mut wb.ozma {
+                        if let Some(view) = wb.ozma.as_mut() {
                             view.compact = !view.compact;
                             view.grid.list.remeasure();
                             cx.notify();
@@ -590,7 +590,7 @@ impl Workbench {
                     .text_color(if selected { p.text } else { p.muted })
                     .when(selected, |d| d.bg(p.surface).font_weight(FontWeight::SEMIBOLD).child(self.icon("check", 14., 13., p.text)))
                     .when(!selected, |d| d.hover(|d| d.bg(p.hover)))
-                    .on_click(cx.listener(move |wb, _: &ClickEvent, window, cx| {
+                    .on_click(self.ozma_listener(cx, move |wb, _: &ClickEvent, window, cx| {
                         wb.ozma_switch_design(design);
                         window.focus(&wb.editor_focus, cx);
                         cx.notify();
@@ -623,7 +623,7 @@ impl Workbench {
     }
 
     pub(in crate::workbench) fn ozma_body(&self, window: &mut Window, cx: &mut Context<Self>) -> AnyElement {
-        let Some(view) = &self.ozma else {
+        let Some(view) = self.ozma.as_ref().filter(|v| self.workspace_trust.is_trusted() && self.editors.active_tab().and_then(super::TabId::of) == Some(v.tab)) else {
             return div().p(px(16.)).child("Reopen this UserView from Databases.").into_any_element();
         };
         if view.hidden_until_reload {
@@ -644,7 +644,7 @@ impl Workbench {
             .or_else(|| view.route.target.as_ref()?.get("name")?.as_str())
             .unwrap_or(&view.title);
         let mut body = div()
-            .id("ozma-body")
+            .id(("ozma-body", view.tab.0))
             .debug_selector(|| "ozma-body".into())
             .track_focus(&view.focus)
             .relative()
@@ -740,7 +740,7 @@ impl Workbench {
         header = header.child(title_area);
         if view.model.is_some() && view.show_controls() {
             header = header.child(self.ozma_icon_button("ozma-more", "ellipsis", "View Options", cx, |wb, _, cx| {
-                if let Some(v) = &mut wb.ozma {
+                if let Some(v) = wb.ozma.as_mut() {
                     v.grid.columns.layouts = !v.grid.columns.layouts;
                     v.grid.columns.open = false;
                     cx.notify();
@@ -939,7 +939,7 @@ impl Workbench {
             .inset_0()
             .occlude()
             .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
-            .on_click(cx.listener(|wb, _: &ClickEvent, w, cx| {
+            .on_click(self.ozma_listener(cx, |wb, _: &ClickEvent, w, cx| {
                 cx.stop_propagation();
                 wb.ozma_close_overlay(w, cx);
             }))
@@ -961,7 +961,7 @@ impl Workbench {
             .bg(gpui::rgba(0x10152033))
             .overflow_y_scroll()
             .on_mouse_down(gpui::MouseButton::Left, |_, _, cx| cx.stop_propagation())
-            .on_click(cx.listener(|wb, _: &ClickEvent, w, cx| {
+            .on_click(self.ozma_listener(cx, |wb, _: &ClickEvent, w, cx| {
                 cx.stop_propagation();
                 wb.ozma_close_overlay(w, cx);
             }))

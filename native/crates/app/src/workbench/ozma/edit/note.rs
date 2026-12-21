@@ -235,7 +235,7 @@ impl Workbench {
     }
 
     fn ozma_toggle_note_preview(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        if let Some(view) = &mut self.ozma
+        if let Some(view) = self.ozma.as_mut()
             && let Some(note) = view.text_edit.as_mut().and_then(|e| e.note.as_mut())
         {
             note.preview = !note.preview;

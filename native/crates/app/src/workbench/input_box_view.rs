@@ -69,13 +69,13 @@ pub enum InputId {
     /// One of the custom dialog's inputs (dialog.ts `inputs`).
     Dialog(usize),
     /// UserView search or value editor. The flag selects multiline layout.
-    Ozma(bool),
+    Ozma(super::ozma::TabId, bool),
 }
 
 impl InputId {
     /// A commit message: a box of several lines that starts at its top.
     fn is_message(self) -> bool {
-        matches!(self, InputId::ScmInput | InputId::Ozma(true) | InputId::CommitMessage | InputId::Git(GitField::Message | GitField::Description))
+        matches!(self, InputId::ScmInput | InputId::Ozma(_, true) | InputId::CommitMessage | InputId::Git(GitField::Message | GitField::Description))
     }
 }
 
@@ -602,7 +602,7 @@ impl Workbench {
             InputId::TrustedPath => &self.trust_editor.path_view,
             InputId::BreakpointFilter => &self.debug_view.navigator.filter.view,
             InputId::Symbolic(index) => self.debug_view.navigator.form.as_ref().and_then(|f| f.fields.get(index)).map_or(&self.rename.view, |field| &field.view),
-            InputId::Ozma(_) => self.ozma.as_ref().map_or(&self.rename.view, |v| &v.input.view),
+            InputId::Ozma(tab, _) => self.ozma.get(tab).map_or(&self.rename.view, |v| &v.input.view),
             InputId::Dialog(index) => self.dialog_input(index).map_or(&self.rename.view, |input| &input.view),
         }
     }
@@ -655,7 +655,7 @@ impl Workbench {
                 Some(field) => &mut field.view,
                 None => &mut self.rename.view,
             },
-            InputId::Ozma(_) => match &mut self.ozma {
+            InputId::Ozma(tab, _) => match self.ozma.get_mut(tab) {
                 Some(view) => &mut view.input.view,
                 None => &mut self.rename.view,
             },
@@ -708,7 +708,7 @@ impl Workbench {
             InputId::TrustedPath => self.trust_editor.path_focus.as_ref().unwrap_or(&self.rename.focus),
             InputId::BreakpointFilter => &self.debug_view.navigator.filter.focus,
             InputId::Symbolic(index) => self.debug_view.navigator.form.as_ref().and_then(|f| f.fields.get(index)).map_or(&self.rename.focus, |field| &field.focus),
-            InputId::Ozma(_) => self.ozma.as_ref().map_or(&self.rename.focus, |v| &v.input.focus),
+            InputId::Ozma(tab, _) => self.ozma.get(tab).map_or(&self.rename.focus, |v| &v.input.focus),
             InputId::Dialog(index) => self.dialog_input(index).map_or(&self.rename.focus, |input| &input.focus),
         }
     }
@@ -755,7 +755,7 @@ impl Workbench {
             InputId::TrustedPath => self.trust_editor.edit.as_ref().map(|(_, input)| input),
             InputId::BreakpointFilter => Some(&self.debug_view.navigator.filter.input),
             InputId::Symbolic(index) => self.debug_view.navigator.form.as_ref().and_then(|f| f.fields.get(index)).map(|field| &field.input),
-            InputId::Ozma(_) => self.ozma.as_ref().map(|v| &v.input.input),
+            InputId::Ozma(tab, _) => self.ozma.get(tab).map(|v| &v.input.input),
             InputId::Dialog(index) => self.dialog_input(index).map(|input| &input.input),
         }
     }
@@ -779,11 +779,18 @@ impl Workbench {
             .chain(SEARCH_EDITOR_FIELDS.map(InputId::SearchEditor))
             .chain((0..dialog_inputs).map(InputId::Dialog))
             .chain((0..symbols).map(InputId::Symbolic))
-            .chain(self.ozma.as_ref().map(|v| v.input_id()))
+            .chain(self.ozma.as_ref().filter(|view| self.workspace_trust.is_trusted() && view.visible() && self.ozma.selected(view.tab)).map(|v| v.input_id()))
+    }
+
+    fn stale_ozma_input(&self, id: InputId) -> bool {
+        matches!(id, InputId::Ozma(tab, _) if self.ozma.draining() || !self.ozma.selected(tab) || !self.workspace_trust.is_trusted() || self.ozma.get(tab).is_none_or(|view| !view.visible() || view.input_id() != id))
     }
 
     /// Runs `edit` on the element's value and restarts the caret blink.
     pub(super) fn edit_input_box(&mut self, id: InputId, window: &mut Window, cx: &mut Context<Self>, edit: impl FnOnce(&mut InputBox)) -> Outcome {
+        if self.stale_ozma_input(id) {
+            return Outcome::done();
+        }
         self.input_view_mut(id).caret_moved = cx.background_executor().now();
         self.input_view_mut(id).row_end = None;
         match id {
@@ -947,7 +954,7 @@ impl Workbench {
                 }
                 Outcome::done()
             }
-            InputId::Ozma(_) => {
+            InputId::Ozma(..) => {
                 self.edit_ozma_input(edit, cx);
                 Outcome::done()
             }
@@ -1003,7 +1010,7 @@ impl Workbench {
         match command {
             "editor.action.clipboardCopyAction" | "editor.action.clipboardCutAction" if selected.is_empty() || password => return Some(Outcome::done()),
             "editor.action.clipboardCopyAction" | "editor.action.clipboardCutAction" => {
-                let item = if id == InputId::Ozma(true) { self.ozma_note_clipboard(&selected) } else { None };
+                let item = if matches!(id, InputId::Ozma(_, true)) { self.ozma_note_clipboard(&selected) } else { None };
                 cx.write_to_clipboard(item.unwrap_or_else(|| gpui::ClipboardItem::new_string(selected)));
             }
             _ => {}
@@ -1011,7 +1018,7 @@ impl Workbench {
         let lldb_paste = command == "editor.action.clipboardPasteAction" && id == InputId::DebugConsole && self.lldb_input_active();
         let clipboard = (command == "editor.action.clipboardPasteAction").then(|| cx.read_from_clipboard()).flatten();
         let pasted = clipboard.as_ref().and_then(|item| item.text()).unwrap_or_default();
-        if id == InputId::Ozma(true)
+        if matches!(id, InputId::Ozma(_, true))
             && command == "editor.action.clipboardPasteAction"
             && self.ozma_paste_note(&pasted, clipboard.as_ref(), cx)
         {
@@ -1036,6 +1043,9 @@ impl Workbench {
 
     /// Keys of the input element that no keybinding took: caret moves and deletes.
     fn input_key_down(&mut self, id: InputId, event: &KeyDownEvent, window: &mut Window, cx: &mut Context<Self>) {
+        if self.stale_ozma_input(id) {
+            return;
+        }
         let keystroke = &event.keystroke;
         let modifiers = keystroke.modifiers;
         // findWidget.ts `_onFindInputKeyDown`: Ctrl+Enter no keybinding took inserts a line break.
@@ -1166,6 +1176,9 @@ impl Workbench {
 
     /// A press in the input text puts the caret there; a double press selects the word, a triple one all.
     fn input_mouse_down(&mut self, id: InputId, event: &MouseDownEvent, window: &mut Window, cx: &mut Context<Self>) {
+        if self.stale_ozma_input(id) {
+            return;
+        }
         window.focus(&self.input_focus(id).clone(), cx);
         // A click in the quick input box moves the DOM focus there from the list.
         if let (InputId::QuickInput, Some(input)) = (id, self.quick_inputs.current_mut()) {
@@ -1173,7 +1186,7 @@ impl Workbench {
         }
         let (x, y) = (f32::from(event.position.x), f32::from(event.position.y));
         let (index, row_end) = self.input_view(id).text.borrow().index_at(x, y);
-        if id == InputId::Ozma(true) && event.click_count == 1 && !event.modifiers.shift {
+        if matches!(id, InputId::Ozma(_, true)) && event.click_count == 1 && !event.modifiers.shift {
             let on_marker = {
                 let text = self.input_view(id).text.borrow();
                 text.row_of(index, row_end).and_then(|row| text.lines[row].decoration.as_deref()).is_some_and(|d| {
@@ -1200,6 +1213,9 @@ impl Workbench {
     }
 
     fn input_mouse_move(&mut self, id: InputId, event: &MouseMoveEvent, window: &mut Window, cx: &mut Context<Self>) {
+        if self.stale_ozma_input(id) {
+            return;
+        }
         if !self.input_view(id).selecting || event.pressed_button != Some(MouseButton::Left) {
             return;
         }
@@ -1227,7 +1243,7 @@ impl Workbench {
     /// The SCM input's `wordWrap` (scmInput.ts `_getEditorLanguageConfiguration`): `editor.wordWrap` only as a `[scminput]`
     /// override sets it, else `on`. No other input wraps.
     pub(super) fn input_word_wrap(&self, id: InputId) -> WordWrap {
-        if matches!(id, InputId::Ozma(true) | InputId::CommitMessage | InputId::Git(GitField::Message | GitField::Description)) {
+        if matches!(id, InputId::Ozma(_, true) | InputId::CommitMessage | InputId::Git(GitField::Message | GitField::Description)) {
             return WordWrap::On;
         }
         if id != InputId::ScmInput {
@@ -1309,11 +1325,14 @@ impl Workbench {
 
     /// Typed text and IME composition; marked text replaces the previous marked text and stays marked.
     pub(super) fn input_replace(&mut self, id: InputId, range: Option<Range<usize>>, text: &str, mark: bool, window: &mut Window, cx: &mut Context<Self>) {
+        if self.stale_ozma_input(id) {
+            return;
+        }
         let Some(input) = self.input_box(id) else { return };
         let range = range.or(self.input_view(id).marked.clone()).map(|range| utf16_to_chars(&input.value, range.start)..utf16_to_chars(&input.value, range.end));
         let start = range.as_ref().map_or(input.selected_range().start, |range| range.start);
         let start_utf16 = chars_to_utf16(&input.value, start);
-        if id == InputId::Ozma(true) {
+        if matches!(id, InputId::Ozma(_, true)) {
             let continuing = self.input_view(id).marked.is_some();
             if continuing || mark {
                 self.ozma_compose_note(continuing);
@@ -1422,7 +1441,7 @@ impl Workbench {
                 InputId::TrustedPath => "trusted-path-input-text".into(),
                 InputId::BreakpointFilter => "isle-breakpoint-filter".into(),
                 InputId::Symbolic(index) => ("isle-symbol-text", index).into(),
-                InputId::Ozma(_) => "ozma-input-text".into(),
+                InputId::Ozma(..) => "ozma-input-text".into(),
                 InputId::Dialog(index) => ("dialog-input-text", index).into(),
             })
             .flex_1()

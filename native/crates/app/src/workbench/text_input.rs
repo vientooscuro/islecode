@@ -54,7 +54,12 @@ impl Workbench {
         let (scheme, path) = (document.scheme.clone(), document.path.clone());
         drop(document);
         if scheme == super::ozma::SCHEME {
-            return self.save_ozma(cx);
+            if let Some(tab) = super::ozma::TabId::from_path(&path) {
+                return self.with_ozma_tab(tab, |wb| wb.save_ozma(cx));
+            }
+            let (tx, rx) = oneshot::channel();
+            let _ = tx.send(false);
+            return rx;
         }
         if scheme == crate::notebook::NOTEBOOK_EDITOR_SCHEME {
             return self.save_notebook_editor(&path.to_string_lossy(), cx);
@@ -205,7 +210,7 @@ impl EntityInputHandler for Workbench {
 
     fn unmark_text(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         if let Some(id) = self.focused_input(window) {
-            if self.input_view_mut(id).marked.take().is_some() && id == super::input_box_view::InputId::Ozma(false) {
+            if self.input_view_mut(id).marked.take().is_some() && matches!(id, super::input_box_view::InputId::Ozma(_, false)) {
                 self.commit_ozma_search_composition(cx);
             }
             return;
@@ -244,7 +249,7 @@ impl EntityInputHandler for Workbench {
     fn replace_and_mark_text_in_range(&mut self, range: Option<Range<usize>>, new_text: &str, new_selected_range: Option<Range<usize>>, window: &mut Window, cx: &mut Context<Self>) {
         if let Some(id) = self.focused_input(window) {
             self.input_replace(id, range, new_text, true, window, cx);
-            if id == super::input_box_view::InputId::Ozma(true)
+            if matches!(id, super::input_box_view::InputId::Ozma(_, true))
                 && let Some(selection) = new_selected_range
             {
                 self.ozma_select_composition(selection);

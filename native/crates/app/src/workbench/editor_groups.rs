@@ -187,7 +187,7 @@ impl EditorGroups {
 /// Editors that cannot be copied into a new group (`EditorInputCapabilities.Singleton` or not serializable):
 /// a split of one of them makes an empty group.
 fn copies_into_split(scheme: &str) -> bool {
-    !matches!(scheme, WEBVIEW_PANEL_SCHEME | SEARCH_EDITOR_SCHEME)
+    !matches!(scheme, WEBVIEW_PANEL_SCHEME | SEARCH_EDITOR_SCHEME | super::ozma::SCHEME)
 }
 
 impl Workbench {
@@ -1060,11 +1060,15 @@ impl Workbench {
         let outermost = self.editor_groups.really_active.is_none();
         let really_active = *self.editor_groups.really_active.get_or_insert(self.editors.id);
         let was_inactive = self.editor_groups.drawing_inactive;
-        let body = self.with_group(group, |workbench| {
+        let (body, user_view) = self.with_group(group, |workbench| {
             workbench.editor_groups.drawing_inactive = group != really_active;
-            let body = draw(workbench, window, cx);
+            let result = if workbench.ozma.has_views() && let Some(tab) = workbench.editors.active_tab().and_then(super::ozma::TabId::of) {
+                (workbench.with_ozma_tab(tab, |wb| draw(wb, window, cx)), true)
+            } else {
+                (draw(workbench, window, cx), false)
+            };
             workbench.editor_groups.drawing_inactive = was_inactive;
-            body
+            result
         });
         if outermost {
             self.editor_groups.really_active = None;
@@ -1080,6 +1084,10 @@ impl Workbench {
                         cx.stop_propagation();
                     }
                 });
+                // UserView lists have their own scroll handlers, independent of the text editor.
+                if user_view {
+                    return;
+                }
                 let scrolled = workbench.clone();
                 window.on_mouse_event(move |event: &ScrollEvent, phase, window, cx| {
                     if phase == DispatchPhase::Capture && hitbox.should_handle_scroll(window) {

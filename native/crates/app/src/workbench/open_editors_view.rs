@@ -315,6 +315,7 @@ impl Workbench {
                     .on_click(cx.listener(move |workbench, _: &gpui::ClickEvent, window, cx| {
                         cx.stop_propagation();
                         workbench.activate_group(group);
+                        workbench.editors_changed(cx);
                         drop(workbench.execute_command(command, Vec::new(), window, cx));
                     })),
             );
@@ -398,6 +399,7 @@ impl Workbench {
                 cx.stop_propagation();
                 let Some(index) = workbench.open_editors_row_index(group, model_id) else { return };
                 workbench.activate_group(group);
+                workbench.editors_changed(cx);
                 match sticky {
                     true => drop(workbench.execute_command("workbench.action.unpinEditor", vec![json!({ "groupId": group, "editorIndex": index })], window, cx)),
                     false => drop(workbench.close_editors(vec![index], window, cx)),
@@ -435,6 +437,7 @@ impl Workbench {
             .on_mouse_up(MouseButton::Middle, cx.listener(move |workbench, _: &gpui::MouseUpEvent, window, cx| {
                 let Some(index) = workbench.open_editors_row_index(group, model_id) else { return };
                 workbench.activate_group(group);
+                workbench.editors_changed(cx);
                 if !workbench.prevents_mouse_close(&workbench.editors.editors[index]) {
                     drop(workbench.close_editors(vec![index], window, cx));
                 }

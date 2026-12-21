@@ -6,6 +6,7 @@ use gpui::{AnyElement, Context, Role, Window, div, prelude::*, px};
 use serde_json::Value;
 
 pub(in crate::workbench::ozma) struct Fetch {
+    owner: gpui::AnyWindowHandle,
     address: Address,
     markup: markup::Markup,
 }
@@ -121,7 +122,7 @@ impl Workbench {
 
     pub(in crate::workbench::ozma) fn ozma_markup_received(&mut self, data: Value, window: &mut Window, cx: &mut Context<Self>) -> Outcome {
         let view = self.ozma.as_mut().unwrap();
-        let Phase::Markup(Fetch { address, markup }) = std::mem::replace(&mut view.phase, Phase::Preparing) else {
+        let Phase::Markup(Fetch { owner, address, markup }) = std::mem::replace(&mut view.phase, Phase::Preparing) else {
             unreachable!("only a markup reply can reach this path");
         };
         let ticket = view.ticket();
@@ -129,8 +130,8 @@ impl Workbench {
         let doc = cx.background_executor().spawn(async move { markup::Cached::read(&data) });
         cx.spawn_in(window, async move |wb, cx| {
             let result = doc.await;
-            let _ = wb.update_in(cx, |wb, window, cx| {
-                let Some(view) = wb.ozma.as_mut().filter(|v| matches!(v.phase, Phase::Preparing) && v.ticket() == ticket) else {
+            let _ = wb.update_in(cx, |wb, window, cx| wb.with_ozma_tab(ticket.tab, |wb| {
+                let Some(view) = wb.ozma.get_mut(ticket.tab).filter(|v| matches!(v.phase, Phase::Preparing) && v.ticket() == ticket) else {
                     return;
                 };
                 cx.notify();
@@ -147,8 +148,10 @@ impl Workbench {
                 }
                 markup.store(view.model_at_mut(address.scope).unwrap(), doc);
                 view.remeasure_frame(address.scope);
-                wb.activate_ozma_frame(address, window, cx);
-            });
+                if window.window_handle() == owner {
+                    wb.activate_ozma_frame(address, window, cx);
+                }
+            }));
         })
         .detach();
         pending
@@ -174,7 +177,7 @@ impl Workbench {
         if let Some(markup) = markup::Markup::for_field(model, row, col) {
             let view = self.ozma.as_mut().unwrap();
             let request = markup.request();
-            view.phase = Phase::Markup(Fetch { address, markup });
+            view.phase = Phase::Markup(Fetch { owner: window.window_handle(), address, markup });
             view.send(request);
             cx.notify();
             return;

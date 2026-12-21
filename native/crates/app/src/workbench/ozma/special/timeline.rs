@@ -233,7 +233,7 @@ impl Workbench {
                     .hover(|el| el.border_color(self.color("focusBorder")))
                     .child(div().text_color(self.color("descriptionForeground")).child("Write a Comment…"))
                     .child(div().font_weight(FontWeight::BOLD).text_color(p.muted).child("Send"))
-                    .on_click(cx.listener(move |wb, _: &ClickEvent, window, cx| wb.ozma_add_field(scope, col, window, cx))),
+                    .on_click(self.ozma_listener(cx, move |wb, _: &ClickEvent, window, cx| wb.ozma_add_field(scope, col, window, cx))),
             );
         }
         if view.grid_at(scope).timeline.list.item_count() == 0 {
@@ -241,7 +241,7 @@ impl Workbench {
         }
         let events = list(
             view.grid_at(scope).timeline.list.clone(),
-            cx.processor(move |wb: &mut Workbench, index: usize, _, cx| wb.ozma_event(scope, index, cx)),
+            self.ozma_processor(cx, move |wb: &mut Workbench, index: usize, _, cx| wb.ozma_event(scope, index, cx)),
         )
         .size_full();
         body.child(
@@ -259,7 +259,7 @@ impl Workbench {
     }
 
     fn ozma_event(&self, scope: usize, index: usize, cx: &mut Context<Self>) -> AnyElement {
-        let Some(view) = &self.ozma else { return div().into_any_element() };
+        let Some(view) = self.ozma.as_ref() else { return div().into_any_element() };
         let Some(model) = view.model_at(scope) else { return div().into_any_element() };
         let p = self.ozma_palette();
         let cache = view.grid_at(scope).timeline.events.borrow();
@@ -330,7 +330,7 @@ impl Workbench {
                         .tab_index(0)
                         .cursor_pointer()
                         .hover(|el| el.bg(self.color("toolbar.hoverBackground")))
-                        .on_click(cx.listener(move |wb, _: &ClickEvent, window, cx| wb.ozma_edit_at(scope, row, col, window, cx))),
+                        .on_click(self.ozma_listener(cx, move |wb, _: &ClickEvent, window, cx| wb.ozma_edit_at(scope, row, col, window, cx))),
                 )
             } else {
                 content.child(text)

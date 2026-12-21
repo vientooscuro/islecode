@@ -25,12 +25,14 @@ use crate::workspace_trust::{BANNER_DISMISSED_KEY, STARTUP_PROMPT_SHOWN_KEY, Tru
 mod tests;
 
 pub(super) const MANAGE_TRUST_COMMAND_ID: &str = "workbench.trust.manage";
+const CHECK_DATABASE_TRUST: &str = "_isle.databases.checkTrust";
 const CONFIGURE_TRUST_COMMAND_ID: &str = "workbench.trust.configure";
 const LIST_UNSUPPORTED_EXTENSIONS_COMMAND_ID: &str = "workbench.extensions.action.listWorkspaceUnsupportedExtensions";
 const LEARN_MORE_URL: &str = "https://aka.ms/vscode-workspace-trust";
 
 impl Workbench {
     pub(super) fn register_workspace_trust_commands(&mut self) {
+        self.commands.register("_isle.databases.workspaceTrusted", |workbench, _, _, _| Outcome::Ready(Ok(Value::Bool(workbench.workspace_trust.is_trusted()))));
         self.commands.register(CONFIGURE_TRUST_COMMAND_ID, |workbench, _, window, cx| {
             workbench.execute_command("workbench.action.openSettings", vec![json!({ "query": "@tag:workspaceTrust" })], window, cx)
         });
@@ -271,6 +273,11 @@ impl Workbench {
         let trusted = self.workspace_trust.is_trusted();
         let before = self.model_creation_options();
         let change = self.settings.lock().unwrap().update_workspace_trust(trusted);
+        // A vetoed restart leaves the old host's workspace.isTrusted unchanged. Notify only
+        // the running catalog, which reads the authoritative value back from this window.
+        if self.extension_commands.contains_key(CHECK_DATABASE_TRUST) {
+            drop(self.host.call("ExtHostCommands", "$executeContributedCommand", vec![json!(CHECK_DATABASE_TRUST)]));
+        }
         if trusted {
             // Before the extensions trust enables: this configuration lacks their defaults, so sent after the delta it
             // would replace the one the host sends with them, and `git` would read `git.enabled` as unset.
@@ -284,6 +291,7 @@ impl Workbench {
                 drop(self.run_extension_jobs(vec![Job::Delta(to_add, Vec::new())], None, cx, |error| error));
             }
         } else {
+            self.revoke_ozma_trust();
             self.revoke_commit_trust(cx);
             self.restart_extension_host(
                 &crate::nls::localize_key(
