@@ -31,6 +31,34 @@ fn settings_editor_window(cx: &mut TestAppContext) -> (gpui::Entity<Workbench>, 
     (workbench, cx)
 }
 
+#[gpui::test]
+fn color_theme_dropdowns_select_the_glass_defaults_and_keep_an_explicit_light_theme(cx: &mut TestAppContext) {
+    use crate::workbench::islands::tests::{Folder, run, window};
+
+    let folder = Folder::new("settings-color-themes");
+    let (workbench, cx) = window(&folder, "islands", cx);
+    run(&workbench, "workbench.action.openSettings2", cx);
+    workbench.update_in(cx, |workbench, window, cx| {
+        let assert_selected = |workbench: &Workbench, key: &str, expected: &str| {
+            let model = &workbench.settings_editor.model;
+            let index = model.index_of(key).unwrap();
+            let options = model.settings[index].enum_values.as_ref().unwrap();
+            assert_eq!(options[workbench.selected_enum_option(index)], expected, "{key}");
+        };
+        let light = "workbench.preferredLightColorTheme";
+        assert_selected(workbench, "workbench.colorTheme", "IsleCode Glass");
+        assert_selected(workbench, "workbench.preferredDarkColorTheme", "IsleCode Glass");
+        assert_selected(workbench, light, "IsleCode Glass Light");
+
+        let model = &workbench.settings_editor.model;
+        let index = model.index_of(light).unwrap();
+        let options = model.settings[index].enum_values.as_ref().unwrap();
+        let islands = options.iter().position(|option| option == "Islands Light").unwrap();
+        workbench.select_enum_option(index, islands, window, cx);
+        assert_selected(workbench, light, "Islands Light");
+    });
+}
+
 /// terminalActions.ts `ConfigureTerminalSettings` forces the UI even with the JSON editor preference.
 #[gpui::test]
 fn configure_terminal_settings_opens_the_filtered_ui_with_the_json_preference(cx: &mut TestAppContext) {
