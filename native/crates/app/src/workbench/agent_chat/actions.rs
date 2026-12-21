@@ -1,0 +1,699 @@
+use super::super::panel::NumberBadge;
+use super::*;
+use crate::quick_input::{Entry, Item, Kind, QuickInput};
+
+pub(crate) const COMMANDS: &[(&str, &str)] = &[
+    ("islecode.agents.focus", "Open Agents"),
+    ("islecode.agents.new", "New Chat"),
+    ("islecode.agents.history", "Switch Chat..."),
+    ("islecode.agents.context", "Add Context..."),
+    ("islecode.agents.selection", "Add Selection to Chat"),
+    ("islecode.agents.terminal", "Add Terminal Selection to Chat"),
+    ("islecode.agents.model", "Select Model..."),
+    ("islecode.agents.status", "Show Provider Status"),
+    ("islecode.agents.transfer", "Copy Last Answer to Other Agent"),
+    ("islecode.agents.build", "Run Worktree Build..."),
+    ("islecode.agents.test", "Run Worktree Tests..."),
+    ("islecode.agents.task", "New Worktree Task..."),
+    ("islecode.agents.review", "Review Worktree Changes"),
+    ("islecode.agents.stop", "Stop Active Request"),
+    ("islecode.agents.manage", "Manage Chat..."),
+];
+
+pub(super) enum Manage {
+    Rename,
+    Clear,
+    Forget,
+    History,
+    Extension(&'static str),
+    Find(&'static str),
+    Reset,
+    CopyId,
+    Status,
+    SwitchCli,
+    Transfer,
+    RestorePrompt,
+    File(&'static str, bool),
+    TaskInfo,
+    ForgetTask,
+    Remove,
+    Build,
+    Test,
+    Result,
+}
+
+pub(super) fn sidebar(provider: Provider) -> &'static str {
+    match provider {
+        Provider::Codex => "chatgpt.openSidebar",
+        Provider::Claude => "claude-vscode.sidebar.open",
+    }
+}
+
+impl Workbench {
+    pub(super) fn register_agent_actions(&mut self) {
+        // The panel registry provides the focus command.
+        for &(id, _) in &COMMANDS[1..] {
+            self.commands.register(id, move |wb, _, window, cx| {
+                if id == "islecode.agents.stop" {
+                    wb.stop_active_agent(cx);
+                    return Outcome::done();
+                }
+                if id == "islecode.agents.terminal" {
+                    wb.attach_terminal(true, cx);
+                }
+                wb.open_agent_chat(window, cx);
+                match id {
+                    "islecode.agents.new" => wb.new_agent_chat(window, cx),
+                    "islecode.agents.history" => wb.pick_agent_session(window, cx),
+                    "islecode.agents.context" => wb.pick_agent_context(window, cx),
+                    "islecode.agents.selection" => wb.attach_agent_selection(window, cx),
+                    "islecode.agents.status" => wb.agent_provider_status(cx),
+                    "islecode.agents.transfer" => wb.transfer_agent_answer(window, cx),
+                    "islecode.agents.build" => wb.choose_agent_check(false, window, cx),
+                    "islecode.agents.test" => wb.choose_agent_check(true, window, cx),
+                    "islecode.agents.model" => wb.pick_agent_model(window, cx),
+                    "islecode.agents.task" => wb.new_agent_task(window, cx),
+                    "islecode.agents.review" => wb.review_agent_task(window, cx),
+                    "islecode.agents.manage" => wb.manage_agent_chat(window, cx),
+                    _ => {}
+                }
+                Outcome::done()
+            });
+        }
+    }
+
+    pub(super) fn agent_badge(&self) -> Option<NumberBadge> {
+        let chats = &self.agent_chat.chats;
+        let waiting = chats.iter().filter(|s| s.job.as_ref().is_some_and(|j| j.permission.is_some())).count();
+        let number = chats.iter().filter(|s| s.unread || s.job.is_some()).count();
+        (number > 0).then(|| NumberBadge {
+            number,
+            description: format!("{number} active or unread, {waiting} waiting for approval"),
+        })
+    }
+
+    pub(super) fn stop_active_agent(&mut self, cx: &mut Context<Self>) {
+        if let Some(job) = &mut self.agent_chat.active_mut().job {
+            job.stop();
+            cx.notify();
+        }
+    }
+
+    // Every picker is tied to its originating chat, including the time spent
+    // waiting for a model catalog or an async confirmation.
+    pub(super) fn agent_pick<T: 'static>(
+        &mut self,
+        title: &str,
+        mut choices: Vec<(String, String, T)>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+        accept: impl FnOnce(&mut Self, T, &mut Window, &mut Context<Self>) + 'static,
+    ) {
+        let origin = self.agent_chat.active().generation.clone();
+        let mut input = QuickInput::new(0, Kind::QuickPick);
+        input.title = Some(title.to_owned());
+        input.placeholder = Some("Select an item".into());
+        input.match_on_description = true;
+        input.set_items(
+            choices
+                .iter()
+                .enumerate()
+                .map(|(i, (name, detail, _))| {
+                    Entry::Item(Item {
+                        label: name.clone(),
+                        description: (!detail.is_empty()).then(|| detail.clone()),
+                        handle: i as i64,
+                        ..Default::default()
+                    })
+                })
+                .collect(),
+        );
+        let picked = self.choose(input, window, cx);
+        cx.spawn_in(window, async move |wb, cx| {
+            let Some(i) = picked
+                .await
+                .ok()
+                .and_then(Result::ok)
+                .and_then(|v| v.as_u64())
+                .map(|i| i as usize)
+                .filter(|&i| i < choices.len())
+            else {
+                return;
+            };
+            let _ = wb.update_in(cx, |wb, window, cx| {
+                if Self::owns_window_focus(window, cx) && Arc::ptr_eq(&origin, &wb.agent_chat.active().generation) {
+                    accept(wb, choices.swap_remove(i).2, window, cx);
+                    cx.notify();
+                }
+            });
+        })
+        .detach();
+    }
+
+    pub(super) fn agent_ask(
+        &mut self,
+        title: &str,
+        value: &str,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+        accept: impl FnOnce(&mut Self, String, &mut Window, &mut Context<Self>) + 'static,
+    ) {
+        let origin = self.agent_chat.active().generation.clone();
+        let mut input = QuickInput::new(0, Kind::InputBox);
+        input.title = Some(title.to_owned());
+        input.input_box.set_value(value.to_owned());
+        input.input_box.select_all();
+        let reply = self.ask_input(input, window, cx);
+        cx.spawn_in(window, async move |wb, cx| {
+            let Some(value) = reply
+                .await
+                .ok()
+                .and_then(Result::ok)
+                .and_then(|v| v.as_str().map(|s| s.trim().to_owned()))
+                .filter(|s| !s.is_empty())
+            else {
+                return;
+            };
+            let _ = wb.update_in(cx, |wb, window, cx| {
+                if Self::owns_window_focus(window, cx) && Arc::ptr_eq(&origin, &wb.agent_chat.active().generation) {
+                    accept(wb, value, window, cx);
+                    cx.notify();
+                }
+            });
+        })
+        .detach();
+    }
+
+    pub(super) fn agent_confirm(
+        &mut self,
+        title: &str,
+        label: &str,
+        why: &str,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+        run: impl FnOnce(&mut Self, &mut Window, &mut Context<Self>) + 'static,
+    ) {
+        self.agent_pick(
+            title,
+            vec![("Cancel".into(), String::new(), false), (label.into(), why.into(), true)],
+            window,
+            cx,
+            move |wb, yes, window, cx| {
+                if yes {
+                    run(wb, window, cx);
+                }
+            },
+        );
+    }
+
+    pub(super) fn new_agent_chat(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let provider = self.agent_chat.active().provider;
+        if self.agent_chat.add(provider) {
+            self.focus_agent_chat(window, cx);
+        }
+        cx.notify();
+    }
+
+    pub(super) fn selected_agent_changed(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.load_agent_history();
+        self.store_agent_sessions();
+        self.focus_agent_chat(window, cx);
+        cx.notify();
+    }
+
+    pub(super) fn pick_agent_session(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let rows = self
+            .agent_chat
+            .chats
+            .iter()
+            .map(|s| {
+                let state = match &s.job {
+                    Some(job) if job.permission.is_some() => "Approval Needed",
+                    Some(job) => job.label.as_str(),
+                    None if s.unread => "Unread",
+                    None if s.root.is_some() => "Worktree",
+                    None if s.remote.is_some() => "Saved",
+                    _ => "Chat",
+                };
+                let label = if self.agent_chat.active().key == s.key {
+                    format!("$(check) {}", s.label())
+                } else {
+                    s.label()
+                };
+                (label, format!("{} · {state}", provider_name(s.provider)), s.key.clone())
+            })
+            .collect();
+        self.agent_pick("Switch Chat", rows, window, cx, |wb, key, window, cx| {
+            wb.agent_chat.select_key(&key);
+            wb.selected_agent_changed(window, cx);
+        });
+    }
+
+    pub(super) fn pick_agent_model(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let session = self.agent_chat.active();
+        if !session.available() {
+            return;
+        }
+        let provider = session.provider;
+        let cli = self.agent_cli(cx);
+        if self.agent_chat.models[provider as usize].as_ref().is_some_and(|(source, _)| *source == cli) {
+            self.show_agent_models(window, cx);
+            return;
+        }
+        let origin = session.generation.clone();
+        let source = cli.clone();
+        let models = cx.background_spawn(async move { agent_runtime::models(provider, source) });
+        cx.spawn_in(window, async move |wb, cx| {
+            let models = models.await;
+            let _ = wb.update_in(cx, |wb, window, cx| {
+                if !Arc::ptr_eq(&origin, &wb.agent_chat.active().generation) || !wb.agent_chat.active().available() {
+                    return;
+                }
+                if !Self::owns_window_focus(window, cx) || cli != wb.agent_cli(cx) {
+                    return;
+                }
+                match models {
+                    Ok(values) => wb.agent_chat.models[provider as usize] = Some((cli, values)),
+                    Err(error) => {
+                        wb.agent_chat.models[provider as usize] = None;
+                        wb.agent_chat.active_mut().notice = Some(error);
+                    }
+                }
+                wb.show_agent_models(window, cx);
+            });
+        })
+        .detach();
+    }
+
+    fn show_agent_models(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let session = self.agent_chat.active();
+        let mut choices = vec![("CLI Default".into(), provider_name(session.provider).to_owned(), Some(None))];
+        for model in self.agent_chat.models[session.provider as usize].iter().flat_map(|(_, models)| models) {
+            choices.push((
+                model.clone(),
+                if session.model.as_ref() == Some(model) {
+                    "Selected".into()
+                } else {
+                    String::new()
+                },
+                Some(Some(model.clone())),
+            ));
+        }
+        choices.push(("Enter Model ID...".into(), "Use an exact model name".into(), None));
+        self.agent_pick("Select Model", choices, window, cx, |wb, picked, window, cx| match picked {
+            Some(model) => wb.change_agent_model(model),
+            None => wb.agent_ask("Model ID", "", window, cx, |wb, value, _, _| wb.change_agent_model(Some(value))),
+        });
+    }
+
+    fn change_agent_model(&mut self, model: Option<String>) {
+        let session = self.agent_chat.active_mut();
+        if !session.available() {
+            return;
+        }
+        if model.as_ref().is_some_and(|m| !agent_runtime::valid_model(m)) {
+            session.notice = Some("Invalid model ID.".into());
+            return;
+        }
+        if session.model != model {
+            session.model = model;
+            session.remote = None;
+            session.notice = None;
+            self.store_agent_sessions();
+        }
+    }
+
+    fn agent_provider_status(&mut self, cx: &mut Context<Self>) {
+        let session = self.agent_chat.active();
+        if !session.available() {
+            return;
+        }
+        let origin = session.generation.clone();
+        let provider = session.provider;
+        let extension = if self.extension_action_available(sidebar(provider)) {
+            "Available"
+        } else {
+            "Not detected"
+        };
+        self.agent_chat.active_mut().loading = true;
+        let cli = self.agent_cli(cx);
+        let task = cx.background_spawn(async move { agent_runtime::provider_status(provider, cli) });
+        cx.spawn(async move |wb, cx| {
+            let result = task.await.unwrap_or_else(|error| error);
+            let _ = wb.update(cx, |wb, cx| {
+                if let Some(s) = wb.agent_chat.chats.iter_mut().find(|s| Arc::ptr_eq(&origin, &s.generation)) {
+                    s.loading = false;
+                    s.detail = Some(Attachment {
+                        label: format!("{} · Provider Status", provider_name(provider)),
+                        text: format!("{result}\n\n{} · {extension}", provider.extension_id()).into(),
+                    });
+                    cx.notify();
+                }
+            });
+        })
+        .detach();
+        cx.notify();
+    }
+
+    pub(super) fn extension_action_available(&self, id: &str) -> bool {
+        if self.commands.get(id).is_none() && !self.host.activation_events.contains(&format!("onCommand:{id}")) {
+            return false;
+        }
+        let expected = self.agent_chat.active().provider.extension_id();
+        self.extensions.iter().any(|ext| {
+            ext.id.eq_ignore_ascii_case(expected)
+                && ext.description["isUnderDevelopment"] != true
+                && ext.description["contributes"]["commands"]
+                    .as_array()
+                    .is_some_and(|commands| commands.iter().any(|cmd| cmd["command"] == id))
+        })
+    }
+
+    pub(super) fn manage_agent_chat(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let session = self.agent_chat.active();
+        let provider = session.provider;
+        let mut rows = vec![];
+        let mut add = |label: &str, detail: &str, action| rows.push((label.to_owned(), detail.to_owned(), action));
+        add("Rename Chat...", "", Manage::Rename);
+        if session.available() {
+            add("Provider Status", "CLI, sign-in and capabilities", Manage::Status);
+            if session.prefer_extension || (cfg!(target_os = "macos") && self.agent_cli(cx).extension.is_some()) {
+                add(
+                    if session.prefer_extension { "Use Default CLI" } else { "Use Extension CLI" },
+                    "Reconnect using locally confirmed messages",
+                    Manage::SwitchCli,
+                );
+            }
+            if session.turns.last().is_some_and(|t| t.complete) {
+                let label = if provider == Provider::Codex {
+                    "Copy Last Answer to Claude Code"
+                } else {
+                    "Copy Last Answer to Codex"
+                };
+                add(label, "Attach to a new draft without sending", Manage::Transfer);
+            }
+            if session.turns.last().is_some_and(|t| !t.complete) && session.input.value.is_empty() && session.attachments.is_empty() {
+                add("Restore Last Prompt", "Return the interrupted request to the draft", Manage::RestorePrompt);
+            }
+            if session.root.is_some() {
+                add("Worktree Details", "Show path and base commit", Manage::TaskInfo);
+                add("Run Build...", "Inside this worktree", Manage::Build);
+                add("Run Tests...", "Inside this worktree", Manage::Test);
+                if session.report.is_some() {
+                    add("Last Check Output", "", Manage::Result);
+                }
+                add("Remove Clean Worktree...", "Refuse if changes or generated files remain", Manage::Remove);
+                add("Forget Worktree Link...", "Keep the worktree and all files", Manage::ForgetTask);
+            }
+            if session.remote.is_some() {
+                add("Copy Session ID", "For the provider CLI", Manage::CopyId);
+                add("Reconnect From History", "Start a new provider thread with recent messages", Manage::Reset);
+            }
+            if self.agent_chat.running() == 0 {
+                add(
+                    if self.agent_chat.save {
+                        "Disable Saved History..."
+                    } else {
+                        "Save Chats in This Project..."
+                    },
+                    "All chats for this workspace",
+                    Manage::History,
+                );
+            }
+            if !session.turns.is_empty() {
+                add("Clear Chat...", "Keep the draft and worktree", Manage::Clear);
+            }
+            if session.root.is_none() {
+                add("Close Chat...", "Remove from local history", Manage::Forget);
+            }
+        }
+        let extension = provider.extension_id();
+        let (add_selection, file_action, new_chat, tools, tools_label) = match provider {
+            Provider::Codex => (
+                "chatgpt.addToThread",
+                "chatgpt.addFileToThread",
+                "chatgpt.newCodexPanel",
+                "chatgpt.openCommandMenu",
+                "Codex Command Menu",
+            ),
+            Provider::Claude => (
+                "claude-vscode.insertAtMention",
+                "claude-vscode.addToChat",
+                "claude-vscode.sideBar.newSession",
+                "claude-vscode.sideBar.history",
+                "Claude Session History",
+            ),
+        };
+        let open = sidebar(provider);
+        if self.extension_action_available(open) {
+            add("Open Extension", "Separate extension conversation", Manage::Extension(open));
+            if self.extension_action_available(new_chat) {
+                add("New Extension Chat", "Open in the installed extension", Manage::Extension(new_chat));
+            }
+            if self.extension_action_available(tools) {
+                add(tools_label, "Installed extension", Manage::Extension(tools));
+            }
+            let file = self
+                .editors
+                .active()
+                .filter(|e| e.document().scheme == "file" && self.agent_file_root(&e.document().path).is_some());
+            if file.is_some() && self.extension_action_available(file_action) {
+                add("Add File to Extension Chat", "Uses the active editor", Manage::File(file_action, false));
+            }
+            if file.is_some_and(|e| e.selection().start() != e.selection().end()) && self.extension_action_available(add_selection) {
+                add(
+                    "Add Selection to Extension Chat",
+                    "Uses the extension's active conversation",
+                    Manage::File(add_selection, true),
+                );
+            }
+            if provider == Provider::Claude && self.extension_action_available("claude-vscode.reviewSessionChanges") {
+                add(
+                    "Review Claude Extension Changes",
+                    "Installed extension session",
+                    Manage::Extension("claude-vscode.reviewSessionChanges"),
+                );
+            }
+        } else {
+            add("Find Extension...", extension, Manage::Find(extension));
+        }
+        self.agent_pick("Manage Chat", rows, window, cx, |wb, action, window, cx| {
+            wb.manage_agent_action(action, window, cx)
+        });
+    }
+
+    fn transfer_agent_answer(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let source = self.agent_chat.active();
+        let Some(answer) = source.turns.last().filter(|t| t.complete).and_then(|t| t.finished.clone()) else {
+            self.agent_chat.active_mut().notice = Some("Finish a reply before copying it to a new chat.".into());
+            cx.notify();
+            return;
+        };
+        if !self.agent_can_run(source) || answer.len() > super::attachments::MAX_CONTEXT {
+            self.agent_chat.active_mut().notice = Some("Choose up to 48 KiB from an available trusted context.".into());
+            cx.notify();
+            return;
+        }
+        let roots = source.context_roots.clone();
+        let label = format!("Answer from {}", provider_name(source.provider));
+        let target = if source.provider == Provider::Claude {
+            Provider::Codex
+        } else {
+            Provider::Claude
+        };
+        if self.agent_chat.add(target) {
+            let dest = self.agent_chat.active_mut();
+            dest.attachments.push(ContextItem { label, text: answer, roots });
+            self.selected_agent_changed(window, cx);
+        }
+        cx.notify();
+    }
+
+    fn agent_extension_file(&mut self, id: &'static str, selection: bool, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(editor) = self.editors.active().filter(|e| e.document().scheme == "file") else {
+            return;
+        };
+        let path = editor.document().path.clone();
+        let Some(root) = self.agent_file_root(&path) else {
+            return;
+        };
+        let model = editor.model_id;
+        let version = editor.text_model().version_id;
+        let range = editor.selection();
+        let origin = self.agent_chat.active().generation.clone();
+        let dir = root.clone();
+        let target = path.clone();
+        let check = cx.background_spawn(async move { super::super::agent_tree::attachment_path_allowed(&dir, &target) });
+        cx.spawn_in(window, async move |wb, cx| {
+            let safe = check.await;
+            let _ = wb.update_in(cx, |wb, window, cx| {
+                if !Arc::ptr_eq(&wb.agent_chat.active().generation, &origin) || !Self::owns_window_focus(window, cx) {
+                    return;
+                }
+                let editor = wb.editors.active().filter(|e| {
+                    e.model_id == model
+                        && e.text_model().version_id == version
+                        && e.document().is("file", &path)
+                        && (!selection || (range.start() != range.end() && range == e.selection()))
+                });
+                if !safe || !wb.agent_root_trusted(&root) || editor.is_none() || !wb.extension_action_available(id) {
+                    wb.agent_chat.active_mut().notice = Some("Choose the file or selection again in a trusted workspace.".into());
+                    cx.notify();
+                    return;
+                }
+                let args = if selection {
+                    Vec::new()
+                } else {
+                    vec![crate::editor::uri_value("file", &path)]
+                };
+                wb.execute_command(id, args, window, cx);
+            });
+        })
+        .detach();
+    }
+
+    fn change_agent_cli(&mut self, extension: Option<PathBuf>) {
+        let session = self.agent_chat.active_mut();
+        session.prefer_extension = extension.is_some();
+        session.approved_extension = extension;
+        session.remote = None;
+        session.notice = Some(
+            if session.prefer_extension {
+                "Using the installed extension CLI."
+            } else {
+                "Using the default CLI."
+            }
+            .into(),
+        );
+        self.store_agent_sessions();
+    }
+
+    fn manage_agent_action(&mut self, action: Manage, window: &mut Window, cx: &mut Context<Self>) {
+        match action {
+            Manage::Status => self.agent_provider_status(cx),
+            Manage::SwitchCli => {
+                let cli = self.agent_cli(cx);
+                if !self.agent_chat.active().available() {
+                    return;
+                }
+                if cli.prefer_extension {
+                    self.change_agent_cli(None);
+                } else if let Some(path) = cli.extension {
+                    self.agent_confirm(
+                        "Run CLI From Installed Extension?",
+                        "Use Extension CLI",
+                        &path.display().to_string(),
+                        window,
+                        cx,
+                        move |wb, _, cx| {
+                            if wb.agent_chat.active().available() && wb.agent_cli(cx).extension.as_ref() == Some(&path) {
+                                wb.change_agent_cli(Some(path));
+                            }
+                        },
+                    );
+                }
+            }
+            Manage::Transfer => self.transfer_agent_answer(window, cx),
+            Manage::RestorePrompt => {
+                let s = self.agent_chat.active_mut();
+                if s.available()
+                    && s.input.value.is_empty()
+                    && s.attachments.is_empty()
+                    && let Some(turn) = s.turns.last().filter(|t| !t.complete)
+                {
+                    s.input.set_value(turn.question.to_string());
+                    s.notice = None;
+                    self.focus_agent_chat(window, cx);
+                }
+            }
+            Manage::File(id, selection) => self.agent_extension_file(id, selection, window, cx),
+            Manage::Extension(id) => {
+                if self.extension_action_available(id) {
+                    self.execute_command(id, Vec::new(), window, cx);
+                }
+            }
+            Manage::Find(id) => {
+                self.execute_command("workbench.extensions.search", vec![serde_json::json!(format!("@id:{id}"))], window, cx);
+            }
+            Manage::Rename => {
+                let title = self.agent_chat.active().label();
+                self.agent_ask("Rename Chat", &title, window, cx, |wb, title, _, _| {
+                    wb.agent_chat.active_mut().title = Some(title.chars().filter(|c| !c.is_control()).take(100).collect());
+                    wb.store_agent_sessions();
+                });
+            }
+            Manage::CopyId => {
+                if let Some(id) = &self.agent_chat.active().remote {
+                    cx.write_to_clipboard(gpui::ClipboardItem::new_string(id.clone()));
+                }
+            }
+            Manage::Reset => {
+                self.agent_chat.active_mut().remote = None;
+                self.store_agent_sessions();
+            }
+            Manage::History => {
+                let save = !self.agent_chat.save;
+                let (title, label, detail) = if save {
+                    (
+                        "Save Chats in This Project?",
+                        "Save Locally and Resume via CLI",
+                        "Keep submitted messages locally. The CLI also saves threads.",
+                    )
+                } else {
+                    (
+                        "Remove Local History for This Project?",
+                        "Disable and Remove",
+                        "Provider threads and worktree registrations remain.",
+                    )
+                };
+                self.agent_confirm(title, label, detail, window, cx, move |wb, _, _| wb.set_agent_history(save));
+            }
+            Manage::Forget | Manage::Clear => {
+                let close = matches!(action, Manage::Forget);
+                let label = if close { "Close Chat" } else { "Clear Chat" };
+                self.agent_confirm(
+                    label,
+                    label,
+                    "Local messages only. Provider threads remain.",
+                    window,
+                    cx,
+                    move |wb, window, cx| {
+                        let session = wb.agent_chat.active();
+                        if !session.available() || close && session.root.is_some() {
+                            return;
+                        }
+                        let provider = session.provider;
+                        wb.forget_agent_history(&session.key.clone());
+                        if close {
+                            wb.agent_chat.chats.remove(0);
+                            if wb.agent_chat.chats.is_empty() {
+                                wb.agent_chat.chats.push(Session::new(provider));
+                            }
+                        } else {
+                            let session = wb.agent_chat.active_mut();
+                            session.remote = None;
+                            session.generation = Arc::new(());
+                            session.turns.clear();
+                            session.context_roots.clear();
+                            if session.input.value.is_empty() {
+                                session.input = InputBox::default();
+                                session.draft_roots.clear();
+                            }
+                            session.detail = None;
+                            session.notice = None;
+                            session.title = None;
+                        }
+                        wb.agent_chat.reset_view();
+                        wb.selected_agent_changed(window, cx);
+                    },
+                );
+            }
+            Manage::TaskInfo => self.agent_tree_info(window, cx),
+            Manage::Remove => self.remove_agent_task(window, cx),
+            Manage::ForgetTask => self.forget_agent_task(window, cx),
+            Manage::Build => self.choose_agent_check(false, window, cx),
+            Manage::Test => self.choose_agent_check(true, window, cx),
+            Manage::Result => self.show_agent_report(),
+        }
+    }
+}

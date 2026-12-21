@@ -355,22 +355,27 @@ impl Workbench {
         let preview = self.refactor_preview.preview.as_ref().expect("rows draw with a preview");
         let text_edit = &preview.edits[edit]["textEdit"];
         let (scheme, path) = (file.uri["scheme"].as_str().unwrap_or("file"), super::host_requests::uri_parts(&file.uri).map(|(_, path)| path).unwrap_or_default());
-        let lines: Vec<String> = match self.editors.model(scheme, &path) {
-            Some(model) => model.document().lines.clone(),
-            None => std::fs::read_to_string(&path).map(|text| text.split('\n').map(str::to_string).collect()).unwrap_or_default(),
+        let document = self.editors.model(scheme, &path).map(|model| model.document());
+        let fallback;
+        let lines = match document.as_deref() {
+            Some(doc) => &doc.lines,
+            None => {
+                fallback = std::fs::read_to_string(&path).map(|text| crate::editor::split_lines(&text).0).unwrap_or_default();
+                &fallback
+            }
         };
-        let (start, end) = edit_range(&preview.edits[edit]);
+        let (start, end) = edit_range(&preview.edits[edit], lines);
         let token_starts = |line: usize| -> Vec<usize> {
-            let Some(model) = self.editors.model(scheme, &path) else { return vec![0] };
+            let Some(doc) = document.as_deref() else { return vec![0] };
             let Some(text) = lines.get(line.wrapping_sub(1)) else { return vec![0] };
             let mut starts = vec![0];
-            for (end, ..) in model.document().tokens.line_tokens(&lines, line - 1) {
+            for (end, ..) in doc.tokens.line_tokens(lines, line - 1) {
                 starts.push(text[..end.min(text.len())].chars().count());
             }
             starts.pop();
             starts
         };
-        let (prefix, selecting, suffix) = text_edit_parts(&lines, start, end, &token_starts(start.0), &token_starts(end.0));
+        let (prefix, selecting, suffix) = text_edit_parts(lines, start, end, &token_starts(start.0), &token_starts(end.0));
         let inserting = text_edit["text"].as_str().unwrap_or_default().to_string();
         let span = |text: String| div().child(text.replace('\n', " "));
         div()
@@ -413,15 +418,22 @@ impl Workbench {
         let preview = self.refactor_preview.preview.as_ref().expect("rows draw with a preview");
         let scheme = file.uri["scheme"].as_str().unwrap_or("file").to_string();
         let path = super::host_requests::uri_parts(&file.uri).map(|(_, path)| path).unwrap_or_default();
-        let original = match self.editors.model(&scheme, &path) {
-            Some(model) => model.document().lines.join("\n"),
-            None => std::fs::read_to_string(&path).unwrap_or_default(),
+        let text = {
+            let document = self.editors.model(&scheme, &path).map(|model| model.document());
+            let fallback;
+            let lines = match document.as_deref() {
+                Some(doc) => &doc.lines,
+                None => {
+                    fallback = crate::editor::split_lines(&std::fs::read_to_string(&path).unwrap_or_default()).0;
+                    &fallback
+                }
+            };
+            let edits = file.text_edits.iter().filter(|&&index| preview.checked[index]).map(|&index| {
+                let (start, end) = edit_range(&preview.edits[index], lines);
+                (start, end, preview.edits[index]["textEdit"]["text"].as_str().unwrap_or_default().to_string())
+            });
+            apply_text_edits(&lines.join("\n"), edits.collect())
         };
-        let edits = file.text_edits.iter().filter(|&&index| preview.checked[index]).map(|&index| {
-            let (start, end) = edit_range(&preview.edits[index]);
-            (start, end, preview.edits[index]["textEdit"]["text"].as_str().unwrap_or_default().to_string())
-        });
-        let text = apply_text_edits(&original, edits.collect());
         let selection = edit.map(|index| preview.edits[index]["textEdit"]["range"].clone()).unwrap_or(Value::Null);
         self.set_refactor_preview_model(&path, &text, cx);
         let original = Side { scheme, path: path.clone() };
@@ -453,13 +465,33 @@ fn row_key(category: Option<usize>, file: &str) -> String {
     }
 }
 
-/// A text edit's range as 1-based (line, column) pairs.
-fn edit_range(edit: &Value) -> ((usize, usize), (usize, usize)) {
+fn utf16_range(edit: &Value) -> ((usize, usize), (usize, usize)) {
     let range = &edit["textEdit"]["range"];
     let at = |key: &str| range[key].as_u64().unwrap_or(1) as usize;
     ((at("startLineNumber"), at("startColumn")), (at("endLineNumber"), at("endColumn")))
 }
 
 fn range_start(edit: &Value) -> (usize, usize) {
-    edit_range(edit).0
+    utf16_range(edit).0
+}
+
+/// The DTO uses UTF-16 offsets. Both bulk_edit_preview helpers count Unicode scalar values.
+fn edit_range(edit: &Value, lines: &[String]) -> ((usize, usize), (usize, usize)) {
+    let (start, end) = utf16_range(edit);
+    let convert = |(line, column): (usize, usize)| {
+        let line = line.clamp(1, lines.len().max(1));
+        let text = lines.get(line - 1).map(String::as_str).unwrap_or_default();
+        (line, 1 + crate::editor::char_column(text, column.saturating_sub(1)))
+    };
+    (convert(start), convert(end))
+}
+
+#[cfg(test)]
+#[test]
+fn preview_utf16_range_matches_applied_text() {
+    let lines = vec!["😀abc".to_owned()];
+    let edit = json!({"textEdit":{"range":{"startLineNumber":1,"startColumn":4,"endLineNumber":1,"endColumn":5}}});
+    let (start, end) = edit_range(&edit, &lines);
+    assert_eq!(text_edit_parts(&lines, start, end, &[0], &[0]).1, "b");
+    assert_eq!(apply_text_edits(&lines[0], vec![(start, end, "X".into())]), "😀aXc");
 }

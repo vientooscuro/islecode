@@ -90,6 +90,15 @@ impl InputBox {
         self.typing = false;
     }
 
+    /// The chat draft associates workspace context with steps that can be undone.
+    pub(crate) fn undo_depth(&self) -> usize {
+        self.undo_stack.len()
+    }
+
+    pub(crate) fn redo_value(&self) -> Option<&str> {
+        self.redo_stack.last().map(|(value, _)| value.as_str())
+    }
+
     /// Cmd+Z and Shift+Cmd+Z in the input element.
     pub fn undo(&mut self, redo: bool) {
         let (from, to) = if redo { (&mut self.redo_stack, &mut self.undo_stack) } else { (&mut self.undo_stack, &mut self.redo_stack) };

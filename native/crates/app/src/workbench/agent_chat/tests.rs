@@ -1,0 +1,726 @@
+use super::super::islands::tests::{Folder, run, window};
+use super::*;
+
+#[gpui::test]
+fn agent_replacement_requires_confirmation_and_rejects_stale_edits(cx: &mut gpui::TestAppContext) {
+    let folder = Folder::new("agent-preview");
+    let (wb, cx) = window(&folder, "islands", cx);
+    let path = folder.0.join("OzmaBot/api/auth.py");
+    wb.update_in(cx, |wb, window, cx| {
+        wb.workspace_trust.enabled = false;
+        wb.open_file_in_active_group("file", path, false, window, cx);
+    });
+    cx.run_until_parked();
+    run(&wb, "islecode.toolWindow.agents", cx);
+    wb.update_in(cx, |wb, window, cx| {
+        let editor = wb.editors.active_mut().unwrap();
+        editor.move_to(crate::editor::Position::new(0, 0), false);
+        editor.move_to(crate::editor::Position::new(0, 6), true);
+        wb.attach_agent_selection(window, cx);
+    });
+    cx.run_until_parked();
+    wb.update_in(cx, |wb, window, cx| {
+        assert!(wb.agent_chat.input().value.contains("auth.py:1-1\n```\nimport\n```"));
+        let chat = &mut wb.agent_chat.chats[0];
+        chat.turns.push(Turn {
+            answer: "Try this:\n```python\nfrom\n```".into(),
+            ..Default::default()
+        });
+        chat.finish(Ok(None));
+        wb.preview_agent_replacement(0, window, cx);
+    });
+    cx.run_until_parked();
+    let line = |cx: &mut gpui::VisualTestContext| wb.read_with(cx, |wb, _| wb.editors.active().unwrap().document().lines[0].clone());
+    assert_eq!(line(cx), "import os");
+    run(&wb, "refactorPreview.discard", cx);
+    assert_eq!(line(cx), "import os");
+    wb.update_in(cx, |wb, window, cx| {
+        wb.preview_agent_replacement(0, window, cx);
+        wb.agent_chat.select(Provider::Claude);
+    });
+    run(&wb, "refactorPreview.apply", cx);
+    assert_eq!(line(cx), "import os");
+    wb.update_in(cx, |wb, window, cx| {
+        wb.agent_chat.select(Provider::Codex);
+        wb.preview_agent_replacement(0, window, cx);
+        wb.agent_chat.active_mut().turns.clear();
+    });
+    run(&wb, "refactorPreview.apply", cx);
+    assert_eq!(line(cx), "import os");
+    wb.update_in(cx, |wb, window, cx| {
+        wb.agent_chat
+            .active_mut()
+            .turns
+            .push(exchange("again".into(), "Try this:\n```python\nfrom\n```"));
+        wb.preview_agent_replacement(0, window, cx);
+    });
+    run(&wb, "refactorPreview.apply", cx);
+    assert_eq!(line(cx), "from os");
+    wb.update_in(cx, |wb, window, cx| {
+        let editor = wb.editors.active_mut().unwrap();
+        editor.move_to(crate::editor::Position::new(0, 0), false);
+        editor.move_to(crate::editor::Position::new(0, 4), true);
+        wb.preview_agent_replacement(0, window, cx);
+        wb.run_on_active_editor(|editor| editor.type_text("later"), cx);
+    });
+    run(&wb, "refactorPreview.apply", cx);
+    assert_eq!(line(cx), "later os");
+}
+
+#[test]
+fn stopped_turn_is_not_replayed() {
+    let mut session = Session::new(Provider::Codex);
+    session.turns.push(Turn {
+        question: "first".into(),
+        finished: Some("answer".into()),
+        complete: true,
+        ..Default::default()
+    });
+    session.turns.push(Turn {
+        question: "private".into(),
+        answer: "partial".into(),
+        ..Default::default()
+    });
+    session.job = Some(Job::new("Working"));
+    session.job.as_mut().unwrap().stop();
+    session.finish(Ok(None));
+    let prompt = session.prompt("next");
+    assert!(prompt.contains("answer") && prompt.ends_with("next"));
+    assert!(!prompt.contains("private") && !prompt.contains("partial"));
+}
+
+#[gpui::test]
+fn agent_panel_preserves_drafts(cx: &mut gpui::TestAppContext) {
+    let folder = Folder::new("agent-drafts");
+    let (wb, cx) = window(&folder, "islands", cx);
+    run(&wb, "islecode.toolWindow.agents", cx);
+    cx.simulate_input("first");
+    cx.simulate_keystrokes("shift-enter");
+    cx.simulate_input("second");
+    wb.update(cx, |wb, _| {
+        assert!(wb.panel_view_visible(PANEL));
+        assert_eq!(wb.agent_chat.input().value, "first\nsecond");
+        wb.agent_chat.select(Provider::Claude);
+        assert!(wb.agent_chat.input().value.is_empty());
+        wb.agent_chat.input_mut().insert(None, "separate");
+        wb.agent_chat.select(Provider::Codex);
+        assert_eq!(wb.agent_chat.input().value, "first\nsecond");
+    });
+}
+
+fn exchange(question: String, answer: &str) -> Turn {
+    let mut turn = Turn {
+        question: question.into(),
+        answer: answer.to_owned(),
+        ..Default::default()
+    };
+    turn.finish(true);
+    turn
+}
+
+#[gpui::test]
+fn switch_chat_keeps_drafts_and_renders_only_visible_turns(cx: &mut gpui::TestAppContext) {
+    use super::super::islands::tests::click;
+    let folder = Folder::new("agent-picker");
+    let (wb, cx) = window(&folder, "islands", cx);
+    run(&wb, "islecode.agents.focus", cx);
+    cx.simulate_input("codex draft");
+    click("agents-claude", cx);
+    cx.simulate_input("claude draft");
+    wb.update(cx, |wb, cx| {
+        assert_eq!(wb.agent_chat.active().provider, Provider::Claude);
+        let session = wb.agent_chat.active_mut();
+        session.turns = (0..MAX_TURNS)
+            .map(|i| exchange(format!("Row {i}"), "**Answer**\n\n```rust\nfn example() {}\n```"))
+            .collect();
+        wb.agent_chat.reset_view();
+        cx.notify();
+    });
+    cx.run_until_parked();
+    let count = wb.read_with(cx, |wb, _| wb.agent_chat.drawn.get());
+    assert!(count > 0 && count < MAX_TURNS, "drew {count} turns");
+    click("agents-new", cx);
+    assert!(wb.read_with(cx, |wb, _| wb.agent_chat.input().value.is_empty()));
+    run(&wb, "islecode.agents.history", cx);
+    cx.simulate_input("Row 0");
+    cx.simulate_keystrokes("enter");
+    cx.run_until_parked();
+    assert_eq!(wb.read_with(cx, |wb, _| wb.agent_chat.input().value.clone()), "claude draft");
+    click("agents-codex", cx);
+    assert_eq!(wb.read_with(cx, |wb, _| wb.agent_chat.input().value.clone()), "codex draft");
+}
+
+#[gpui::test]
+fn project_history_is_opt_in_lazy_and_never_stores_drafts(cx: &mut gpui::TestAppContext) {
+    let folder = Folder::new("agent-store");
+    let (wb, cx) = window(&folder, "islands", cx);
+    wb.update(cx, |wb, _| {
+        let storage = wb.workspace_storage.clone();
+        let session = wb.agent_chat.active_mut();
+        let key = session.key.clone();
+        session.input.insert(None, "unfinished");
+        session.turns.push(exchange("previous".into(), "response"));
+        session.model = Some("sonnet".into());
+        session.remote = Some("12345678-1234-1234-1234-123456789abc".into());
+        wb.store_agent_sessions();
+        assert_eq!(storage.lock().unwrap().items_with_prefix("islecode.agents.").count(), 0);
+        wb.set_agent_history(true);
+        assert!(
+            !storage
+                .lock()
+                .unwrap()
+                .items_with_prefix("islecode.agents.")
+                .any(|(_, v)| v.contains("unfinished"))
+        );
+        wb.workspace_storage = super::super::part_grid::tests::stores().workspace;
+        wb.restore_agent_sessions();
+        assert!(wb.agent_chat.find(&key).is_none() && !wb.agent_chat.save);
+        wb.workspace_storage = storage.clone();
+        wb.restore_agent_sessions();
+        assert!(wb.agent_chat.active().pending_history && wb.agent_chat.active().turns.is_empty());
+        wb.load_agent_history();
+        assert_eq!(wb.agent_chat.active().model.as_deref(), Some("sonnet"));
+        assert_eq!(wb.agent_chat.active().prompt("next"), "next");
+        assert_eq!(wb.agent_chat.active().turns[0].finished.as_deref(), Some("response"));
+        assert!(wb.agent_chat.input().value.is_empty());
+        wb.set_agent_history(false);
+        assert!(wb.agent_chat.active().prompt("next").contains("response"));
+        assert_eq!(storage.lock().unwrap().items_with_prefix("islecode.agents.").count(), 0);
+        let session = wb.agent_chat.active_mut();
+        session.root = Some(folder.0.join("OzmaBot"));
+        session.title = Some("confidential".into());
+        wb.store_agent_sessions();
+        let stored = storage.lock().unwrap();
+        let index = stored.get("islecode.agents.v1").unwrap();
+        assert!(index.contains(&key) && !index.contains("confidential") && !index.contains("previous") && !index.contains("sonnet"));
+    });
+}
+
+#[gpui::test]
+fn approvals_stay_with_their_worker_and_only_reads_can_be_remembered(cx: &mut gpui::TestAppContext) {
+    use super::super::islands::tests::click;
+    let folder = Folder::new("agent-approval");
+    let (wb, cx) = window(&folder, "islands", cx);
+    run(&wb, "islecode.agents.focus", cx);
+    let (key, worker) = wb.update(cx, |wb, _| {
+        wb.workspace_trust.enabled = false;
+        let s = wb.agent_chat.active_mut();
+        s.root = Some(folder.0.join("OzmaBot"));
+        s.turns.push(Turn::default());
+        let job = Job::new("Running");
+        let worker = job.cancel.clone();
+        s.job = Some(job);
+        let key = s.key.clone();
+        wb.agent_chat.reset_view();
+        (key, worker)
+    });
+    let ask = |read_only, cx: &mut gpui::VisualTestContext| {
+        let (reply, rx) = std::sync::mpsc::channel();
+        wb.update(cx, |wb, cx| {
+            wb.agent_message(
+                &key,
+                &worker,
+                Message::Event(Event::Approval {
+                    title: "Access".into(),
+                    detail: "File".into(),
+                    read_only,
+                    reply,
+                }),
+                cx,
+            )
+        });
+        cx.run_until_parked();
+        rx
+    };
+    let first = ask(true, cx);
+    click("agents-allow-reads", cx);
+    assert!(first.try_recv().unwrap());
+    assert!(ask(true, cx).try_recv().unwrap());
+    let edit = ask(false, cx);
+    assert!(edit.try_recv().is_err());
+    click("agents-deny", cx);
+    assert!(!edit.try_recv().unwrap());
+    click("agents-claude", cx);
+    let pending = ask(false, cx);
+    wb.update(cx, |wb, cx| {
+        assert!(wb.agent_chat.active().job.is_none());
+        wb.agent_message(&key, &Arc::default(), Message::Done(Ok(None)), cx);
+        assert!(wb.agent_chat.find(&key).unwrap().job.is_some());
+        wb.cancel_agent_jobs();
+        assert!(!pending.try_recv().unwrap());
+        assert!(worker.load(Ordering::Acquire));
+        wb.agent_message(&key, &worker, Message::Done(Ok(None)), cx);
+        let task = wb.agent_chat.find(&key).unwrap();
+        assert!(task.unread && !task.turns[0].complete);
+        assert!(wb.agent_chat.active().turns.is_empty());
+    });
+}
+
+#[gpui::test]
+fn snapshot_includes_unsaved_edits_and_excludes_private_diagnostics(cx: &mut gpui::TestAppContext) {
+    let folder = Folder::new("agent-context");
+    let (wb, cx) = window(&folder, "islands", cx);
+    let root = folder.0.join("OzmaBot");
+    let file = root.join("api/auth.py");
+    wb.update_in(cx, |wb, window, cx| {
+        wb.workspace_trust.enabled = false;
+        wb.open_file_in_active_group("file", file.clone(), false, window, cx);
+    });
+    cx.run_until_parked();
+    wb.update(cx, |wb, cx| {
+        use serde_json::json;
+        wb.run_on_active_editor(|editor| editor.type_text("# draft\n"), cx);
+        wb.attach_agent_file(file.clone(), cx);
+        wb.run_on_active_editor(|editor| editor.type_text("# later\n"), cx);
+        assert!(wb.agent_file_root(&root.join(".env.production")).is_none());
+        assert!(wb.agent_file_root(&folder.0.join("outside.rs")).is_none());
+        let marker = |path: &Path, message: &str| {
+            json!([crate::editor::uri_value("file",path),
+            [{"message":message,"source":"test","severity":8,"startLineNumber":1,"startColumn":1,"endLineNumber":1,"endColumn":2}]])
+        };
+        wb.change_many_markers("agent-test", &json!([marker(&file, "syntax"), marker(&root.join(".env"), "excluded")]), cx);
+    });
+    cx.run_until_parked();
+    wb.update(cx, |wb, cx| {
+        let session = wb.agent_chat.active_mut();
+        session.input.insert(None, "Explain");
+        let snapshot = session.question().unwrap();
+        assert!(
+            snapshot.contains("# draft") && !snapshot.contains("# later") && !snapshot.contains("syntax"),
+            "{snapshot}"
+        );
+        session.attach("large".into(), "0".repeat(LIMIT), Vec::new());
+        assert_eq!(session.attachments.len(), 1);
+        session.attachments.clear();
+        assert_eq!(session.question().unwrap(), "Explain");
+        wb.attach_agent_problems(cx);
+    });
+    cx.run_until_parked();
+    wb.update(cx, |wb, _| {
+        let problems = wb.agent_chat.active().question().unwrap();
+        assert!(
+            problems.contains("api/auth.py:1:1") && problems.contains("syntax") && !problems.contains("excluded"),
+            "{problems}"
+        );
+        wb.workspace_trust.enabled = true;
+        assert!(!wb.agent_can_run(wb.agent_chat.active()));
+        wb.agent_chat.active_mut().attachments.clear();
+        assert!(
+            wb.agent_can_run(wb.agent_chat.active()),
+            "removing a draft attachment releases its trust requirement"
+        );
+        assert!(wb.agent_can_run(&Session::new(Provider::Claude)));
+    });
+}
+
+/// Run explicitly with both local CLIs signed in. This uses model quota and
+/// synthetic files only. No provider history, source tree or automatic shell.
+#[cfg(unix)]
+#[gpui::test]
+#[ignore = "uses the installed Codex and Claude Code CLIs and model quota"]
+fn live_native_worktree_round_trip(cx: &mut gpui::TestAppContext) {
+    exercise_worktrees(cx, false);
+}
+
+#[cfg(target_os = "macos")]
+#[gpui::test]
+#[ignore = "uses both installed agent extensions and model quota"]
+fn live_extension_worktree_round_trip(cx: &mut gpui::TestAppContext) {
+    exercise_worktrees(cx, true);
+}
+
+#[cfg(unix)]
+fn exercise_worktrees(cx: &mut gpui::TestAppContext, bundled: bool) {
+    use super::super::part_grid::tests::{open, stores};
+    use crate::git_log::tests::TestRepository;
+    use std::time::{Duration, Instant};
+    let repo = TestRepository::new("agent-native");
+    repo.commit("sample.txt", "plum\n", "fixture");
+    let stores = stores();
+    stores
+        .workspace
+        .lock()
+        .unwrap()
+        .set("workbench.panelpart.activepanelid", super::super::output_view::OUTPUT_VIEW_ID.into());
+    let mut installed = Vec::new();
+    if bundled {
+        let folder = crate::home_dir().unwrap().join(".islecode/extensions");
+        let index: serde_json::Value = serde_json::from_slice(&std::fs::read(folder.join("extensions.json")).unwrap()).unwrap();
+        for p in [Provider::Claude, Provider::Codex] {
+            let entry = index
+                .as_array()
+                .unwrap()
+                .iter()
+                .find(|e| e["identifier"]["id"] == p.extension_id())
+                .expect("install official extension");
+            let path = folder.join(entry["relativeLocation"].as_str().unwrap());
+            assert_eq!(path.parent(), Some(folder.as_path()));
+            installed.push(exthost::scan::scan_extension(&path, false).unwrap());
+        }
+        cx.update(|cx| {
+            cx.set_global(crate::AppState {
+                args: Vec::new(),
+                runtime: exthost::Runtime::Bun,
+                user_data: repo.sibling("data"),
+                app_root: PathBuf::from(env!("VSCODE_SRC")),
+                builtins: Vec::new(),
+                user_extensions_folder: folder,
+                shared_storage: stores.profile.clone(),
+            })
+        });
+    }
+    let (wb, cx) = open(Some(repo.root.clone()), &stores, cx);
+    // CLI readers wake the GPUI test scheduler from OS threads.
+    cx.executor().allow_parking();
+    wb.update(cx, |wb, _| {
+        wb.workspace_trust.enabled = false;
+        wb.host.set_running_extensions(&installed);
+        wb.extensions.extend(installed);
+    });
+    run(&wb, "islecode.agents.focus", cx);
+    let mut tasks = Vec::new();
+    for (provider, new) in [(Provider::Codex, "mango"), (Provider::Claude, "kiwi")] {
+        let cli = wb.update(cx, |wb, cx| {
+            wb.agent_chat.select(provider);
+            wb.agent_chat.active_mut().prefer_extension = bundled;
+            if bundled {
+                assert!(wb.extension_action_available(actions::sidebar(provider)));
+                for command in match provider {
+                    Provider::Codex => ["chatgpt.addToThread", "chatgpt.addFileToThread"],
+                    Provider::Claude => ["claude-vscode.insertAtMention", "claude-vscode.addToChat"],
+                } {
+                    assert!(wb.extension_action_available(command), "missing extension contribution {command}");
+                }
+            }
+            wb.agent_cli(cx)
+        });
+        let status = agent_runtime::provider_status(provider, cli).unwrap();
+        assert_eq!(status.contains("Installed extension CLI"), bundled);
+        assert!(
+            status.contains("Chat · Available") && status.contains("Worktree tools · Available") && status.contains("Resume · Available"),
+            "{provider:?} capabilities"
+        );
+        wb.update_in(cx, |wb, window, cx| {
+            wb.create_agent_task(repo.root.clone(), window, cx);
+        });
+        cx.run_until_parked();
+        let tree = wb.read_with(cx, |wb, _| wb.agent_chat.active().tree.clone().expect("registered"));
+        tasks.push((tree.clone(), new));
+        wb.update(cx, |wb, cx| {
+            assert_eq!(wb.agent_cli(cx).prefer_extension, bundled);
+            let s = wb.agent_chat.active_mut();
+            assert!(!s.key.is_empty() && s.provider == provider);
+            let prompt = format!(
+                "First read sample.txt. Then edit it by replacing the single word with {new}, keeping the newline. \
+                 End with a brief answer. Use the read and edit tools."
+            );
+            s.input.insert(None, &prompt);
+            wb.send_agent_message(cx);
+        });
+    }
+    let deadline = Instant::now() + Duration::from_secs(150);
+    let mut approved = [0u32; 2];
+    loop {
+        cx.run_until_parked();
+        let complete = wb.update(cx, |wb, cx| {
+            let mut idle = true;
+            for (i, (tree, new)) in tasks.iter().enumerate() {
+                let s = wb.agent_chat.find(&tree.key).unwrap();
+                if let Some(job) = &s.job {
+                    idle = false;
+                    if let Some(p) = &job.permission {
+                        assert!(p.detail.contains("sample.txt") && (p.read_only || p.detail.contains(new)));
+                        let id = p.id;
+                        approved[i] += 1;
+                        wb.answer_agent_permission(&tree.key, id, true, false, cx);
+                    }
+                } else {
+                    assert!(s.turns.last().is_some_and(|t| t.complete), "{:?}: {:?}", s.provider, s.notice);
+                    assert!(s.remote.is_none());
+                }
+            }
+            idle
+        });
+        if complete {
+            break;
+        }
+        assert!(Instant::now() < deadline, "native worktree round trip timed out");
+        std::thread::sleep(Duration::from_millis(25));
+    }
+    for (i, (tree, new)) in tasks.iter().enumerate() {
+        assert!(approved[i] >= 2);
+        assert_eq!(std::fs::read_to_string(tree.path.join("sample.txt")).unwrap(), format!("{new}\n"));
+    }
+    assert_eq!(repo.read("sample.txt"), "plum\n");
+    wb.update_in(cx, |wb, window, cx| wb.review_agent_task(window, cx));
+    cx.run_until_parked();
+    run(&wb, "refactorPreview.apply", cx);
+    wb.read_with(cx, |wb, _| {
+        assert_eq!(wb.editors.model("file", &repo.root.join("sample.txt")).unwrap().document().lines[0], "kiwi");
+    });
+    assert_eq!(repo.read("sample.txt"), "plum\n");
+}
+
+#[gpui::test]
+fn copy_to_other_provider_only_attaches_the_chosen_answer(cx: &mut gpui::TestAppContext) {
+    use super::super::islands::tests::click;
+    let folder = Folder::new("agent-transfer");
+    let (wb, cx) = window(&folder, "islands", cx);
+    run(&wb, "islecode.agents.focus", cx);
+    wb.update(cx, |wb, cx| {
+        let s = wb.agent_chat.active_mut();
+        s.turns.push(exchange("not copied".into(), "private question"));
+        s.turns.push(exchange("context".into(), "**answer**"));
+        s.input.insert(None, "unsent");
+        wb.agent_chat.reset_view();
+        cx.notify();
+    });
+    cx.run_until_parked();
+    click("agents-answer-1", cx);
+    assert_eq!(
+        wb.read_with(cx, |wb, _| wb.agent_chat.active().detail.as_ref().unwrap().text.to_string()),
+        "**answer**"
+    );
+    click("agents-back", cx);
+    run(&wb, "islecode.agents.transfer", cx);
+    wb.update(cx, |wb, _| {
+        let s = wb.agent_chat.active();
+        assert_eq!(s.provider, Provider::Claude);
+        assert!(s.remote.is_none() && s.turns.is_empty() && s.job.is_none() && s.root.is_none());
+        assert_eq!(s.attachments.len(), 1);
+        assert_eq!(s.attachments[0].text.as_ref(), "**answer**");
+        assert!(s.question().is_err());
+        assert_eq!(wb.agent_chat.chats[1].input.value, "unsent");
+    });
+}
+
+#[gpui::test]
+fn terminal_command_snapshots_the_selection_and_never_the_command_line(cx: &mut gpui::TestAppContext) {
+    use crate::terminal::{FinishedCommand, ShellLaunchConfig, TerminalInstance, colors::TerminalColors};
+    let folder = Folder::new("agent-terminal");
+    let (wb, cx) = window(&folder, "islands", cx);
+    wb.update(cx, |wb, _| {
+        wb.workspace_trust.enabled = false;
+        let launch = ShellLaunchConfig {
+            extension_pty: true,
+            ..Default::default()
+        };
+        let id = wb.terminal_view.reserve_id();
+        let (mut terminal, _) = TerminalInstance::new(id, launch, 80, 24, wb.terminal_config());
+        terminal.process(b"selected text", &TerminalColors::new(&wb.theme));
+        terminal.select_all();
+        terminal.commands.push(FinishedCommand {
+            command: "private command".into(),
+            output: "output".into(),
+            exit_code: Some(7),
+            ..Default::default()
+        });
+        // Use an in-memory PTY fixture without spawning a shell.
+        terminal.launch.extension_pty = false;
+        wb.terminal_view.instances.push(terminal);
+        wb.terminal_view.add_group(id);
+    });
+    run(&wb, "islecode.agents.terminal", cx);
+    wb.update(cx, |wb, cx| {
+        wb.attach_terminal(false, cx);
+        let session = wb.agent_chat.active_mut();
+        session.input.insert(None, "Explain");
+        let question = session.question().unwrap();
+        assert!(
+            question.contains("selected text") && question.contains("exit 7") && question.contains("output") && !question.contains("private command"),
+            "{question}"
+        );
+        assert!(session.job.is_none());
+    });
+}
+
+#[gpui::test]
+fn stop_one_request_does_not_drop_another_sessions_response(cx: &mut gpui::TestAppContext) {
+    let folder = Folder::new("agent-two");
+    let (wb, cx) = window(&folder, "islands", cx);
+    wb.update(cx, |wb, cx| {
+        let start = |s: &mut Session| {
+            let job = Job::new("running");
+            let token = job.cancel.clone();
+            s.turns.push(Turn::default());
+            s.job = Some(job);
+            (s.key.clone(), token)
+        };
+        let (first, a) = start(wb.agent_chat.active_mut());
+        wb.agent_chat.add(Provider::Claude);
+        let (second, b) = start(wb.agent_chat.active_mut());
+        wb.agent_chat.reset_view();
+        wb.agent_message(&first, &a, Message::Event(Event::Text("result for A".into())), cx);
+        wb.stop_active_agent(cx);
+        assert!(!a.load(Ordering::Acquire) && b.load(Ordering::Acquire));
+        wb.agent_message(&second, &b, Message::Event(Event::Text("late for B".into())), cx);
+        wb.agent_message(&first, &a, Message::Done(Ok(Some("12345678-1234-1234-1234-123456789abc".to_owned()))), cx);
+        wb.agent_message(&second, &b, Message::Done(Ok(None)), cx);
+        let stopped = wb.agent_chat.active();
+        assert!(!stopped.turns[0].complete && stopped.turns[0].finished.as_deref() == Some(""));
+        let completed = wb.agent_chat.find(&first).unwrap();
+        assert!(completed.unread && completed.turns[0].complete);
+        assert_eq!(completed.turns[0].finished.as_deref(), Some("result for A"));
+        assert_eq!(completed.prompt("continue"), "continue");
+    });
+}
+
+#[cfg(unix)]
+#[gpui::test]
+fn review_refuses_a_changed_worktree_and_releases_its_guard(cx: &mut gpui::TestAppContext) {
+    use super::super::part_grid::tests::{open, stores};
+    use crate::git_log::tests::TestRepository;
+    let repo = TestRepository::new("agent-guard");
+    repo.commit("sample.txt", "original\n", "base");
+    let tree = Tree::create(&repo.root, &new_key()).unwrap();
+    std::fs::write(tree.path.join("sample.txt"), "proposed\n").unwrap();
+    let stores = stores();
+    stores
+        .workspace
+        .lock()
+        .unwrap()
+        .set("workbench.panelpart.activepanelid", super::super::output_view::OUTPUT_VIEW_ID.into());
+    let (wb, cx) = open(Some(repo.root.clone()), &stores, cx);
+    wb.update_in(cx, |wb, window, cx| {
+        wb.workspace_trust.enabled = false;
+        let s = wb.agent_chat.active_mut();
+        s.root = Some(repo.root.clone());
+        s.key = tree.key.clone();
+        s.tree = Some(tree.clone());
+        wb.review_agent_task(window, cx);
+    });
+    cx.run_until_parked();
+    assert!(wb.read_with(cx, |wb, _| wb.agent_chat.active().reviewing()));
+    std::fs::write(tree.path.join("sample.txt"), "changed\n").unwrap();
+    run(&wb, "refactorPreview.apply", cx);
+    wb.read_with(cx, |wb, _| {
+        assert!(wb.agent_chat.active().available());
+        assert!(wb.editors.model("file", &repo.root.join("sample.txt")).is_none_or(|model| !model.is_dirty()));
+    });
+    assert_eq!(repo.read("sample.txt"), "original\n");
+}
+
+#[gpui::test]
+fn removal_observes_a_worktree_open_in_another_window(cx: &mut gpui::TestAppContext) {
+    let other = Folder::new("agent-other");
+    let (other_wb, _) = window(&other, "islands", cx);
+    let owner = Folder::new("agent-owner");
+    let (owner_wb, cx) = window(&owner, "islands", cx);
+    let mut tree = Tree {
+        root: owner.0.join("OzmaBot"),
+        path: other.0.join("OzmaBot"),
+        key: new_key(),
+        base: "0".repeat(40),
+    };
+    owner_wb.update_in(cx, |wb, window, cx| {
+        assert!(wb.agent_tree_open_elsewhere(&tree, window, cx));
+        tree.path = other.0.join("not-open");
+        assert!(!wb.agent_tree_open_elsewhere(&tree, window, cx));
+    });
+    drop(other_wb);
+}
+
+#[gpui::test]
+fn multi_root_sessions_keep_task_links_and_load_only_submitted_context(cx: &mut gpui::TestAppContext) {
+    let folder = Folder::new("multi-root-agents");
+    let (wb, cx) = window(&folder, "islands", cx);
+    wb.update(cx, |wb, _| {
+        let roots = (0..100).map(|i| folder.0.join(format!("{i}-{}", "r".repeat(90)))).collect::<Vec<_>>();
+        for i in 0..MAX_CHATS {
+            if i > 0 {
+                assert!(wb.agent_chat.add(Provider::Codex));
+            }
+            let session = wb.agent_chat.active_mut();
+            session.turns.push(exchange("review".into(), "done"));
+            session.attach("Output".into(), "excerpt".into(), roots.clone());
+            session.submit_context();
+            session.attach("Draft".into(), "private".into(), vec![folder.0.join("unsent")]);
+            session.root = Some(folder.0.clone());
+        }
+        let task = wb.agent_chat.active().key.clone();
+        wb.set_agent_history(true);
+        wb.restore_agent_sessions();
+        assert_eq!(wb.agent_chat.chats.len(), MAX_CHATS);
+        assert_eq!(wb.agent_chat.active().key, task);
+        assert_eq!(wb.agent_chat.active().root, Some(folder.0.clone()));
+        assert!(wb.agent_chat.active().context_roots.is_empty());
+        wb.load_agent_history();
+        let session = wb.agent_chat.active();
+        assert_eq!(session.context_roots.len(), roots.len());
+        assert!(roots.iter().all(|r| session.context_roots.contains(r)));
+        assert_eq!(session.turns.len(), 1);
+    });
+}
+
+#[gpui::test]
+fn disabling_an_agent_extension_revokes_its_actions_and_worker(cx: &mut gpui::TestAppContext) {
+    let folder = Folder::new("agent-registry");
+    let (wb, cx) = window(&folder, "islands", cx);
+    wb.update(cx, |wb, cx| {
+        let id = "chatgpt.addToThread";
+        let path = folder.0.join("openai.chatgpt-test");
+        let session = wb.agent_chat.active_mut();
+        let mut job = Job::new("Test request");
+        let extension = ExtensionLaunch::new(path.clone());
+        assert!(extension.claim());
+        job.extension = Some(extension);
+        let token = job.cancel.clone();
+        session.job = Some(job);
+        session.approved_extension = Some(path.clone());
+        let mut ext = exthost::scan::ScannedExtension {
+            id: "other.provider".into(),
+            location: path,
+            description: Arc::new(serde_json::json!({"main":"main.js","contributes":{"commands":[{"command":id,"title":"Add to Thread"}]}})),
+        };
+        wb.host.activation_events.insert(format!("onCommand:{id}"));
+        wb.extensions.push(ext.clone());
+        assert!(!wb.extension_action_available(id));
+        ext.id = Provider::Codex.extension_id().into();
+        wb.set_running_extensions(vec![ext], cx);
+        assert!(wb.extension_action_available(id));
+        assert!(!token.load(Ordering::Acquire));
+        assert!(wb.agent_chat.add(Provider::Claude));
+        let mut pending = Job::new("Resolving default CLI");
+        let candidate = ExtensionLaunch::new(folder.0.join("anthropic.claude-code-test"));
+        pending.extension = Some(candidate.clone());
+        wb.agent_chat.active_mut().job = Some(pending);
+        wb.set_running_extensions(Vec::new(), cx);
+        assert!(!candidate.claim(), "a revoked package cannot start after repository preparation");
+        assert!(token.load(Ordering::Acquire));
+        assert!(!wb.agent_chat.active().stopped());
+        wb.agent_chat.select(Provider::Codex);
+        assert!(wb.agent_chat.active().approved_extension.is_none());
+        assert!(!wb.extension_action_available(id));
+    });
+}
+
+#[gpui::test]
+fn inline_context_follows_clear_undo_redo_and_new_edits(cx: &mut gpui::TestAppContext) {
+    let folder = Folder::new("draft-undo");
+    let (wb, cx) = window(&folder, "islands", cx);
+    wb.update_in(cx, |wb, window, cx| {
+        let root = folder.0.join("removed");
+        wb.agent_chat.active_mut().insert_selection("from editor", vec![root.clone()]);
+        let mut step = |edit: fn(&mut InputBox), guarded: bool| {
+            wb.edit_input_box(InputId::AgentChat, window, cx, edit);
+            assert_eq!(!wb.agent_can_run(wb.agent_chat.active()), guarded);
+        };
+        step(
+            |input| {
+                input.select_all();
+                input.insert(None, "");
+            },
+            false,
+        );
+        step(|input| input.undo(false), true);
+        step(|input| input.undo(true), false);
+        step(|input| input.insert(None, "new prompt"), false);
+        step(|input| input.undo(false), false);
+        step(|input| input.undo(false), true);
+        step(|input| input.undo(false), false);
+        step(|input| input.insert(None, "new branch"), false);
+        let session = wb.agent_chat.active_mut();
+        session.submit_context();
+        assert!(session.context_roots.is_empty());
+    });
+}
