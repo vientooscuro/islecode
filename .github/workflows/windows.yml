@@ -12,6 +12,9 @@ on:
         type: choice
         options: [both, x64, arm64]
         default: both
+      source_sha:
+        description: Optional full commit SHA from the selected branch for an IsleCode portable rebuild
+        type: string
       release:
         description: Sign RSCode release packages on main (IsleCode produces a portable ZIP)
         type: boolean
@@ -54,7 +57,32 @@ jobs:
       # `* text=auto` follows core.eol: a CRLF pre/index.html misses its CSP script hash and no webview loads;
       # node_modules paths pass MAX_PATH.
       - run: git config --global core.autocrlf false && git config --global core.eol lf && git config --global core.longpaths true
+      - id: source
+        name: Validate the portable rebuild commit
+        if: github.repository == 'vientooscuro/islecode' && github.event_name == 'workflow_dispatch' && inputs.source_sha != ''
+        env:
+          GH_TOKEN: ${{ github.token }}
+          SOURCE_SHA: ${{ inputs.source_sha }}
+          RELEASE: ${{ inputs.release }}
+        run: |
+          [[ "$GITHUB_REF_TYPE" == branch && "$RELEASE" == false && "$SOURCE_SHA" =~ ^[0-9a-fA-F]{40}$ ]] || {
+            echo "::error::A portable rebuild needs a full SHA, a branch and release=false."
+            exit 1
+          }
+          sha=$(printf '%s' "$SOURCE_SHA" | tr 'A-F' 'a-f')
+          base=$(gh api "repos/$GITHUB_REPOSITORY/compare/$sha...$GITHUB_SHA" --jq .merge_base_commit.sha | tr -d '\r')
+          [[ "$base" == "$sha" ]] || { echo "::error::Commit outside the selected branch."; exit 1; }
+          echo "sha=$sha" >> "$GITHUB_OUTPUT"
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ steps.source.outputs.sha }}
+      - name: Verify the portable rebuild source
+        if: steps.source.outputs.sha != ''
+        env:
+          SOURCE_SHA: ${{ steps.source.outputs.sha }}
+        run: |
+          [[ "$(git rev-parse HEAD)" == "$SOURCE_SHA" ]] || exit 1
+          node -p 'require("./port/product.json").applicationName' | tr -d '\r' | grep -Fx islecode
       - uses: ./.github/actions/setup
         with:
           # Windows runs manually; saving its 1.6 GB Rust cache into the shared 10 GB pool evicts ci.yml's caches.
@@ -70,8 +98,18 @@ jobs:
           node -p 'process.arch' | tr -d '\r' | grep -Fx "$ARCH"
           bun -p 'process.arch' | tr -d '\r' | grep -Fx "$ARCH"
           node -e 'const p = require("./port/product.json"); console.log("installer=" + (p.applicationName === "rscode")); console.log("exe=native/target/" + p.nameShort + "-win32-" + process.arch + "/" + p.applicationName + ".exe")' >> "$GITHUB_OUTPUT"
-      - run: cargo build --release -p app --locked
+      - id: build
+        name: Build release binary
         working-directory: native
+        env:
+          ISLECODE_X64: ${{ github.repository == 'vientooscuro/islecode' && matrix.arch == 'x64' && steps.product.outputs.installer == 'false' }}
+        run: |
+          # Whole-program LTO exhausts memory on the hosted Windows x64 runner.
+          if [[ "$ISLECODE_X64" == true ]]; then
+            export CARGO_PROFILE_RELEASE_LTO=off CARGO_PROFILE_RELEASE_CODEGEN_UNITS=16
+            export CARGO_PROFILE_RELEASE_DEBUG=0 CARGO_BUILD_JOBS=2
+          fi
+          cargo build --release -p app --locked
       # Every failing test in one run, not only the first failing binary's.
       - id: test
         if: inputs.full_tests || steps.product.outputs.installer == 'true'
@@ -87,18 +125,19 @@ jobs:
         working-directory: native
       # The checks below run after a red test run too: one run shows every failure.
       - name: smoke
-        if: ${{ !cancelled() }}
+        if: ${{ !cancelled() && (github.repository != 'vientooscuro/islecode' || steps.build.outcome == 'success') }}
         run: APP=native/target/release/rscode.exe VSCODE_GPUI_EXTENSIONS=$PWD/upstream/extensions port/tools/linux/smoke
       - name: webview smoke
-        if: ${{ !cancelled() }}
+        if: ${{ !cancelled() && (github.repository != 'vientooscuro/islecode' || steps.build.outcome == 'success') }}
         run: APP=native/target/release/rscode.exe VSCODE_GPUI_EXTENSIONS=$PWD/upstream/extensions FIXTURE=webview-tests port/tools/linux/smoke
       - name: package
-        if: ${{ !cancelled() }}
+        id: package
+        if: ${{ !cancelled() && (github.repository != 'vientooscuro/islecode' || steps.build.outcome == 'success') }}
         run: bun port/tools/windows/package-windows
         env:
           PRERELEASE: ${{ ((github.ref_type == 'tag' && endsWith(github.ref, '-insider')) || (github.ref_type != 'tag' && inputs.prerelease)) && '1' || '' }}
       - name: packaged smoke
-        if: ${{ !cancelled() }}
+        if: ${{ !cancelled() && (github.repository != 'vientooscuro/islecode' || steps.package.outcome == 'success') }}
         env:
           APP: ${{ steps.product.outputs.exe }}
         run: port/tools/linux/smoke
