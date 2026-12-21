@@ -60,7 +60,7 @@ impl Workbench {
         if self.editors.active().is_none() {
             return;
         }
-        self.editor_listeners(None, cursor, cx);
+        self.editor_listeners(None, Reason::of_source(cursor.source), cursor, cx);
         cx.notify();
     }
 
@@ -68,7 +68,14 @@ impl Workbench {
     /// command, a click) or an extension's TextEditor (mainThreadEditor.ts `setSelections`): the parts that show the
     /// editor draw again (`notify_active_editor_parts`).
     pub(super) fn editor_cursor_changed(&mut self, cursor: Cursor, cx: &mut Context<Self>) {
-        self.editor_content_changed(None, cursor, cx);
+        self.editor_cursor_changed_with_reason(Reason::of_source(cursor.source), cursor, cx);
+    }
+
+    pub(super) fn editor_cursor_changed_with_reason(&mut self, reason: Reason, cursor: Cursor, cx: &mut Context<Self>) {
+        if self.editors.active().is_some() {
+            self.editor_listeners(None, reason, cursor, cx);
+            self.notify_active_editor_parts(cx);
+        }
     }
 
     /// The listeners of a content change, or of a cursor move without one. Returns whether what changed shows only
@@ -77,14 +84,14 @@ impl Workbench {
     fn announce_model_change(&mut self, change: Option<ContentChanged>, cursor: Cursor, cx: &mut Context<Self>) -> Option<bool> {
         let Some(change) = change else {
             self.editors.active()?;
-            self.editor_listeners(None, cursor, cx);
+            self.editor_listeners(None, Reason::of_source(cursor.source), cursor, cx);
             return Some(true);
         };
         let shown = self.editors.active().is_some_and(|editor| Rc::ptr_eq(&editor.model, &change.model));
         self.send_model_change(&change, shown, cursor.source);
         let search_view = self.model_listeners(&change, cx);
         if shown {
-            self.editor_listeners(Some(&change), cursor, cx);
+            self.editor_listeners(Some(&change), Reason::Edit, cursor, cx);
         }
         Some(shown && !search_view)
     }
@@ -113,7 +120,7 @@ impl Workbench {
     }
 
     /// The listeners of the active code editor: its content changed with `change`, its cursors as `cursor` says.
-    fn editor_listeners(&mut self, change: Option<&ContentChanged>, cursor: Cursor, cx: &mut Context<Self>) {
+    fn editor_listeners(&mut self, change: Option<&ContentChanged>, reason: Reason, cursor: Cursor, cx: &mut Context<Self>) {
         let Cursor { moved, source, reveal } = cursor;
         let scrolled = self.scroll_smoothly(cx, |editor, viewport| match reveal {
             Reveal::Nothing => {}
@@ -128,7 +135,7 @@ impl Workbench {
             return;
         }
         self.find_editor_edited(change);
-        self.record_navigation(Some(if change.is_some() { Reason::Edit } else { Reason::of_source(source) }));
+        self.record_navigation(Some(reason));
         if change.is_none() {
             self.host.send_selection(self.editors.active().expect("checked by the caller"), source);
         }

@@ -61,6 +61,8 @@ pub(in crate::workbench) fn run(workbench: &gpui::Entity<Workbench>, cx: &mut Vi
 }
 
 const DEFINITION_KEY: &str = if cfg!(target_os = "macos") { "cmd-b" } else { "ctrl-b" };
+const BACK_KEY: &str = if cfg!(target_os = "macos") { "cmd-[" } else { "ctrl-alt-left" };
+const FORWARD_KEY: &str = if cfg!(target_os = "macos") { "cmd-]" } else { "ctrl-alt-right" };
 
 fn idea_editor<'a>(cx: &'a mut TestAppContext, name: &str, language: &str, file: &str, text: &str) -> (gpui::Entity<Workbench>, &'a mut VisualTestContext, Receiver<HostMessage>, PathBuf) {
     let (workbench, cx, receiver, dir) = open(cx, name, "");
@@ -78,6 +80,155 @@ fn idea_editor<'a>(cx: &'a mut TestAppContext, name: &str, language: &str, file:
     });
     cx.run_until_parked();
     (workbench, cx, receiver, dir)
+}
+
+fn assert_history_position(wb: &gpui::Entity<Workbench>, cx: &mut VisualTestContext, key: &str, path: &Path, position: Position) {
+    cx.run_until_parked();
+    wb.read_with(cx, |wb, _| {
+        let editor = wb.editors.active().unwrap();
+        assert_eq!(editor.document().path, path, "{key}");
+        assert_eq!(editor.selection().head, position, "{key}");
+        assert!(!editor.is_dirty(), "{key} changed the source");
+    });
+}
+
+/// historyService.test.ts #143833 keeps nearby jumps distinct. Exercise the IDEA shortcuts all the way through
+/// goToCommands.ts `_openReference`, including the exact source column that Go Back must restore.
+fn definition_round_trip(cx: &mut TestAppContext, name: &str, text: &str, from: Position, destination: &str) {
+    let (wb, cx, _host, dir) = idea_editor(cx, name, "swift", "Main.swift", text);
+    let main = dir.join("Main.swift");
+    let target = dir.join(destination);
+    if target != main {
+        std::fs::write(&target, "func run() {}").unwrap();
+    }
+    wb.update(cx, |wb, _| wb.editors.active_mut().unwrap().move_to(from, false));
+    let to = Position::new(0, 5);
+    for (key, path, position) in [(DEFINITION_KEY, &target, to), (BACK_KEY, &main, from), (FORWARD_KEY, &target, to)] {
+        cx.simulate_keystrokes(key);
+        assert_history_position(&wb, cx, key, path, position);
+    }
+    std::fs::remove_dir_all(dir).unwrap();
+}
+
+#[gpui::test]
+fn idea_bracket_history_keeps_a_jump_to_the_adjacent_line(cx: &mut TestAppContext) {
+    definition_round_trip(cx, "history-near", "func run() {}\nrun()", Position::new(1, 1), "Main.swift");
+}
+
+#[gpui::test]
+fn idea_bracket_history_keeps_different_columns_on_one_line(cx: &mut TestAppContext) {
+    definition_round_trip(cx, "history-inline", "func run() {}; run()", Position::new(0, 16), "Main.swift");
+}
+
+#[gpui::test]
+fn idea_bracket_history_returns_to_the_call_in_another_file(cx: &mut TestAppContext) {
+    definition_round_trip(cx, "history-files", "func start() { run() }", Position::new(0, 16), "Other.swift");
+}
+
+#[gpui::test]
+fn idea_bracket_history_returns_to_a_nearby_mouse_position(cx: &mut TestAppContext) {
+    let (wb, cx, _host, dir) = idea_editor(cx, "history-click", "swift", "Main.swift", "let start = 0\nlet next = start\nlet end = next");
+    let path = dir.join("Main.swift");
+    for (line, column) in [(1, 5), (2, 11)] {
+        wb.update(cx, |wb, cx| wb.click_text(line, column as f32, gpui::Modifiers::none(), false, 1, cx));
+        assert_history_position(&wb, cx, "click", &path, Position::new(line, column));
+    }
+    cx.simulate_keystrokes(BACK_KEY);
+    assert_history_position(&wb, cx, BACK_KEY, &path, Position::new(1, 5));
+    cx.simulate_keystrokes(FORWARD_KEY);
+    assert_history_position(&wb, cx, FORWARD_KEY, &path, Position::new(2, 11));
+    std::fs::remove_dir_all(dir).unwrap();
+}
+
+#[gpui::test]
+fn idea_bracket_history_clicking_another_group_is_one_step(cx: &mut TestAppContext) {
+    let (wb, cx, _host, dir) = idea_editor(cx, "history-group", "swift", "Main.swift", "let start = 0\nlet next = start");
+    let other = dir.join("Other.swift");
+    std::fs::write(&other, "let value = 2").unwrap();
+    wb.update_in(cx, |wb, window, cx| wb.open_file(other.clone(), true, window, cx));
+    run(&wb, cx, "workbench.action.moveEditorToNextGroup");
+    cx.update(|window, _| window.refresh());
+    cx.run_until_parked();
+    let (left, right, model, offset) = wb.update_in(cx, |wb, window, _| {
+        let groups = wb.groups_in_grid_order();
+        assert_eq!(wb.editors.id, groups[1]);
+        wb.with_group(groups[0], |wb| {
+            let editor = wb.editors.active().unwrap();
+            let metrics = wb.editor_metrics(editor, window);
+            let offset = gpui::point(gpui::px(metrics.content_left() + 5.25 * metrics.char_width), gpui::px(1.5 * metrics.line_height));
+            (groups[0], groups[1], editor.model_id, offset)
+        })
+    });
+    let area = cx.debug_bounds(format!("text-area-{model}").leak()).unwrap();
+    cx.simulate_click(area.origin + offset, gpui::Modifiers::none());
+    let main = dir.join("Main.swift");
+    for (key, group, path, position) in [
+        ("click", left, &main, Position::new(1, 5)),
+        (BACK_KEY, right, &other, Position::new(0, 0)),
+        (FORWARD_KEY, left, &main, Position::new(1, 5)),
+    ] {
+        if key != "click" {
+            cx.simulate_keystrokes(key);
+        }
+        assert_history_position(&wb, cx, key, path, position);
+        assert_eq!(wb.read_with(cx, |wb, _| wb.editors.id), group, "{key}");
+    }
+    std::fs::remove_dir_all(dir).unwrap();
+}
+
+#[gpui::test]
+fn a_definition_jump_refreshes_the_recent_editor_order(cx: &mut TestAppContext) {
+    let (wb, cx, _host, dir) = idea_editor(cx, "history-recent", "swift", "Library.swift", "func run() {}");
+    for (path, text) in [("Main.swift", "run()"), ("Third.swift", "")] {
+        std::fs::write(dir.join(path), text).unwrap();
+        wb.update_in(cx, |wb, window, cx| wb.open_file(dir.join(path), true, window, cx));
+    }
+    let previous = "workbench.action.openPreviousRecentlyUsedEditor";
+    run(&wb, cx, previous);
+    assert_history_position(&wb, cx, previous, &dir.join("Main.swift"), Position::new(0, 0));
+    cx.simulate_keystrokes(DEFINITION_KEY);
+    assert_history_position(&wb, cx, DEFINITION_KEY, &dir.join("Library.swift"), Position::new(0, 5));
+    run(&wb, cx, previous);
+    assert_history_position(&wb, cx, previous, &dir.join("Main.swift"), Position::new(0, 0));
+    std::fs::remove_dir_all(dir).unwrap();
+}
+
+#[gpui::test]
+fn idea_bracket_history_a_new_provider_jump_discards_the_forward_branch(cx: &mut TestAppContext) {
+    let (wb, cx, host, dir) = idea_editor(cx, "history-branch", "typescript", "main.ts", "run()");
+    let main = dir.join("main.ts");
+    let barrel = dir.join("barrel.ts");
+    let implementation = dir.join("impl.ts");
+    let line = "let alt = 0; export { run } from './impl'; use(alt);";
+    std::fs::write(&barrel, line).unwrap();
+    std::fs::write(&implementation, "export function run() {}").unwrap();
+    wb.update(cx, |wb, _| {
+        wb.language_features.register(DEFINITION.register, vec![json!(11), json!("typescript")]);
+        wb.editors.active_mut().unwrap().move_to(Position::new(0, 2), false);
+    });
+    let step = |cx: &mut VisualTestContext, key: &str, path: &Path, column: usize| {
+        cx.simulate_keystrokes(key);
+        if key == DEFINITION_KEY {
+            let mut location = link(&dir, 1, column + 1, column + 4);
+            location["uri"] = exthost::scan::file_uri(path);
+            answer(&host, "$provideDefinition", json!([location]), cx);
+        }
+        assert_history_position(&wb, cx, key, path, Position::new(0, column));
+    };
+    let export = line.find("run").unwrap();
+    step(cx, DEFINITION_KEY, &barrel, export);
+    step(cx, DEFINITION_KEY, &implementation, 16);
+    step(cx, BACK_KEY, &barrel, export);
+    step(cx, BACK_KEY, &main, 2);
+    step(cx, FORWARD_KEY, &barrel, export);
+    let use_site = line.rfind("alt").unwrap();
+    wb.update(cx, |wb, _| wb.editors.active_mut().unwrap().move_to(Position::new(0, use_site), false));
+    wb.read_with(cx, |wb, _| assert!(wb.can_navigate(false)));
+    step(cx, DEFINITION_KEY, &barrel, 4);
+    wb.read_with(cx, |wb, _| assert!(!wb.can_navigate(false)));
+    step(cx, FORWARD_KEY, &barrel, 4);
+    step(cx, BACK_KEY, &barrel, use_site);
+    std::fs::remove_dir_all(dir).unwrap();
 }
 
 #[gpui::test]

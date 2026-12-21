@@ -225,6 +225,30 @@ fn chord(shift: bool, alt: bool, code: &str) -> ScanCodeChord {
     ScanCodeChord { ctrl: false, shift, alt, meta: true, scan_code: scan_code(code) }
 }
 
+/// keyboardLayouts/ru.darwin.ts: the bracket positions type Cyrillic letters, while Backquote types both brackets.
+#[test]
+fn ru_idea_bracket_history_shortcuts_match_the_physical_mac_keys() {
+    let raw = serde_json::json!({
+        "BracketLeft": { "value": "х", "withShift": "Х", "withAltGr": "\u{201c}", "withShiftAltGr": "\u{201d}" },
+        "BracketRight": { "value": "ъ", "withShift": "Ъ", "withAltGr": "ъ", "withShiftAltGr": "Ъ" },
+        "Backquote": { "value": "]", "withShift": "[", "withAltGr": "]", "withShiftAltGr": "[" }
+    });
+    let layout = serde_json::json!({ "id": "com.apple.keylayout.Russian", "lang": "ru" });
+    let mapper = KeyboardMapper { linux: false, os: Os::Macintosh, ..for_layout(&layout, &raw, false, false).unwrap() };
+    for (key, code, shifted) in [("cmd+[", "BracketLeft", true), ("cmd+]", "BracketRight", false)] {
+        let binding = parse_keybinding(key)[0];
+        let event = KeyEvent { code, ctrl: false, shift: false, alt: false, meta: true };
+        let pressed = mapper.resolve_keyboard_event(event, Some(binding.key), false);
+        let resolved = mapper.resolve_chord(&binding);
+        assert!(resolved.contains(&pressed), "{key} must dispatch on {code}");
+        assert!(resolved.contains(&chord(shifted, false, "Backquote")), "{key} keeps the Russian bracket");
+        assert_eq!(mapper.resolve_chord(&parse_keybinding(&format!("cmd+[{code}]"))[0]), [pressed]);
+        for other in [Chord { meta: false, ..binding }, Chord { ctrl: true, ..binding }, Chord { shift: true, ..binding }, Chord { alt: true, ..binding }] {
+            assert!(mapper.resolve_chord(&other).iter().all(|candidate| candidate.scan_code != pressed.scan_code), "{other:?}");
+        }
+    }
+}
+
 /// macLinuxKeyboardMapper.test.ts "unstable Swiss punctuation does not gain a shifted accelerator" (1.150.0).
 #[test]
 fn mac_de_ch_unstable_punctuation_gains_no_shifted_accelerator() {

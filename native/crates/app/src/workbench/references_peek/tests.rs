@@ -10,19 +10,61 @@ use crate::workbench::goto_symbol::tests::{answer, link, open, run};
 #[gpui::test]
 fn a_reference_opened_to_the_side_opens_in_a_side_group_and_keeps_the_peek(cx: &mut TestAppContext) {
     let (workbench, cx, receiver, dir) = open(cx, "peek-side", "foo\nbar foo\nfoo\n");
+    let other = dir.join("b.txt");
+    std::fs::write(&other, "\n\n  foo\n").unwrap();
+    let source = Position::new(1, 6);
+    let target = Selection { anchor: Position::new(2, 2), head: Position::new(2, 5) };
+    workbench.update(cx, |workbench, _| workbench.editors.active_mut().unwrap().move_to(source, false));
     run(&workbench, cx, "editor.action.revealDefinition");
-    answer(&receiver, "$provideDefinition", json!([link(&dir, 2, 5, 8), link(&dir, 3, 1, 4)]), cx);
-    let first = workbench.read_with(cx, |workbench, _| workbench.editors.id);
+    let mut second = link(&dir, 3, 3, 6);
+    second["uri"] = exthost::scan::file_uri(&other);
+    answer(&receiver, "$provideDefinition", json!([link(&dir, 1, 1, 4), second]), cx);
+    workbench.update(cx, |workbench, cx| workbench.reveal_peek_reference(1, cx));
+    run(&workbench, cx, "togglePeekWidgetFocus");
+    let first = workbench.read_with(cx, |workbench, _| {
+        let preview = workbench.editors.active().unwrap();
+        assert!(preview.peek_preview.is_some());
+        assert_eq!(preview.document().path, other);
+        assert_eq!(preview.selection().head, target.anchor);
+        workbench.editors.id
+    });
     workbench.update_in(cx, |workbench, window, cx| workbench.peek_reference_selected(1, Selected::Side, window, cx));
     cx.run_until_parked();
-    workbench.read_with(cx, |workbench, _| {
+    let side = workbench.read_with(cx, |workbench, _| workbench.editors.id);
+    assert_ne!(side, first, "the side group is active");
+    let pane = |cx: &mut gpui::VisualTestContext| workbench.read_with(cx, |workbench, _| {
         assert_eq!(workbench.groups_in_grid_order().len(), 2);
-        assert_ne!(workbench.editors.id, first, "the side group is active");
-        assert_eq!(workbench.editors.active().unwrap().selection().head.line, 2);
+        assert!(workbench.references_peek.widget.is_some(), "the peek stays open");
+        let editor = workbench.editors.pane_editor().unwrap();
+        (workbench.editors.id, editor.document().path.clone(), editor.selection())
     });
-    workbench.update_in(cx, |workbench, window, cx| workbench.focus_group(first, window, cx));
-    cx.run_until_parked();
-    assert!(workbench.read_with(cx, |workbench, _| workbench.references_peek_visible()), "the peek stays open");
+    assert_eq!(pane(cx), (side, other.clone(), target));
+    run(&workbench, cx, "workbench.action.navigateBack");
+    assert_eq!(pane(cx), (first, dir.join("a.txt"), Selection::caret(source)));
+    assert!(workbench.read_with(cx, |workbench, _| workbench.references_peek_visible()));
+    run(&workbench, cx, "workbench.action.navigateForward");
+    assert_eq!(pane(cx), (side, other, target));
+    std::fs::remove_dir_all(dir).unwrap();
+}
+
+#[gpui::test]
+fn back_from_a_focused_preview_restores_the_pane_and_selection_direction(cx: &mut TestAppContext) {
+    let (wb, cx, host, dir) = open(cx, "peek-back", "foo\nbar foo\nfoo\n");
+    let source = Selection { anchor: Position::new(0, 3), head: Position::new(0, 1) };
+    wb.update(cx, |wb, _| wb.editors.active_mut().unwrap().set_selections(vec![source]));
+    run(&wb, cx, "editor.action.revealDefinition");
+    answer(&host, "$provideDefinition", json!([link(&dir, 2, 5, 8)]), cx);
+    run(&wb, cx, "editor.action.peekDefinition");
+    answer(&host, "$provideDefinition", json!([link(&dir, 3, 1, 4)]), cx);
+    run(&wb, cx, "togglePeekWidgetFocus");
+    assert!(wb.read_with(cx, |wb, _| wb.editors.active().unwrap().peek_preview.is_some()));
+    run(&wb, cx, "workbench.action.navigateBack");
+    wb.read_with(cx, |wb, _| {
+        let active = wb.editors.active().unwrap();
+        assert!(active.peek_preview.is_none());
+        assert_eq!(active.selection(), source);
+    });
+    std::fs::remove_dir_all(dir).unwrap();
 }
 
 /// zoneWidget.ts `_initSash`: the zone grows by whole lines while dragged and stays between 5 and 35 lines; the

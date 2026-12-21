@@ -331,10 +331,12 @@ impl Workbench {
         let location = widget.model.references[reference].location.clone();
         if !side_by_side {
             self.close_references_peek(true, window, cx);
+        } else if self.peek_preview_focused(window) {
+            self.focus_references_tree(window, cx);
         }
         let range = location.selection();
         let selection = json!({ "startLineNumber": range.start.0, "startColumn": range.start.1, "endLineNumber": range.end.0, "endColumn": range.end.1 });
-        let mut options = json!({ "selection": selection, "pinned": pinned });
+        let mut options = json!({ "selection": selection, "selectionSource": "code.jump", "pinned": pinned });
         if side_by_side {
             options["position"] = json!(super::webview_panels::SIDE_GROUP);
         }
@@ -350,7 +352,8 @@ impl Workbench {
         self.drop_peek_editor(PeekOwner::References);
         let range = location.selection();
         let selection = json!({ "startLineNumber": range.start.0, "startColumn": range.start.1, "endLineNumber": range.start.0, "endColumn": range.start.1 });
-        self.open_code_editor(&location.resource, json!({ "selection": selection, "pinned": pinned }), window, cx, move |workbench, opened, window, cx| {
+        let options = json!({ "selection": selection, "selectionSource": "code.jump", "pinned": pinned });
+        self.open_code_editor(&location.resource, options, window, cx, move |workbench, opened, window, cx| {
             if !opened {
                 return;
             }

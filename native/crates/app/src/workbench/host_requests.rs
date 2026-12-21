@@ -28,6 +28,7 @@ use crate::editor::decoration_types::TextDecoration;
 use crate::editor::injected_text::InjectionOwner;
 use crate::languages::Languages;
 use crate::host_sync::snapshot_id;
+use crate::navigation::Reason;
 
 #[cfg(test)]
 mod tests;
@@ -450,6 +451,11 @@ impl Workbench {
             return shown;
         }
         let (scheme, ref path) = uri_parts(uri)?;
+        // editorOptions.ts applyTextEditorOptions. A jump needs the live source before switching groups or replacing a preview.
+        let selection_reason = (!options["selection"].is_null()).then(|| Reason::of_source(options["selectionSource"].as_str().unwrap_or("code.navigation")));
+        if selection_reason == Some(Reason::Jump) {
+            self.record_navigation(Some(Reason::Programmatic));
+        }
         if !self.enter_requested_modal_group(&options["position"], window, cx) {
             self.activate_column(&options["position"], Some((scheme, path)));
             let revealed = self.reveal_group(options, |editor| editor.document().is(scheme, path));
@@ -482,7 +488,10 @@ impl Workbench {
             return Err(serialized_error(&format!("Unable to resolve resource {scheme}:{}", path.display())));
         }
         self.marked_text = None;
-        if !options["selection"].is_null() {
+        if let Some(reason) = selection_reason {
+            if reason == Reason::Jump {
+                self.leave_embedded_editor(window, cx);
+            }
             let viewport = self.editors.viewport;
             let editor = self.editors.active_mut().expect("just shown");
             let (start, end) = selection_range(editor, &options["selection"]);
@@ -496,6 +505,8 @@ impl Workbench {
                 _ => VerticalReveal::Center,
             };
             editor.reveal_range(start, end, reveal, viewport);
+            // Record the final selection even when the editor itself did not change.
+            self.record_navigation(Some(reason));
         }
         if options["preserveFocus"] != json!(true) && Self::owns_window_focus(window, cx) {
             window.focus(&self.editor_focus, cx);

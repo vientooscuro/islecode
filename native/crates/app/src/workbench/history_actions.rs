@@ -27,6 +27,7 @@ pub(super) struct History {
     closed: Vec<ClosedEditor>,
     /// The last editor a change was recorded for, so only a different one counts as an editor change.
     last_editor: Option<(u32, String, PathBuf)>,
+    pub(super) defer_group_change: bool,
     /// `recentlyUsedEditorsStack` and its index while Open Previous/Next Recently Used Editor runs.
     recently_used: Option<(Vec<(u32, String, PathBuf)>, usize)>,
     navigating_recently_used: bool,
@@ -120,13 +121,13 @@ impl Workbench {
         }
     }
 
-    /// The active editor as a stack entry: a text editor with its selection's start line and cursor.
+    /// The selection belongs to the pane, even when an embedded preview has focus.
     fn active_entry(&self) -> Option<Entry> {
         let tab = self.editors.active_tab()?;
         let document = tab.document();
-        let selection = self.editors.active().map(|editor| {
+        let selection = self.editors.pane_editor().map(|editor| {
             let selection = editor.selection();
-            (selection.start(), selection.head)
+            (selection.anchor, selection.head)
         });
         Some(Entry { group: self.editors.id, scheme: document.scheme.clone(), path: document.path.clone(), selection })
     }
@@ -134,6 +135,9 @@ impl Workbench {
     /// `onDidActiveEditorChange` and `onDidChangeSelection` of the active editor pane: `reason` is `None` for an
     /// editor change.
     pub(super) fn record_navigation(&mut self, reason: Option<Reason>) {
+        if reason.is_none() && self.history.defer_group_change {
+            return;
+        }
         let scope = match self.setting("workbench.editor.navigationScope").as_str() {
             Some(scope) => scope.to_string(),
             None => "default".into(),
@@ -147,10 +151,11 @@ impl Workbench {
             return;
         };
         let editor = (entry.group, entry.scheme.clone(), entry.path.clone());
-        if reason.is_none() && self.history.last_editor.as_ref() == Some(&editor) {
+        let changed = self.history.last_editor.as_ref() != Some(&editor);
+        if reason.is_none() && !changed {
             return;
         }
-        if reason.is_none() && !self.history.navigating_recently_used {
+        if changed && !self.history.navigating_recently_used {
             self.history.recently_used = None;
         }
         self.history.last_editor = Some(editor);
@@ -179,7 +184,8 @@ impl Workbench {
     }
 
     fn open_entry(&mut self, entry: &Entry, window: &mut Window, cx: &mut Context<Self>) {
-        if self.groups_in_grid_order().contains(&entry.group) {
+        let has_group = self.groups_in_grid_order().contains(&entry.group);
+        if has_group {
             self.focus_group(entry.group, window, cx);
         }
         let shown = (0..self.editors.editors.len()).find(|&index| self.editors.editors[index].document().is(&entry.scheme, &entry.path));
@@ -188,21 +194,37 @@ impl Workbench {
                 self.editors.activate(index);
                 self.editors_changed(cx);
             }
-            None if crate::editor::on_disk(&entry.scheme) => self.open_disk_resource(&entry.scheme.clone(), entry.path.clone(), true, window, cx),
+            // Reopen a replaced preview in its own group even with workbench.editor.revealIfOpen enabled.
+            None if crate::editor::on_disk(&entry.scheme) && has_group => self.open_file_in_active_group(&entry.scheme, entry.path.clone(), true, window, cx),
+            None if crate::editor::on_disk(&entry.scheme) => self.open_disk_resource(&entry.scheme, entry.path.clone(), true, window, cx),
             None => return,
         }
-        window.focus(&self.editor_focus, cx);
-        let Some((start, head)) = entry.selection else { return };
+        self.leave_embedded_editor(window, cx);
+        self.focus_editor_in_its_window(window, cx);
+        let Some((anchor, head)) = entry.selection else { return };
         let viewport = self.editors.viewport;
-        let Some(editor) = self.editors.active_mut().filter(|editor| editor.document().is(&entry.scheme, &entry.path)) else { return };
-        let lines = editor.document().lines.len();
-        let clamp = |position: crate::editor::Position| crate::editor::Position::new(position.line.min(lines - 1), position.column);
-        let anchor = if start == head { clamp(head) } else { clamp(start) };
-        editor.set_selections(vec![Selection { anchor, head: clamp(head) }]);
-        editor.reveal_range(clamp(head), clamp(head), VerticalReveal::CenterIfOutsideViewport, viewport);
+        let Some(editor) = self.editors.pane_editor_mut().filter(|editor| editor.document().is(&entry.scheme, &entry.path)) else { return };
+        let selection = {
+            let document = editor.document();
+            let clamp = |position: crate::editor::Position| {
+                let line = position.line.min(document.lines.len() - 1);
+                crate::editor::Position::new(line, document.lines[line].chars().take(position.column).count())
+            };
+            let cursor = clamp(head);
+            Selection { anchor: if anchor == head { cursor } else { clamp(anchor) }, head: cursor }
+        };
+        editor.set_selections(vec![selection]);
+        editor.reveal_range(selection.head, selection.head, VerticalReveal::CenterIfOutsideViewport, viewport);
         self.cursor_position_changed(Cursor { moved: true, source: "code.navigation", reveal: Reveal::Nothing }, cx);
         self.record_navigation(Some(Reason::Programmatic));
         self.editor_scrolled(cx);
+    }
+
+    /// Moving the window focus alone leaves keyboard input routed to a focused Peek preview.
+    pub(super) fn leave_embedded_editor(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if self.editors.focused_zone_editor().is_some() && let Some(editor) = self.editors.pane_editor() {
+            self.focus_code_editor(editor.model_id, window, cx);
+        }
     }
 
     /// `remove`: entries of a deleted file (`onDidFilesChange`) or a removed group (`onDidRemoveGroup`) go.

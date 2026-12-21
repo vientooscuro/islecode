@@ -41,7 +41,7 @@ pub struct Entry {
     pub group: u32,
     pub scheme: String,
     pub path: PathBuf,
-    /// The selection start line and the cursor, as `TextEditorPaneSelection` keeps them.
+    /// The selection anchor and cursor, as `TextEditorPaneSelection` keeps them.
     pub selection: Option<(Position, Position)>,
 }
 
@@ -57,12 +57,12 @@ enum Compare {
     Different,
 }
 
-/// `TextEditorPaneSelection.compare`: by the lower of the selection's start line and its cursor line.
+/// `TextEditorPaneSelection.compare`: by the lower line of the selection anchor and cursor.
+/// Distinct columns on that line count as similar so explicit jumps survive while typing still coalesces.
 fn compare(a: (Position, Position), b: (Position, Position)) -> Compare {
-    let line = |(start, cursor): (Position, Position)| start.line.min(cursor.line);
-    let (a, b) = (line(a), line(b));
-    match a.abs_diff(b) {
-        0 => Compare::Identical,
+    let line = |(anchor, cursor): (Position, Position)| anchor.line.min(cursor.line);
+    match line(a).abs_diff(line(b)) {
+        0 if a.1 == b.1 => Compare::Identical,
         distance if distance < SELECTION_THRESHOLD => Compare::Similar,
         _ => Compare::Different,
     }
@@ -202,16 +202,25 @@ impl Stack {
 
     /// `remove`, then `flatten`: entries of a closed group or deleted resource go, neighbors that merge become one.
     pub fn remove(&mut self, gone: impl Fn(&Entry) -> bool) {
-        self.entries.retain(|entry| !gone(entry));
-        let mut flat: Vec<Entry> = Vec::new();
-        for entry in self.entries.drain(..) {
+        if !self.entries.iter().any(&gone) {
+            return;
+        }
+        let mut flat = Vec::with_capacity(self.entries.len() - 1);
+        let mut index = None;
+        for (i, entry) in self.entries.drain(..).enumerate() {
+            if gone(&entry) {
+                continue;
+            }
             match flat.last() {
                 Some(last) if should_replace(last, &entry) => *flat.last_mut().expect("checked") = entry,
                 _ => flat.push(entry),
             }
+            if self.index == Some(i) {
+                index = flat.len().checked_sub(1);
+            }
         }
         self.entries = flat;
-        self.index = self.entries.len().checked_sub(1);
+        self.index = index.or_else(|| self.entries.len().checked_sub(1));
         self.previous = None;
         if self.current.as_ref().is_some_and(|(entry, _)| gone(entry)) {
             self.current = None;
@@ -329,6 +338,45 @@ mod tests {
         assert_eq!(lines(&stacks.selections), [1, 5]);
         stacks.notify(at("/a", 7), Some(Reason::Jump));
         assert_eq!(lines(&stacks.selections), [1, 5, 8]);
+    }
+
+    #[test]
+    fn same_line_jumps_keep_columns_and_replace_the_forward_branch() {
+        let caret = |column| {
+            let position = Position::new(0, column);
+            Entry { selection: Some((position, position)), ..at("/a", 0) }
+        };
+        let mut stack = Stack::default();
+        stack.notify(caret(0), Reason::User);
+        stack.notify(caret(15), Reason::User);
+        stack.notify(caret(16), Reason::Edit);
+        assert!(!stack.can_go_back());
+        stack.notify(caret(5), Reason::Jump);
+        assert_eq!(stack.go_back(), Some(caret(16)));
+        assert_eq!(stack.go_forward(), Some(caret(5)));
+        let back = stack.go_back().unwrap();
+        stack.notify_navigated(back, Reason::Programmatic);
+        stack.notify(caret(24), Reason::Navigation);
+        assert!(!stack.can_go_forward());
+        assert_eq!(stack.go_back(), Some(caret(16)));
+        assert_eq!(stack.go_forward(), Some(caret(24)));
+    }
+
+    #[test]
+    fn removing_an_unrelated_file_keeps_the_forward_entry() {
+        // historyService.test.ts "editor navigation stack - mutations".
+        let mut stack = Stack::default();
+        for path in ["/b", "/a", "/b", "/c", "/d"] {
+            stack.notify(at(path, 0), Reason::Jump);
+        }
+        assert_eq!(stack.go_back(), Some(at("/c", 0)));
+        assert_eq!(stack.go_back(), Some(at("/b", 0)));
+        for path in ["/other", "/d", "/a"] {
+            stack.remove(|entry| entry.path == std::path::Path::new(path));
+            assert!(stack.can_go_forward());
+        }
+        assert!(!stack.can_go_back());
+        assert_eq!(stack.go_forward(), Some(at("/c", 0)));
     }
 
     #[test]

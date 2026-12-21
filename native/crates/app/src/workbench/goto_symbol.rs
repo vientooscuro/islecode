@@ -379,7 +379,7 @@ impl Workbench {
     fn open_reference(&mut self, location: &Location, side_by_side: bool, highlight: bool, window: &mut Window, cx: &mut Context<Self>, then: impl FnOnce(&mut Self, bool, &mut Window, &mut Context<Self>) + 'static) {
         let range = location.selection();
         let selection = json!({ "startLineNumber": range.start.0, "startColumn": range.start.1, "endLineNumber": range.start.0, "endColumn": range.start.1 });
-        let mut options = json!({ "selection": selection, "selectionRevealType": 3 });
+        let mut options = json!({ "selection": selection, "selectionSource": "code.jump", "selectionRevealType": 3 });
         if side_by_side {
             options["position"] = json!(super::webview_panels::SIDE_GROUP);
         }

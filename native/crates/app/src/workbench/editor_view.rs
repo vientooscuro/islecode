@@ -3108,9 +3108,13 @@ impl Workbench {
             _ => editor.move_to(position, false),
         }
         let moved = editor.selections != before;
+        // IDEA keeps line-changing clicks in Back/Forward, including nearby lines. Extensions still see a mouse move.
+        let navigation = moved && click_count == 1 && !select && modifiers == gpui::Modifiers::none() && before[0].head.line != position.line
+            && self.keybindings.keymap == "idea" && self.editors.focused_zone_editor().is_none();
+        let reason = if navigation { crate::navigation::Reason::Navigation } else { crate::navigation::Reason::User };
         // `NavigationCommandRevealType.None` leaves the scroll.
         let reveal = if reveal { Reveal::All } else { Reveal::Nothing };
-        self.editor_cursor_changed(Cursor { moved, source: "mouse", reveal }, cx);
+        self.editor_cursor_changed_with_reason(reason, Cursor { moved, source: "mouse", reveal }, cx);
     }
 
     /// `editor.multiCursorModifier`: any value but `ctrlCmd` is Alt (editorOptions.ts `_multiCursorModifierFromString`).

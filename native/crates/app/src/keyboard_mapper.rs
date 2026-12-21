@@ -393,13 +393,27 @@ impl KeyboardMapper {
             return vec![ScanCodeChord { ctrl: chord.ctrl, shift: chord.shift, alt: chord.alt, meta: chord.meta, scan_code: scan_code("Enter") }];
         }
         let combos = self.lookup_key_code_combo(encode(chord.ctrl, chord.shift, chord.alt, chord.key));
-        combos
+        let mut resolved: Vec<_> = combos
             .iter()
             .map(|combo| {
                 let (ctrl, shift, alt, scan_code) = decode(*combo);
                 ScanCodeChord { ctrl, shift, alt, meta: chord.meta, scan_code }
             })
-            .collect()
+            .collect();
+        // On Cyrillic Mac layouts Cmd uses the Latin bracket positions. Keep the typed brackets too, including for user removals.
+        if self.os == Os::Macintosh && chord.meta && !chord.ctrl && !chord.shift && !chord.alt {
+            let scan_code = match KEY_CODES[chord.key].0 {
+                "[" => scan_code("BracketLeft"),
+                "]" => scan_code("BracketRight"),
+                _ => return resolved,
+            };
+            if let Some(letter @ '\u{0400}'..='\u{052f}') = self.code_info.get(&scan_code).and_then(|mapping| mapping.value.chars().next())
+                && letter.is_alphabetic()
+            {
+                resolved.push(ScanCodeChord { ctrl: false, shift: false, alt: false, meta: true, scan_code });
+            }
+        }
+        resolved
     }
 
     /// `_resolveChord`: a `[code]` chord as written, a key code chord through the layout.
