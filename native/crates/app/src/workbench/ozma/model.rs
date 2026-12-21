@@ -31,7 +31,7 @@ pub struct Cell {
     pub origin: Option<i64>,
     pub required: bool,
     pub(super) fitted_width: u16,
-    lookup_array_labels: bool,
+    pub(in crate::workbench::ozma) select_allowed: bool,
     pub media: Option<super::media::Media>,
     pub(super) rich: Option<std::sync::Arc<super::preview::Preview>>,
     pub display: String,
@@ -200,6 +200,16 @@ pub(super) fn buttons(value: &Value, selection: Option<&[Value]>, actions: &mut 
 fn permission_key(schema: &str, name: &str) -> String {
     let escape = |part: &str| part.replace('%', "%25").replace('.', "%2E");
     format!("{}.{}", escape(schema), escape(name))
+}
+
+// Missing select metadata is common for computed and read-only values. Only explicit
+// denials restrict reads, independently of the update binding. Avoid building permission
+// keys for each cell when this page has no entity or column denials.
+fn select_restrictions(permissions: &Value) -> Option<&Value> {
+    permissions.as_object()?.values().any(|entity| {
+        entity["access"]["select"] == false
+            || entity["columnFields"].as_object().is_some_and(|fields| fields.values().any(|f| f["access"]["select"] == false))
+    }).then_some(permissions)
 }
 
 fn origin<'a>(domain: &'a Value, ids: &'a Value) -> Option<(&'a Value, i64)> {
@@ -379,7 +389,8 @@ impl Model {
         let table = super::Layout::from_attrs(attrs) == super::Layout::Table;
         buttons(panel, None, &mut model.actions);
 
-        model.prepare_records(payload);
+        let restrictions = select_restrictions(&payload["permissions"]);
+        model.prepare_records(payload, restrictions);
         for (row_index, row) in rows.iter().enumerate() {
             model.records.push(model.record_for(row));
             let main_id = row["mainId"].as_i64();
@@ -431,6 +442,15 @@ impl Model {
                 };
                 let kind = column.get("fieldType").unwrap_or(&col["valueType"]);
                 let initial = value["value"].clone();
+                let select_allowed = model.select_allowed(i, kind, source, origin, restrictions);
+                if select_allowed && !is_buttons && kind["type"] == "array" && kind["subtype"]["type"] == "reference"
+                    && let (Some(ids), Some(puns)) = (initial.as_array(), value["pun"].as_array())
+                {
+                    // Keep tag labels paired with the original IDs. A comma may belong to a name.
+                    for (id, label) in ids.iter().zip(puns).filter_map(|(id, pun)| Some((id.as_i64()?, pun.as_str()?))) {
+                        model.names.entry((row_index, i)).or_default().insert(id, label.to_owned());
+                    }
+                }
                 let pun = if is_buttons {
                     Some(String::new())
                 } else {
@@ -453,7 +473,7 @@ impl Model {
                     display: String::new(),
                     required: false,
                     fitted_width: 0,
-                    lookup_array_labels: model.array_labels_allowed(i, &kind, source, origin, &payload["permissions"]),
+                    select_allowed,
                     media: None,
                     rich: None,
                     amount: None,
@@ -529,6 +549,28 @@ impl Model {
                 }
             }
         }
+    }
+
+    fn select_allowed(&self, col: usize, kind: &Value, source: &Value, origin: Option<(&Value, i64)>, restrictions: Option<&Value>) -> bool {
+        let info = &self.column_info[col];
+        let main = &info["mainField"];
+        if info["access"]["select"] == false || main["field"]["access"]["select"] == false || source["field"]["access"]["select"] == false {
+            return false;
+        }
+        let Some(permissions) = restrictions else { return true };
+        let allows = |entity: &Value, field: Option<&str>| {
+            let (Some(schema), Some(name)) = (entity["schema"].as_str(), entity["name"].as_str()) else { return true };
+            let permission = &permissions[permission_key(schema, name)];
+            permission["access"]["select"] != false && field.is_none_or(|f| permission["columnFields"][f]["access"]["select"] != false)
+        };
+        let reference = &source["ref"];
+        let field = reference["name"].as_str().or_else(|| main["name"].as_str());
+        let declared = &reference["entity"];
+        let target = if kind["type"] == "array" { &kind["subtype"] } else { kind };
+        allows(&self.main, main["name"].as_str())
+            && allows(declared, field)
+            && origin.is_none_or(|(actual, _)| actual == declared || allows(actual, field))
+            && (target["type"] != "reference" || allows(&target["entity"], None))
     }
 
     // Table.vue::getColumnAttr distinguishes a missing attribute from an explicit null.

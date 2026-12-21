@@ -16,9 +16,9 @@ struct Source {
 }
 
 impl Source {
-    fn add(&mut self, batches: &mut Vec<Batch>, position: Position, values: &[Value]) {
+    fn add(&mut self, batches: &mut Vec<Batch>, position: Position, ids: impl Iterator<Item = i64>) {
         let mut last = None;
-        for id in values.iter().filter_map(Value::as_i64) {
+        for id in ids {
             let index = if let Some(&batch) = self.batches.get(&id) {
                 batch
             } else {
@@ -119,24 +119,6 @@ impl Model {
         self.names.entry((row, col)).or_default().extend(names);
     }
 
-    // Display labels can be requested for read-only fields. An explicit select denial is
-    // independent of visibility and the update binding, including on joined rows.
-    pub(super) fn array_labels_allowed(&self, col: usize, kind: &Value, source: &Value, origin: Option<(&Value, i64)>, permissions: &Value) -> bool {
-        if kind["type"] != "array" || kind["subtype"]["type"] != "reference" {
-            return false;
-        }
-        let main = &self.column_info[col]["mainField"];
-        if source["field"]["access"]["select"] == false || main["field"]["access"]["select"] == false {
-            return false;
-        }
-        let reference = &source["ref"];
-        let entity = origin.map(|(entity, _)| entity).or_else(|| reference.get("entity")).unwrap_or(&self.main);
-        let field = reference.get("name").unwrap_or(&main["name"]).as_str();
-        let (Some(schema), Some(name), Some(field)) = (entity["schema"].as_str(), entity["name"].as_str(), field) else { return true };
-        let permission = &permissions[permission_key(schema, name)];
-        permission["access"]["select"] != false && permission["columnFields"][field]["access"]["select"] != false
-    }
-
     pub fn label_batches(&self, home: &str) -> Vec<Batch> {
         let mut batches: Vec<Batch> = vec![];
         if self.attrs["type"] == "board"
@@ -157,14 +139,25 @@ impl Model {
             }
         }
         let mut sources: Vec<Source> = Vec::new();
+        let mut labeled = Vec::new();
         for (row, cells) in self.rows.iter().enumerate() {
             for (col, cell) in cells.iter().enumerate() {
-                if !cell.lookup_array_labels || !self.visible(row, col) || !self.control(row, col).is_empty() {
+                if !cell.select_allowed || cell.kind["type"] != "array" || cell.kind["subtype"]["type"] != "reference"
+                    || !self.visible(row, col) || !self.control(row, col).is_empty()
+                {
                     continue;
                 }
                 let Some(values) = self.value(row, col).as_array().filter(|a| !a.is_empty()) else {
                     continue;
                 };
+                let names = self.names.get(&(row, col));
+                if let Some(names) = names {
+                    labeled.push(((row, col), names));
+                }
+                let mut missing = values.iter().filter_map(Value::as_i64).filter(|id| names.is_none_or(|labels| !labels.contains_key(id))).peekable();
+                if missing.peek().is_none() {
+                    continue;
+                }
                 let Ok(source) = self.picker_source(Some(row), col, home) else { continue };
                 let group = if let Some(index) = sources.iter().position(|g| g.source == source) {
                     &mut sources[index]
@@ -174,7 +167,20 @@ impl Model {
                 } else {
                     continue;
                 };
-                group.add(&mut batches, (row, col), values);
+                group.add(&mut batches, (row, col), missing);
+            }
+        }
+        // A different row may have requested the same ID. Let the directory response
+        // replace its fallback label in this picker scope without requesting it twice.
+        if !sources.is_empty() {
+            for ((row, col), names) in labeled {
+                let Ok(source) = self.picker_source(Some(row), col, home) else { continue };
+                let Some(group) = sources.iter().find(|g| g.source == source) else { continue };
+                for id in names.keys() {
+                    if let Some(&batch) = group.batches.get(id) {
+                        batches[batch].ids.entry(*id).or_default().push((row, col));
+                    }
+                }
             }
         }
         batches
