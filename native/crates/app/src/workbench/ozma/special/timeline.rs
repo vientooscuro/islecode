@@ -119,11 +119,22 @@ impl Default for Timeline {
     }
 }
 
+const MIN_EVENT_HEIGHT: f32 = 48.;
+
 impl Timeline {
     pub(in crate::workbench::ozma) fn label_rows(&self) -> Vec<usize> {
         let events = self.events.borrow();
         let Some(events) = events.as_ref() else { return Vec::new() };
-        events.order.iter().skip(self.list.logical_scroll_top().item_ix).take(32).map(|&(row, _)| row).collect()
+        let top = self.list.logical_scroll_top();
+        let height = f32::from(self.list.viewport_bounds().size.height);
+        let count = if height > 0. {
+            // A partially visible multiline event can add at most one row to the estimate.
+            let clipped = f32::from(top.offset_in_item).clamp(0., MIN_EVENT_HEIGHT);
+            ((height + clipped) / MIN_EVENT_HEIGHT).ceil() as usize
+        } else {
+            96
+        };
+        events.order.iter().skip(top.item_ix).take(count).map(|&(row, _)| row).collect()
     }
 
     pub(in crate::workbench::ozma) fn remeasure_labels(&self, model: &Model, rows: &std::collections::BTreeSet<usize>) {
@@ -415,7 +426,7 @@ impl Workbench {
             .flex()
             .items_start()
             .w_full()
-            .min_h(px(if native { 48. } else { 56. }))
+            .min_h(px(if native { MIN_EVENT_HEIGHT } else { 56. }))
             .pb(px(if native { 10. } else { 8. }))
             .when(username.is_some() || !native, |el| {
                 el.child(div().w(px(if native { 36. } else { 40. })).flex_none().children(username.map(|name| {
@@ -466,6 +477,43 @@ mod tests {
         assert_eq!(defaults.len(), 1);
         assert_eq!(defaults[0].0, 0);
         assert!(datetime(defaults[0].1.as_str().unwrap()).is_some());
+    }
+
+    #[gpui::test]
+    fn timeline_label_priority_covers_a_tall_viewport_after_partial_scroll(cx: &mut gpui::TestAppContext) {
+        let cx = cx.add_empty_window();
+        let rows: Vec<_> = (0..200)
+            .map(|i| json!({"values":[{"value":format!("2026-01-01T12:{:02}:{:02}Z", i / 60, i % 60)}]}))
+            .collect();
+        let model = Model::parse(&json!({
+            "info":{"columns":[{"name":"created","valueType":{"type":"datetime"}}]},
+            "result":{"columnAttributes":[{"timeline_datetime":true}],"rows":rows}
+        }))
+        .unwrap();
+        let timeline = Timeline::default();
+        timeline.prepare(&model).unwrap();
+        let initial = timeline.label_rows();
+        timeline.list.scroll_to(gpui::ListOffset {
+            item_ix: 13,
+            offset_in_item: px(34.),
+        });
+        struct Viewport(ListState);
+        impl gpui::Render for Viewport {
+            fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
+                list(self.0.clone(), |_, _, _| div().h(px(48.)).w_full().into_any_element()).size_full()
+            }
+        }
+        let mut draw = |height| {
+            cx.draw(gpui::point(px(0.), px(0.)), gpui::size(px(400.), px(height)), |_, cx| {
+                cx.new(|_| Viewport(timeline.list.clone())).into_any_element()
+            });
+            timeline.label_rows()
+        };
+        // 14px of the first event, 35 complete events and 6px of the last event.
+        let visible = draw(1700.);
+        assert_eq!(visible, (150..=186).rev().collect::<Vec<_>>());
+        assert_eq!(draw(96.), vec![186, 185, 184]);
+        assert!((37..=96).contains(&initial.len()));
     }
 
     #[test]
