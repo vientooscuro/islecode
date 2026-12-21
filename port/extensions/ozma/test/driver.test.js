@@ -287,6 +287,25 @@ test('native window isolates query identity and cannot serve cached rows after a
 	});
 });
 
+for (const [scope, size] of [[0, 50], [1, 20]]) {
+	for (const limit of [size, 100]) {
+		test(`native filter changes pages to infinite at scope ${scope} with a ${limit}-row request`, async () => {
+			await nativeRows(null, size + 1, async ({ load, state }) => {
+				const args = { q: 'open' };
+				const first = await load({ scope, limit, args, pageMode: 'pages' });
+				assert.equal(first.pageSize, size);
+				assert.equal(first.more, true);
+				assert.equal(first.cursor, undefined);
+				assert.equal(typeof first.boundary, 'string');
+				const next = await load({ scope, args, limit: size, pageMode: 'infinite', append: true, offset: size, boundary: first.boundary });
+				assert.equal(next.append, true);
+				assert.equal(next.more, false);
+				assert.deepEqual([...first.view.result.rows, ...next.view.result.rows], state.rows);
+			});
+		});
+	}
+}
+
 test('native window appends a verified overlap including legal duplicate rows and replaces a moved boundary', async () => {
 	await nativeRows(null, 67, async ({ first, load, state }) => {
 		state.rows[50] = structuredClone(state.rows[49]);

@@ -533,6 +533,34 @@ test('realtime keeps more, dynamic attributes and changed permissions visible on
 	assert.equal(f.reads.length, 1);
 });
 
+test('realtime filter changes pages to infinite and retains the boundary across a socket patch', async t => {
+	const f = await fixture(t);
+	const previous = await f.load({ limit: 50 });
+	assert.equal(typeof previous.cursor, 'string');
+	assert.equal(previous.boundary, undefined);
+	f.attrs = { type: 'table' };
+	f.realtime = f.snapshot();
+	const query = { limit: 50, args: { q: 'open' } };
+	const { page, ws } = await subscribed(f, query);
+	assert.equal(page.cursor, undefined);
+	assert.equal(typeof page.boundary, 'string');
+	const changed = row(50, 'new');
+	const realtime = f.snapshot(1);
+	ws.receive({ cursor: f.realtime.cursor, realtime, patch: {
+		...projection, attributes: f.attrs, length: 51, moves: [], rows: [{ index: 50, row: changed }],
+	} });
+	const options = { ...query, pageMode: 'infinite' };
+	const patched = await f.load({ ...options, realtime: page.pageToken });
+	assert.equal(patched.unchanged, true);
+	f.watch([patched.pageToken]);
+	f.realtime = realtime;
+	f.row = n => n === 50 ? changed : row(n);
+	const next = await f.load({ ...options, append: true, offset: 50, boundary: page.boundary });
+	assert.equal(next.append, true);
+	assert.deepEqual(next.view.result.rows[0], changed);
+	assert.deepEqual(f.reads.map(read => read.chunk.limit), [51, 51, 101]);
+});
+
 test('realtime updates the infinite lookahead and keeps the boundary across a hidden patch', async t => {
 	const f = await fixture(t);
 	f.attrs = { type: 'table' };
