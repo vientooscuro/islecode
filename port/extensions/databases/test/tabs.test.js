@@ -266,3 +266,98 @@ test('worker invalidation reaches unmonitored tabs after an uncertain write and 
 	assert.equal(replies.get(second), pending);
 	assert.equal(sent.length, before);
 });
+
+test('deferred labels use one private read, independent of tab replies and the catalog', async t => {
+	const options = {};
+	const { open, registrations, worker, calls, replies, sent, receive, messages } = await catalog(t, options);
+	const first = await open(1), second = await open(2);
+	const { routingKey } = calls.find(data => data.open && data.session === first);
+	const labels = registrations.get('_isle.ozma.labels');
+	assert.equal(typeof labels, 'function');
+	const source = { entity: { schema: 'crm', name: 'people' }, view: { schema: 'crm', name: 'team', args: { team: 1 } } };
+	const request = { source, ids: [1, 2] };
+	const count = sent.length, before = messages.length;
+	await labels(first, request);
+	await labels(routingKey, { ...request, ids: Array(251).fill(1) });
+	await labels(routingKey, { ...request, ids: [1.2] });
+	await labels(routingKey, { ...request, source: { entity: { schema: '../bad', name: 'x' } } });
+	await labels(routingKey, { ...request, type: 'action' });
+	await receive({ type: 'labels', routingKey, ...request });
+	assert.equal(sent.length, count);
+	const result = labels(routingKey, request);
+	await settle();
+	const { labelId, session } = sent.at(-1);
+	assert.ok(labelId);
+	assert.equal(session, first);
+	assert.deepEqual(sent.at(-1).source, source);
+	await labels(routingKey, request);
+	assert.equal(sent.length, count + 1);
+	const answer = { generation: 0, options: [{ id: 1, label: 'North' }] };
+	const callsBefore = calls.length;
+	worker.emit('message', { session: second, labelId, ...answer });
+	worker.emit('message', { session, labelId: 'stale', ...answer });
+	replies.get(first)({ type: 'save', operations: [] });
+	await settle();
+	assert.equal(sent.at(-1).operation.type, 'save');
+	assert.equal(calls.length, callsBefore);
+	worker.emit('message', { session, labelId, ...answer });
+	assert.deepEqual(await result, answer);
+	assert.equal(messages.length, before);
+	const pending = labels(routingKey, request);
+	await settle();
+	const old = sent.at(-1).labelId;
+	worker.emit('message', { invalidate: { reason: 'access', generation: 1 } });
+	assert.equal(await pending, undefined);
+	worker.emit('message', { session, labelId: old, ...answer });
+	await settle();
+	assert.equal(calls.at(-1).invalidate.reason, 'access');
+	const active = labels(routingKey, request);
+	await settle();
+	options.trusted = false;
+	await registrations.get('_isle.databases.checkTrust')();
+	assert.equal(await active, undefined);
+	assert.ok(worker.stopped);
+});
+
+test('deferred labels worker accepts only bounded Ozma options and correlates errors', async () => {
+	let handle, invalidate;
+	const sent = [], reads = [];
+	const db = {
+		onInvalidate(fn) { invalidate = fn; },
+		async catalog() { return []; },
+		async userView({ operation }) {
+			reads.push(operation);
+			if (operation.ids[0] === 2) throw Error('not returned');
+			if (operation.ids[0] === 3) invalidate({ reason: 'auth', generation: 1 });
+			return { options: [{ id: 1, label: 'Name' }] };
+		}
+	};
+	const parentPort = { on(_, fn) { handle = fn; }, postMessage(data) { sent.push(data); } };
+	const profile = { engine: 'ozma' };
+	runInNewContext(readFileSync(path.join(__dirname, '../worker.js'), 'utf8'), {
+		require(id) {
+			if (id === 'node:worker_threads') return { parentPort, workerData: { profile } };
+			if (id === './drivers') return { connect: async () => db };
+			return require(id);
+		},
+	});
+	await handle({ type: 'catalog' });
+	const msg = { type: 'labels', session: 'one', labelId: 'key', source: { entity: { schema: 'crm', name: 'people' } }, ids: [1], operation: { type: 'save' } };
+	await handle(msg);
+	assert.equal(reads.length, 1);
+	assert.equal(reads[0].type, 'options');
+	assert.equal(reads[0].limit, 1);
+	assert.equal(reads[0].offset, 0);
+	assert.equal(sent.at(-1).labelId, 'key');
+	assert.equal(sent.at(-1).options[0].label, 'Name');
+	await handle({ ...msg, ids: [2] });
+	assert.equal(sent.at(-1).labelId, 'key');
+	assert.equal(sent.at(-1).options, undefined);
+	await handle({ ...msg, ids: [3] });
+	assert.equal(sent.at(-1).labelId, 'key');
+	assert.equal(sent.at(-1).options, undefined);
+	await handle({ ...msg, ids: Array(251).fill(1) });
+	profile.engine = 'other';
+	await handle(msg);
+	assert.equal(reads.length, 3);
+});

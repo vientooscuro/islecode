@@ -79,6 +79,21 @@ parentPort.on('message', async message => {
 		db?.watch?.(session, tokens, realtime => parentPort.postMessage({ session, realtime }));
 		return;
 	}
+	if (message.type === 'labels') {
+		const { session, labelId, source, ids } = message;
+		const reply = { session, labelId, generation };
+		if (profile.engine === 'ozma' && Array.isArray(ids) && ids.length && ids.length <= limit && ids.every(Number.isSafeInteger)) {
+			try {
+				const operation = { type: 'options', source, ids, offset: 0, limit: ids.length };
+				const { options } = await db.userView({ operation });
+				if (generation === reply.generation) reply.options = options;
+			} catch {
+				// Optional labels never replace a transaction reply or expose driver errors.
+			}
+		}
+		parentPort.postMessage(reply);
+		return;
+	}
 	if (message.type === 'userView') {
 		const { session } = message;
 		const request = { session, generation };

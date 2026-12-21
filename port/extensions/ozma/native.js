@@ -40,11 +40,12 @@ async function open({ vscode, worker, actions, item, text, args, connection, can
 	const command = '_isle.ozma.userView';
 	const invoke = payload => vscode.commands.executeCommand(command, { ...payload, session });
 	const title = item.schema + '.' + item.name + ' · ' + connection + (text ? ' · Draft' : '');
-	let disposed = false, subscribed = false, finish, exportJob;
+	let disposed = false, subscribed = false, finish, exportJob, lookup;
 	const closed = new Promise(resolve => { finish = resolve; });
 	function dispose() {
 		if (disposed) return;
 		disposed = true;
+		endLookup();
 		unsubscribe();
 		if (subscribed) worker.postMessage({ type: 'watch', session, tokens: [] });
 		finish();
@@ -55,6 +56,30 @@ async function open({ vscode, worker, actions, item, text, args, connection, can
 			!tokens.every(token => typeof token === 'string' && /^[0-9a-f]{8}-(?:[0-9a-f]{4}-){3}[0-9a-f]{12}$/i.test(token))) return;
 		subscribed = tokens.length > 0;
 		worker.postMessage({ type: 'watch', session, tokens });
+	}
+	// At most one read per tab. Only accept a typed picker source and exact IDs.
+	// The worker constructs the operation, so this route can never run a write.
+	function labels(request) {
+		if (disposed || lookup || !vscode.workspace.isTrusted || !request || Object.keys(request).some(k => k !== 'source' && k !== 'ids')) return;
+		const { source, ids } = request;
+		const { entity, field, view } = source ?? {};
+		if (!validName(entity?.schema) || !validName(entity?.name) ||
+			!Array.isArray(ids) || !ids.length || ids.length > 250 || !ids.every(Number.isSafeInteger) ||
+			(field !== undefined && (!validName(field) || view !== undefined)) ||
+			(view !== undefined && (!validName(view?.schema) || !validName(view.name) || !view.args || typeof view.args !== 'object' || Array.isArray(view.args)))) return;
+		const picker = { entity: { schema: entity.schema, name: entity.name } };
+		if (field !== undefined) picker.field = field;
+		if (view) picker.view = { schema: view.schema, name: view.name, args: view.args };
+		const labelId = randomUUID();
+		return new Promise(resolve => {
+			lookup = { labelId, resolve };
+			try { worker.postMessage({ type: 'labels', session, labelId, source: picker, ids }); }
+			catch { endLookup(); }
+		});
+	}
+	function endLookup(result) {
+		lookup?.resolve(result);
+		lookup = undefined;
 	}
 	async function beginExport(operation) {
 		const job = { id: randomUUID(), invalid: false };
@@ -131,6 +156,7 @@ async function open({ vscode, worker, actions, item, text, args, connection, can
 		if (disposed) return;
 		try {
 			if (data.invalidate) {
+				endLookup();
 				if (exportJob && (exportJob.saving || data.invalidate.reason !== 'auth')) exportJob.invalid = true;
 				// Deliver before any later result, even for tabs without a live feed.
 				await invoke({ invalidate: data.invalidate }).then(undefined, () => {});
@@ -141,6 +167,15 @@ async function open({ vscode, worker, actions, item, text, args, connection, can
 				// Never dispatch a value returned by the event handler.
 				if (!subscribed || (canDispatch && !await canDispatch()) || disposed || !vscode.workspace.isTrusted) return;
 				await invoke({ realtime: data.realtime }).then(undefined, () => {});
+				return;
+			}
+			if (data.labelId) {
+				if (lookup?.labelId !== data.labelId) return;
+				const allowed = !canDispatch || await canDispatch();
+				if (lookup?.labelId === data.labelId) {
+					const { generation, options } = data;
+					endLookup(allowed && vscode.workspace.isTrusted ? { generation, options } : undefined);
+				}
 				return;
 			}
 			if (data.exportId || data.bytes || exportJob) {
@@ -156,7 +191,7 @@ async function open({ vscode, worker, actions, item, text, args, connection, can
 	}
 	const initial = await invoke({ open: true, routingKey, title, actions, schema: item.schema, args: parameters, ...(target && { target, defaults }) });
 	const unsubscribe = subscribe(worker, session, receive);
-	const handle = { session, routingKey, watch, dispose, closed, disconnect: sessions => invoke({ disconnect: true, sessions }) };
+	const handle = { session, routingKey, watch, labels, dispose, closed, disconnect: sessions => invoke({ disconnect: true, sessions }) };
 	try {
 		onReady?.(handle);
 		await dispatch(initial);
