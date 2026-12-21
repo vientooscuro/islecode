@@ -13,11 +13,11 @@ pub(super) fn update(tool: Tool, line: &str, complete: bool) -> Option<Update> {
     let line = line.trim_end();
     match tool {
         Tool::Maven => maven(line, complete),
-        Tool::Gradle => gradle(line),
+        Tool::Gradle => gradle(line, complete),
         Tool::Python => python(line),
         // A build group can invoke a wrapper. Only accept distinctive headings there.
         Tool::Task if line.starts_with("[INFO] ") => maven(line, complete),
-        Tool::Task if line.starts_with("> Task :") || line.starts_with("> :") => gradle(line),
+        Tool::Task if line.starts_with("> Task :") || line.starts_with("> :") => gradle(line, complete),
         Tool::Task if line.starts_with("* Building ") || line == "running bdist_wheel" => python(line),
         _ => None,
     }
@@ -51,9 +51,12 @@ fn maven(line: &str, complete: bool) -> Option<Update> {
     }))
 }
 
-fn gradle(line: &str) -> Option<Update> {
-    // Plain task headings and the rich console's live work item share the same task path.
-    let task = line.strip_prefix("> Task ").or_else(|| line.strip_prefix("> ")).unwrap_or(line);
+fn gradle(line: &str, complete: bool) -> Option<Update> {
+    // A plain heading can still gain an UP-TO-DATE suffix. Rich work items redraw in place.
+    let task = match line.strip_prefix("> Task ") {
+        Some(path) => complete.then_some(path)?,
+        None => line.strip_prefix("> ").unwrap_or(line),
+    };
     let mut fields = task.strip_prefix(':')?.split_ascii_whitespace();
     let name = fields.next()?.rsplit(':').next()?;
     if matches!(fields.next(), Some("NO-SOURCE" | "SKIPPED" | "UP-TO-DATE" | "FROM-CACHE")) {
@@ -66,6 +69,7 @@ fn gradle(line: &str) -> Option<Update> {
         n if n.starts_with("assemble") || n.starts_with("package") || n.starts_with("bundle") => "Packaging",
         n if n.starts_with("process") && n.ends_with("Resources") => "Processing Resources",
         "test" => "Testing",
+        _ if line.starts_with("> ") && !name.is_empty() => "Executing",
         _ => return None,
     }))
 }
@@ -82,10 +86,10 @@ fn python(line: &str) -> Option<Update> {
         s if s.starts_with("Creating isolated environment:") => Update::Reset("Preparing Environment"),
         s if s.starts_with("Getting build dependencies for ") || s.starts_with("Installing packages in isolated environment:")
             || s.starts_with("Getting requirements to build wheel") || s.starts_with("Installing build dependencies") => Update::Reset("Preparing Dependencies"),
-        "running egg_info" | "running dist_info" => Update::Phase("Preparing Metadata"),
-        s if s.starts_with("Preparing metadata (") => Update::Phase("Preparing Metadata"),
-        "running build_py" => Update::Phase("Copying Python Modules"),
-        "running build_ext" => Update::Phase("Compiling Extensions"),
+        "running egg_info" | "running dist_info" => Update::Reset("Preparing Metadata"),
+        s if s.starts_with("Preparing metadata (") => Update::Reset("Preparing Metadata"),
+        "running build_py" => Update::Reset("Copying Python Modules"),
+        "running build_ext" => Update::Reset("Compiling Extensions"),
         "running install_lib" => Update::Reset("Packaging"),
         s if s.starts_with('─') && s.ends_with('─') => match s.trim_matches(['─', ' ']) {
             "sdist" => Update::Reset("Source Distribution"),
@@ -128,12 +132,25 @@ mod tests {
     }
 
     #[test]
+    fn build_progress_waits_for_gradle_plain_status_and_replaces_the_previous_task() {
+        assert_eq!(update(Tool::Gradle, "> Task :lib:compileKotlin", false), None);
+        assert_eq!(update(Tool::Gradle, "> Task :lib:compileKotlin UP-TO-DATE\r\n", true), None);
+        assert_eq!(update(Tool::Gradle, "> :app:lintDebug", false), Some(Phase("Executing")));
+        assert_eq!(update(Tool::Task, "> Task :lib:lint", true), Some(Phase("Executing")));
+        assert_eq!(update(Tool::Gradle, "> IDLE", false), None);
+        assert_eq!(update(Tool::Gradle, "> :lib:", false), None);
+    }
+
+    #[test]
     fn build_progress_resets_native_counts_when_a_python_artifact_starts() {
         for (line, expected) in [
             ("* Getting build dependencies for sdist...", Reset("Preparing Dependencies")),
             ("* Building sdist...", Reset("Source Distribution")),
             ("* Building wheel from sdist", Reset("Wheel")),
-            ("running build_ext", Phase("Compiling Extensions")),
+            ("running egg_info", Reset("Preparing Metadata")),
+            ("Preparing metadata (pyproject.toml) ... done", Reset("Preparing Metadata")),
+            ("running build_py", Reset("Copying Python Modules")),
+            ("running build_ext", Reset("Compiling Extensions")),
             ("running install_lib", Reset("Packaging")),
             ("⠧ Building source distribution...", Reset("Source Distribution")),
             ("- Building wheel", Reset("Wheel")),
