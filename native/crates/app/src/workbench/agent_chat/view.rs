@@ -1,4 +1,4 @@
-use super::super::{list_scroll::ListId, markdown_view::MarkdownStyle};
+use super::super::{HoverContent, HoverOptions, list_scroll::ListId, markdown_view::MarkdownStyle};
 use super::*;
 use gpui::{AnyElement, Div, FontWeight, MouseButton, Role, Stateful, list};
 
@@ -489,48 +489,82 @@ impl Workbench {
     }
 
     fn agent_composer(&self, window: &Window, cx: &mut Context<Self>) -> Div {
+        const HEIGHT: f32 = 40.;
+        const TOOL_SIZE: f32 = 28.;
         let chat = &self.agent_chat;
         let session = chat.active();
         let busy = session.job.is_some();
         let focused = chat.input_focus.is_focused(window);
         let muted = self.foreground_or("descriptionForeground");
-        let mut footer = div().flex().flex_col().flex_none().gap_1().px_2().py_1();
+        let mut footer = div()
+            .id("agents-composer")
+            .overflow_y_scroll()
+            .min_h_0()
+            .flex()
+            .flex_col()
+            .gap_1()
+            .px(px(8.))
+            .py(px(6.));
         if let Some(message) = &session.notice {
             footer = footer.child(
                 div()
                     .flex()
+                    .flex_none()
                     .items_center()
                     .gap_1()
                     .text_size(px(12.))
                     .text_color(muted)
-                    .child(div().flex_1().child(message.clone()))
+                    .child(div().min_w_0().flex_1().child(message.clone()))
                     .child(self.agent_icon("agents-dismiss", "close", "Dismiss", cx, |wb, _, _| wb.agent_chat.active_mut().notice = None)),
             );
         }
+        let hover = self.color("toolbar.hoverBackground");
+        let outline = self.color("contrastActiveBorder");
+        let foreground = self.foreground_or("foreground");
+        // As in chatInputPart.ts, attachments belong above the editor.
         if !session.attachments.is_empty() {
-            let mut files = div().flex().items_center().gap_1();
+            let mut files = div()
+                .id("agents-attachments")
+                .overflow_x_scroll()
+                .min_w_0()
+                .flex()
+                .flex_none()
+                .items_center()
+                .gap_1();
+            let contrast = self.theme.color("contrastBorder");
             for (index, item) in session.attachments.iter().enumerate() {
-                let label = format!("{} · {} B", item.label, item.image.as_ref().map_or(item.text.len(), |image| image.bytes.len()));
+                let label: SharedString = format!("{} · {} B", item.label, item.image.as_ref().map_or(item.text.len(), |image| image.bytes.len())).into();
+                let title = div()
+                    .min_w_0()
+                    .truncate()
+                    .text_ellipsis_middle()
+                    .child(label.clone())
+                    .child(self.cut_off_text_hover(("agents-attachment", index), label.clone(), HoverOptions::element()));
                 files = files.child(
                     div()
                         .flex()
-                        .min_w_0()
+                        .flex_none()
+                        .max_w_full()
                         .items_center()
-                        .rounded(px(5.))
-                        .px_1()
-                        .bg(self.color("toolbar.hoverBackground"))
+                        .rounded(px(6.))
+                        .pl_1()
+                        .bg(hover)
+                        .when_some(contrast, |chip, border| chip.border_1().border_color(border))
                         .child(
                             div()
                                 .id(("agents-attachment", index))
+                                .role(Role::Button)
+                                .aria_label(label)
                                 .min_w_0()
+                                .max_w(px(160.))
                                 .text_size(px(11.))
-                                .truncate()
+                                .text_color(foreground)
                                 .cursor_pointer()
                                 .flex()
                                 .items_center()
                                 .gap_1()
                                 .children(item.image.iter().map(|image| gpui::img(image.clone()).size(px(22.)).flex_none()))
-                                .child(label)
+                                .child(title)
                                 .on_click(cx.listener(move |wb, _, _, cx| {
                                     let s = wb.agent_chat.active_mut();
                                     if let Some(item) = s.attachments.get(index) {
@@ -547,8 +581,11 @@ impl Workbench {
                                 .id(("agents-remove", index))
                                 .role(Role::Button)
                                 .aria_label("Remove Attachment")
+                                .flex_none()
                                 .cursor_pointer()
-                                .child(self.icon("close", 17., 12., muted))
+                                .rounded(px(5.))
+                                .hover(move |button| button.bg(hover))
+                                .child(self.icon("close", 22., 12., foreground))
                                 .on_click(cx.listener(move |wb, _, _, cx| {
                                     let items = &mut wb.agent_chat.active_mut().attachments;
                                     if index < items.len() {
@@ -561,86 +598,6 @@ impl Workbench {
             }
             footer = footer.child(files);
         }
-        let input = div()
-            .flex()
-            .flex_1()
-            .min_w_0()
-            .h(px(48.))
-            .bg(self.color("input.background"))
-            .rounded(px(7.))
-            .border_1()
-            .border_color(self.color(if focused { "focusBorder" } else { "input.border" }))
-            .px_2()
-            .py_1()
-            .on_mouse_down(MouseButton::Left, cx.listener(|wb, _, window, cx| wb.focus_agent_chat(window, cx)))
-            .child(
-                self.input_text(
-                    InputId::AgentChat,
-                    InputLook {
-                        password: false,
-                        focused,
-                        placeholder: Some(
-                            if session.root.is_some() {
-                                "Describe a change · Shift+Enter for a new line"
-                            } else {
-                                "Ask a question · Shift+Enter for a new line"
-                            }
-                            .into(),
-                        ),
-                    },
-                    cx,
-                ),
-            );
-        let mut controls = div()
-            .flex()
-            .flex_none()
-            .items_center()
-            .gap_1()
-            .child(self.agent_icon("agents-context", "attach", "Add Context", cx, |wb, window, cx| {
-                wb.pick_agent_context(window, cx)
-            }))
-            .child(self.agent_icon("agents-image", "file-media", "Attach Image", cx, |wb, window, cx| {
-                wb.pick_agent_image(window, cx)
-            }));
-        #[cfg(target_os = "macos")]
-        {
-            controls = controls.child(self.agent_icon("agents-dictate", "mic", "Start Dictation", cx, |wb, window, cx| {
-                wb.dictate_agent_prompt(window, cx)
-            }));
-        }
-        controls = controls.child(input);
-        if !session.loading && !session.reviewing() {
-            let foreground = self.foreground_or("button.foreground");
-            let background = self.color("button.background");
-            let hover = self.color("button.hoverBackground");
-            let label = if busy { "Stop" } else { "Send" };
-            controls = controls.child(
-                div()
-                    .id("agents-submit")
-                    .debug_selector(|| "agents-submit".into())
-                    .cursor_pointer()
-                    .flex_none()
-                    .rounded(px(6.))
-                    .px_2()
-                    .py_1()
-                    .text_size(px(12.))
-                    .font_weight(FontWeight::SEMIBOLD)
-                    .child(label)
-                    .on_click(cx.listener(move |wb, _, window, cx| {
-                        if busy {
-                            wb.stop_active_agent(cx);
-                        } else if wb.agent_chat.active().available() {
-                            wb.send_agent_message(cx);
-                            wb.focus_agent_chat(window, cx);
-                        }
-                    }))
-                    .role(Role::Button)
-                    .aria_label(label)
-                    .text_color(foreground)
-                    .bg(background)
-                    .hover(move |v| v.bg(hover)),
-            );
-        }
         if session.loading || busy || session.reviewing() {
             let status = if session.reviewing() {
                 "Review in progress"
@@ -651,9 +608,135 @@ impl Workbench {
             } else {
                 &session.job.as_ref().unwrap().label
             };
-            footer = footer.child(div().text_color(muted).text_size(px(12.)).truncate().child(status.to_owned()));
+            footer = footer.child(div().flex_none().text_color(muted).text_size(px(12.)).truncate().child(status.to_owned()));
         }
-        footer.child(controls)
+        let high_contrast = self.theme.kind.is_high_contrast();
+        let background = self.color("input.background");
+        let border = self.theme.color("input.border").unwrap_or_else(|| self.color("editorWidget.border"));
+        let border = if !focused {
+            border
+        } else if high_contrast {
+            self.color("focusBorder")
+        } else {
+            crate::theme::color_mix(self.color("focusBorder"), 0.65, border)
+        };
+        let draft = &session.input.value;
+        // Long drafts always get both rows. Bound extra shaping on an uncached paste.
+        let multiline = draft.len() > 256 || self.input_row_count(InputId::AgentChat, self.input_word_wrap(InputId::AgentChat), draft, window) > 1;
+        let placeholder = if session.root.is_some() { "Describe a change" } else { "Ask a question" };
+        let input = div()
+            .flex()
+            .flex_1()
+            .min_w_0()
+            .h(px(if multiline { 58. } else { HEIGHT }))
+            .rounded(px(HEIGHT / 2.))
+            .bg(background)
+            .border_1()
+            .border_color(border)
+            .px(px(14.))
+            .py(px(7.))
+            .cursor_text()
+            .on_mouse_down(MouseButton::Left, cx.listener(|wb, _, window, cx| wb.focus_agent_chat(window, cx)))
+            .child(self.input_text(
+                InputId::AgentChat,
+                InputLook {
+                    password: false,
+                    focused,
+                    placeholder: Some(placeholder.into()),
+                },
+                cx,
+            ));
+        let tool = |id: &'static str, icon: &str, label: &'static str, action: fn(&mut Self, &mut Window, &mut Context<Self>)| {
+            div()
+                .id(id)
+                .debug_selector(move || id.into())
+                .role(Role::Button)
+                .aria_label(label)
+                .flex_none()
+                .rounded(px(7.))
+                .cursor_pointer()
+                .border_1()
+                .border_color(gpui::transparent_black())
+                .hover(move |button| button.bg(hover).border_color(outline))
+                .child(self.icon(icon, TOOL_SIZE - 2., 16., foreground))
+                .child(self.hover_target(id, HoverContent::Text(label.into()), HoverOptions::element()))
+                .on_click(cx.listener(move |wb, _, window, cx| {
+                    action(wb, window, cx);
+                    cx.notify();
+                }))
+        };
+        let tools = div()
+            .flex()
+            .flex_none()
+            .items_center()
+            .mb(px((HEIGHT - TOOL_SIZE) / 2.))
+            .gap(px(2.))
+            .child(tool("agents-context", "attach", "Add Context", Self::pick_agent_context))
+            .child(tool("agents-image", "file-media", "Attach Image", Self::pick_agent_image));
+        #[cfg(target_os = "macos")]
+        let tools = tools.child(tool("agents-dictate", "mic", "Start Dictation", Self::dictate_agent_prompt));
+        // Only the tools can wrap to a separate row in a narrow side bar.
+        let mut message = div().flex().flex_1().flex_basis(px(180.)).min_w_0().items_end().gap(px(8.)).child(input);
+        if !session.loading && !session.reviewing() {
+            let enabled = if busy {
+                !session.stopped()
+            } else {
+                chat.input_view.marked.is_none() && !draft.trim_start().is_empty()
+            };
+            let (label, icon, size, tooltip) = if busy {
+                ("Stop", "debug-stop", 16., "Stop")
+            } else {
+                ("Send", "send", 20., "Send (Enter) · New Line (Shift+Enter)")
+            };
+            let button_background = self.color("button.background");
+            let (fill, ink) = if enabled {
+                (button_background, self.foreground_or("button.foreground"))
+            } else if high_contrast {
+                (background, self.foreground_or("disabledForeground"))
+            } else {
+                (
+                    crate::theme::color_mix(button_background, 0.35, background),
+                    self.foreground_or("input.foreground"),
+                )
+            };
+            let button_hover = self.color("button.hoverBackground");
+            let button_border = self.color("button.border");
+            message = message.child(
+                div()
+                    .id("agents-submit")
+                    .debug_selector(|| "agents-submit".into())
+                    .role(Role::Button)
+                    .aria_label(label)
+                    .aria_disabled(!enabled)
+                    .when(!busy, |button| button.aria_keyshortcuts("Enter").aria_description("Shift+Enter for a new line"))
+                    .flex_none()
+                    .size(px(HEIGHT))
+                    .flex()
+                    .items_center()
+                    .justify_center()
+                    .rounded_full()
+                    .border_1()
+                    .border_color(button_border)
+                    .bg(fill)
+                    .when(enabled, |button| {
+                        button
+                            .cursor_pointer()
+                            .hover(move |button| button.bg(button_hover).border_color(if high_contrast { outline } else { button_border }))
+                    })
+                    .child(self.icon(icon, size, size, ink))
+                    .child(self.hover_target("agents-submit", HoverContent::Text(tooltip.into()), HoverOptions::element()))
+                    .on_click(cx.listener(move |wb, _, window, cx| {
+                        if busy {
+                            wb.stop_active_agent(cx);
+                        } else if wb.agent_chat.active().available() {
+                            wb.send_agent_message(cx);
+                            wb.focus_agent_chat(window, cx);
+                        }
+                    })),
+            );
+        }
+        let row = div().flex().flex_none().flex_wrap().items_end().gap_x(px(8.)).child(tools).child(message);
+        div().flex().flex_col().min_h_0().min_w_0().child(footer.child(row))
     }
 
     pub(super) fn agent_panel(&mut self, window: &mut Window, cx: &mut Context<Self>) -> Div {
