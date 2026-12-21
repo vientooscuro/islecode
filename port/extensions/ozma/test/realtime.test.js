@@ -677,3 +677,73 @@ for (const hidden of [false, true]) {
 		assert.equal(adjacent.more, false);
 	});
 }
+
+test('realtime releases a staged window on eviction without dropping active sibling cursors', async t => {
+	const f = await fixture(t);
+	const large = 'x'.repeat(6 * 1024 * 1024);
+	f.row = n => row(n, n === 40 ? large : 'buffered');
+	const staged = await f.load();
+	const siblings = [];
+	for (const session of ['two', 'three']) {
+		f.realtime = f.snapshot();
+		siblings.push(f.realtime.cursor);
+		const sibling = await f.load({}, session);
+		f.watch([sibling.pageToken], session);
+	}
+	await tick();
+	const [ws] = f.sockets;
+	ws.open();
+	ws.receive({ schema: 1, topics: { [f.topic]: 0 } });
+	f.watch([staged.pageToken]);
+	assert.deepEqual(ws.subscription().cursors, siblings);
+	f.row = n => row(n, 'current');
+	f.realtime = f.snapshot(1);
+	const adjacent = await f.load({ offset: 10, cursor: staged.cursor });
+	assert.deepEqual(adjacent.view.result.rows[0], row(10, 'current'));
+	assert.equal(f.reads.length, 4);
+	f.watch([adjacent.pageToken]);
+	f.watch([]);
+	assert.deepEqual(ws.subscription().cursors, siblings);
+});
+
+for (const infinite of [false, true]) {
+	test('realtime discards an oversized first window and rereads the ' + (infinite ? 'entire prefix' : 'adjacent page'), async t => {
+		const f = await fixture(t);
+		const pageMode = infinite ? 'infinite' : 'pages';
+		if (infinite) f.attrs = { type: 'table' };
+		f.row = n => row(n, n === 10 ? 'x'.repeat(8 * 1024 * 1024) : 'buffered');
+		const { page, ws } = await subscribed(f, { pageMode });
+		assert.deepEqual(ws.subscription(), [f.topic]);
+		f.row = n => row(n, 'current');
+		f.realtime = f.snapshot(1);
+		const next = await f.load({ pageMode, offset: 10, ...(infinite ? { append: true, boundary: page.boundary } : { cursor: page.cursor }) });
+		assert.deepEqual(f.reads.map(read => read.chunk), [
+			{ offset: 0, limit: infinite ? 11 : 51 },
+			{ offset: 0, limit: infinite ? 21 : 51 },
+		]);
+		assert.deepEqual(next.view.result.rows[0], row(infinite ? 0 : 10, 'current'));
+	});
+}
+
+test('realtime rechecks a window evicted during an adjacent permissions request', async t => {
+	const f = await fixture(t);
+	f.entity = true;
+	f.row = n => row(n, n === 40 ? 'x'.repeat(6 * 1024 * 1024) : 'buffered');
+	const { page } = await subscribed(f);
+	const request = global.fetch;
+	global.fetch = async (url, options) => {
+		if (url.endsWith('/info')) {
+			global.fetch = request;
+			for (const session of ['two', 'three']) {
+				f.realtime = f.snapshot();
+				await f.load({}, session);
+			}
+			f.row = n => row(n, 'current');
+			f.realtime = f.snapshot(1);
+		}
+		return request(url, options);
+	};
+	const adjacent = await f.load({ offset: 10, cursor: page.cursor });
+	assert.deepEqual(adjacent.view.result.rows[0], row(10, 'current'));
+	assert.equal(f.reads.length, 4);
+});

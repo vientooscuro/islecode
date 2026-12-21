@@ -155,10 +155,11 @@ function createRealtime(base, ticket, invalidate, advance) {
 		if (part.members) for (const row of part.members) account(row, delta);
 	}
 
-	function release(page) {
+	function release(page, replacing = false) {
 		if (heavy.delete(page.token)) {
 			for (const part of page.parts) account(part, -1);
 			page.parts = undefined;
+			if (!replacing) invalidate(page.session, page.scope, false, page.token);
 		}
 		page.wire = undefined;
 		page.next = undefined;
@@ -169,7 +170,7 @@ function createRealtime(base, ticket, invalidate, advance) {
 		const parts = wire && allocations(wire, next);
 		// Claim before releasing so a reused array never drops its row owners.
 		if (parts) for (const part of parts) account(part, 1);
-		release(page);
+		release(page, !!parts);
 		if (!parts) return;
 		while (heavy.size >= 128 || bytes > MAX_RAW) release(heavy.values().next().value);
 		page.parts = parts;
@@ -430,7 +431,7 @@ function createRealtime(base, ticket, invalidate, advance) {
 		while (sockets.length) stop(sockets.pop());
 	}
 
-	return { stage, watch, close, connected, find: token => active.get(token) };
+	return { stage, watch, close, connected, retained: token => heavy.has(token), find: token => active.get(token) };
 }
 
 module.exports = { createRealtime };

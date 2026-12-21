@@ -743,6 +743,7 @@ async function connect({ host, user, database }, password = '') {
 			const adjacent = valid && usesCursor(mode) && offset % limit === 0 && previous.key === operation.cursor && Math.abs(previous.offset - offset) === limit;
 			const witnessed = append && valid && previous.key === receipt.key;
 			const owner = valid && previous.pageToken && live.find(previous.pageToken);
+			const hadWire = !!owner?.wire;
 			// Before the first revision frame and after a disconnect, cached rows
 			// beyond the visible boundary need a new, authorized HTTP read.
 			const buffered = valid && (!previous.pageToken || (owner && !owner.kind && live.connected(owner.token)));
@@ -872,8 +873,8 @@ async function connect({ host, user, database }, password = '') {
 			const denied = restricted || Object.values(view.permissions).some(p => p.access.select === false);
 			if (denied || changed) invalidate();
 			if ((append || adjacent || prefix || source) && (changed || denied || epoch !== generation)) return reload();
-			if (origin && (owner.kind || !live.connected(origin))) {
-				// A patch, fallback or disconnect during the permission check makes
+			if (origin && (owner.kind || (hadWire && !owner.wire) || !live.connected(origin))) {
+				// A patch, eviction or disconnect during the permission check makes
 				// the buffered rows stale. Retry without the consumed window.
 				if (append) remember(receipts, slot, receipt, 128);
 				return loadView({ session, item, text, args, operation, language });
@@ -905,8 +906,12 @@ async function connect({ host, user, database }, password = '') {
 			if (append) Object.assign(result, { append: delta, offset: delta ? offset : 0 });
 			if (native && resolved === 'infinite' && loaded > (depths.get(session) ?? 5000)) remember(depths, session, loaded, 64);
 			if (key && epoch === generation && !denied) {
-				const revisions = snapshot && signature([snapshot.schema, snapshot.topics]);
-				remember(windows, slot, { ...window, key, pageToken: result.pageToken, revisions, epoch, identity: query, offset, entities, permissions: view.permissions }, 12);
+				// A cursor rejected by the raw budget must not leave the same
+				// rows in the paging cache. The prefix receipt owns no rows.
+				if (!wire || live.retained(result.pageToken)) {
+					const revisions = snapshot && signature([snapshot.schema, snapshot.topics]);
+					remember(windows, slot, { ...window, key, pageToken: result.pageToken, revisions, epoch, identity: query, offset, entities, permissions: view.permissions }, 12);
+				}
 				if (!window.raw) remember(receipts, slot, { scope, key, identity: query, loaded, schema: window.schema }, 128);
 				if (!unchanged) result[window.raw ? 'cursor' : 'boundary'] = key;
 			}
