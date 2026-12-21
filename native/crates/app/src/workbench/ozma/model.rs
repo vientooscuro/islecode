@@ -387,7 +387,8 @@ impl Model {
             let mut actions = Vec::new();
 
             let row_attrs = &row["attributes"];
-            if !board || !model.board_row_disabled(row_index) {
+            let disabled = table && (model.attrs["soft_disabled"] == true || row_attrs["soft_disabled"] == true);
+            if !disabled && (!board || !model.board_row_disabled(row_index)) {
                 buttons(&row_attrs["buttons"], None, &mut actions);
             }
             let domain = row["domainId"].as_i64().and_then(|id| info["domains"].get(id.to_string()));

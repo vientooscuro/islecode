@@ -614,7 +614,9 @@ impl Workbench {
                 slot = slot.child(
                     self.ozma_icon_button(model.ui_id(format!("ozma-row-link-{row}")), "edit", "Open Linked Record", cx, move |wb, w, cx| {
                         if wb.ozma.as_ref().is_some_and(|v| v.matches(&ticket) && v.allows_actions_at(scope)) {
-                            wb.ozma_link_at(scope, link.clone(), Some(row), w, cx);
+                            // row_link_source already resolved the source ID. Computed cells
+                            // can deliberately open a list without an ID.
+                            wb.ozma_link_at(scope, link.clone(), None, w, cx);
                         }
                     }).role(role)
                 );

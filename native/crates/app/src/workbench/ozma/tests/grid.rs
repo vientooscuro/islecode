@@ -307,3 +307,36 @@ fn appended_buttons_widen_the_grid_and_a_narrow_manual_column_wraps_them(cx: &mu
     click(cx, "ozma-value-1-2-2");
     assert_eq!(request.try_recv().unwrap().unwrap().unwrap()["target"], json!({"name":"third","schema":"crm","args":{"id":73}}));
 }
+
+#[gpui::test]
+fn computed_row_link_does_not_inherit_the_main_id(cx: &mut gpui::TestAppContext) {
+    let (wb, cx) = fixture(cx);
+    let mut page = table();
+    let related = json!({"ref":{"name":"related"}});
+    page["result"]["rows"][0]["attributes"] = json!({"row_link":related});
+    assert_eq!(Model::parse(&page).unwrap().row_link(0).unwrap()["args"], json!({"id":7}));
+    page["result"]["rows"][0]["attributes"] = json!({});
+    page["result"]["columnAttributes"][2] = json!({"row_link":related});
+    page["result"]["columnAttributes"][1] = json!({"row_link":{"ref":{"name":"explicit"},"args":{"id":81}}});
+    assert_eq!(Model::parse(&page).unwrap().row_link(0).unwrap()["args"], json!({"id":81}));
+    page["result"]["columnAttributes"][1] = json!({});
+    let mut request = load(&wb, cx, page);
+    click(cx, "ozma-row-link-0");
+    assert_eq!(request.try_recv().unwrap().unwrap().unwrap()["target"], json!({"name":"related","schema":"crm","args":{}}));
+}
+
+#[test]
+fn disabled_row_actions_are_suppressed_even_with_an_enabled_sibling() {
+    let mut page = table();
+    let action = json!({"action":{"schema":"crm","name":"approve"}});
+    page["result"]["rows"][0]["attributes"] = json!({"buttons":[action]});
+    let mut second = page["result"]["rows"][0].clone();
+    second["attributes"]["soft_disabled"] = true.into();
+    page["result"]["rows"].as_array_mut().unwrap().push(second);
+    let model = Model::parse(&page).unwrap();
+    assert_eq!(model.row_actions[0].len(), 1);
+    assert!(model.row_actions[1].is_empty());
+    page["result"]["attributes"]["soft_disabled"] = true.into();
+    let model = Model::parse(&page).unwrap();
+    assert!(model.row_actions.iter().all(Vec::is_empty));
+}
