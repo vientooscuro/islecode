@@ -141,7 +141,7 @@ impl Model {
         let mut sources: Vec<Source> = Vec::new();
         for (row, cells) in self.rows.iter().enumerate() {
             for (col, cell) in cells.iter().enumerate() {
-                if cell.kind["type"] != "array" || cell.kind["subtype"]["type"] != "reference" || self.attr(row, col, "visible") == false || !self.control(row, col).is_empty() {
+                if cell.kind["type"] != "array" || cell.kind["subtype"]["type"] != "reference" || !self.visible(row, col) || !self.control(row, col).is_empty() {
                     continue;
                 }
                 let Some(values) = self.value(row, col).as_array().filter(|a| !a.is_empty()) else {

@@ -46,7 +46,7 @@ impl Markup {
         let mut out: Vec<Self> = vec![];
         for (row, cells) in model.rows.iter().enumerate() {
             for col in 0..cells.len() {
-                if model.control(row, col) != "iframe" || model.attr(row, col, "visible") == false || model.attr(row, col, "soft_disabled") == true {
+                if model.control(row, col) != "iframe" || !model.visible(row, col) || model.attr(row, col, "soft_disabled") == true {
                     continue;
                 }
                 let Some((schema, name)) = reference(model, row, col) else { continue };
@@ -115,7 +115,7 @@ pub(super) fn document(model: &Model, row: usize, col: usize) -> Option<&str> {
 }
 
 pub(super) fn preview(model: &Model, row: usize, col: usize) -> Option<Arc<Preview>> {
-    if model.attr(row, col, "visible") == false {
+    if !model.visible(row, col) {
         return None;
     }
     if let Some((schema, name)) = reference(model, row, col) {

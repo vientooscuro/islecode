@@ -437,7 +437,7 @@ impl View {
         let Some(model) = self.model_at(parent) else { return };
         let Some(target) = self.nested_target(model, row, col) else { return };
         let disabled = model.attr(row, col, "soft_disabled") == true;
-        if self.nested_limit(parent, &target).is_some() || model.attr(row, col, "visible") == false || (disabled && model.attrs["type"] != "form") {
+        if self.nested_limit(parent, &target).is_some() || !model.visible(row, col) || (disabled && model.attrs["type"] != "form") {
             return;
         }
         let link = model.value(row, col);
@@ -602,7 +602,7 @@ impl View {
                 let col = child.col;
                 let disabled = model.attr(r, col, "soft_disabled") == true || !self.allows_actions_at(scope);
                 let read_only = disabled || !self.can_edit_at(scope) || model.attrs["read_only"] == true || model.attr(r, col, "read_only") == true;
-                child.read_only == read_only && child.soft_disabled == disabled && model.attr(r, col, "visible") != false
+                child.read_only == read_only && child.soft_disabled == disabled && model.visible(r, col)
                     && self.nested_target(model, r, col).is_some_and(|target| child.matches(&target, model.value(r, col)))
             });
             (id, row)

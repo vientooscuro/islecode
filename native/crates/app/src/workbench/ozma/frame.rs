@@ -68,7 +68,7 @@ impl Address {
         let Self { scope, row, col } = self;
         let model = view.model_at(scope)?;
         model.rows.get(row)?.get(col)?;
-        (model.control(row, col) == "iframe" && !model.deleted(row) && model.attr(row, col, "visible") != false && model.attr(row, col, "soft_disabled") != true).then_some(model)
+        (model.control(row, col) == "iframe" && !model.deleted(row) && model.visible(row, col) && model.attr(row, col, "soft_disabled") != true).then_some(model)
     }
 }
 

@@ -27,7 +27,7 @@ impl Model {
             .rows
             .get(row)
             .and_then(|cells| cells.get(col))
-            .filter(|cell| cell.editable && self.control(row, col) == "iframe" && self.attr(row, col, "visible") != false)
+            .filter(|cell| cell.editable && self.control(row, col) == "iframe" && self.visible(row, col))
             .ok_or("The embedded field is read-only.")?;
         if !matches!(cell.kind["type"].as_str(), Some("json" | "array")) && (raw.is_object() || raw.is_array()) {
             return Err("Expected a scalar field value.".into());

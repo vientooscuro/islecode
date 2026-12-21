@@ -157,10 +157,7 @@ impl Grid {
             .filter(|&row| {
                 filter.is_empty()
                     || model.is_new(row)
-                    || self
-                        .cols
-                        .iter()
-                        .any(|&col| model.attr(row, col, "visible") != false && model.rows[row][col].display.to_lowercase().contains(&filter))
+                    || self.cols.iter().any(|&col| model.rows[row][col].display.to_lowercase().contains(&filter))
             })
             .collect();
         if let Some(order) = self.order {
@@ -172,15 +169,14 @@ impl Grid {
             self.selected = self.rows.iter().copied().filter(|r| self.selected.contains(r) && !model.deleted(*r)).collect();
         }
         self.update_selection(model);
-        self.totals = model.column_attrs.iter().map(|attrs| {
-            if attrs["footer_sum"] == true {
-                Some(Total::Sum(0.))
-            } else if attrs["footer_count"] == true {
-                Some(Total::Count(0))
-            } else {
-                None
+        self.totals = (0..model.columns.len()).map(|_| None).collect();
+        for &col in &self.cols {
+            if crate::contextkey::truthy(model.column_attr(col, "footer_sum")) {
+                self.totals[col] = Some(Total::Sum(0.));
+            } else if crate::contextkey::truthy(model.column_attr(col, "footer_count")) {
+                self.totals[col] = Some(Total::Count(0));
             }
-        }).collect();
+        }
         Total::add(&mut self.totals, model, self.rows.iter().copied());
         for (state, count) in [(&self.list, self.rows.len()), (&self.forms, model.rows.len())] {
             if state.item_count() != count {
@@ -316,8 +312,11 @@ fn width(view: &View, model: &Model, col: usize) -> f32 {
     let name = model.column_info[col]["name"].as_str().unwrap_or("");
     let custom = view.design.cards().then(|| model.attrs["editorial_column_widths"][name].as_f64()).flatten();
     custom
-        .or_else(|| model.column_attrs[col]["column_width"].as_f64())
-        .filter(|v| *v > 0.)
+        .or_else(|| {
+            let width = model.column_attr(col, "column_width")?;
+            width.as_f64().or_else(|| width.as_str()?.trim().parse().ok())
+        })
+        .filter(|v| v.is_finite() && *v > 0.)
         .unwrap_or(200.)
         .clamp(50., 4096.) as f32
 }
@@ -406,9 +405,6 @@ impl Workbench {
             return base.child(view.grid_at(model.scope).totals[col].as_ref().map(Total::label).unwrap_or_default()).into_any_element();
         }
         if let Some(row) = row {
-            if model.attr(row, col, "visible") == false {
-                return base.into_any_element();
-            }
             let cell = &model.rows[row][col];
             let (background, fg) = self.ozma_cell_colors(model, row, col, &p);
             return base
@@ -418,7 +414,7 @@ impl Workbench {
                 .child(self.ozma_widget(view, model, row, col, false, false, window, cx))
                 .into_any_element();
         }
-        let caption = label(&model.column_attrs[col]["caption"]).unwrap_or(&model.columns[col]).to_owned();
+        let caption = model.column_caption(col).to_owned();
         let scope = model.scope;
         let selector = model.ui_id(format!("ozma-column-{col}"));
         base.id(("ozma-column", col))
@@ -502,17 +498,14 @@ impl Workbench {
         let visible_width = grid.scroll.bounds().size.width;
         let mut offset = 0.;
         for &col in &grid.cols {
-            if let Some(r) = row
-                && model.rows[r][col].media.is_some()
-                && model.attr(r, col, "visible") != false
-            {
+            if let Some(r) = row && model.rows[r][col].media.is_some() {
                 height = height.max(model.table_media_height(r, col) + 4.);
             }
             if let Some(h) = row.and_then(|r| view.frames.height(model.scope, r, col)) {
                 height = height.max(h + 42.);
             }
             let w = width(view, model, col);
-            if model.column_attrs[col]["fixed"] == true && (visible_width <= px(1.) || px(fixed_width + w + 80.) < visible_width) {
+            if model.fixed(col) && (visible_width <= px(1.) || px(fixed_width + w + 80.) < visible_width) {
                 fixed = fixed.child(self.ozma_table_cell(view, model, row, col, footer, window, cx));
                 fixed_width += w;
             } else {

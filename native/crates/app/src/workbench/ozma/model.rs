@@ -368,6 +368,7 @@ impl Model {
         let panel = attrs.get("buttons").unwrap_or(&attrs["panel_buttons"]);
         let form = attrs["type"] == "form";
         let board = attrs["type"] == "board";
+        let table = super::Layout::from_attrs(attrs) == super::Layout::Table;
         buttons(panel, None, &mut model.actions);
 
         model.prepare_records(payload);
@@ -398,7 +399,7 @@ impl Model {
                 };
                 let control = inherited("control").filter(|v| v.is_string()).or_else(|| inherited("column_type")).unwrap_or(&Value::Null);
                 let is_buttons = control == "buttons";
-                if !disabled {
+                if !disabled && cell_attrs.get("buttons").is_some() && (!table || model.column_visible(i)) {
                     buttons(&cell_attrs["buttons"], None, &mut actions);
                 }
                 let source = domain.and_then(|d| d.get(col["name"].as_str()?)).unwrap_or(&Value::Null);
@@ -421,7 +422,9 @@ impl Model {
                 let pun = if is_buttons {
                     Some(String::new())
                 } else {
-                    value.get("pun").filter(|v| !v.is_null()).map(display)
+                    value.get("pun").filter(|v| !v.is_null()).map(|pun| {
+                        if pun.is_array() { crate::contextkey::js_string(Some(pun)) } else { display(pun) }
+                    })
                 };
                 let mut kind = kind.clone();
                 // A joined ID can point to a different entity (or subtype) than the view's main row.
@@ -511,6 +514,27 @@ impl Model {
                 }
             }
         }
+    }
+
+    // Table.vue::getColumnAttr distinguishes a missing attribute from an explicit null.
+    pub(super) fn column_attr(&self, col: usize, key: &str) -> Option<&Value> {
+        self.column_attrs[col].get(key).or_else(|| self.attrs.get(key))
+    }
+
+    pub(super) fn column_visible(&self, col: usize) -> bool {
+        self.column_attr(col, "visible").is_none_or(|value| crate::contextkey::truthy(Some(value)))
+    }
+
+    pub(super) fn visible(&self, row: usize, col: usize) -> bool {
+        if super::Layout::from_attrs(&self.attrs) == super::Layout::Table {
+            self.column_visible(col)
+        } else {
+            self.attr(row, col, "visible") != false
+        }
+    }
+
+    pub(super) fn column_caption(&self, col: usize) -> &str {
+        self.column_attr(col, "caption").and_then(|caption| self.user_label(caption)).unwrap_or(&self.columns[col])
     }
 
     pub fn attr(&self, row: usize, col: usize, key: &str) -> &Value {
