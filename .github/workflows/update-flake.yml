@@ -13,6 +13,8 @@ permissions:
 
 jobs:
   release:
+    # The flake consumes the RSCode binary and archive names.
+    if: github.repository != 'vientooscuro/islecode'
     runs-on: ubuntu-latest
     outputs:
       json: ${{ steps.read.outputs.json }}

@@ -7,6 +7,11 @@ on:
     tags: ['v[0-9]+.[0-9]+.[0-9]+.[0-9]+', 'v[0-9]+.[0-9]+.[0-9]+.[0-9]+-insider']
   workflow_dispatch:
     inputs:
+      arch:
+        description: IsleCode portable architectures (RSCode always builds x64)
+        type: choice
+        options: [both, x64, arm64]
+        default: both
       release:
         description: Sign RSCode release packages on main (IsleCode produces a portable ZIP)
         type: boolean
@@ -29,8 +34,18 @@ defaults:
 
 jobs:
   windows:
-    if: ${{ !inputs.release || github.ref == 'refs/heads/main' || github.ref_type == 'tag' }}
-    runs-on: windows-latest
+    # IsleCode publishes the manually staged packages when tagging the same commit.
+    if: >-
+      (github.event_name == 'workflow_dispatch' || github.repository != 'vientooscuro/islecode') &&
+      (!inputs.release || github.ref == 'refs/heads/main' || github.ref_type == 'tag')
+    name: win32-${{ matrix.arch }}
+    strategy:
+      fail-fast: false
+      matrix:
+        arch: >-
+          ${{ fromJSON((github.repository != 'vientooscuro/islecode' || inputs.arch == 'x64') && '["x64"]' ||
+                      inputs.arch == 'arm64' && '["arm64"]' || '["x64","arm64"]') }}
+    runs-on: ${{ matrix.arch == 'arm64' && 'windows-11-arm' || 'windows-latest' }}
     timeout-minutes: 240
     outputs:
       installer: ${{ steps.product.outputs.installer }}
@@ -45,8 +60,16 @@ jobs:
           # Windows runs manually; saving its 1.6 GB Rust cache into the shared 10 GB pool evicts ci.yml's caches.
           save-rust-cache: false
       - id: product
+        name: Verify native toolchains and select the package
+        env:
+          ARCH: ${{ matrix.arch }}
         run: |
-          node -e 'const p = require("./port/product.json"); console.log("installer=" + (p.applicationName === "rscode")); console.log("exe=native/target/" + p.nameShort + "-win32-x64/" + p.applicationName + ".exe")' >> "$GITHUB_OUTPUT"
+          rust_arch=x86_64
+          if [[ "$ARCH" == arm64 ]]; then rust_arch=aarch64; fi
+          rustc -vV | tr -d '\r' | grep -Fx "host: $rust_arch-pc-windows-msvc"
+          node -p 'process.arch' | tr -d '\r' | grep -Fx "$ARCH"
+          bun -p 'process.arch' | tr -d '\r' | grep -Fx "$ARCH"
+          node -e 'const p = require("./port/product.json"); console.log("installer=" + (p.applicationName === "rscode")); console.log("exe=native/target/" + p.nameShort + "-win32-" + process.arch + "/" + p.applicationName + ".exe")' >> "$GITHUB_OUTPUT"
       - run: cargo build --release -p app --locked
         working-directory: native
       # Every failing test in one run, not only the first failing binary's.
@@ -174,8 +197,8 @@ jobs:
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         if: steps.product.outputs.installer == 'false'
         with:
-          name: win32-x64
-          path: native/target/IsleCode-*-win32-x64.zip
+          name: win32-${{ matrix.arch }}
+          path: native/target/IsleCode-*-win32-${{ matrix.arch }}.zip
           if-no-files-found: error
           compression-level: 0
 
