@@ -27,7 +27,10 @@ test('OzmaCRM paginates metadata, tolerates restricted sources and executes name
 				Array.from({ length: 500 }, (_, i) => ['crm', 'item' + i, i + 1]));
 		}
 		if (body.query?.includes('public.user_views')) return entries(['schema_name', 'name', 'id'], [['crm', 'orders', 12]]);
-		if (body.query?.includes('public.actions')) return entries(['schema_name', 'name', 'id'], [['crm', 'submit', 72]]);
+		if (body.query?.includes('public.actions')) {
+			if (body.query.includes('where id = 72')) return entries(['schema_name', 'name', 'function'], [['crm', 'submit', 'return 72']]);
+			return entries(['schema_name', 'name', 'id'], [['crm', 'submit', 72]]);
+		}
 		if (body.query) return new Response(null, { status: 403 });
 		return entries(['count', 'total'], [[0, null]]);
 	}, async () => {
@@ -41,8 +44,8 @@ test('OzmaCRM paginates metadata, tolerates restricted sources and executes name
 		});
 		assert.deepEqual(calls.at(-1), ['https://sample.api.ozma.org/views/by_name/crm/orders/entries',
 			{ args: { active: true }, chunk: { limit: 13 } }, 'error']);
-		await db.source(items[501]);
-		assert.equal(calls.at(-1)[1].query, 'select "function" from public.actions where id = 72');
+		assert.equal(await db.source(items[501]), 'return 72');
+		await assert.rejects(db.source({ ...items[501], name: 'previous' }), /moved/);
 		await assert.rejects(db.source({ kind: 'Action', id: 'invalid' }), /Invalid/);
 		db.close();
 	});
@@ -93,7 +96,8 @@ test('UserView renders form metadata and refuses stale source or a renamed targe
 		const body = JSON.parse(options.body);
 		if (url.endsWith('/transaction/')) {
 			updates.push(body.operations);
-			return Response.json({ results: [{ id: 9 }] });
+			current[2] = body.operations[0].args.replacement;
+			return Response.json({ results: [{ type: 'command' }] });
 		}
 		if (body.query) return entries(['schema', 'name', 'query'], [current]);
 		return Response.json({
@@ -108,8 +112,34 @@ test('UserView renders form metadata and refuses stale source or a renamed targe
 		await db.publish(item, 'select 1', 'select 2');
 		current = ['crm', 'other', 'select 1'];
 		await assert.rejects(db.publish(item, 'select 1', 'select 2'), /moved/);
-		assert.deepEqual(updates, [[{ type: 'update', entity: { schema: 'public', name: 'user_views' },
-			id: 9, fields: { query: 'select 2' } }]]);
+		assert.equal(updates.length, 1);
+		const [op] = updates[0];
+		assert.equal(op.type, 'command');
+		assert.match(op.command, /update public\.user_views set "query" = \$replacement where id = \$id and schema_id=>name = \$schema_name and "name" = \$object_name and "query" = \$original$/);
+		assert.deepEqual(op.args, { id: 9, schema_name: 'crm', object_name: 'contacts', original: 'select 1', replacement: 'select 2' });
+	});
+});
+
+test('an intervening write cannot be overwritten between reading and publishing a view', async () => {
+	const item = { kind: 'View', schema: 'crm', name: 'contacts', id: 12 };
+	let current = 'select 1 as a';
+	let writes = 0;
+	await fixture(async (url, options) => {
+		const body = JSON.parse(options.body);
+		if (body.query) return entries(['schema', 'name', 'query'], [['crm', 'contacts', current]]);
+		assert.ok(url.endsWith('/transaction/'));
+		if (!writes++) current = 'select 2 as a';
+		const [op] = body.operations;
+		if (op.type === 'update') current = op.fields.query;
+		else if (op.args.original === current) current = op.args.replacement;
+		return Response.json({ results: [op.type === 'update' ? { id: 12 } : { type: 'command' }] });
+	}, async () => {
+		const db = await connect({ host: 'sample' });
+		await assert.rejects(db.publish(item, current, 'select 3 as a'), /changed/);
+		assert.equal(current, 'select 2 as a');
+		await db.publish(item, current, 'select 3 as a');
+		assert.equal(current, 'select 3 as a');
+		assert.equal(writes, 2);
 	});
 });
 
@@ -125,17 +155,21 @@ test('publishes only the selected JavaScript field and verifies its identity', a
 			const body = JSON.parse(opts.body);
 			if (body.query) {
 				assert.ok(body.query.includes(`"${identity}", "${field}" from public.${table} where id = 1`));
-				return entries(['schema_name', identity, field], [['crm', 'sample', 'before']]);
+				return entries(['schema_name', identity, field], [['crm', 'sample', updates.length ? 'after' : 'before']]);
 			}
 			updates.push(body.operations);
-			return Response.json({ results: [{ id: 1 }] });
+			return Response.json({ results: [{ type: 'command' }] });
 		}, async () => {
 			const db = await connect({ host: 'sample' });
 			await assert.rejects(db.publish(item, undefined, 'after'), /Load/);
 			await assert.rejects(db.publish(item, 'stale', 'after'), /changed/);
 			await db.publish(item, 'before', 'after');
-			assert.deepEqual(updates, [[{ type: 'update', entity: { schema: 'public', name: table },
-				id: 1, fields: { [field]: 'after' } }]]);
+			assert.equal(updates.length, 1);
+			const [op] = updates[0];
+			assert.equal(op.type, 'command');
+			assert.ok(op.command.includes(`update public.${table} set "${field}" = $replacement`));
+			assert.ok(op.command.endsWith(`and "${identity}" = $object_name and "${field}" = $original`));
+			assert.deepEqual(op.args, { id: 1, schema_name: 'crm', object_name: 'sample', original: 'before', replacement: 'after' });
 		});
 	}
 });
