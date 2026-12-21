@@ -738,8 +738,8 @@ impl Workbench {
     fn welcome_categories(&self, window: &Window, cx: &mut Context<Self>) -> Stateful<Div> {
         let size = self.welcome.size.get();
         let (width, height) = (f32::from(size.width), f32::from(size.height));
-        let width_constrained = width <= 400.;
-        let height_constrained = height <= 600.;
+        let stacked = width < 680.;
+        let compact = height < 560. || width < 400.;
         let context = self.welcome_context(window);
         let hidden = self.hidden_categories();
         let (shown, active_count) = self.walkthroughs().ranked(&hidden, now_millis(), &context, 5);
@@ -748,50 +748,43 @@ impl Workbench {
         let some_hidden = !hidden.is_empty() || shown.len() < all_active || active_count < all_active;
         let start = self.welcome_start_list(&context, cx);
         let recent = self.welcome_recent_list(if no_walkthroughs { 10 } else { 5 }, cx);
-        let (left, right) = match no_walkthroughs {
-            true => (vec![start], vec![recent]),
-            false => (vec![start, recent], vec![self.welcome_walkthrough_list(&shown, some_hidden, &context, cx)]),
-        };
-        let column = |lists: Vec<Div>| div().overflow_hidden().flex().flex_col().children(lists);
-        let content_height = (height - 24.).max(0.);
         let header = div()
-            .h(px(content_height * 0.25))
+            .flex()
+            .items_center()
+            .justify_center()
+            .gap(px(12.))
+            .child(img(self.app_logo.clone()).size(px(if compact { 38. } else { 60. })).flex_none())
+            .child(div().font_weight(FontWeight::SEMIBOLD).text_size(px(if compact { 22. } else { 30. })).line_height(px(36.)).truncate().child(crate::product::name_long()));
+        let mut columns = div()
+            .flex()
+            .gap(px(28.))
+            .when(stacked, |columns| columns.flex_col())
+            .child(recent.debug_selector(|| "welcome-left-column".into()).min_w_0().when(!stacked, |column| column.flex_1()));
+        if !no_walkthroughs {
+            let guides = self.welcome_walkthrough_list(&shown, some_hidden, &context, cx);
+            columns = columns.child(guides.debug_selector(|| "welcome-right-column".into()).min_w_0().when(!stacked, |column| column.flex_1()));
+        }
+        let grid = div()
+            .w_full()
+            .max_w(px(if no_walkthroughs { 560. } else { 780. }))
+            .mx_auto()
+            .min_h(px((height - 32.).max(0.)))
             .flex()
             .flex_col()
-            .justify_end()
-            .overflow_hidden()
-            .child(div().pt(px(5.)).text_size(px(35.1)).line_height(px(42.)).whitespace_nowrap().child(crate::product::name_long()))
-            .child(div().mt(px(10.92)).mb(px(18.2)).text_size(px(18.2)).line_height(px(25.48)).text_color(self.color("descriptionForeground")).child(crate::nls::localize_key(Some("vs/workbench/contrib/welcomeGettingStarted/browser/gettingStarted#gettingStarted.editingEvolved"), "Editing evolved").into_owned()));
-        let footer = div().flex().justify_center().child(self.welcome_show_on_startup(cx));
-        // media/gettingStarted.css `.gettingStartedCategoriesContainer`: columns 1fr 6fr 1fr 6fr 1fr, at most 1200px.
-        // `height-constrained` hides the header; its `grid-template-areas` has rows of unequal length, which the browser
-        // drops as invalid, so the columns keep the base areas' tracks.
-        let grid = div().w_full().max_w(px(1200.)).mx_auto().min_h(px(content_height)).flex().flex_col();
-        let columns = |left, right| {
-            div()
-                .flex_1()
-                .flex()
-                .child(div().w(relative(1. / 15.)))
-                .child(column(left).debug_selector(|| "welcome-left-column".into()).w(relative(6. / 15.)))
-                .child(div().w(relative(1. / 15.)))
-                .child(column(right).debug_selector(|| "welcome-right-column".into()).w(relative(6. / 15.)))
-        };
-        let wide = |child: Div| div().ml(relative(1. / 15.)).w(relative(13. / 15.)).child(child);
-        let grid = match (width_constrained, height_constrained) {
-            (true, _) => grid.child(column(left)).child(column(right)).child(footer),
-            (false, true) => grid.child(columns(left, right)).child(wide(footer)),
-            (false, false) => grid.child(wide(header)).child(columns(left, right)).child(wide(footer)),
-        };
-        // gettingStarted.ts `categoriesPageScrollbar`, a DomScrollableElement with the default options.
-        self.dom_scrollable("welcome-categories", None, div().id("welcome-categories").px(px(24.)).py(px(12.)).child(grid), cx).size_full()
+            .justify_center()
+            .gap(px(if compact { 16. } else { 24. }))
+            .child(header)
+            .child(start)
+            .child(columns)
+            .child(div().flex().justify_center().text_size(px(12.)).text_color(self.color("descriptionForeground")).child(self.welcome_show_on_startup(cx)));
+        self.dom_scrollable("welcome-categories", None, div().id("welcome-categories").px(px(if stacked { 16. } else { 24. })).py(px(16.)).child(grid), cx).size_full()
     }
 
     /// gettingStartedList.ts `GettingStartedIndexList`: the title and the list.
     fn welcome_index_list(&self, id: &str, title: &str, items: Vec<AnyElement>) -> Div {
         div()
-            .mb(px(32.))
-            .child(div().mb(px(5.)).text_size(px(19.5)).line_height(px(24.)).child(title.to_owned()))
-            .child(div().id(SharedString::from(format!("welcome-{id}-list"))).role(Role::List).aria_label(title.to_owned()).flex().flex_col().line_height(px(24.)).children(items))
+            .child(div().mb(px(10.)).text_size(px(16.)).line_height(px(22.)).font_weight(FontWeight::SEMIBOLD).child(title.to_owned()))
+            .child(div().id(SharedString::from(format!("welcome-{id}-list"))).role(Role::List).aria_label(title.to_owned()).flex().flex_col().gap(px(6.)).line_height(px(20.)).children(items))
     }
 
     fn welcome_link(&self, id: SharedString) -> Stateful<Div> {
@@ -800,23 +793,41 @@ impl Workbench {
     }
 
     fn welcome_start_list(&self, context: &crate::contextkey::KeyContext, cx: &mut Context<Self>) -> Div {
-        let icon_color = self.color("textLink.foreground");
         let mut items = Vec::new();
         for entry in walkthroughs::START_ENTRIES.iter().filter(|entry| walkthroughs::when_holds(entry.when, context)) {
             let command = entry.command;
             let title = SharedString::from((entry.title)());
             let shortcut = self.welcome_keybinding_label(command.trim_start_matches("command:")).unwrap_or_default();
+            let [background, foreground, hover] = match entry.id {
+                "topLevelOpenMac" | "topLevelOpenFolder" => ["button.background", "button.foreground", "button.hoverBackground"],
+                _ => ["button.secondaryBackground", "button.secondaryForeground", "button.secondaryHoverBackground"],
+            };
+            let foreground = self.color(foreground);
+            let hover = self.color(hover);
             items.push(
-                div().id(SharedString::from(format!("welcome-start-item-{}", entry.id))).role(Role::ListItem).child(
-                    self.welcome_link(SharedString::from(format!("welcome-start-{}", entry.id)))
+                div().id(SharedString::from(format!("welcome-start-item-{}", entry.id))).role(Role::ListItem).min_w_0().max_w_full().child(
+                    div().id(SharedString::from(format!("welcome-start-{}", entry.id)))
+                        .debug_selector(|| entry.id.to_owned())
                         .role(Role::Button)
                         .aria_label(title.clone())
                         .aria_description(format!("{} {shortcut}", (entry.description)()).trim_end().to_owned())
-                        .m(px(2.))
+                        .cursor_pointer()
                         .flex()
                         .items_center()
-                        .child(self.icon(entry.icon, 28., 20., icon_color).w(px(28.)).justify_start())
-                        .child(title)
+                        .justify_center()
+                        .gap(px(8.))
+                        .px(px(16.))
+                        .py(px(9.))
+                        .rounded(px(10.))
+                        .border_1()
+                        .border_color(self.color("contrastBorder"))
+                        .bg(self.color(background))
+                        .hover(move |button| button.bg(hover))
+                        .text_color(foreground)
+                        .font_weight(FontWeight::MEDIUM)
+                        .line_height(px(18.))
+                        .child(self.icon(entry.icon, 18., 17., foreground).flex_none())
+                        .child(div().min_w_0().truncate().child(title))
                         .on_click(cx.listener(move |workbench, _: &ClickEvent, window, cx| {
                             workbench.keep_welcome_page(window, cx);
                             workbench.run_step_command(command, window, cx);
@@ -825,7 +836,17 @@ impl Workbench {
                 .into_any_element(),
             );
         }
-        self.welcome_index_list("start", &crate::nls::localize_key(Some("vs/workbench/contrib/welcomeGettingStarted/browser/gettingStarted#start"), "Start"), items).min_h(px(156.)).mb(px(16.))
+        div().child(
+            div().id("welcome-start-list")
+                .debug_selector(|| "welcome-actions".into())
+                .role(Role::List)
+                .aria_label(crate::nls::localize_key(Some("vs/workbench/contrib/welcomeGettingStarted/browser/gettingStarted#start"), "Start").into_owned())
+                .flex()
+                .flex_wrap()
+                .justify_center()
+                .gap(px(10.))
+                .children(items),
+        )
     }
 
     /// `buildRecentlyOpenedList`: folders and workspaces other than this window's, `file` ones only.
@@ -837,6 +858,8 @@ impl Workbench {
             let full_path = recently_opened::label(entry);
             let (name, parent) = super::workspace_actions::split_recent_label(&full_path);
             let openable = super::workspace_actions::recent_openable(entry);
+            let icon = if recently_opened::kind(entry) == Some(recently_opened::Kind::Workspace) { "root-folder" } else { "folder" };
+            let hover = self.color("welcomePage.tileHoverBackground");
             let uri = recently_opened::location(entry).to_owned();
             let group = SharedString::from(format!("welcome-recent-{index}"));
             let toolbar_hover = self.color("toolbar.hoverBackground");
@@ -848,29 +871,40 @@ impl Workbench {
                     .relative()
                     .flex()
                     .items_center()
-                    .pr(px(24.))
-                    .overflow_hidden()
+                    .rounded(px(10.))
+                    .bg(self.color("welcomePage.tileBackground"))
+                    .hover(move |row| row.bg(hover))
                     .child(
-                        self.welcome_link(SharedString::from(format!("welcome-recent-open-{index}")))
+                        div().id(SharedString::from(format!("welcome-recent-open-{index}")))
                             .role(Role::Button)
                             .aria_label(crate::nls::localize_args("vs/workbench/contrib/welcomeGettingStarted/browser/gettingStarted#welcomePage.openFolderWithPath", "Open folder {0} with path {1}", &[&name, &parent]))
-                            .flex_none()
-                            .m(px(2.))
-                            .child(name.clone())
+                            .cursor_pointer()
+                            .flex()
+                            .w_full()
+                            .items_center()
+                            .gap(px(10.))
+                            .pl(px(12.))
+                            .pr(px(32.))
+                            .py(px(8.))
+                            .child(self.icon(icon, 22., 20., self.color("textLink.foreground")).flex_none())
+                            .child(
+                                div().flex_1().min_w_0()
+                                    .child(div().truncate().font_weight(FontWeight::SEMIBOLD).child(name.clone()))
+                                    .child(div().truncate().text_size(px(12.)).line_height(px(16.)).text_color(self.color("descriptionForeground")).child(parent)),
+                            )
                             .on_click(cx.listener(move |workbench, event: &ClickEvent, window, cx| {
                                 workbench.keep_welcome_page(window, cx);
                                 workbench.open_window(vec![openable.clone()], None, event.modifiers().platform || event.modifiers().control, window, cx);
                             })),
                     )
-                    .child(div().flex_1().min_w_0().pl(px(13.)).overflow_hidden().whitespace_nowrap().text_ellipsis().text_color(self.color("descriptionForeground")).child(parent))
                     .child(
                         self.icon("close", 24., 16., self.foreground_or("icon.foreground"))
                             .id(SharedString::from(format!("welcome-recent-remove-{index}")))
                             .role(Role::Button)
                             .aria_label(crate::nls::localize_args("vs/workbench/contrib/welcomeGettingStarted/browser/gettingStarted#welcomePage.removeRecentAriaLabel", "Remove {0} from Recently Opened", &[&name]))
                             .absolute()
-                            .right_0()
-                            .rounded(px(3.))
+                            .right(px(4.))
+                            .rounded(px(5.))
                             .cursor_pointer()
                             .invisible()
                             .group_hover(group, |button| button.visible())
@@ -917,7 +951,7 @@ impl Workbench {
                     .into_any_element(),
             );
         }
-        self.welcome_index_list("recent", &crate::nls::localize_key(Some("vs/workbench/contrib/welcomeGettingStarted/browser/gettingStarted#recent"), "Recent"), items).mb(px(8.))
+        self.welcome_index_list("recent", &crate::nls::localize_key(Some("vs/workbench/contrib/welcomeGettingStarted/browser/gettingStarted#recent"), "Recent"), items)
     }
 
     fn welcome_walkthrough_list(&self, shown: &[&Walkthrough], some_hidden: bool, context: &crate::contextkey::KeyContext, cx: &mut Context<Self>) -> Div {
@@ -948,9 +982,9 @@ impl Workbench {
             .items_center()
             .w_full()
             .child(self.walkthrough_icon(&walkthrough.icon, featured))
-            .child(div().my(px(4.)).font_weight(FontWeight::SEMIBOLD).overflow_hidden().text_ellipsis().whitespace_nowrap().child(walkthrough.title.clone()));
+            .child(div().min_w_0().font_weight(FontWeight::SEMIBOLD).child(walkthrough.title.clone()));
         if (new_entry || new_items) && !featured {
-            main = main.child(div().m(px(4.)).px(px(4.)).py(px(2.)).rounded(px(2.)).text_size(px(11.)).whitespace_nowrap().bg(badge_background).text_color(badge_foreground).child(if new_entry { crate::nls::localize_key(Some("vs/workbench/contrib/welcomeGettingStarted/browser/gettingStarted#new"), "New").into_owned() } else { crate::nls::localize_key(Some("vs/workbench/contrib/welcomeGettingStarted/browser/gettingStarted#newItems"), "Updated").into_owned() }));
+            main = main.child(div().mx(px(6.)).px(px(6.)).rounded(px(6.)).text_size(px(11.)).whitespace_nowrap().bg(badge_background).text_color(badge_foreground).child(if new_entry { crate::nls::localize_key(Some("vs/workbench/contrib/welcomeGettingStarted/browser/gettingStarted#new"), "New").into_owned() } else { crate::nls::localize_key(Some("vs/workbench/contrib/welcomeGettingStarted/browser/gettingStarted#newItems"), "Updated").into_owned() }));
         }
         main = main.child(
             self.icon("close", 22., 16., self.foreground_or("icon.foreground"))
@@ -994,31 +1028,29 @@ impl Workbench {
             .relative()
             .overflow_hidden()
             .cursor_pointer()
-            // `.getting-started-category { line-height: normal }` inside the 24px list.
-            .line_height(px(16.))
-            .my(px(8.))
-            .rounded(px(6.))
+            .line_height(px(18.))
+            .rounded(px(10.))
             .border_1()
             .border_color(self.color("contrastBorder"))
             .bg(self.color("welcomePage.tileBackground"))
             .hover(move |tile| tile.bg(hover))
-            .map(|tile| if done == 0 { tile.pt(px(4.)).pr(px(4.)).pb(px(4.)).pl(px(6.)) } else { tile.px(px(6.)).py(px(4.)) })
-            .when(featured, |tile| tile.child(div().absolute().top_0().left_0().size(px(20.)).flex().items_center().justify_center().rounded_tl(px(6.)).rounded_br(px(6.)).bg(badge_background).child(self.icon("star-full", 20., 12., badge_foreground))))
+            .px(px(10.))
+            .py(px(9.))
             .child(main)
-            .when(featured, |tile| tile.child(div().ml(px(28.)).mb(px(8.)).child(walkthrough.description.clone())))
+            .when(featured, |tile| tile.child(div().ml(px(28.)).mr(px(6.)).mt(px(2.)).mb(px(4.)).text_color(self.color("descriptionForeground")).child(walkthrough.description.clone())))
             .when(done > 0, |tile| tile.child(div().absolute().bottom_0().left_0().w_full().child(progress)))
             .on_click(cx.listener(move |workbench, _: &ClickEvent, window, cx| workbench.select_category(&id, window, cx)));
-        // `width: calc(100% - 16px)` with `margin: 8px 8px 8px 0`.
-        div().id(SharedString::from(format!("welcome-walkthrough-item-{}", walkthrough.id))).role(Role::ListItem).pr(px(16.)).child(tile)
+        div().id(SharedString::from(format!("welcome-walkthrough-item-{}", walkthrough.id))).role(Role::ListItem).child(tile)
     }
 
-    /// `iconWidgetFor`: a codicon in the link color, or the extension's image; hidden on a featured tile.
     fn walkthrough_icon(&self, icon: &Icon, featured: bool) -> Div {
+        let accent = self.color("textLink.foreground");
         let widget = match icon {
-            Icon::Codicon(name) => self.icon(name, 28., 20., self.color("textLink.foreground")).w(px(28.)).justify_start(),
-            Icon::Image(path) => div().w(px(28.)).flex_none().child(img(path.clone()).size(px(20.))),
+            _ if featured => self.icon("star-full", 28., 18., accent).justify_start(),
+            Icon::Codicon(name) => self.icon(name, 28., 18., accent).justify_start(),
+            Icon::Image(path) => div().child(img(path.clone()).size(px(20.))),
         };
-        widget.when(featured, |widget| widget.invisible())
+        widget.w(px(28.)).flex_none()
     }
 
     /// The footer's show-on-startup toggle: `workbench.startupEditor` is `welcomePage` or `none`.
@@ -1903,8 +1935,7 @@ mod tests {
         assert!(workbench.read_with(cx, |workbench, _| workbench.editors.group_active_tab(page_group).unwrap().document().is(WALKTHROUGH_SCHEME, Path::new(GETTING_STARTED_PATH))));
     }
 
-    /// gettingStarted.css `height-constrained`: a short, wide page hides the header and keeps the columns' 1fr 6fr 1fr
-    /// 6fr 1fr tracks, the two columns as wide as each other and apart.
+    /// The action bar stays above both lists, even when resizing from a short window to a narrow editor.
     #[gpui::test]
     fn a_short_page_keeps_the_columns_side_by_side_and_apart(cx: &mut gpui::TestAppContext) {
         let app_root = Path::new(env!("VSCODE_SRC")).to_path_buf();
@@ -1914,11 +1945,27 @@ mod tests {
         workbench.update_in(cx, |workbench, window, cx| workbench.open_welcome_page(false, window, cx));
         cx.run_until_parked();
         let size = workbench.read_with(cx, |workbench, _| workbench.welcome.size.get());
-        assert!(size.width > px(400.) && size.height <= px(600.), "the page is height-constrained only: {size:?}");
+        assert!(size.width >= px(680.) && size.height <= px(600.), "the page is height-constrained only: {size:?}");
         let left = cx.debug_bounds("welcome-left-column").expect("the page draws its left column");
         let right = cx.debug_bounds("welcome-right-column").expect("the page draws its right column");
+        let actions = cx.debug_bounds("welcome-actions").unwrap();
+        assert!(actions.bottom() < left.top() && left.top() == right.top());
         assert_eq!(left.size.width, right.size.width);
         assert!(left.right() < right.left(), "the left column ends at {:?}, past the right one's start {:?}", left.right(), right.left());
+
+        cx.simulate_resize(gpui::size(px(560.), px(900.)));
+        cx.run_until_parked();
+        let actions = cx.debug_bounds("welcome-actions").unwrap();
+        let recent = cx.debug_bounds("welcome-left-column").unwrap();
+        let guides = cx.debug_bounds("welcome-right-column").unwrap();
+        assert!(actions.bottom() < recent.top() && recent.bottom() < guides.top());
+        assert_eq!(recent.left(), guides.left());
+        assert_eq!(recent.size.width, guides.size.width);
+        let buttons: Vec<_> = walkthroughs::START_ENTRIES.iter().filter_map(|entry| cx.debug_bounds(entry.id)).collect();
+        assert!(buttons.len() >= 2);
+        for button in buttons {
+            assert!(button.left() >= actions.left() && button.right() <= actions.right(), "{button:?} exceeds {actions:?}");
+        }
     }
 
     /// startupPage.ts `run`: `workbench.startupEditor` `terminal` opens a terminal editor.
