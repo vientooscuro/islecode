@@ -96,6 +96,7 @@ function createRealtime(base, ticket, invalidate, advance) {
 	const heavy = new Map(), sockets = [];
 	const revisions = new Map(), receivedAt = new WeakMap();
 	let bytes = 0, closed = false, clearedSchema, revisionSchema, lossEpoch = 0;
+	let resyncPending = false;
 
 	// The HTTP baseline, its pending update and the staged native page can all
 	// reference the same immutable objects. Only their owners keep them alive.
@@ -173,7 +174,16 @@ function createRealtime(base, ticket, invalidate, advance) {
 		if (parts) for (const part of parts) account(part, 1);
 		release(page, !!parts);
 		if (!parts) return;
-		while (heavy.size >= 128 || bytes > MAX_RAW) release(heavy.values().next().value);
+		while (heavy.size >= 128 || bytes > MAX_RAW) {
+			const oldest = heavy.values().next().value;
+			release(oldest);
+			// A status may already have arrived while we still expected its patch.
+			// Replace the subscription to get that status again without the cursor.
+			if (active.has(oldest.token) && !resyncPending) {
+				resyncPending = true;
+				queueMicrotask(() => { if (resyncPending && !closed) sync(); });
+			}
+		}
 		page.parts = parts;
 		page.wire = wire;
 		page.next = next;
@@ -385,6 +395,7 @@ function createRealtime(base, ticket, invalidate, advance) {
 	}
 
 	function sync() {
+		resyncPending = false;
 		const groups = subscriptions(active.values()) || [];
 		for (const key of revisions.keys()) {
 			if (!groups.some(group => group.topics.has(key))) revisions.delete(key);

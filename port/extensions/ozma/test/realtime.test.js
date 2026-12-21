@@ -744,6 +744,45 @@ for (const hidden of [false, true]) {
 	});
 }
 
+test('realtime resumes topic updates after eviction between a revision and its patch', async t => {
+	const f = await fixture(t);
+	const large = 'x'.repeat(5 * 1024 * 1024);
+	f.row = n => row(n, n === 40 ? large : 'initial');
+	const first = f.realtime;
+	const { page, ws } = await subscribed(f);
+	const retained = [];
+	for (const session of ['two', 'editing']) {
+		f.realtime = f.snapshot();
+		retained.push(f.realtime.cursor);
+		const sibling = await f.load({}, session);
+		f.watch([sibling.pageToken], session);
+	}
+	const sent = ws.sent.length;
+	const status = { schema: 1, topics: { [f.topic]: 1 } };
+	ws.receive(status);
+	// The edited page cannot acknowledge its new rows yet. Keeping both snapshots
+	// crosses the shared limit and drops the oldest baseline.
+	const patch = { ...projection, length: 51, moves: [] };
+	ws.receive({ cursor: f.realtime.cursor, realtime: f.snapshot(1), patch: {
+		...patch, rows: [{ index: 0, row: row(0, 'x'.repeat(2 * 1024 * 1024)) }],
+	} });
+	ws.receive({ cursor: first.cursor, realtime: f.snapshot(1), patch: {
+		...patch, rows: [{ index: 0, row: row(0, 'lost') }],
+	} });
+	await tick();
+	assert.equal(ws.sent.length, sent + 1);
+	assert.deepEqual(ws.subscription(), { topics: [f.topic], cursors: retained });
+	// OzmaDB sends current revisions for every replacement subscription.
+	ws.receive(status);
+	ws.receive(status);
+	assert.deepEqual(f.changes().filter(c => c.token === page.pageToken), [{ token: page.pageToken, kind: 'reload' }]);
+	f.row = n => row(n, 'current');
+	f.realtime = f.snapshot(1);
+	const latest = await f.load({ realtime: page.pageToken });
+	assert.equal(latest.view.result.rows[0].values[0].value, 'current');
+	assert.equal(f.reads.length, 4);
+});
+
 test('realtime releases a staged window on eviction without dropping active sibling cursors', async t => {
 	const f = await fixture(t);
 	const large = 'x'.repeat(6 * 1024 * 1024);
