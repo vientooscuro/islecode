@@ -77,6 +77,62 @@ test.skipIf(!existsSync(chrome))('the compact view links all five metrics, keeps
 	expect(data.otherProcess).toBe('N/A');
 }, 25000);
 
+test.skipIf(!existsSync(chrome))('Glass Light keeps metric colors consistent across selections, charts and legends', () => {
+	const light = `
+		document.body.className = 'vscode-light';
+		document.body.dataset.vscodeThemeId = 'IsleCode Glass Light';
+		const style = (selector, pseudo) => getComputedStyle(app.querySelector(selector), pseudo);
+		const show = metric => message({ ...initial, metric });
+	`;
+	const detail = check(light + `
+		const trace = () => style('.plot .primary .line').stroke;
+		const marker = selector => style(selector, '::before').backgroundColor;
+		const series = key => {
+			app.querySelector('[data-series="' + key + '"]').click();
+			return [trace(), marker('.legend .primary')];
+		};
+		results.cpu = trace();
+		show('disk');
+		results.disk = trace();
+		show('energy');
+		results.cpuSeries = series('cpuPercent');
+		results.wakes = style('.wake-rate .amount').color;
+		results.wakeSeries = series('wakeupsPerSec');
+		show('disk');
+		results.returned = trace();
+		message({ ...initial, metric: 'energy', samples: [{ time: 1000, powerMilliwatts: 75, powerScore: 10 }] });
+		results.power = marker('.activity .primary');
+		results.score = marker('.activity .secondary');
+		results.powerSeries = series('powerMilliwatts');
+		results.scoreSeries = series('powerScore');
+	`);
+	const compact = check(light + `
+		const line = metric => style('[data-metric="' + metric + '"] .line').stroke;
+		results.disk = line('disk');
+		show('disk');
+		results.selected = [line('disk'), style('[data-metric="disk"] .icon').color];
+		message({ ...initial, metric: 'energy', samples: [
+			{ time: 1000, wakeupsPerSec: 9, footprintBytes: 50000000 },
+			{ time: 2000, wakeupsPerSec: 12, footprintBytes: 52000000 }
+		] });
+		results.wakes = line('energy');
+		results.memory = line('memory');
+		show('energy');
+		results.restored = line('energy');
+	`, true);
+	expect(detail.cpu).not.toBe(detail.disk);
+	expect(detail.returned).toBe(detail.disk);
+	expect([compact.disk, ...compact.selected]).toEqual([detail.disk, detail.disk, detail.disk]);
+	expect(detail.cpuSeries).toEqual([detail.cpu, detail.cpu]);
+	expect(detail.wakeSeries).toEqual([detail.wakes, detail.wakes]);
+	expect(compact.wakes).toBe(detail.wakes);
+	expect(compact.wakes).not.toBe(compact.memory);
+	expect(compact.restored).toBe(detail.power);
+	expect(detail.power).not.toBe(detail.score);
+	expect(detail.powerSeries).toEqual([detail.power, detail.power]);
+	expect(detail.scoreSeries).toEqual([detail.score, detail.score]);
+}, 25000);
+
 test.skipIf(!existsSync(chrome))('only the Memory report adds a memory graph button to the process header', () => {
 	const data = check(`
 		const visible = () => app.querySelector('.graph').offsetWidth > 0;

@@ -15,7 +15,8 @@
 	const score = { title: 'Device Power Score', label: 'Score', summaryLabel: 'Power Score', unit: '', key: 'powerScore' };
 	const wakes = { title: 'Wakeups', unit: '/s', key: 'wakeupsPerSec' };
 	const overhead = { title: 'Wake Overhead', unit: 'pts' };
-	const channels = [metrics.energy, score, power, wakes, metrics.cpu];
+	const counters = [metrics.energy, score, power, wakes];
+	const channels = [...counters, metrics.cpu];
 	const platforms = { macOS: 'macOS', macCatalyst: 'Mac Catalyst', simulator: 'iOS Simulator', iPhone: 'iPhone' };
 	const mac = 'M3 3H17Q18 3 18 4V13Q18 14 17 14H3Q2 14 2 13V4Q2 3 3 3ZM7 17H13M10 14V17';
 	const phone = 'M7 2H13Q15 2 15 4V16Q15 18 13 18H7Q5 18 5 16V4Q5 2 7 2ZM9 4H11M9 16H11';
@@ -94,6 +95,7 @@
 		for (const [key, spec] of Object.entries(metrics)) {
 			const button = node('button', 'metric', icon(spec.icon), span('label', spec.label));
 			button.dataset.metric = key;
+			if (spec === metrics.energy) ui.energyButton = button;
 			if (summary) {
 				button.append(svg('svg', { class: 'spark', viewBox: '0 0 100 100', preserveAspectRatio: 'none', 'aria-hidden': true }), span('value', ''));
 			} else {
@@ -348,7 +350,7 @@
 			dial.append(svg('path', arc), svg('path', { ...arc, class: 'moderate', 'stroke-dasharray': percent + ' 100' }));
 			const level = span('level', format(last.powerScore, ''));
 			const reading = node('div', 'rating', level, span('hint', 'Peak ' + format(high, '')));
-			const indicator = node('div', 'indicator', dial, reading);
+			const indicator = node('div', 'indicator score', dial, reading);
 			ui.meter.replaceChildren(node('h2', '', 'Device Power Score'), indicator, node('div', 'hint estimate', 'Compared with the peak in this interval'));
 		} else {
 			impactGauge(last);
@@ -407,9 +409,8 @@
 			svg('path', { class: 'markers', d: dots.join('') }));
 	}
 
-	function summary(last) {
+	function summary(last, energy) {
 		const recent = state.samples.filter(s => last.time - s.time <= 20000);
-		const energy = [metrics.energy, score, power, wakes].find(item => number(valueOf(last, item))) ?? metrics.energy;
 		for (const button of ui.buttons) {
 			const id = button.dataset.metric;
 			const spec = id === 'energy' ? energy : metrics[id];
@@ -575,7 +576,10 @@
 		const last = state.samples.at(-1);
 		processHeader();
 		freshness(last);
-		if (ui.summary) return summary(last);
+		// The compact counter can fall back to Wakeups independently of the selected history.
+		const counter = counters.find(item => number(valueOf(last, item))) ?? metrics.energy;
+		if (ui.energyButton.dataset.channel !== counter.key) ui.energyButton.dataset.channel = counter.key;
+		if (ui.summary) return summary(last, counter);
 		for (const button of ui.buttons) {
 			const active = button.dataset.metric === state.metric;
 			button.setAttribute('aria-selected', String(active));
@@ -587,6 +591,8 @@
 		const energy = state.metric === 'energy';
 		ui.channels.hidden = ui.diagnostics.hidden = !energy;
 		const spec = energy ? energyChannel(samples) : metrics[state.metric];
+		const key = energy ? spec.key : '';
+		if (ui.report.dataset.channel !== key) ui.report.dataset.channel = key;
 		const values = samples.map(s => valueOf(s, spec)).filter(number);
 		if (energy) energyUsage(last, samples);
 		else {

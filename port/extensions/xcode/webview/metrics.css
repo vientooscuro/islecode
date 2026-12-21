@@ -218,6 +218,49 @@ strong { font-weight: 600; white-space: nowrap; }
 .searches { display: flex; gap: 6px; grid-column: 3; grid-row: 1 / 3; }
 .searches button { font-size: var(--small); min-height: 24px; padding: 3px 9px; white-space: nowrap; }
 
+/* Keep the monitor palette local. Other webviews use charts.* for syntax colors. */
+@media not (forced-colors: active) {
+	body.vscode-light[data-vscode-theme-id="IsleCode Glass Light"] #app {
+		--blue: #1761ee;
+		--purple: #7641ee;
+		--amber: #c66d00;
+		--teal: #008199;
+		--green: #008948;
+		--red: #db2351;
+		--wakeups: #bc187e;
+		--other: #dc4916;
+		--free: #7b8da1;
+		--muted: #43596b;
+
+		& [data-metric="cpu"] { --series: var(--blue); }
+		& [data-metric="memory"] { --series: var(--purple); }
+		& [data-metric="energy"] { --series: var(--amber); }
+		& [data-metric="disk"] { --series: var(--teal); }
+		& [data-metric="network"] { --series: var(--green); }
+		& .metric[data-channel="wakeupsPerSec"],
+		& .report[data-channel="wakeupsPerSec"] .history { --series: var(--wakeups); }
+		& .wake-rate .amount:not(.missing) { color: var(--wakeups); }
+		& .report[data-channel="cpuPercent"] .history { --series: var(--blue); }
+		& .metric[data-channel="powerScore"], & .indicator.score,
+		& .report[data-channel="powerScore"] .history { --series: var(--other); }
+
+		& .metric .icon, & .reading .amount:not(.missing), & .score .level { color: var(--series); }
+		& .rows .metric[aria-pressed="true"] {
+			background: color-mix(in srgb, var(--series) 10%, var(--surface));
+			box-shadow: inset 3px 0 var(--series);
+			color: var(--ink);
+		}
+		& .tabs .metric[aria-selected="true"], & .channels button[aria-pressed="true"] {
+			border-color: color-mix(in srgb, var(--series) 45%, var(--surface));
+		}
+		& .spark .line { stroke-width: 1.7; }
+		& .area { opacity: .08; }
+		@media (max-width: 857px) {
+			& .rating .level { color: var(--ink); }
+		}
+	}
+}
+
 @media (max-height: 755px) {
 	.detail { padding-block: 16px; }
 	.detail header { margin-bottom: 12px; }
