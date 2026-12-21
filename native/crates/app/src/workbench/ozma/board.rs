@@ -1,6 +1,7 @@
 //! OzmaCRM components/views/Board.vue. A drop changes only the dragged record. In particular,
 //! mounting a board must not write random ranks to records with missing or duplicate orders.
 mod render;
+pub(super) mod scroll;
 
 use super::model::Model;
 use serde_json::{Value, json};

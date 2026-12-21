@@ -280,12 +280,18 @@ impl View {
 
     pub(super) fn set_detail(&mut self, scope: usize, row: Option<usize>) {
         self.calendar = None;
-        if scope == 0 {
-            self.detail = row;
+        let (detail, grid) = if scope == 0 {
+            (&mut self.detail, &self.grid)
         } else if let Some(child) = self.nested.entries.get_mut(&scope) {
-            child.detail = row;
-            self.remeasure_ancestors(scope);
+            (&mut child.detail, &child.grid)
+        } else {
+            return;
+        };
+        if *detail != row {
+            grid.detail_scroll.set_offset(Default::default());
+            *detail = row;
         }
+        self.remeasure_ancestors(scope);
     }
 
     pub(super) fn remeasure_ancestors(&self, mut scope: usize) {
@@ -701,7 +707,6 @@ impl View {
             (&mut entry.model, &mut entry.grid, &mut entry.query, &mut entry.detail)
         };
         if let Some(saved) = saved {
-            let scroll = grid.detail_scroll.offset();
             *detail = grid.restore_moved(&model, &query, events, *saved, retained);
             if let Some((filter, preview)) = dormant {
                 grid.filter = filter;
@@ -710,9 +715,6 @@ impl View {
                     grid.local_filter = true;
                     grid.refresh(&model);
                 }
-            }
-            if detail.is_some() {
-                grid.detail_scroll.set_offset(scroll);
             }
         } else if let (Some(patch), Some(widths)) = (&patch, widths) {
             grid.replace_cells(&patch.indices, widths);

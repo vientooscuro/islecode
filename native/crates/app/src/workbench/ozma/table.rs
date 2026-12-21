@@ -31,6 +31,7 @@ pub(super) struct Grid {
     pub forms: ListState,
     pub fields: Vec<std::cell::OnceCell<Vec<super::form::geometry::Block>>>,
     pub detail_scroll: ScrollHandle,
+    pub board_scroll: super::board::scroll::Scroll,
     pub collapsed: BTreeSet<(usize, usize, usize)>,
     pub scroll: ScrollHandle,
     pub filter: String,
@@ -57,7 +58,8 @@ struct Position {
 pub(super) struct SavedGrid {
     rows: super::model::records::SavedRows,
     position: Position,
-    detail: Option<super::model::records::SavedDetail>,
+    detail: Option<(super::model::records::SavedDetail, gpui::Point<gpui::Pixels>)>,
+    board: Option<Box<super::board::scroll::Position>>,
     columns: columns::Columns,
     order: Option<(usize, bool)>,
     horizontal: gpui::Point<gpui::Pixels>,
@@ -114,6 +116,7 @@ impl Default for Grid {
             forms: ListState::new(0, ListAlignment::Top, px(100.)),
             fields: Vec::new(),
             detail_scroll: ScrollHandle::new(),
+            board_scroll: Default::default(),
             scroll: ScrollHandle::new(),
             filter: String::new(),
             local_filter: false,
@@ -148,6 +151,7 @@ impl Grid {
         if compatible && same_page && let Some(old) = old {
             let remap = model.restored_rows(old, &self.anchor_rows());
             next.apply_position(model, self.position(), &remap);
+            next.board_scroll.restore(model, self.board_scroll.remember(old));
         }
         if let Some(events) = events && !model.dirty() {
             next.timeline.install(events);
@@ -351,7 +355,8 @@ impl Grid {
         Box::new(SavedGrid {
             rows: model.save_rows(&wanted),
             position: self.position(),
-            detail: detail.map(|row| model.save_detail(row)),
+            detail: detail.map(|row| (model.save_detail(row), self.detail_scroll.offset())),
+            board: self.board_scroll.remember(model),
             columns: self.columns.clone(),
             order: self.order,
             horizontal: self.scroll.offset(),
@@ -382,7 +387,7 @@ impl Grid {
         // Only an unchanged wire row has a reverse edge. A replacement at the same
         // position cannot supply an anonymous identity, even when its values match.
         if let Some(retained) = retained {
-            for from in self.anchors().chain(saved.detail.as_ref().map(|detail| detail.row)) {
+            for from in self.anchors().chain(saved.detail.as_ref().map(|(detail, _)| detail.row)) {
                 if let Some(&Some(to)) = retained.get(from) && model.main_id(to).is_none() {
                     remap.insert(from, to);
                 }
@@ -390,7 +395,11 @@ impl Grid {
         }
         self.replace(None, model, query, false, events);
         self.apply_position(model, saved.position, &remap);
-        model.map_detail(saved.detail?, &remap)
+        self.board_scroll.restore(model, saved.board);
+        let (detail, offset) = saved.detail?;
+        let row = model.map_detail(detail, &remap)?;
+        self.detail_scroll.set_offset(offset);
+        Some(row)
     }
 
     fn sort(&mut self, model: &Model, col: usize) {
