@@ -26,6 +26,10 @@ pub(super) struct Frames {
 }
 
 impl Frames {
+    pub(super) fn has_open(&self) -> bool {
+        !self.open.is_empty()
+    }
+
     pub(super) fn hide(&self) {
         for frame in self.open.values() {
             frame.hide();

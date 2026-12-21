@@ -11,6 +11,8 @@ const SELECT: f32 = 44.;
 pub(super) struct Grid {
     pub timeline: super::special::Timeline,
     pub selected: BTreeSet<usize>,
+    pub changed: BTreeSet<(usize, usize)>,
+    pub changed_token: Option<String>,
     pub selection_captions: Vec<String>,
     pub can_delete_selected: bool,
     pub rows: Vec<usize>,
@@ -87,6 +89,8 @@ impl Default for Grid {
         Self {
             timeline: Default::default(),
             selected: BTreeSet::new(),
+            changed: BTreeSet::new(),
+            changed_token: None,
             selection_captions: Vec::new(),
             can_delete_selected: false,
             rows: Vec::new(),
@@ -194,6 +198,8 @@ impl Grid {
     // Splice retains measured heights and moves the viewport anchor with the same row,
     // including when a sorted insertion lands before it.
     pub fn append(&mut self, model: &Model, start: usize) {
+        self.changed.clear();
+        self.changed_token = None;
         let end = model.rows.len();
         self.failed = None;
         self.timeline.invalidate();
@@ -211,6 +217,25 @@ impl Grid {
         } else {
             self.rows.extend(start..end);
             self.list.splice(start..start, end - start);
+        }
+    }
+
+    // For a replacement that cannot affect order, totals, actions or an identity
+    // anchor, keep virtualized rows and their layout caches in place.
+    pub fn can_replace_cells(&self, old: &Model, page: &Model, indices: &[usize]) -> bool {
+        !self.local_filter && self.order.is_none() && self.totals.iter().all(Option::is_none)
+            && self.anchor_rows().is_empty() && self.rows.len() == old.rows.len()
+            && indices.iter().enumerate().all(|(i, &r)| old.row_actions[r].len() == page.row_actions[i].len())
+    }
+
+    pub fn replace_cells(&mut self, indices: &[usize]) {
+        self.failed = None;
+        for &row in indices {
+            if let Some(fields) = self.fields.get_mut(row) {
+                fields.take();
+            }
+            self.forms.remeasure_items(row..row + 1);
+            self.list.remeasure_items(row..row + 1);
         }
     }
 
@@ -414,6 +439,7 @@ impl Workbench {
             return base
                 .when_some(background, |el, color| el.bg(color))
                 .when_some(fg, |el, color| el.text_color(color))
+                .when(view.grid_at(model.scope).changed.contains(&(row, col)), |el| el.bg(p.selected).border_b_2().border_color(p.link))
                 .when(cell.dirty, |el| el.border_b_2().border_color(p.accent))
                 .child(self.ozma_widget(view, model, row, col, false, false, window, cx))
                 .into_any_element();

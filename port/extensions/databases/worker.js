@@ -58,6 +58,11 @@ async function handle({ type, index, text, mode, argumentsText }) {
 }
 
 parentPort.on('message', async message => {
+	if (message.type === 'watch') {
+		const { session, tokens } = message;
+		db?.watch?.(session, tokens, realtime => parentPort.postMessage({ session, realtime }));
+		return;
+	}
 	if (message.type === 'userView') {
 		const { session } = message;
 		try {

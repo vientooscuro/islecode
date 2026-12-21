@@ -330,7 +330,7 @@ impl Workbench {
     ) -> impl Fn(&E, &mut Window, &mut App) + 'static {
         let ticket = self.ozma.as_ref().expect("drawing a UserView").ticket();
         cx.listener(move |wb, event, window, cx| {
-            if !wb.ozma.draining() && wb.ozma.selected(ticket.tab) && wb.workspace_trust.is_trusted() && wb.ozma.get(ticket.tab).is_some_and(|v| v.ticket() == ticket) {
+            if !wb.ozma.draining() && wb.ozma.selected(ticket.tab) && wb.workspace_trust.is_trusted() && wb.ozma.get(ticket.tab).is_some_and(|v| v.ticket() == ticket && v.live.inflight.is_none()) {
                 run(wb, event, window, cx);
             }
         })

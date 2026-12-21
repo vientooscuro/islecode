@@ -171,6 +171,7 @@ impl View {
         child.model = Some(model);
         child.revision = self.revision + 1;
         child.reply = self.reply.take();
+        child.live = std::mem::take(&mut self.live);
         self.frames.clear();
         let parent = std::mem::replace(self, child);
         self.parent = Some(Box::new(parent));
@@ -180,6 +181,7 @@ impl View {
     fn return_to_field(&mut self) {
         if let Some(mut parent) = self.parent.take() {
             parent.reply = self.reply.take();
+            parent.live = std::mem::take(&mut self.live);
             let closed = matches!(self.phase, Phase::Closed);
             *self = *parent;
             if closed {

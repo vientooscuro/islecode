@@ -223,7 +223,7 @@ impl View {
             op["offset"] = query.loaded.into();
         } else if movement == PageMove::Reload && let Some(depth) = query.prefix() {
             op["prefix"] = depth.into();
-        } else if self.query_at(scope).uses_cursor() {
+        } else if self.live.inflight.is_none() && self.query_at(scope).uses_cursor() {
             let cursor = self.query_at_mut(scope).continuation.take();
             if movement == PageMove::Turn && let Some(cursor) = cursor {
                 op["cursor"] = cursor.into();
@@ -266,7 +266,9 @@ impl View {
 
     pub(super) fn search_changed(&mut self, cx: &mut Context<Workbench>) {
         let scope = self.search.scope;
-        if !(self.idle() || self.search.running == Some(scope)) || self.model_at(scope).is_none() || self.layout_at(scope) != Layout::Table || self.detail_at(scope).is_some() {
+        if !(self.idle() || self.search.running == Some(scope) || self.live.inflight.is_some())
+            || self.model_at(scope).is_none() || self.layout_at(scope) != Layout::Table || self.detail_at(scope).is_some()
+        {
             return;
         }
         let marked = self.input.view.marked.is_some();
@@ -339,7 +341,7 @@ impl View {
         {
             return;
         }
-        if self.search.running == Some(scope) {
+        if self.search.running == Some(scope) || self.live.inflight.is_some() {
             self.search.queued = true;
             return;
         }
@@ -350,6 +352,16 @@ impl View {
         query.filter(&self.grid_at(scope).filter);
         if query.search != self.query_at(scope).search {
             self.request_page(scope, query, PageMove::Reload);
+        }
+    }
+
+    pub(super) fn resume_after_refresh(&mut self, cx: &mut Context<Workbench>) {
+        // The live read borrowed the reply while the user typed. Keep Enter
+        // immediate and leave an unexpired debounce timer alone.
+        if std::mem::take(&mut self.search.queued) {
+            self.submit_search();
+        } else if self.search.timer.is_none() {
+            self.resume_search(cx);
         }
     }
 

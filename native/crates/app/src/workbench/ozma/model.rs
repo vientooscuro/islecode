@@ -5,6 +5,7 @@ use std::sync::OnceLock;
 
 mod format;
 mod group;
+mod patch;
 pub(super) use format::{markdown, preview};
 pub(super) mod records;
 pub(super) mod references;
@@ -70,6 +71,7 @@ pub struct Action {
 
 pub struct Model {
     pub scope: usize,
+    pub(super) page_token: Option<String>,
     // A nested creation form displays its defaults without submitting an untouched row.
     pub blank: bool,
     pub(super) frame_markup: super::markup::Cache,
@@ -323,6 +325,7 @@ impl Model {
         let column_attrs: Vec<_> = (0..columns.len()).map(|i| attributes(&result["columnAttributes"][i])).collect();
         let mut model = Self {
             scope: 0,
+            page_token: None,
             blank: false,
             frame_markup: BTreeMap::new(),
             form_mode: mode.map(Into::into),
@@ -480,8 +483,9 @@ impl Model {
 
     // The driver verified the raw overlap. Preserve repeated rows and merge the field aliases
     // so an edit through either side of a join reaches every occurrence of the same record.
-    pub(super) fn append(&mut self, page: Self) {
+    pub(super) fn append(&mut self, mut page: Self) {
         let start = self.rows.len();
+        self.merge_metadata(&mut page);
         self.original_rows += page.original_rows;
         self.rows.extend(page.rows);
         self.row_attrs.extend(page.row_attrs);
@@ -489,20 +493,24 @@ impl Model {
         self.records.extend(page.records);
         self.main_ids.extend(page.main_ids);
         self.selections.extend(page.selections);
-        self.parents.extend(page.parents);
-        self.board.take();
-        self.board_labels.extend(page.board_labels);
         self.names.extend(page.names.into_iter().map(|((r, c), names)| ((r + start, c), names)));
         for (field, cells) in page.aliases {
             self.aliases.entry(field).or_default().extend(cells.into_iter().map(|(r, c)| (r + start, c)));
         }
-        self.changes.extend(page.changes);
-        self.labels.extend(page.labels);
-        self.removed.extend(page.removed);
-        for (schema, entries) in page.frame_markup {
+    }
+
+    fn merge_metadata(&mut self, page: &mut Self) {
+        self.page_token = page.page_token.take();
+        self.parents.append(&mut page.parents);
+        self.board.take();
+        self.board_labels.append(&mut page.board_labels);
+        self.changes.append(&mut page.changes);
+        self.labels.append(&mut page.labels);
+        self.removed.append(&mut page.removed);
+        for (schema, entries) in std::mem::take(&mut page.frame_markup) {
             self.frame_markup.entry(schema).or_default().extend(entries);
         }
-        if let Value::Object(groups) = page.user_strings {
+        if let Value::Object(groups) = page.user_strings.take() {
             for (schema, messages) in groups {
                 if let Value::Object(messages) = messages {
                     for (key, value) in messages {

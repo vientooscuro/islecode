@@ -14,6 +14,7 @@ mod pages;
 mod palette;
 mod pictures;
 mod preview;
+mod realtime;
 mod special;
 mod table;
 mod tabs;
@@ -127,6 +128,7 @@ pub(super) struct View {
     reply: Option<Reply>,
     save_result: Option<oneshot::Sender<bool>>,
     search: Search,
+    live: realtime::Live,
     status: String,
     revision: u64,
 }
@@ -173,6 +175,7 @@ impl View {
             reply: None,
             save_result: None,
             search: Search::default(),
+            live: Default::default(),
             status: String::new(),
             revision: 0,
         }
@@ -236,6 +239,7 @@ impl View {
         let created = self.resolving_creation();
         self.frames.clear();
         self.search = Search::default();
+        self.live = Default::default();
         self.phase = Phase::Closed;
         if self.selection.take().is_some() {
             self.reset_input();
@@ -413,6 +417,7 @@ impl Workbench {
                     },
                     cx,
                 );
+                view.live.routing_key = realtime::token(&data["routingKey"]).filter(|key| key != session);
                 view.design = wb.ozma_design();
                 view.catalog = data["actions"]
                     .as_array()
@@ -449,6 +454,10 @@ impl Workbench {
                 }
                 return Outcome::done();
             }
+            if let Some(event) = data.get("realtime") {
+                wb.ozma_realtime_event(tab, event, window, cx);
+                return Outcome::done();
+            }
             // A pending lookup can still commit a selection. Keep its command channel
             // alive in case another window prevents the application from quitting.
             if let Some(wait) = wb.ozma.wait_for_drain() {
@@ -481,11 +490,13 @@ impl Workbench {
         let Some(view) = self.ozma.as_mut().filter(|v| !matches!(v.phase, Phase::Closed)) else {
             return Outcome::done();
         };
-        cx.notify();
+        if data["unchanged"] != true {
+            cx.notify();
+        }
         match view.phase {
             Phase::Markup(_) => self.ozma_markup_received(data, window, cx),
             Phase::Options => self.ozma_options_received(&data, window, cx),
-            Phase::Selecting | Phase::Loading(_) | Phase::Labels(_) => view.prepare(data, cx),
+            Phase::Selecting | Phase::Loading(_) | Phase::Labels(_) => view.prepare(data, window, cx),
             Phase::Resolve(id) => {
                 let result = view.resolve_selection(id, &data, cx);
                 let tab = view.tab;
