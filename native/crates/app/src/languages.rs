@@ -20,6 +20,7 @@ pub use grammars::{PREFER_TREE_SITTER, TreeSitterGrammar, rainbow_grammar, set_a
 pub const PLAINTEXT: &str = "plaintext";
 pub const BINARY_TEXT_FILE_MODE: &str = "code-text-binary";
 
+#[derive(Clone)]
 struct Association {
     id: String,
     filename: Option<String>,
@@ -40,7 +41,7 @@ pub struct Comments<'a> {
 
 pub struct Languages {
     /// In registration order: the core plaintext language first (modesRegistry.ts), then the extensions.
-    associations: Vec<Association>,
+    associations: Arc<Vec<Association>>,
     /// Language ids in the order they were first registered.
     ids: Vec<String>,
     names: HashMap<String, String>,
@@ -65,7 +66,7 @@ pub struct Languages {
 
 impl Languages {
     pub fn new(extensions: &[ScannedExtension]) -> Self {
-        let mut languages = Languages { associations: Vec::new(), ids: Vec::new(), names: HashMap::new(), lowercase_names: HashMap::new(), off_side: HashMap::new(), folding_markers: HashMap::new(), block_comments: HashMap::new(), line_comments: HashMap::new(), first_lines: Vec::new(), grammars: textmate::Registry::default(), brackets: HashMap::new(), rules: HashMap::new(), file_configurations: HashMap::new(), api_configurations: Vec::new() };
+        let mut languages = Languages { associations: Arc::default(), ids: Vec::new(), names: HashMap::new(), lowercase_names: HashMap::new(), off_side: HashMap::new(), folding_markers: HashMap::new(), block_comments: HashMap::new(), line_comments: HashMap::new(), first_lines: Vec::new(), grammars: textmate::Registry::default(), brackets: HashMap::new(), rules: HashMap::new(), file_configurations: HashMap::new(), api_configurations: Vec::new() };
         languages.register(&serde_json::json!({ "id": PLAINTEXT, "extensions": [".txt"], "aliases": ["Plain Text", "text"] }), None);
         // languageConfigurationRegistry.ts registers plaintext's configuration itself.
         let pairs = ["{}", "[]", "()", "<>", "\"\"", "''", "``"].map(|pair| serde_json::json!({ "open": &pair[..1], "close": &pair[1..] }));
@@ -163,15 +164,16 @@ impl Languages {
             extension,
             filepattern,
         };
+        let associations = Arc::make_mut(&mut self.associations);
         for extension in strings("extensions") {
-            self.associations.push(association(None, Some(extension), None));
+            associations.push(association(None, Some(extension), None));
         }
         for filename in strings("filenames") {
-            self.associations.push(association(Some(filename), None, None));
+            associations.push(association(Some(filename), None, None));
         }
         for pattern in strings("filenamePatterns") {
             let parsed = glob::parse(&pattern, IGNORE_CASE);
-            self.associations.push(association(None, None, Some((pattern, parsed))));
+            associations.push(association(None, None, Some((pattern, parsed))));
         }
         if !self.ids.iter().any(|known| known == id) {
             self.ids.push(id.into());
@@ -280,12 +282,22 @@ impl Languages {
 
     /// `guessLanguageIdByFilepathOrFirstLine`: `None` when no association matches.
     pub fn guess_language<'a>(&'a self, path: &Path, first_line: &str) -> Option<&'a str> {
+        if let Some(language) = Self::registered_language(&self.associations, path) {
+            return Some(language);
+        }
+        // getAssociationByFirstline: the last registered pattern wins, over the first 1000 chars (FIRST_LINE_DETECTION_LENGTH_LIMIT).
+        let first_line: String = first_line.chars().take(1000).collect();
+        let first_line = first_line.strip_prefix('\u{FEFF}').unwrap_or(&first_line);
+        self.first_lines.iter().rev().find(|(_, regex)| !first_line.is_empty() && regex.find(first_line).is_some()).map(|(id, _)| id.as_str())
+    }
+
+    fn registered_language<'a>(associations: &'a [Association], path: &Path) -> Option<&'a str> {
         let path = resource_path(path);
         let filename = path.rsplit('/').next().unwrap_or(&path);
         let mut pattern_match: Option<&Association> = None;
         let mut extension_match: Option<&Association> = None;
         // Later registrations win, so walk backwards; an exact filename ends the search.
-        for association in self.associations.iter().rev() {
+        for association in associations.iter().rev() {
             if association.filename_lowercase.as_deref() == Some(filename) {
                 return Some(&association.id);
             }
@@ -303,13 +315,11 @@ impl Languages {
                 }
             }
         }
-        if let Some(association) = pattern_match.or(extension_match) {
-            return Some(&association.id);
-        }
-        // getAssociationByFirstline: the last registered pattern wins, over the first 1000 chars (FIRST_LINE_DETECTION_LENGTH_LIMIT).
-        let first_line: String = first_line.chars().take(1000).collect();
-        let first_line = first_line.strip_prefix('\u{FEFF}').unwrap_or(&first_line);
-        self.first_lines.iter().rev().find(|(_, regex)| !first_line.is_empty() && regex.find(first_line).is_some()).map(|(id, _)| id.as_str())
+        pattern_match.or(extension_match).map(|association| association.id.as_str())
+    }
+
+    pub(crate) fn files_for(&self, id: &str, configured: Value) -> LanguageFiles {
+        LanguageFiles { id: id.into(), associations: self.associations.clone(), configured }
     }
 
     /// The `files.associations` language of a path (`userConfigured` associations): the longest pattern that
@@ -431,6 +441,47 @@ impl Languages {
     pub fn comments(&self, id: &str) -> Comments<'_> {
         let line = self.line_comments.get(id);
         Comments { line: line.map(|(token, _)| token.as_str()), line_no_indent: line.is_some_and(|(_, no_indent)| *no_indent), block: self.block_comment(id) }
+    }
+}
+
+/// The path associations of a language, shared with background search without the tokenizers or grammars.
+pub(crate) struct LanguageFiles {
+    id: String,
+    associations: Arc<Vec<Association>>,
+    configured: Value,
+}
+
+impl LanguageFiles {
+    /// Search paths are folder-relative, but a language pattern can match the absolute path. Narrow
+    /// by basename only, then use the editor's precedence and full-path matching on each candidate.
+    pub(crate) fn patterns(&self) -> Vec<String> {
+        let mut result = Vec::new();
+        let mut add = |pattern: &str| {
+            if let Some(base) = pattern.rsplit('/').next().filter(|s| !s.is_empty() && !s.contains('\0')) {
+                result.push(format!("**/{base}"));
+            }
+        };
+        let literal = |s: &str| s.replace(['[', ']', '{', '}', '*', '?', '\\'], "?");
+        for entry in self.associations.iter().filter(|entry| entry.id == self.id) {
+            if let Some(extension) = entry.extension.as_deref().filter(|s| !s.is_empty()) {
+                add(&format!("*{}", literal(extension)));
+            } else if let Some(filename) = &entry.filename {
+                add(&literal(filename));
+            } else if let Some((pattern, _)) = &entry.filepattern {
+                add(pattern);
+            }
+        }
+        for (pattern, id) in self.configured.as_object().into_iter().flatten() {
+            if id.as_str() == Some(self.id.as_str()) {
+                add(pattern);
+            }
+        }
+        result
+    }
+
+    pub(crate) fn matches(&self, path: &Path) -> bool {
+        Languages::configured_language(&self.configured, path).as_deref()
+            .or_else(|| Languages::registered_language(&self.associations, path)) == Some(self.id.as_str())
     }
 }
 
@@ -652,6 +703,24 @@ mod tests {
         assert_eq!(languages.block_comment("python"), Some(("\"\"\"", "\"\"\"")));
         assert_eq!(languages.comments("typescript"), Comments { line: Some("//"), line_no_indent: false, block: Some(("/*", "*/")) });
         assert_eq!(languages.comments("plaintext"), Comments::default());
+    }
+
+    #[test]
+    fn language_file_search_respects_association_precedence() {
+        let mut languages = Languages::new(&[]);
+        languages.register(&serde_json::json!({
+            "id": "cobalt", "extensions": [".cobalt"], "filenames": ["Cobaltfile"], "filenamePatterns": ["**/generated/*.cb"]
+        }), None);
+        languages.register(&serde_json::json!({ "id": "other", "filenames": ["other.cobalt"] }), None);
+        let files = languages.files_for("cobalt", serde_json::json!({ "*.special": "cobalt", "excluded.cobalt": "other" }));
+        let patterns = files.patterns();
+        let selected = |path: &str| patterns.iter().any(|pattern| glob::match_pattern(pattern, path, IGNORE_CASE)) && files.matches(Path::new(path));
+        for path in ["src/module.COBALT", "src/module.SPECIAL", "src/COBALTFILE", "src/generated/module.cb"] {
+            assert!(selected(path), "{path}");
+        }
+        for path in ["src/other.cobalt", "src/EXCLUDED.cobalt", "src/module.cb", "src/module.rs"] {
+            assert!(!selected(path), "{path}");
+        }
     }
 
     #[test]

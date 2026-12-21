@@ -150,7 +150,7 @@ pub(super) struct GotoSymbol {
     /// `_activeAlternativeCommands`: the actions running their alternative, which cannot run theirs.
     active_alternatives: Vec<&'static str>,
     _highlight_timer: Option<Task<()>>,
-    fallback_navigation: Option<Task<()>>,
+    fallback_navigation: Option<(Task<()>, fallback::CancelOnDrop)>,
 }
 
 impl Workbench {
@@ -273,6 +273,9 @@ impl Workbench {
     /// they arrive drops them (`EditorStateCancellationTokenSource` with Value and Position).
     /// `anchor` is the `SymbolNavigationAnchor` range asked at its start instead of the cursor; the peek opens over it.
     fn run_symbol_navigation(&mut self, action: Action, generic: Option<GenericLocations>, anchor: Option<Range<Position>>, window: &mut Window, cx: &mut Context<Self>) {
+        if action.id == "editor.action.revealDefinition" {
+            self.cancel_definition_fallback();
+        }
         let Some(editor) = self.editors.active() else { return };
         let head = editor.selection().head;
         let asked = anchor.as_ref().map_or(head, |anchor| anchor.start);
@@ -282,6 +285,10 @@ impl Workbench {
             None => self.provide_locations(action.kind, editor, position, action.compact, cx),
         };
         self.navigate_to_locations(action, task, generic, anchor, window, cx);
+    }
+
+    pub(super) fn cancel_definition_fallback(&mut self) {
+        self.goto_symbol.fallback_navigation = None;
     }
 
     /// `GoToRelatedTestAction` and `GoToRelatedCodeAction` over the locations the testing service asks for.
@@ -299,13 +306,16 @@ impl Workbench {
     fn navigate_to_locations(&mut self, action: Action, task: Task<Vec<Location>>, generic: Option<GenericLocations>, anchor: Option<Range<Position>>, window: &mut Window, cx: &mut Context<Self>) {
         let Some(editor) = self.editors.active() else { return };
         let state = (editor.model_id, editor.text_model().version_id, editor.selection().head);
-        let fallback = action.id == "editor.action.revealDefinition" && fallback::enabled(self, &editor.document());
+        let language = editor.document().language_id.clone();
+        let fallback = (action.id == "editor.action.revealDefinition" && fallback::enabled(self, &editor.document())).then(fallback::CancelOnDrop::default);
         let title = if generic.is_some() { crate::nls::localize_key(Some("vs/editor/contrib/gotoSymbol/browser/goToCommands#generic.title"), "Locations") } else { crate::nls::localize_key(Some(action.kind.title.0), action.kind.title.1) };
         let operation = self.start_cancellable_operation();
         let current = move |wb: &Self| {
-            !super::editor_state::is_cancelled(&operation) && wb.editors.active().is_some_and(|editor| (editor.model_id, editor.text_model().version_id, editor.selection().head) == state)
+            !super::editor_state::is_cancelled(&operation) && wb.editors.active().is_some_and(|editor| {
+                (editor.model_id, editor.text_model().version_id, editor.selection().head) == state && editor.document().language_id == language
+            })
         };
-        let task = if fallback { fallback::with_fallback(task, current.clone(), cx) } else { task };
+        let task = if let Some(cancel) = &fallback { fallback::with_fallback(task, current.clone(), cancel, cx) } else { task };
         let task = self.show_editor_progress_while(task, super::editor_progress::SHOW_WHILE_DELAY, cx);
         let navigation = cx.spawn_in(window, async move |workbench, cx| {
             let links = task.await;
@@ -315,8 +325,8 @@ impl Workbench {
                 }
             });
         });
-        if fallback {
-            self.goto_symbol.fallback_navigation = Some(navigation);
+        if let Some(cancel) = fallback {
+            self.goto_symbol.fallback_navigation = Some((navigation, cancel));
         } else {
             navigation.detach();
         }

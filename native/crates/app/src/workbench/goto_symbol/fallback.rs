@@ -17,13 +17,15 @@ use serde_json::{Value, json};
 use super::declarations::{Pattern, Syntax};
 use super::{Candidate, DEFINITION, Location, Workbench, swift};
 use crate::editor::TextDocument;
-use crate::languages::PLAINTEXT;
+use crate::languages::{LanguageFiles, PLAINTEXT};
 use crate::outline_model::OutlineModel;
 
 const MAX_BYTES: usize = 2 * 1024 * 1024;
 pub(super) const MAX_RESULTS: usize = 64;
 
-struct CancelOnDrop(Arc<Cancellation>);
+/// Held with the navigation task so losing trust can stop ripgrep before another executor poll.
+#[derive(Default)]
+pub(super) struct CancelOnDrop(Arc<Cancellation>);
 
 impl Drop for CancelOnDrop {
     fn drop(&mut self) {
@@ -40,10 +42,11 @@ pub(super) fn enabled(wb: &Workbench, doc: &TextDocument) -> bool {
     matches!(language, "swift" | "rust") || wb.language_features.ordered(DEFINITION.register, &Candidate { uri: &doc.uri(), language }).is_empty()
 }
 
-pub(super) fn with_fallback(task: Task<Vec<Location>>, current: impl Fn(&Workbench) -> bool + 'static, cx: &mut Context<Workbench>) -> Task<Vec<Location>> {
+pub(super) fn with_fallback(task: Task<Vec<Location>>, current: impl Fn(&Workbench) -> bool + 'static, cancel: &CancelOnDrop, cx: &mut Context<Workbench>) -> Task<Vec<Location>> {
+    let cancellation = cancel.0.clone();
     cx.spawn(async move |wb, cx| {
         let links = task.await;
-        if !links.is_empty() {
+        if !links.is_empty() || cancellation.is_cancelled() {
             return links;
         }
         let Ok(Some((source, outline))) = wb.update(cx, |wb, cx| {
@@ -65,15 +68,14 @@ pub(super) fn with_fallback(task: Task<Vec<Location>>, current: impl Fn(&Workben
         };
         let Some((symbol, mut local)) = cx.background_spawn(async move { source.lookup(outline) }).await else { return links };
         // A member of a different receiver in this file is no better a match than one in another file.
-        if symbol.receiver != Receiver::Other && !local.is_empty() {
+        if cancellation.is_cancelled() || symbol.receiver != Receiver::Other && !local.is_empty() {
             return local;
         }
         let Ok(Some(project)) = wb.read_with(cx, |wb, _| current(wb).then(|| Project::new(wb, &symbol)).flatten()) else { return local };
         let root = project.query.folder_queries[0].folder.clone();
         let valid = |wb: &Workbench| current(wb) && project_root(wb) == Some(&root);
-        let cancellation = Arc::new(Cancellation::default());
-        let _cancel = CancelOnDrop(cancellation.clone());
-        let mut search = cx.background_spawn(async move { project.search(&symbol, &cancellation) });
+        let token = cancellation.clone();
+        let mut search = cx.background_spawn(async move { project.search(&symbol, &token) });
         // Dropping a background task alone does not stop its ripgrep child.
         for _ in 0..20 {
             let timer = cx.background_executor().timer(Duration::from_millis(100));
@@ -90,6 +92,7 @@ pub(super) fn with_fallback(task: Task<Vec<Location>>, current: impl Fn(&Workben
                 break;
             }
         }
+        cancellation.cancel();
         local
     })
 }
@@ -200,6 +203,7 @@ fn project_root(wb: &Workbench) -> Option<&Path> {
 struct Project {
     query: search::query::Query,
     rg: PathBuf,
+    files: LanguageFiles,
     buffers: HashMap<PathBuf, Option<String>>,
 }
 
@@ -207,9 +211,10 @@ impl Project {
     fn new(wb: &Workbench, symbol: &Symbol) -> Option<Self> {
         let source = wb.editors.active()?.document();
         let root = project_root(wb)?;
-        let include: Vec<_> = wb.languages.extensions(&source.language_id).into_iter()
-            .filter(|ext| ext.starts_with('.') && ext.len() > 1 && ext.chars().all(|c| c.is_alphanumeric() || matches!(c, '.' | '_' | '-' | '+')))
-            .map(|ext| format!("**/*{ext}")).collect();
+        let settings = wb.settings.lock().unwrap();
+        let associations = settings.get_value(Some("files.associations"), &Overrides::default()).unwrap_or_default();
+        let files = wb.languages.files_for(&source.language_id, associations);
+        let include = files.patterns();
         if include.is_empty() {
             return None;
         }
@@ -217,12 +222,11 @@ impl Project {
             Some(pattern) => pattern.query.clone(),
             None => format!(r"\b{}[ \t]+`?{}\b", swift::KEYWORDS, regex::escape(&symbol.name)),
         };
-        let settings = wb.settings.lock().unwrap();
         let query = search::query::text_query(
             &json!({ "pattern": pattern, "isRegExp": true, "isCaseSensitive": true }),
             &[root.to_path_buf()],
             &json!({
-                "includePattern": include, "excludePattern": "**/{.build,DerivedData,Pods,Carthage,node_modules,target,.git}/**",
+                "includePattern": include, "ignoreGlobCase": true, "excludePattern": "**/{.build,DerivedData,Pods,Carthage,node_modules,target,.git}/**",
                 "ignoreSymlinks": true, "maxResults": MAX_RESULTS, "maxFileSize": MAX_BYTES,
                 "previewOptions": { "matchLines": 1, "charsPerLine": 256 }
             }),
@@ -240,18 +244,18 @@ impl Project {
                 buffers.insert(doc.path.clone(), text);
             }
         }
-        Some(Self { query, rg: search::ripgrep::rg_path(&wb.app_root), buffers })
+        Some(Self { query, rg: search::ripgrep::rg_path(&wb.app_root), files, buffers })
     }
 
     fn search(self, symbol: &Symbol, cancellation: &Cancellation) -> Vec<Location> {
         let root = &self.query.folder_queries[0].folder;
-        if files::unc::check_unc_access(root).is_err() {
+        if cancellation.is_cancelled() || files::unc::check_unc_access(root).is_err() {
             return Vec::new();
         }
         let Ok(root) = root.canonicalize() else { return Vec::new() };
         let mut results = Vec::new();
         for (path, text) in &self.buffers {
-            if let Some(text) = text && search::query::path_included_in_query(&self.query, path) {
+            if let Some(text) = text && self.files.matches(path) && search::query::path_included_in_query(&self.query, path) {
                 results.extend(symbol.declarations(text, &exthost::scan::file_uri(path), None).unwrap_or_default());
                 if cancellation.is_cancelled() || results.len() >= MAX_RESULTS {
                     results.truncate(MAX_RESULTS);
@@ -261,7 +265,7 @@ impl Project {
         }
         // Ripgrep narrows the files. Check the full source so examples in block comments and multiline strings do not become definitions.
         let _ = search::text_search::search(&self.query, &self.rg, cancellation, &mut |path, _| {
-            if !self.buffers.contains_key(path) && results.len() < MAX_RESULTS && !cancellation.is_cancelled()
+            if !self.buffers.contains_key(path) && results.len() < MAX_RESULTS && !cancellation.is_cancelled() && self.files.matches(path)
                 && let Some(text) = read_source(&root, path)
             {
                 results.extend(symbol.declarations(&text, &exthost::scan::file_uri(path), None).unwrap_or_default());
