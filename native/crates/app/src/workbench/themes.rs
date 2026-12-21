@@ -18,9 +18,13 @@ use crate::quick_input::{Button, Entry, Event, Item, Kind, QuickInput};
 use crate::theme::{ColorThemeEntry, ThemeKind};
 
 const COLOR_THEME_SETTING: &str = "workbench.colorTheme";
+const PREFERRED_DARK: &str = "workbench.preferredDarkColorTheme";
+const PREFERRED_LIGHT: &str = "workbench.preferredLightColorTheme";
+const PREFERRED_HC_DARK: &str = "workbench.preferredHighContrastColorTheme";
+const PREFERRED_HC_LIGHT: &str = "workbench.preferredHighContrastLightColorTheme";
 const ICON_THEME_SETTING: &str = "workbench.iconTheme";
 const PRODUCT_ICON_THEME_SETTING: &str = "workbench.productIconTheme";
-/// `ThemeSettingDefaults.COLOR_THEME_DARK` and `COLOR_THEME_LIGHT`: pinned first in their group.
+/// `ThemeSettingDefaults.COLOR_THEME_DARK` and `COLOR_THEME_LIGHT` without a contributed default.
 const DEFAULT_DARK: &str = "Dark 2026";
 const DEFAULT_LIGHT: &str = "Light 2026";
 /// `selectTheme`: a theme is previewed once the focus rested on it this long.
@@ -66,15 +70,15 @@ pub fn logo_image(look: &str, dark: bool) -> std::sync::Arc<gpui::Image> {
 pub fn color_theme_setting_id(settings: &Settings, host: HostColorScheme) -> &'static str {
     let enabled = |key| settings.get_value(Some(key), &Default::default()) == Some(json!(true));
     if enabled("window.autoDetectHighContrast") && host.high_contrast {
-        return if host.dark { "workbench.preferredHighContrastColorTheme" } else { "workbench.preferredHighContrastLightColorTheme" };
+        return if host.dark { PREFERRED_HC_DARK } else { PREFERRED_HC_LIGHT };
     }
     if enabled("window.autoDetectColorScheme") {
-        return if host.dark { "workbench.preferredDarkColorTheme" } else { "workbench.preferredLightColorTheme" };
+        return if host.dark { PREFERRED_DARK } else { PREFERRED_LIGHT };
     }
     COLOR_THEME_SETTING
 }
 
-/// `ThemeSettingTarget`: `Preview` shows the theme without writing `workbench.colorTheme`.
+/// `ThemeSettingTarget`: `Preview` shows the theme without writing a setting.
 #[derive(Clone, Copy, PartialEq, Debug)]
 pub enum SettingTarget {
     Preview,
@@ -248,16 +252,34 @@ impl Workbench {
 
     /// `InstalledThemesPicker.openQuickPick` with the picks of the `selectTheme` action.
     fn show_color_theme_picker(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        let (entries, picks) = color_theme_entries(&self.color_themes);
+        let settings = self.settings.lock().unwrap();
+        let target = color_theme_setting_id(&settings, self.host_colors);
+        // Pin the extension's defaults even after a user selects different preferred themes.
+        let default = |key, fallback: &str| settings.registry.property(key).and_then(|p| p.default.as_str()).unwrap_or(fallback).to_owned();
+        let light = default(PREFERRED_LIGHT, DEFAULT_LIGHT);
+        let dark = default(PREFERRED_DARK, DEFAULT_DARK);
+        drop(settings);
+        let (entries, picks) = color_theme_entries(&self.color_themes, target, &light, &dark);
         let current = self.theme.settings_id.clone();
         let mut input = QuickInput::new(0, Kind::QuickPick);
-        // getTitle with `getPreferredColorScheme()` undefined: the port does not read window.autoDetectColorScheme.
-        input.placeholder = Some(localize_key(Some("vs/workbench/contrib/themes/browser/themes.contribution#themes.selectTheme.default"), "Select Color Theme (detect system color mode disabled)").into_owned());
+        let (key, title) = match target {
+            PREFERRED_DARK => ("vs/workbench/contrib/themes/browser/themes.contribution#themes.selectTheme.darkScheme", "Select Color Theme for System Dark Mode"),
+            PREFERRED_LIGHT => ("vs/workbench/contrib/themes/browser/themes.contribution#themes.selectTheme.lightScheme", "Select Color Theme for System Light Mode"),
+            PREFERRED_HC_DARK => ("vs/workbench/contrib/themes/browser/themes.contribution#themes.selectTheme.darkHC", "Select Color Theme for High Contrast Dark Mode"),
+            PREFERRED_HC_LIGHT => ("vs/workbench/contrib/themes/browser/themes.contribution#themes.selectTheme.lightHC", "Select Color Theme for High Contrast Light Mode"),
+            _ => ("vs/workbench/contrib/themes/browser/themes.contribution#themes.selectTheme.default", "Select Color Theme (detect system color mode disabled)"),
+        };
+        let (tooltip_key, tooltip) = if target == COLOR_THEME_SETTING {
+            ("vs/workbench/contrib/themes/browser/themes.contribution#themes.configure.switchingDisabled", "Detect system color mode disabled. Click to configure.")
+        } else {
+            ("vs/workbench/contrib/themes/browser/themes.contribution#themes.configure.switchingEnabled", "Detect system color mode enabled. Click to configure.")
+        };
+        input.placeholder = Some(localize_key(Some(key), title).into_owned());
         input.match_on_description = true;
         input.buttons = vec![Button {
             handle: 0,
             codicon: Some("color-mode".into()),
-            tooltip: Some(localize_key(Some("vs/workbench/contrib/themes/browser/themes.contribution#themes.configure.switchingDisabled"), "Detect system color mode disabled. Click to configure.").into_owned()),
+            tooltip: Some(localize_key(Some(tooltip_key), tooltip).into_owned()),
             location: Some(2),
             ..Button::default()
         }];
@@ -391,7 +413,7 @@ impl Workbench {
     }
 
     /// `WorkbenchThemeService.setColorTheme`: applies the theme, tells the extension host its kind, and writes
-    /// `workbench.colorTheme` unless previewing (`ThemeConfiguration.writeConfiguration`). A theme that fails to
+    /// the active scheme's setting unless previewing (`ThemeConfiguration.writeConfiguration`). A theme that fails to
     /// load leaves the current one, as the picker's error path does.
     pub fn set_color_theme(&mut self, settings_id: &str, target: SettingTarget, cx: &mut Context<Self>) {
         if self.theme.settings_id != settings_id {
@@ -429,19 +451,21 @@ fn manage_extension_button() -> Button {
     Button { handle: 0, codicon: Some("gear".into()), tooltip: Some(tooltip.into_owned()), ..Button::default() }
 }
 
-/// The `selectTheme` picks without a preferred color scheme: light, dark, then high contrast themes, each
-/// group headed by a separator (`toEntries`), with the settings id of each item by handle.
-fn color_theme_entries(themes: &[ColorThemeEntry]) -> (Vec<Entry>, Vec<String>) {
-    type ThemeGroup = (&'static str, &'static str, fn(ThemeKind) -> bool);
-    let groups: [ThemeGroup; 3] = [
-        ("vs/workbench/contrib/themes/browser/themes.contribution#themes.category.light", "light themes", |kind| kind == ThemeKind::Light),
-        ("vs/workbench/contrib/themes/browser/themes.contribution#themes.category.dark", "dark themes", |kind| kind == ThemeKind::Dark),
-        ("vs/workbench/contrib/themes/browser/themes.contribution#themes.category.hc", "high contrast themes", ThemeKind::is_high_contrast),
-    ];
+/// `selectTheme` puts the preferred scheme first. `toEntries` heads each group with a separator.
+fn color_theme_entries(themes: &[ColorThemeEntry], target: &str, default_light: &str, default_dark: &str) -> (Vec<Entry>, Vec<String>) {
+    type ThemeGroup<'a> = (&'static str, &'static str, fn(ThemeKind) -> bool, Option<&'a str>);
+    let light: ThemeGroup<'_> = ("vs/workbench/contrib/themes/browser/themes.contribution#themes.category.light", "light themes", |kind| kind == ThemeKind::Light, Some(default_light));
+    let dark: ThemeGroup<'_> = ("vs/workbench/contrib/themes/browser/themes.contribution#themes.category.dark", "dark themes", |kind| kind == ThemeKind::Dark, Some(default_dark));
+    let hc: ThemeGroup<'_> = ("vs/workbench/contrib/themes/browser/themes.contribution#themes.category.hc", "high contrast themes", ThemeKind::is_high_contrast, None);
+    let groups = match target {
+        PREFERRED_DARK => [dark, light, hc],
+        PREFERRED_HC_DARK | PREFERRED_HC_LIGHT => [hc, light, dark],
+        _ => [light, dark, hc],
+    };
     let (mut entries, mut picks) = (Vec::new(), Vec::new());
-    for (key, label, in_group) in groups {
+    for (key, label, in_group, default) in groups {
         let mut group: Vec<&ColorThemeEntry> = themes.iter().filter(|theme| in_group(theme.kind)).collect();
-        group.sort_by(|a, b| is_pinned(b).cmp(&is_pinned(a)).then_with(|| locale_compare(&a.label, &b.label)));
+        group.sort_by(|a, b| is_pinned(b, default).cmp(&is_pinned(a, default)).then_with(|| locale_compare(&a.label, &b.label)));
         if !group.is_empty() {
             entries.push(Entry::Separator(Some(localize_key(Some(key), label).into_owned())));
         }
@@ -449,7 +473,7 @@ fn color_theme_entries(themes: &[ColorThemeEntry]) -> (Vec<Entry>, Vec<String>) 
             entries.push(Entry::Item(Item {
                 handle: picks.len() as i64,
                 label: theme.label.clone(),
-                description: theme_description(theme),
+                description: theme_description(theme, default),
                 buttons: vec![manage_extension_button()],
                 ..Item::default()
             }));
@@ -499,15 +523,15 @@ fn product_icon_theme_entries(themes: &[crate::product_icons::ProductIconThemeEn
     (entries, picks)
 }
 
-fn is_pinned(theme: &ColorThemeEntry) -> bool {
-    theme.settings_id == DEFAULT_DARK || theme.settings_id == DEFAULT_LIGHT
+fn is_pinned(theme: &ColorThemeEntry, default: Option<&str>) -> bool {
+    Some(theme.settings_id.as_str()) == default
 }
 
 /// `toEntry`: the default themes' names, else the theme's description, else its settings id when the label differs.
-fn theme_description(theme: &ColorThemeEntry) -> Option<String> {
-    match theme.settings_id.as_str() {
-        DEFAULT_LIGHT => Some(localize_key(Some("vs/workbench/contrib/themes/browser/themes.contribution#defaultLight"), "Default Light").into_owned()),
-        DEFAULT_DARK => Some(localize_key(Some("vs/workbench/contrib/themes/browser/themes.contribution#defaultDark"), "Default Dark").into_owned()),
+fn theme_description(theme: &ColorThemeEntry, default: Option<&str>) -> Option<String> {
+    match theme.kind {
+        ThemeKind::Light if is_pinned(theme, default) => Some(localize_key(Some("vs/workbench/contrib/themes/browser/themes.contribution#defaultLight"), "Default Light").into_owned()),
+        ThemeKind::Dark if is_pinned(theme, default) => Some(localize_key(Some("vs/workbench/contrib/themes/browser/themes.contribution#defaultDark"), "Default Dark").into_owned()),
         _ => theme.description.clone().or_else(|| (theme.label != theme.settings_id).then(|| theme.settings_id.clone())),
     }
 }

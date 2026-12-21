@@ -339,9 +339,7 @@ fn previewing_islecode_glass_lights_the_edges_without_moving_the_controls(cx: &m
         workbench.color_themes = crate::theme::color_themes(&[islands]).unwrap();
         workbench.open_file_in_active_group("file", folder.0.join("OzmaBot/api/auth.py"), false, window, cx);
     });
-    let preview = |id: &str, cx: &mut VisualTestContext| {
-        workbench.update(cx, |workbench, cx| workbench.set_color_theme(id, super::super::themes::SettingTarget::Preview, cx));
-        cx.run_until_parked();
+    let layout = |id: &str, cx: &mut VisualTestContext| {
         workbench.read_with(cx, |workbench, _| {
             assert_eq!(workbench.theme.settings_id, id);
             let border = workbench.island_card_border("sideBar.background");
@@ -360,12 +358,33 @@ fn previewing_islecode_glass_lights_the_edges_without_moving_the_controls(cx: &m
         });
         ["islands-project", "islands-stripe", "tab-pill-0"].map(|key| shown(cx, key).unwrap_or_else(|| panic!("{key} in {id}")))
     };
+    let preview = |id: &str, cx: &mut VisualTestContext| {
+        workbench.update(cx, |workbench, cx| workbench.set_color_theme(id, super::super::themes::SettingTarget::Preview, cx));
+        cx.run_until_parked();
+        layout(id, cx)
+    };
     let original = preview("Islands Dark", cx);
     assert_eq!(preview("IsleCode Glass", cx), original);
-    assert_eq!(preview("IsleCode Glass Light", cx), original);
+    run(&workbench, "workbench.action.selectTheme", cx);
+    workbench.read_with(cx, |workbench, _| {
+        let input = workbench.quick_inputs.current().unwrap();
+        let defaults = input.order.iter()
+            .map(|row| &input.rows[*row])
+            .filter(|row| row.separator.is_some())
+            .map(|row| (row.item.label.as_str(), row.item.description.as_deref()))
+            .collect::<Vec<_>>();
+        assert_eq!(defaults, [("IsleCode Glass Light", Some("Default Light")), ("IsleCode Glass", Some("Default Dark"))]);
+    });
+    cx.simulate_input("IsleCode Glass Light");
+    cx.executor().advance_clock(std::time::Duration::from_millis(200));
+    cx.run_until_parked();
+    assert_eq!(layout("IsleCode Glass Light", cx), original);
+    cx.simulate_keystrokes("escape");
+    cx.run_until_parked();
+    assert_eq!(layout("IsleCode Glass", cx), original);
     set(&workbench, "workbench.reduceTransparency", json!("on"), cx);
     assert_eq!(shown(cx, "islands-backdrop"), None);
-    assert_eq!(preview("IsleCode Glass", cx), original);
+    assert_eq!(preview("IsleCode Glass Light", cx), original);
     assert_eq!(shown(cx, "islands-backdrop"), None);
     assert_eq!(preview("Islands Dark", cx), original);
 }
