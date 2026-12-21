@@ -64,7 +64,7 @@ fn block_sizes(raw: &Value) -> Option<Vec<usize>> {
         .collect()
 }
 
-fn visible(value: &Value) -> bool {
+pub(in crate::workbench::ozma) fn visible(value: &Value) -> bool {
     match value {
         Value::Bool(b) => *b,
         Value::Number(n) => n.as_f64() != Some(0.),
@@ -81,6 +81,12 @@ fn keyed(value: &Value, index: i64) -> &Value {
     }
 }
 
+pub(in crate::workbench::ozma) fn includes_column(attrs: &Value, column: &Value, mode: Option<&str>, table: bool) -> bool {
+    let get = |key: &str| column.get(key).unwrap_or_else(|| &attrs[key]);
+    let shown = if table { super::super::model::table_column_visible(column, attrs) } else { visible(get("visible")) };
+    shown && !matches!((mode, get("form_mode_scope").as_str()), (Some(active), Some(scope)) if scope != active)
+}
+
 // Model::parse_with_args has already applied mode overrides to the view and columns.
 pub(in crate::workbench::ozma) fn layout(attrs: &Value, columns: &[Value], column_info: &[Value], row: &Value, cells: &[&Value], mode: Option<&str>, editorial: bool) -> Vec<Block> {
     // Local table details must keep the source projection, including explicit nulls.
@@ -92,8 +98,7 @@ pub(in crate::workbench::ozma) fn layout(attrs: &Value, columns: &[Value], colum
     let mut groups: Vec<Vec<Placement>> = (0..spans.len()).map(|_| Vec::new()).collect();
     for (col, column) in columns.iter().enumerate() {
         let get = |key: &str| column.get(key).unwrap_or_else(|| view(key));
-        let shown = if table { super::super::model::table_column_visible(column, attrs) } else { visible(get("visible")) };
-        if !shown || matches!((mode, get("form_mode_scope").as_str()), (Some(active), Some(scope)) if scope != active) {
+        if !includes_column(attrs, column, mode, table) {
             continue;
         }
         let block = (number(get("form_block")).unwrap_or_default() as usize).min(spans.len() - 1);

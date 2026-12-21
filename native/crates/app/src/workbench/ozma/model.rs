@@ -596,8 +596,15 @@ impl Model {
         if super::Layout::from_attrs(&self.attrs) == super::Layout::Table {
             self.column_visible(col)
         } else {
-            self.attr(row, col, "visible") != false
+            self.form_visible(row, col)
         }
+    }
+
+    // A table's detail panel uses form visibility on top of the column projection.
+    pub(super) fn form_visible(&self, row: usize, col: usize) -> bool {
+        let table = super::Layout::from_attrs(&self.attrs) == super::Layout::Table;
+        super::form::geometry::includes_column(&self.attrs, &self.column_attrs[col], self.form_mode.as_deref(), table)
+            && super::form::geometry::visible(self.attr(row, col, "visible"))
     }
 
     pub(super) fn has_delete_action(&self) -> bool {

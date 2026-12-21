@@ -271,3 +271,19 @@ fn static_text_without_a_caption_keeps_internal_names_out_of_the_viewer(cx: &mut
     assert!(tree.contains("Value: Visible content") && tree.contains("Details: Other content"));
     assert!(request.try_recv().unwrap().is_none());
 }
+
+#[gpui::test]
+fn table_mode_does_not_inherit_a_form_override_for_inspection(cx: &mut gpui::TestAppContext) {
+    let (wb, cx) = fixture(cx);
+    let mut request = show(&wb, cx, json!({
+        "info":{"columns":[{"name":"note","valueType":{"type":"string"}}]},
+        "result":{"attributes":{"type":"form","read_only":true},"columnAttributes":[{}],
+            "rows":[{"attributes":{"soft_disabled":true},"values":[{"value":"Note","attributes":{"soft_disabled":false}}]}]}
+    }));
+    assert!(cx.debug_bounds("ozma-inspect-0-0").is_some());
+    click(cx, "ozma-more");
+    click(cx, "ozma-layout-Table");
+    assert!(cx.debug_bounds("ozma-table-row-0").is_some());
+    assert!(cx.debug_bounds("ozma-inspect-0-0").is_none());
+    assert!(request.try_recv().unwrap().is_none());
+}

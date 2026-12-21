@@ -1,3 +1,6 @@
+#[path = "expand.rs"]
+mod expand;
+
 use super::*;
 use gpui::{Entity, VisualTestContext};
 
@@ -881,6 +884,62 @@ fn board_empty_cards_keep_their_links_and_editable_fields_without_blank_lines(cx
     click(cx, "ozma-discard");
     click(cx, "ozma-board-card-2");
     assert_eq!(sent(&mut request)["target"]["args"]["id"], 3);
+}
+
+#[gpui::test]
+fn board_empty_cards_share_their_public_title_and_never_use_hidden_ids(cx: &mut gpui::TestAppContext) {
+    let (wb, cx) = fixture(cx);
+    cx.simulate_accessibility_activation();
+    let mut page = board::tests::data();
+    page["userStrings"] = json!({"crm":{"meeting":"Project Meeting"}});
+    for (index, row) in page["result"]["rows"].as_array_mut().unwrap().iter_mut().enumerate() {
+        let id = 581700 + index;
+        row["mainId"] = id.into();
+        row["entityIds"]["0"]["id"] = id.into();
+        row["values"][2]["value"] = Value::Null;
+    }
+    page["result"]["rows"][0]["attributes"] = json!({"title":{"strings":{"en":"Proposal"}},"label":"Not needed"});
+    page["result"]["rows"][1]["attributes"] = json!({"title":"  ","label":{"schema":"crm","message":"meeting"}});
+    page["result"]["rows"][2]["attributes"] = json!({"title":{"visible":false,"name":"Ignored"}});
+    let mut request = open(&wb, cx, page);
+    let bounds = cx.all_debug_bounds();
+    assert_eq!(bounds.iter().filter(|(name, _)| name.starts_with("ozma-board-fallback-")).count(), 3);
+    assert!(!bounds.iter().any(|(name, _)| name.starts_with("ozma-board-cell-")));
+    let tree = cx.update(|window, _| window.debug_a11y_tree_json()).unwrap();
+    assert!(tree.contains("Proposal") && tree.contains("Project Meeting") && tree.contains("Record 3"));
+    assert!(!tree.contains("581702") && !tree.contains("Ignored") && !tree.contains("Not needed"));
+    let last = cx.debug_bounds("ozma-board-card-0").unwrap();
+    assert!(last.size.height >= gpui::px(48.) && last.bottom() <= cx.debug_bounds("ozma-board-column-0").unwrap().bottom());
+    drag_board_card(cx, "ozma-board-card-2", "ozma-board-column-2");
+    wb.update(cx, |wb, cx| {
+        assert_eq!(wb.ozma.as_ref().unwrap().model_at(0).unwrap().value(2, 0), "done");
+        wb.discard_ozma(cx);
+        wb.ozma.as_mut().unwrap().route.query.offset = 10;
+        cx.notify();
+    });
+    cx.run_until_parked();
+    let tree = cx.update(|window, _| window.debug_a11y_tree_json()).unwrap();
+    assert!(tree.contains("Record 13") && !tree.contains("581702"));
+    assert!(request.try_recv().unwrap().is_none());
+}
+
+#[gpui::test]
+fn board_empty_card_details_close_before_the_expanded_board(cx: &mut gpui::TestAppContext) {
+    let (wb, cx) = fixture(cx);
+    let mut board = open(&wb, cx, project(7, "Parent", json!({"ref":{"name":"tasks"}})));
+    sent(&mut board);
+    let mut page = project(13, "", Value::Null);
+    page["result"]["attributes"] = json!({"type":"board","board_columns":["new"]});
+    page["result"]["columnAttributes"][1]["board_group"] = true.into();
+    let mut request = load(&wb, cx, page);
+    click(cx, "ozma-child-1-expand");
+    click(cx, "ozma-child-1-board-edit-0");
+    assert!(cx.debug_bounds("ozma-child-1-close-detail").is_some());
+    cx.simulate_keystrokes("escape");
+    cx.run_until_parked();
+    assert!(cx.debug_bounds("ozma-child-1-close-detail").is_none());
+    assert!(cx.debug_bounds("ozma-child-1-collapse").is_some());
+    assert!(request.try_recv().unwrap().is_none());
 }
 
 #[gpui::test]

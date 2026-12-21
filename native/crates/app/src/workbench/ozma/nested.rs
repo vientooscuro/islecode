@@ -1,5 +1,6 @@
 //! FormControl.vue::user_view. Each placement owns a real page, grid and query defaults.
 //! The parent owns input, connection and transaction. Zero is always the root scope.
+mod expand;
 mod render;
 use super::{Grid, Layout, Model, PageQuery, PageRequest, View, Workbench, navigation, pages::PageMove};
 use gpui::Context;
@@ -18,6 +19,8 @@ pub(super) struct Nested {
     saved: BTreeMap<(usize, usize, usize), SavedPage>,
     parent_rows: BTreeMap<usize, super::model::records::SavedRows>,
     queue: VecDeque<usize>,
+    // Ancestors remain mounted in the model but only the top panel is laid out.
+    pub(super) expanded: Vec<usize>,
     serial: usize,
     recursive_loads: usize,
 }
@@ -39,6 +42,7 @@ struct Child {
     defaults: Value,
     read_only: bool,
     soft_disabled: bool,
+    expand_focus: std::cell::OnceCell<gpui::FocusHandle>,
     query: PageQuery,
     retry: Option<(PageQuery, PageMove)>,
     restore: Option<Box<super::table::SavedGrid>>,
@@ -86,10 +90,15 @@ impl Nested {
         }
         false
     }
+    fn remove_entry(&mut self, scope: usize) -> Option<Child> {
+        self.expanded.retain(|&s| s != scope);
+        self.entries.remove(&scope)
+    }
+
     fn prune(&mut self, scope: usize) {
         let remove = self.entries.keys().copied().filter(|&s| s != scope && self.contains(scope, s)).collect::<Vec<_>>();
         for s in remove {
-            if let Some(child) = self.entries.remove(&s) {
+            if let Some(child) = self.remove_entry(s) {
                 self.placements.remove(&(child.parent, child.row, child.col));
             }
         }
@@ -108,7 +117,7 @@ impl Nested {
             .collect::<Vec<_>>();
         for scope in removed {
             self.prune(scope);
-            self.entries.remove(&scope);
+            self.remove_entry(scope);
         }
         self.placements.clear();
         for (&scope, c) in &mut self.entries {
@@ -137,6 +146,7 @@ impl Nested {
     }
 
     pub fn discard(&mut self) {
+        self.expanded.clear();
         for child in self.entries.values_mut() {
             if let Some(model) = &mut child.model {
                 model.discard();
@@ -381,11 +391,12 @@ impl View {
         for s in stale {
             if !self.nested.dirty_below(s) {
                 self.nested.prune(s);
-                let Some(child) = self.nested.entries.remove(&s) else { continue };
+                let Some(child) = self.nested.remove_entry(s) else { continue };
                 self.nested.placements.remove(&(child.parent, child.row, child.col));
                 self.frames.remove_scope(s);
             }
         }
+        self.trim_expanded();
     }
 
     pub(super) fn dirty_children(&self, scope: usize, rows: &[usize]) -> bool {
@@ -437,7 +448,7 @@ impl View {
         let Some(model) = self.model_at(parent) else { return };
         let Some(target) = self.nested_target(model, row, col) else { return };
         let disabled = model.attr(row, col, "soft_disabled") == true;
-        if self.nested_limit(parent, &target).is_some() || !model.visible(row, col) || (disabled && model.attrs["type"] != "form") {
+        if self.nested_limit(parent, &target).is_some() || !model.form_visible(row, col) || (disabled && model.attrs["type"] != "form") {
             return;
         }
         let link = model.value(row, col);
@@ -457,7 +468,7 @@ impl View {
                 return;
             }
             self.nested.prune(s);
-            self.nested.entries.remove(&s);
+            self.nested.remove_entry(s);
             self.frames.remove_scope(s);
         }
         if !manual && parent != 0 {
@@ -481,6 +492,7 @@ impl View {
                 defaults,
                 read_only,
                 soft_disabled,
+                expand_focus: Default::default(),
                 query,
                 retry: None,
                 restore,
@@ -577,6 +589,7 @@ impl View {
             self.status = message;
         } else {
             self.remove_branch(scope);
+            self.nested.expanded.retain(|&s| s != scope);
             let Some(entry) = self.nested.entries.get_mut(&scope) else { return };
             entry.grid = Grid::default();
             entry.query = PageQuery::first(scope);
@@ -605,7 +618,7 @@ impl View {
                 }
                 let disabled = model.attr(r, col, "soft_disabled") == true || !self.allows_actions_at(scope);
                 let read_only = disabled || !self.can_edit_at(scope) || model.attrs["read_only"] == true || model.attr(r, col, "read_only") == true;
-                child.read_only == read_only && child.soft_disabled == disabled && model.visible(r, col)
+                child.read_only == read_only && child.soft_disabled == disabled && model.form_visible(r, col)
                     && self.nested_target(model, r, col).is_some_and(|target| child.matches(&target, model.value(r, col)))
             });
             (id, row)
@@ -619,7 +632,7 @@ impl View {
                 self.nested.placements.insert((scope, row, child.col), id);
             } else {
                 self.remove_branch(id);
-                self.nested.entries.remove(&id);
+                self.nested.remove_entry(id);
             }
         }
     }
@@ -706,6 +719,7 @@ impl View {
         }
         *current = Some(model);
         *committed = query;
+        self.trim_expanded();
         if self.model_at(self.search.scope).is_none() {
             self.search = Default::default();
             self.reset_input();
