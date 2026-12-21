@@ -237,7 +237,15 @@ impl Workbench {
                     .child(message.to_owned()),
             );
         }
-        let (Some(child), Some(m)) = (entry, loaded) else { return body.into_any_element() };
+        let height = model.attr(row, col, "control_height").as_f64().map(|h| h.clamp(100., 1200.) as f32);
+        let (Some(child), Some(m)) = (entry, loaded) else {
+            // Keep the restored panel's space until its read finishes. Otherwise GPUI
+            // clamps the parent scroll offset to the temporary header-only height.
+            if let Some(h) = height && limit.is_none() && entry.is_some_and(|c| c.restore.is_some() && c.error.is_none()) {
+                body = body.child(div().flex_none().h(px(h)));
+            }
+            return body.into_any_element();
+        };
         let scope = m.scope;
         let layout = if child.detail.is_some() { Layout::Form } else { view.layout_at(scope) };
         if !disabled && child.detail.is_none() && child.grid.sizes_open && view.idle() && !view.page_dirty(scope) {
@@ -260,7 +268,6 @@ impl Workbench {
         if expanded {
             return body.child(self.ozma_content(view, m, layout, window, cx)).into_any_element();
         }
-        let height = model.attr(row, col, "control_height").as_f64().map(|h| h.clamp(100., 1200.) as f32);
         let record = child.detail.or_else(|| (m.rows.len() == 1).then_some(0));
         if layout == Layout::Form
             && let Some(r) = record.filter(|&r| r < m.rows.len())

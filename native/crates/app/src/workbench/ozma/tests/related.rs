@@ -715,6 +715,45 @@ fn userview_edge_filtered_infinite_turn_forwards_the_cursor(cx: &mut gpui::TestA
 }
 
 #[gpui::test]
+fn detail_scroll_survives_the_frame_before_a_related_form_loads_on_back(cx: &mut gpui::TestAppContext) {
+    use gpui::{ScrollDelta, ScrollEvent, point, px};
+    let (wb, cx) = fixture(cx);
+    let mut parent = project(7, "Parent", json!({"ref":{"name":"tasks"}}));
+    parent["result"]["attributes"]["type"] = json!("table");
+    parent["result"]["columnAttributes"][2]["control_height"] = json!(1000);
+    parent["result"]["rows"][0]["entityIds"]["1"]["id"] = json!(101);
+    parent["info"]["domains"]["1"]["caption"]["ref"]["entity"]["name"] = json!("contacts");
+    parent["permissions"]["crm.contacts"] = parent["permissions"]["crm.deals"].clone();
+    let related = project(8, "Child", Value::Null);
+    let mut child = open(&wb, cx, parent.clone());
+    click(cx, "ozma-open-0");
+    assert_eq!(sent(&mut child)["target"]["name"], "tasks");
+    let mut link = load(&wb, cx, related.clone());
+    let initial = cx.debug_bounds("ozma-entry-0").unwrap();
+    cx.simulate_event(ScrollEvent {
+        position: initial.origin + point(px(15.), px(20.)),
+        delta: ScrollDelta::Pixels(point(px(0.), px(-300.))),
+        ..Default::default()
+    });
+    cx.run_until_parked();
+    let top = cx.debug_bounds("ozma-entry-0").unwrap().top();
+    assert!(top < initial.top() - px(150.), "the detail did not scroll from {initial:?} to {top:?}");
+    wb.update_in(cx, |wb, window, cx| wb.ozma_link(json!({"ref":{"name":"account"}}), None, window, cx));
+    sent(&mut link);
+    let mut back = table_page(&wb, cx, &[9], 10, false);
+    click(cx, "ozma-back");
+    sent(&mut back);
+    let mut child = load(&wb, cx, parent);
+    assert_eq!(sent(&mut child)["target"]["name"], "tasks");
+    // The loading status moves the whole viewport, so compare the inset until it disappears.
+    let viewport = wb.read_with(cx, |wb, _| wb.ozma.as_ref().unwrap().grid.detail_scroll.bounds());
+    let loading = cx.debug_bounds("ozma-entry-0").unwrap().top() - viewport.top();
+    let _idle = load(&wb, cx, related);
+    let loaded = cx.debug_bounds("ozma-entry-0").unwrap().top();
+    assert_eq!((loading, loaded), (top - initial.top(), top));
+}
+
+#[gpui::test]
 fn userview_edge_back_closes_detail_when_the_writable_join_target_changed(cx: &mut gpui::TestAppContext) {
     let (wb, cx) = fixture(cx);
     reply(&wb, cx, json!({"session":"related","open":true,"schema":"crm"}));
