@@ -410,6 +410,8 @@ struct InputText {
     scroll_y: f32,
     /// SCM wheel scrolling can leave the caret offscreen until the next edit or caret move.
     wheel_scrolled: bool,
+    /// Whether the last shaped agent draft included a non-whitespace character.
+    agent_has_content: bool,
     #[cfg(test)]
     shape_count: usize,
     #[cfg(test)]
@@ -490,6 +492,11 @@ impl Default for InputView {
 }
 
 impl InputView {
+    pub(super) fn agent_draft_layout(&self) -> (usize, bool) {
+        let text = self.text.borrow();
+        (text.lines.len(), text.agent_has_content)
+    }
+
     pub(super) fn reveal_caret(&mut self) -> bool {
         std::mem::take(&mut self.text.borrow_mut().wheel_scrolled)
     }
@@ -1428,7 +1435,9 @@ impl Workbench {
         });
         // scmInput.ts: the SCM input is a code editor, so its first line, caret and placeholder sit at the 2px top
         // padding whatever the field's height, and stay there when a line is added.
-        let top_aligned = id.is_message() || (id == InputId::DebugConsole && value.contains('\n') && self.lldb_input_active());
+        let scrollable = id.is_message() || (id == InputId::DebugConsole && value.contains('\n') && self.lldb_input_active());
+        let agent = id == InputId::AgentChat;
+        let top_aligned = scrollable && !agent;
         let word_wrap = self.input_word_wrap(id);
         let row_end = view.row_end;
         let layout = view.text.clone();
@@ -1494,7 +1503,7 @@ impl Workbench {
             .on_mouse_up_out(MouseButton::Left, cx.listener(move |workbench, _, _, _| workbench.input_view_mut(id).selecting = false))
             .child(
                 canvas(
-                    move |bounds, window, _| top_aligned.then(|| window.insert_hitbox(bounds, HitboxBehavior::Normal)),
+                    move |bounds, window, _| scrollable.then(|| window.insert_hitbox(bounds, HitboxBehavior::Normal)),
                     move |bounds, wheel_hitbox, window, cx| {
                         let font: Font = window.text_style().font();
                         let font_size = window.text_style().font_size.to_pixels(window.rem_size());
@@ -1539,6 +1548,7 @@ impl Workbench {
                         if !cache_hit {
                             let plain = |len: usize| TextRun { len, font: font.clone(), color: text_color.into(), background_color: None, underline: None, strikethrough: None };
                             let mut lines = Vec::new();
+                            let mut agent_has_content = false;
                             let mut extra_rows = 0;
                             let mut content_width: f32 = 0.;
                             let (mut byte_start, mut char_start) = (0, 0);
@@ -1638,8 +1648,23 @@ impl Workbench {
                                         decoration,
                                     });
                                     byte_start = byte_end + usize::from(line_ends);
-                                    char_start += line_text.chars().count() + usize::from(line_ends);
+                                    // Check for non-whitespace while counting characters to avoid rescanning a large paste.
+                                    let chars = line_text.chars();
+                                    let count = if agent && !agent_has_content {
+                                        chars.inspect(|c| agent_has_content |= !c.is_whitespace()).count()
+                                    } else {
+                                        chars.count()
+                                    };
+                                    char_start += count + usize::from(line_ends);
                                 }
+                            }
+                            if agent {
+                                let height_changed = (text.lines.len() > 1) != (lines.len() > 1);
+                                // An empty draft is already collapsed and disabled before paint.
+                                if !display.is_empty() && (height_changed || text.agent_has_content != agent_has_content) {
+                                    super::part_view::redraw_after_frame(window, cx);
+                                }
+                                text.agent_has_content = agent_has_content;
                             }
                             text.cache_key = Some(ShapeKey {
                                 display,
@@ -1760,7 +1785,7 @@ impl Workbench {
                         text.scroll = scroll;
                         text.scroll_y = scroll_y;
                         drop(text);
-                        if rewrapped {
+                        if rewrapped && !agent {
                             // scmInput.ts `layout` after a resize: the new width may change how many rows the input is high.
                             let workbench = workbench.clone();
                             cx.defer(move |cx| workbench.update(cx, |_, cx| cx.notify()));

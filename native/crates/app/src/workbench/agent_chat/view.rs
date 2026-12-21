@@ -620,15 +620,17 @@ impl Workbench {
         } else {
             crate::theme::color_mix(self.color("focusBorder"), 0.65, border)
         };
-        let draft = &session.input.value;
-        // Long drafts always get both rows. Bound extra shaping on an uncached paste.
-        let multiline = draft.len() > 256 || self.input_row_count(InputId::AgentChat, self.input_word_wrap(InputId::AgentChat), draft, window) > 1;
+        let (rows, has_content) = if session.input.value.is_empty() {
+            (0, false)
+        } else {
+            chat.input_view.agent_draft_layout()
+        };
         let placeholder = if session.root.is_some() { "Describe a change" } else { "Ask a question" };
         let input = div()
             .flex()
             .flex_1()
             .min_w_0()
-            .h(px(if multiline { 58. } else { HEIGHT }))
+            .h(px(if rows > 1 { 58. } else { HEIGHT }))
             .rounded(px(HEIGHT / 2.))
             .bg(background)
             .border_1()
@@ -681,7 +683,7 @@ impl Workbench {
             let enabled = if busy {
                 !session.stopped()
             } else {
-                chat.input_view.marked.is_none() && !draft.trim_start().is_empty()
+                chat.input_view.marked.is_none() && has_content
             };
             let (label, icon, size, tooltip) = if busy {
                 ("Stop", "debug-stop", 16., "Stop")
@@ -722,17 +724,17 @@ impl Workbench {
                         button
                             .cursor_pointer()
                             .hover(move |button| button.bg(button_hover).border_color(if high_contrast { outline } else { button_border }))
+                            .on_click(cx.listener(move |wb, _, window, cx| {
+                                if busy {
+                                    wb.stop_active_agent(cx);
+                                } else if wb.agent_chat.active().available() {
+                                    wb.send_agent_message(cx);
+                                    wb.focus_agent_chat(window, cx);
+                                }
+                            }))
                     })
                     .child(self.icon(icon, size, size, ink))
-                    .child(self.hover_target("agents-submit", HoverContent::Text(tooltip.into()), HoverOptions::element()))
-                    .on_click(cx.listener(move |wb, _, window, cx| {
-                        if busy {
-                            wb.stop_active_agent(cx);
-                        } else if wb.agent_chat.active().available() {
-                            wb.send_agent_message(cx);
-                            wb.focus_agent_chat(window, cx);
-                        }
-                    })),
+                    .child(self.hover_target("agents-submit", HoverContent::Text(tooltip.into()), HoverOptions::element())),
             );
         }
         let row = div().flex().flex_none().flex_wrap().items_end().gap_x(px(8.)).child(tools).child(message);
