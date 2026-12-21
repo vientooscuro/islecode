@@ -4,6 +4,7 @@ use crate::zip::write_stored;
 struct Fixture {
     root: PathBuf,
     extensions: UserExtensions,
+    permission: Arc<()>,
 }
 
 impl Fixture {
@@ -12,7 +13,11 @@ impl Fixture {
         let _ = std::fs::remove_dir_all(&root);
         std::fs::create_dir_all(&root).unwrap();
         let extensions = UserExtensions::new(root.join("extensions"), "1.147.0");
-        Fixture { root, extensions }
+        Fixture { root, extensions, permission: Arc::new(()) }
+    }
+
+    fn permit(&self) -> Weak<()> {
+        Arc::downgrade(&self.permission)
     }
 
     fn vsix(&self, version: &str, engine: &str) -> PathBuf {
@@ -27,6 +32,10 @@ impl Fixture {
         let entries: Vec<Value> = serde_json::from_str(&std::fs::read_to_string(self.extensions.folder.join("extensions.json")).unwrap()).unwrap();
         entries.iter().map(|entry| (entry_id(entry).to_owned(), entry["relativeLocation"].as_str().unwrap().to_owned())).collect()
     }
+}
+
+fn verified_vsix(path: &Path) -> VerifiedVsix {
+    VerifiedVsix(std::fs::read(path).unwrap())
 }
 
 impl Drop for Fixture {
@@ -110,6 +119,211 @@ fn an_update_marks_the_old_version_for_removal() {
     fixture.extensions.clean_up().unwrap();
     assert!(!fixture.extensions.folder.join("port.sample-1.0.0").exists());
     assert!(fixture.extensions.removed().unwrap().is_empty());
+}
+
+#[test]
+fn install_language_server_only_adds_the_selected_extension_once() {
+    let fixture = Fixture::new("language-server");
+    let gallery = GalleryExtension {
+        id: "port.sample".into(), version: "1.0.0".into(), uuid: "gallery-id".into(), target_platform: "universal",
+        dependencies: vec!["Port.Support".into(), "port.tools".into()], extension_pack: vec!["port.optional".into()], ..GalleryExtension::default()
+    };
+    let vsix = fixture.vsix("1.0.0", "^1.80.0");
+    let mut manifest = vsix_manifest(&vsix).unwrap();
+    manifest["extensionDependencies"] = json!(["Port.Tools", "port.support"]);
+    manifest["extensionPack"] = json!(["port.optional"]);
+    manifest["__metadata"] = json!({ "isBuiltin": true, "isApplicationScoped": true });
+    std::fs::write(&vsix, write_stored(&[("extension/package.json", manifest.to_string().as_bytes()), ("extension/main.js", b"verified")])).unwrap();
+    let verified = verified_vsix(&vsix);
+    std::fs::write(&vsix, b"replaced after verification").unwrap();
+    let installed = fixture.extensions.install_language_server(verified, &gallery, &fixture.permit()).unwrap();
+    assert_eq!(installed.description["uuid"], "gallery-id");
+    assert_eq!(installed.description["isBuiltin"], false);
+    assert_eq!(installed.description["isApplicationScoped"], false);
+    assert_eq!(fixture.profile_ids(), [(gallery.id.clone(), extension_key(&gallery))]);
+    let update = GalleryExtension { version: "2.0.0".into(), ..gallery.clone() };
+    manifest["version"] = json!(update.version);
+    std::fs::write(&vsix, write_stored(&[("extension/package.json", manifest.to_string().as_bytes())])).unwrap();
+    assert!(fixture.extensions.install_language_server(verified_vsix(&vsix), &update, &fixture.permit()).is_err());
+    assert!(!fixture.extensions.folder.join(extension_key(&update)).exists());
+    assert_eq!(fixture.profile_ids(), [(gallery.id.clone(), extension_key(&gallery))]);
+    assert_eq!(std::fs::read_to_string(installed.location.join("main.js")).unwrap(), "verified");
+}
+
+#[test]
+fn install_language_server_stops_when_permission_is_revoked_during_extraction() {
+    let fixture = Fixture::new("language-server-cancel");
+    let gallery = GalleryExtension { id: "port.sample".into(), version: "1.0.0".into(), ..GalleryExtension::default() };
+    let vsix = fixture.vsix("1.0.0", "^1.80.0");
+    let (archive, manifest) = parse_vsix(verified_vsix(&vsix).0).unwrap();
+    let permission = Arc::new(());
+    let permit = Arc::downgrade(&permission);
+    let result = fixture.extensions.install(&manifest, InstallSource::LanguageServer(&gallery, &permit), |temp| {
+        archive.extract("extension", temp)?;
+        drop(permission);
+        Ok(())
+    });
+    assert!(result.is_err());
+    assert!(!fixture.extensions.folder.join(extension_key(&gallery)).exists());
+    assert!(fixture.extensions.profile().unwrap().is_empty());
+    assert!(std::fs::read_dir(&fixture.extensions.folder).unwrap().all(|entry| !entry.unwrap().path().is_dir()));
+    assert!(fixture.extensions.install_language_server(verified_vsix(&vsix), &gallery, &permit).is_err());
+    assert!(fixture.extensions.install_language_server(verified_vsix(&vsix), &gallery, &fixture.permit()).is_ok());
+}
+
+#[test]
+fn install_language_server_requires_running_dependencies() {
+    let fixture = Fixture::new("language-server-dependency");
+    let mut window = WindowExtensions {
+        user: fixture.extensions.clone_for_profile(), running: Vec::new(), builtins: Vec::new(),
+        proposed_api: crate::proposed_api::ProposedApi::unbuilt(),
+    };
+    let gallery = GalleryExtension { id: "port.sample".into(), version: "1.0.0".into(), dependencies: vec!["port.base".into()], ..GalleryExtension::default() };
+    let vsix = fixture.vsix("1.0.0", "^1.80.0");
+    let mut manifest = vsix_manifest(&vsix).unwrap();
+    manifest["extensionDependencies"] = json!(["port.base"]);
+    std::fs::write(&vsix, write_stored(&[("extension/package.json", manifest.to_string().as_bytes())])).unwrap();
+    window.builtins.push(ScannedExtension { id: "Port.Base".into(), location: fixture.root.clone(), description: Arc::new(json!({})) });
+    assert!(window.install_language_server(verified_vsix(&vsix), &gallery, &fixture.permit()).is_err());
+    assert!(fixture.extensions.profile().unwrap().is_empty());
+    window.running = window.builtins.clone();
+    assert!(window.install_language_server(verified_vsix(&vsix), &gallery, &fixture.permit()).is_ok());
+}
+
+#[test]
+fn install_language_server_rechecks_profiles_after_extraction() {
+    for (name, metadata) in [("current", json!({})), ("default-scoped", json!({"isApplicationScoped": true})), ("default-builtin", json!({"isBuiltin": true}))] {
+        let fixture = Fixture::new(&format!("language-server-{name}"));
+        let user = UserExtensions { extensions_file: fixture.root.join("profile/extensions.json"), ..fixture.extensions.clone_for_profile() };
+        let gallery = GalleryExtension { id: "port.sample".into(), version: "1.0.0".into(), ..GalleryExtension::default() };
+        let (archive, manifest) = read_vsix(&fixture.vsix("1.0.0", "^1.80.0")).unwrap();
+        let profile = if name == "current" { &user } else { &fixture.extensions };
+        let entry = profile_entry("Port.Sample", "2.0.0", &user.folder.join("port.sample-2.0.0"), metadata);
+        let result = user.install(&manifest, InstallSource::LanguageServer(&gallery, &fixture.permit()), |temp| {
+            archive.extract("extension", temp)?;
+            profile.write_profile(&profile.extensions_file, std::slice::from_ref(&entry))
+        });
+        assert!(result.is_err(), "{name}");
+        assert_eq!(profile.profile().unwrap(), [entry]);
+        assert!(!user.folder.join(extension_key(&gallery)).exists());
+    }
+}
+
+#[test]
+fn install_language_server_uses_a_fresh_copy_for_another_profile() {
+    for default_first in [true, false] {
+        let fixture = Fixture::new("language-server-profiles");
+        let home = fixture.root.join("User/profiles");
+        let default = UserExtensions { profiles_home: Some(home.clone()), ..fixture.extensions.clone_for_profile() };
+        let other = UserExtensions { extensions_file: home.join("p1/extensions.json"), ..default.clone_for_profile() };
+        let (first, second) = if default_first { (&default, &other) } else { (&other, &default) };
+        let gallery = GalleryExtension { id: "port.sample".into(), version: "1.0.0".into(), target_platform: "universal", ..GalleryExtension::default() };
+        let vsix = fixture.vsix("1.0.0", "^1.80.0");
+        let original = first.install_language_server(verified_vsix(&vsix), &gallery, &fixture.permit()).unwrap();
+        std::fs::write(original.location.join("main.js"), "other profile").unwrap();
+        let fresh = second.install_language_server(verified_vsix(&vsix), &gallery, &fixture.permit()).unwrap();
+        assert_ne!(fresh.location, original.location);
+        assert_eq!(std::fs::read_to_string(fresh.location.join("main.js")).unwrap(), "exports.activate = () => {};");
+        assert_eq!(std::fs::read_to_string(original.location.join("main.js")).unwrap(), "other profile");
+        let (remove, keep, removed, kept) = if default_first { (first, second, original, fresh) } else { (second, first, fresh, original) };
+        remove.uninstall(&gallery.id).unwrap();
+        default.clean_up().unwrap();
+        assert!(!removed.location.exists());
+        assert_eq!(keep.scan().unwrap()[0].location, kept.location);
+        keep.uninstall(&gallery.id).unwrap();
+        default.clean_up().unwrap();
+        assert!(!kept.location.exists());
+    }
+}
+
+#[test]
+fn install_language_server_preserves_a_manual_install_during_extraction() {
+    let fixture = Fixture::new("language-server-concurrent");
+    let gallery = GalleryExtension { id: "port.sample".into(), version: "1.0.0".into(), ..GalleryExtension::default() };
+    let (archive, manifest) = read_vsix(&fixture.vsix("1.0.0", "^1.80.0")).unwrap();
+    let other = fixture.extensions.clone_for_profile();
+    let vsix = fixture.root.join("other.vsix");
+    let mut manual = manifest.clone();
+    manual["name"] = json!("Other");
+    std::fs::write(&vsix, write_stored(&[("extension/package.json", manual.to_string().as_bytes())])).unwrap();
+    fixture.extensions.install(&manifest, InstallSource::LanguageServer(&gallery, &fixture.permit()), |temp| {
+        other.install_vsix(&vsix)?;
+        archive.extract("extension", temp)
+    }).unwrap();
+    let entries = fixture.extensions.profile().unwrap();
+    assert_eq!(entries.iter().map(entry_id).collect::<Vec<_>>(), ["port.other", "port.sample"]);
+}
+
+#[test]
+fn install_language_server_rolls_back_a_failed_scan() {
+    let fixture = Fixture::new("language-server-scan-failure");
+    let gallery = GalleryExtension { id: "port.sample".into(), version: "1.0.0".into(), ..GalleryExtension::default() };
+    let manifest = json!({ "name": "Sample", "publisher": "Port", "version": "1.0.0" });
+    let result = fixture.extensions.install(&manifest, InstallSource::LanguageServer(&gallery, &fixture.permit()), |temp| {
+        Ok(std::fs::write(temp.join("package.json"), manifest.to_string())?)
+    });
+    assert!(result.is_err());
+    assert!(!fixture.extensions.folder.join(extension_key(&gallery)).exists());
+    assert!(fixture.extensions.profile().unwrap().is_empty());
+}
+
+#[cfg(unix)]
+#[test]
+fn install_language_server_rolls_back_a_failed_profile_write() {
+    let fixture = Fixture::new("language-server-write-failure");
+    let user = UserExtensions { extensions_file: fixture.root.join("profile.json"), ..fixture.extensions.clone_for_profile() };
+    std::os::unix::fs::symlink(fixture.root.join("missing/extensions.json"), &user.extensions_file).unwrap();
+    let gallery = GalleryExtension { id: "port.sample".into(), version: "1.0.0".into(), ..GalleryExtension::default() };
+    let vsix = fixture.vsix("1.0.0", "^1.80.0");
+    assert!(user.install_language_server(verified_vsix(&vsix), &gallery, &fixture.permit()).is_err());
+    assert!(!user.folder.join(extension_key(&gallery)).exists());
+    std::fs::remove_file(&user.extensions_file).unwrap();
+    assert!(user.install_language_server(verified_vsix(&vsix), &gallery, &fixture.permit()).is_ok());
+}
+
+#[test]
+fn install_language_server_never_reuses_or_replaces_a_leftover_folder() {
+    let fixture = Fixture::new("language-server-leftover");
+    let gallery = GalleryExtension { id: "port.sample".into(), version: "1.0.0".into(), target_platform: "universal", ..GalleryExtension::default() };
+    let vsix = fixture.vsix("1.0.0", "^1.80.0");
+    let installed = fixture.extensions.install_gallery(&vsix, &gallery).unwrap();
+    fixture.extensions.uninstall(&gallery.id).unwrap();
+    let script = installed.location.join("main.js");
+    std::fs::write(&script, b"leftover").unwrap();
+    assert!(fixture.extensions.install_language_server(verified_vsix(&vsix), &gallery, &fixture.permit()).is_err());
+    assert!(fixture.extensions.removed().unwrap().contains_key(&extension_key(&gallery)));
+    fixture.extensions.unset_for_removal(&extension_key(&gallery)).unwrap();
+    assert!(fixture.extensions.install_language_server(verified_vsix(&vsix), &gallery, &fixture.permit()).is_err());
+    assert_eq!(std::fs::read_to_string(script).unwrap(), "leftover");
+    std::fs::remove_dir_all(&installed.location).unwrap();
+    fixture.extensions.write_removed(&[(extension_key(&gallery), json!(true))].into_iter().collect()).unwrap();
+    assert!(fixture.extensions.install_language_server(verified_vsix(&vsix), &gallery, &fixture.permit()).is_err());
+    assert!(!installed.location.exists());
+    assert!(fixture.profile_ids().is_empty());
+}
+
+#[test]
+fn install_language_server_rejects_unexpected_manifest_contents() {
+    let fixture = Fixture::new("language-server-manifest");
+    let gallery = GalleryExtension { id: "port.sample".into(), version: "1.0.0".into(), target_platform: "universal", ..GalleryExtension::default() };
+    let vsix = fixture.vsix("1.0.0", "^1.80.0");
+    let original = vsix_manifest(&vsix).unwrap();
+    for extra in [
+        json!({ "extensionDependencies": ["port.other"] }),
+        json!({ "contributes": { "localizations": [{ "languageId": "de" }] } }),
+        json!({ "name": "other" }),
+        json!({ "version": "2.0.0" }),
+    ] {
+        let mut manifest = original.clone();
+        manifest.as_object_mut().unwrap().extend(extra.as_object().unwrap().clone());
+        std::fs::write(&vsix, write_stored(&[("extension/package.json", manifest.to_string().as_bytes())])).unwrap();
+        assert!(fixture.extensions.install_language_server(verified_vsix(&vsix), &gallery, &fixture.permit()).is_err(), "{extra}");
+    }
+    // The metadata lookup reads the first entry, extraction writes the last one.
+    std::fs::write(&vsix, write_stored(&[("extension/package.json", original.to_string().as_bytes()), ("extension/package.json", b"{}")])).unwrap();
+    assert!(fixture.extensions.install_language_server(verified_vsix(&vsix), &gallery, &fixture.permit()).is_err());
+    assert!(!fixture.extensions.folder.join(extension_key(&gallery)).exists());
+    assert!(fixture.extensions.profile().unwrap().is_empty());
 }
 
 #[test]
