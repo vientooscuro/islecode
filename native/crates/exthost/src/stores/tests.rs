@@ -237,6 +237,20 @@ fn a_download_never_leaves_its_store_folder() {
 }
 
 #[test]
+fn unattended_download_cannot_skip_signature_verification() {
+    let root = temp("verified-vsix");
+    let extension = GalleryExtension { id: "a.b".into(), version: "1.0.0".into(), target_platform: UNIVERSAL, store: "gallery".into(), ..Default::default() };
+    for verify in [Verify::None, Verify::Gallery] {
+        let stores = Stores::new(vec![Store { verify, ..vscode_store("gallery", &closed_url()) }], VERSION);
+        let path = download_location(&extension, &root).unwrap();
+        std::fs::write(&path, b"unverified package").unwrap();
+        assert!(stores.download_verified(&extension, &root).unwrap_err().to_string().contains("NotSigned"));
+        assert!(!path.exists());
+    }
+    std::fs::remove_dir_all(root).unwrap();
+}
+
+#[test]
 fn each_store_downloads_into_a_folder_of_its_own() {
     let root = temp("download-folders");
     let extension = |store: &str| GalleryExtension { id: "a.b".into(), version: "1.0.0".into(), target_platform: UNIVERSAL, store: store.into(), ..GalleryExtension::default() };

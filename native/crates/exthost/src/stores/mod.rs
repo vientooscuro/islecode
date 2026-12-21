@@ -14,6 +14,15 @@ use vscode::Gallery;
 
 pub mod vscode;
 
+/// A signature covers these exact bytes. An unattended install must never reopen a shared cache path.
+pub struct VerifiedVsix(pub(crate) Vec<u8>);
+
+impl std::fmt::Debug for VerifiedVsix {
+    fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        formatter.debug_struct("VerifiedVsix").field("size", &self.0.len()).finish()
+    }
+}
+
 /// The setting that lists the stores.
 pub const SETTING: &str = "extensions.stores";
 /// The policy that locks `extensions.stores`.
@@ -213,6 +222,12 @@ impl Client {
     fn download(&self, extension: &GalleryExtension, operation: Operation, folder: &Path, verify_signature: bool) -> anyhow::Result<PathBuf> {
         match self {
             Client::VsCode(gallery) => gallery.download(extension, operation, folder, verify_signature),
+        }
+    }
+
+    fn download_verified(&self, extension: &GalleryExtension, folder: &Path) -> anyhow::Result<VerifiedVsix> {
+        match self {
+            Client::VsCode(gallery) => gallery.download_verified(extension, folder),
         }
     }
 
@@ -588,6 +603,10 @@ impl Stores {
     /// `ExtensionsDownloader.download` into the store's folder of `folder` with the checks of the extension's store.
     pub fn download(&self, extension: &GalleryExtension, operation: Operation, folder: &Path, verify_signature: bool) -> anyhow::Result<PathBuf> {
         self.client_of(extension)?.download(extension, operation, folder, verify_signature)
+    }
+
+    pub fn download_verified(&self, extension: &GalleryExtension, folder: &Path) -> anyhow::Result<VerifiedVsix> {
+        self.client_of(extension)?.download_verified(extension, folder)
     }
 
     pub fn get_readme(&self, extension: &GalleryExtension) -> anyhow::Result<String> {

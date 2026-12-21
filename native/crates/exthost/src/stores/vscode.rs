@@ -665,14 +665,23 @@ impl Gallery {
     /// `ExtensionsDownloader.download` to the extension's `download_location` in `folder` and the signature check of
     /// `downloadExtension`, which a store with `verify: "none"` skips. A VSIX that fails the check is deleted.
     pub fn download(&self, extension: &GalleryExtension, operation: Operation, folder: &Path, verify_signature: bool) -> anyhow::Result<PathBuf> {
-        let (location, code) = self.download_and_verify(extension, operation, folder, verify_signature)?;
+        let (location, _, code) = self.download_and_verify(extension, operation, folder, verify_signature)?;
         let required = self.store.signing().is_some_and(|signing| signing.requires(extension.private));
         check_verification(code, required).inspect_err(|_| drop(std::fs::remove_file(&location)))?;
         Ok(location)
     }
 
+    pub(super) fn download_verified(&self, extension: &GalleryExtension, folder: &Path) -> anyhow::Result<super::VerifiedVsix> {
+        let (location, bytes, code) = self.download_and_verify(extension, Operation::Install, folder, true)?;
+        if code != Some(VerificationCode::Success) {
+            let _ = std::fs::remove_file(location);
+            bail!(InstallError::Signature(code.unwrap_or(VerificationCode::NotSigned).name()));
+        }
+        Ok(super::VerifiedVsix(bytes))
+    }
+
     /// `None` is "not verified": `extensions.verifySignature` is off, or the store asks for no signature.
-    fn download_and_verify(&self, extension: &GalleryExtension, operation: Operation, folder: &Path, verify_signature: bool) -> anyhow::Result<(PathBuf, Option<VerificationCode>)> {
+    fn download_and_verify(&self, extension: &GalleryExtension, operation: Operation, folder: &Path, verify_signature: bool) -> anyhow::Result<(PathBuf, Vec<u8>, Option<VerificationCode>)> {
         let location = download_location(extension, folder)?;
         let vsix = match std::fs::read(&location) {
             Ok(vsix) => vsix,
@@ -683,10 +692,10 @@ impl Gallery {
             }
         };
         if !verify_signature || self.store.verify == Verify::None {
-            return Ok((location, None));
+            return Ok((location, vsix, None));
         }
         let (Some(signature), Some(public_key)) = (&extension.signature, &extension.public_key) else {
-            return Ok((location, Some(VerificationCode::NotSigned)));
+            return Ok((location, vsix, Some(VerificationCode::NotSigned)));
         };
         let code = self.download_signature_and_verify(&vsix, signature, public_key);
         if !matches!(code, Ok(code) if code != VerificationCode::PackageIsInvalidZip && code != VerificationCode::SignatureArchiveIsInvalidZip) {
@@ -694,7 +703,7 @@ impl Gallery {
         }
         match code? {
             VerificationCode::PackageIsInvalidZip | VerificationCode::SignatureArchiveIsInvalidZip => bail!("{CORRUPT_ZIP_MESSAGE}"),
-            code => Ok((location, Some(code))),
+            code => Ok((location, vsix, Some(code))),
         }
     }
 
