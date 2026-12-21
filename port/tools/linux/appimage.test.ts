@@ -28,7 +28,7 @@ for (const [version, channel] of [['1.151.0.2', 'latest'], ['1.151.0.3-insider',
 				'X-AppImage-Name=RSCode',
 				`X-AppImage-Version=${version}`,
 				`X-AppImage-Arch=${process.arch === 'arm64' ? 'aarch64' : 'x86_64'}`,
-				'X-AppImage-Homepage=https://github.com/vientooscuro/rscode',
+				'X-AppImage-Homepage=https://github.com/vientooscuro/islecode',
 				'X-AppImage-UpdateURL=https://github.com/rokartur/rscode',
 			]));
 			expect(readFileSync(join(folder, desktop), 'utf8')).toBe(original);

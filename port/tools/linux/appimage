@@ -39,7 +39,7 @@ printf '%s\0' "$update" | dd of="$runtime" bs=1 seek="$((16#$offset))" conv=notr
 
 # Replace only the image's copy of resources/linux/code.desktop, before its Desktop Action group.
 desktop=$(basename "$dir"/*.desktop)
-awk -v version="$version" -v arch="$arch" -v homepage=https://github.com/vientooscuro/rscode -v update_url=https://github.com/rokartur/rscode '
+awk -v version="$version" -v arch="$arch" -v homepage=https://github.com/vientooscuro/islecode -v update_url=https://github.com/rokartur/rscode '
   { print }
   $0 == "[Desktop Entry]" {
     print "X-AppImage-Homepage=" homepage

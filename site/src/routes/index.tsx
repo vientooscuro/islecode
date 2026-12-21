@@ -182,7 +182,7 @@ function Page() {
           <p>
             With Xcode installed, the macOS fork supports{" "}
             <a
-              href="https://github.com/vientooscuro/rscode#swift-and-objective-c-on-macos"
+              href="https://github.com/vientooscuro/islecode#swift-and-objective-c-on-macos"
               className="underline underline-offset-3"
             >
               Swift and Objective-C development
