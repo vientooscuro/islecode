@@ -9,6 +9,24 @@ impl View {
         self.nested.expanded.last().copied()
     }
 
+    // A mirrored deletion keeps dirty models for undo, but can hide a panel
+    // anywhere in the chain, including a parent that was never expanded.
+    pub(super) fn trim_expanded(&mut self) {
+        let mut ancestor = 0;
+        for (index, &scope) in self.nested.expanded.iter().enumerate() {
+            let mut current = scope;
+            while current != ancestor {
+                let Some(child) = self.expandable(current) else {
+                    self.nested.expanded.truncate(index);
+                    self.frames.hide();
+                    return;
+                };
+                current = child.parent;
+            }
+            ancestor = scope;
+        }
+    }
+
     fn expandable(&self, scope: usize) -> Option<&Child> {
         let child = self.nested.entries.get(&scope)?;
         let parent = self.model_at(child.parent)?;
@@ -62,18 +80,29 @@ impl Workbench {
         }))
     }
 
-    pub(in crate::workbench::ozma) fn ozma_toggle_panel(&mut self, scope: usize, window: &mut Window, cx: &mut Context<Self>) {
+    pub(in crate::workbench::ozma) fn ozma_escape_panel(&mut self, scope: usize, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(view) = self.ozma.as_mut() else { return };
+        let Some(child) = view.nested.entries.get(&scope) else { return };
+        if child.detail.is_some() && child.target["new"] != true {
+            view.set_detail(scope, None);
+        } else if child.grid.sizes_open && child.detail.is_none() && !view.page_dirty(scope) {
+            view.nested.entries.get_mut(&scope).unwrap().grid.sizes_open = false;
+            view.remeasure_ancestors(scope);
+        } else {
+            self.ozma_toggle_panel(scope, window, cx);
+            return;
+        }
+        view.frames.hide();
+        window.focus(&view.focus, cx);
+        cx.notify();
+    }
+
+    fn ozma_toggle_panel(&mut self, scope: usize, window: &mut Window, cx: &mut Context<Self>) {
         let Some(view) = self.ozma.as_mut().filter(|v| v.idle() && v.calendar.is_none() && v.input.view.marked.is_none()) else { return };
         let Some(child) = view.expandable(scope) else { return };
         let focus = child.expand_focus.get().cloned().unwrap_or_else(|| self.editor_focus.clone());
         if view.expanded_scope() == Some(scope) {
-            if child.grid.sizes_open {
-                view.nested.entries.get_mut(&scope).unwrap().grid.sizes_open = false;
-            } else if child.detail.is_some() && child.target["new"] != true {
-                view.set_detail(scope, None);
-            } else {
-                view.nested.expanded.pop();
-            }
+            view.nested.expanded.pop();
         } else {
             if view.expanded_scope().is_some_and(|active| !view.nested.contains(active, scope)) {
                 return;

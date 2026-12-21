@@ -176,3 +176,118 @@ fn a_scrolled_panel_keeps_both_anchors_and_closes_the_picker_before_collapsing(c
     assert_eq!(anchors(cx), before);
     assert!(request.try_recv().unwrap().is_none());
 }
+
+#[gpui::test]
+fn panel_deleting_a_parent_alias_keeps_the_transaction_reachable(cx: &mut gpui::TestAppContext) {
+    let (wb, cx) = fixture(cx);
+    let mut child = open(&wb, cx, parent());
+    sent(&mut child);
+    let mut request = load(&wb, cx, project(7, "Parent", Value::Null));
+    click(cx, "ozma-child-1-expand");
+    click(cx, "ozma-child-1-delete-0");
+    cx.simulate_keystrokes("enter");
+    cx.run_until_parked();
+    wb.update(cx, |wb, _| {
+        let view = wb.ozma.as_ref().unwrap();
+        assert!(view.model_at(0).unwrap().deleted(0));
+        assert_eq!(view.expanded_scope(), None);
+    });
+    assert!(cx.debug_bounds("ozma-save").is_some() && cx.debug_bounds("ozma-discard").is_some());
+    click(cx, "ozma-discard");
+    assert!(cx.debug_bounds("ozma-child-1-expand").is_some());
+    assert!(request.try_recv().unwrap().is_none());
+}
+
+fn delete_expanded_grandchild(wb: &Entity<Workbench>, cx: &mut VisualTestContext, id: i64) -> Request {
+    let mut child = open(wb, cx, parent());
+    sent(&mut child);
+    let mut grandchild = load(wb, cx, project(11, "Child", json!({"ref":{"name":"comments"}})));
+    sent(&mut grandchild);
+    let request = load(wb, cx, project(id, "Alias", Value::Null));
+    click(cx, "ozma-child-1-expand");
+    click(cx, "ozma-child-2-expand");
+    click(cx, "ozma-child-2-delete-0");
+    cx.simulate_keystrokes("enter");
+    cx.run_until_parked();
+    request
+}
+
+#[gpui::test]
+fn panel_deleting_a_nested_alias_keeps_only_reachable_ancestors(cx: &mut gpui::TestAppContext) {
+    let (wb, cx) = fixture(cx);
+    let mut request = delete_expanded_grandchild(&wb, cx, 11);
+    wb.update(cx, |wb, _| assert_eq!(wb.ozma.as_ref().unwrap().expanded_scope(), Some(1)));
+    assert!(cx.debug_bounds("ozma-child-1-collapse").is_some());
+    click(cx, "ozma-save");
+    assert_eq!(sent(&mut request)["operations"], json!([{"type":"delete","entity":{"schema":"crm","name":"deals"},"id":11}]));
+}
+
+#[gpui::test]
+fn panel_deleting_a_root_alias_in_a_grandchild_returns_to_the_root(cx: &mut gpui::TestAppContext) {
+    let (wb, cx) = fixture(cx);
+    let mut request = delete_expanded_grandchild(&wb, cx, 7);
+    wb.update(cx, |wb, _| assert_eq!(wb.ozma.as_ref().unwrap().expanded_scope(), None));
+    assert!(cx.debug_bounds("ozma-save").is_some() && cx.debug_bounds("ozma-discard").is_some());
+    assert!(request.try_recv().unwrap().is_none());
+}
+
+#[gpui::test]
+fn panel_commands_preserve_detail_and_page_sizes_while_escape_dismisses_them(cx: &mut gpui::TestAppContext) {
+    let (wb, cx) = fixture(cx);
+    let mut child = open(&wb, cx, parent());
+    sent(&mut child);
+    let mut request = table_page(&wb, cx, &[11], 10, false);
+    click(cx, "ozma-child-1-open-0");
+    click(cx, "ozma-child-1-expand");
+    click(cx, "ozma-child-1-collapse");
+    assert!(cx.debug_bounds("ozma-child-1-expand").is_some());
+    assert!(cx.debug_bounds("ozma-child-1-close-detail").is_some());
+    click(cx, "ozma-child-1-expand");
+    escape(cx);
+    assert!(cx.debug_bounds("ozma-child-1-table-row-0").is_some());
+    click(cx, "ozma-child-1-page-size");
+    click(cx, "ozma-child-1-collapse");
+    assert!(cx.debug_bounds("ozma-child-1-expand").is_some());
+    assert!(cx.debug_bounds("ozma-child-1-page-size-5").is_some());
+    click(cx, "ozma-child-1-expand");
+    cx.simulate_keystrokes("alt-enter");
+    cx.run_until_parked();
+    assert!(cx.debug_bounds("ozma-child-1-expand").is_some());
+    assert!(cx.debug_bounds("ozma-child-1-page-size-5").is_some());
+    click(cx, "ozma-child-1-expand");
+    escape(cx);
+    assert!(cx.debug_bounds("ozma-child-1-collapse").is_some());
+    assert!(cx.debug_bounds("ozma-child-1-page-size-5").is_none());
+    escape(cx);
+    assert!(cx.debug_bounds("ozma-child-1-expand").is_some());
+    assert!(request.try_recv().unwrap().is_none());
+}
+
+#[gpui::test]
+fn panel_escape_cancels_debounced_search_and_clears_local_drafts(cx: &mut gpui::TestAppContext) {
+    let (wb, cx) = fixture(cx);
+    let mut child = open(&wb, cx, parent());
+    sent(&mut child);
+    let mut request = table_page(&wb, cx, &[11], 10, false);
+    click(cx, "ozma-child-1-expand");
+    for dirty in [false, true] {
+        if dirty {
+            type_in(cx, "ozma-child-1-value-0-0", "Draft");
+        }
+        click(cx, "ozma-child-1-input");
+        cx.simulate_input("unmatched");
+        cx.run_until_parked();
+        assert!(cx.debug_bounds("ozma-child-1-table-row-0").is_none());
+        escape(cx);
+        cx.executor().advance_clock(std::time::Duration::from_secs(1));
+        cx.run_until_parked();
+        assert!(request.try_recv().unwrap().is_none());
+        assert!(cx.debug_bounds("ozma-child-1-collapse").is_some());
+        assert!(cx.debug_bounds("ozma-child-1-table-row-0").is_some());
+        wb.update(cx, |wb, _| {
+            let view = wb.ozma.as_ref().unwrap();
+            assert!(view.grid_at(1).filter.is_empty() && view.input.input.value.is_empty());
+            assert_eq!(view.model_at(1).unwrap().value(0, 0), if dirty { "Draft" } else { "Account" });
+        });
+    }
+}

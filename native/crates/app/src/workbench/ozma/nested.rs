@@ -396,6 +396,7 @@ impl View {
                 self.frames.remove_scope(s);
             }
         }
+        self.trim_expanded();
     }
 
     pub(super) fn dirty_children(&self, scope: usize, rows: &[usize]) -> bool {

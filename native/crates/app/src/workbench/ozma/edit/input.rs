@@ -336,14 +336,12 @@ impl Workbench {
         if self.ozma.as_ref().is_some_and(|v| v.calendar.is_some()) {
             return self.ozma_calendar_key(&key.key, cx);
         }
-        if key.key == "escape" && let Some(view) = self.ozma.as_ref().filter(|v| v.idle() && v.input.view.marked.is_none())
+        if key.key == "escape"
+            && let Some(view) = self.ozma.as_ref().filter(|v| v.idle() && v.input.view.marked.is_none())
+            && !view.input.focus.is_focused(window)
             && let Some(scope) = view.expanded_scope()
         {
-            if view.input.focus.is_focused(window) {
-                window.focus(&self.editor_focus, cx);
-            } else {
-                self.ozma_toggle_panel(scope, window, cx);
-            }
+            self.ozma_escape_panel(scope, window, cx);
             return true;
         }
         if self.ozma.as_ref().is_some_and(|v| v.parent.is_some())
