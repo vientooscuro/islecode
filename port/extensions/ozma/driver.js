@@ -246,6 +246,42 @@ function object(value) {
 	return value != null && typeof value === 'object' && !Array.isArray(value);
 }
 
+const isMessage = value => typeof value?.schema === 'string' && typeof value?.message === 'string';
+const confirmLabel = /^(title|message|okTitle|cancelTitle)$/i;
+
+function projectLabels(target, labels, dictionary) {
+	for (const { schema, message } of labels) {
+		const text = dictionary?.get(schema)?.get(message);
+		if (text === undefined || text === message) continue;
+		target.userStrings ??= Object.create(null);
+		target.userStrings[schema] ??= Object.create(null);
+		target.userStrings[schema][message] = text;
+	}
+}
+
+// Follow only the display fields in links.ts. Query arguments, defaults and
+// raw action results must survive unchanged, even if they look like labels.
+function collectLinkLabels(link, labels, depth = 0) {
+	if (!object(link) || depth > 3 || link.visible === false) return;
+	for (const key of ['caption', 'message', 'toast', 'title']) {
+		if (isMessage(link[key])) labels.push(link[key]);
+	}
+	for (const prompt of [link.confirm, link.question]) {
+		if (!object(prompt)) continue;
+		for (const key of Object.keys(prompt)) {
+			if (confirmLabel.test(key) && isMessage(prompt[key])) labels.push(prompt[key]);
+		}
+	}
+	for (const next of [link.next, link.yes, link.no]) collectLinkLabels(next, labels, depth + 1);
+	if (object(link.popup)) {
+		const choices = list => {
+			if (Array.isArray(list)) for (const item of list) collectLinkLabels(item?.link, labels, depth + 1);
+		};
+		choices(link.popup.buttons);
+		if (Array.isArray(link.popup.sections)) for (const section of link.popup.sections) choices(section?.items);
+	}
+}
+
 // OzmaCRM state/translations.ts::$ustOrEmpty. Only visit presentation attributes.
 // Cell values, mapping keys, action arguments and link targets can contain identical JSON.
 async function localizeView(view, locale = 'en', translations, args) {
@@ -256,7 +292,6 @@ async function localizeView(view, locale = 'en', translations, args) {
 	const language = locale.split('-')[0];
 	const pending = [];
 	const cellLabels = [];
-	const isMessage = value => typeof value?.schema === 'string' && typeof value?.message === 'string';
 	function label(container, key, destination = key) {
 		const value = container?.[key];
 		if (!object(value)) return;
@@ -275,7 +310,7 @@ async function localizeView(view, locale = 'en', translations, args) {
 	function confirm(value, project = label) {
 		if (!object(value)) return;
 		for (const key of Object.keys(value)) {
-			if (/^(title|message|okTitle|cancelTitle)$/i.test(key)) project(value, key);
+			if (confirmLabel.test(key)) project(value, key);
 		}
 	}
 	function buttons(value) {
@@ -299,6 +334,7 @@ async function localizeView(view, locale = 'en', translations, args) {
 		for (const key of ['caption', 'title', 'description', 'placeholder', 'csv_column_name']) label(attrs, key);
 		for (const key of ['buttons', 'panel_buttons', 'actions', 'extra_actions', 'create_buttons', 'form_buttons']) buttons(attrs[key]);
 		confirm(attrs.save_confirm);
+		collectLinkLabels(attrs.post_create_link, cellLabels);
 		for (const block of Object.values(attrs.sub_block_titles ?? {})) {
 			for (const key of Object.keys(block ?? {})) label(block, key);
 		}
@@ -381,13 +417,7 @@ async function localizeView(view, locale = 'en', translations, args) {
 	for (const [container, key, { schema, message }] of pending) {
 		container[key] = dictionary?.get(schema)?.get(message) ?? message;
 	}
-	for (const { schema, message } of cellLabels) {
-		const text = dictionary?.get(schema)?.get(message);
-		if (text === undefined || text === message) continue;
-		view.userStrings ??= Object.create(null);
-		view.userStrings[schema] ??= Object.create(null);
-		view.userStrings[schema][message] = text;
-	}
+	projectLabels(view, cellLabels, dictionary);
 }
 
 function hasKeys(value, ...keys) {
@@ -515,8 +545,9 @@ async function connect({ host, user, database }, password = '') {
 		finally { authorizing = undefined; }
 	}
 
-	async function request(path, data, method) {
+	async function request(path, data, method, started) {
 		await authorize();
+		started?.();
 		// A lost reply can follow a committed insert. OAuth failures above happen before the write.
 		return post(base + path, data, token, method).catch(error => {
 			if (path === '/transaction/' && error instanceof InconclusiveResponse) return { uncertain: true };
@@ -1139,11 +1170,19 @@ async function connect({ host, user, database }, password = '') {
 				if (!Array.isArray(operations) || !operations.length || !operations.every(rowMutation)) {
 					throw Error('Invalid UserView transaction.');
 				}
-				const result = await writing(() => request('/transaction/', { operations }));
+				const result = await writing(() => request('/transaction/', { operations }, 'POST', message.started));
 				return Array.isArray(result?.results) ? { results: result.results } : { uncertain: true };
 			}
 			case 'action': {
-				return { action: await writing(() => request('/actions/' + refPath(operation) + '/run', operation.args)) };
+				const action = await writing(() => request('/actions/' + refPath(operation) + '/run', operation.args, 'POST', message.started));
+				const reply = { action }, labels = [];
+				if (isMessage(action?.finishInfo?.message)) labels.push(action.finishInfo.message);
+				collectLinkLabels(action?.result, labels);
+				if (labels.length) {
+					const language = (message.language || 'en').toLowerCase().split(/[-_]/)[0];
+					projectLabels(reply, labels, await translations(language));
+				}
+				return reply;
 			}
 			default: throw Error('Unknown UserView operation.');
 		}
