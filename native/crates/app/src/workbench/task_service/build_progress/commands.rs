@@ -158,11 +158,18 @@ fn goals<'a>(args: &'a [&str], takes_value: &'static [&str]) -> impl Iterator<It
 fn classify(tool: &str, args: &[&str]) -> Option<Tool> {
     let exe = tool.rsplit(['/', '\\']).next()?;
     let exe = exe.strip_suffix(".exe").or_else(|| exe.strip_suffix(".cmd")).or_else(|| exe.strip_suffix(".bat")).unwrap_or(exe);
-    if args.iter().any(|s| matches!(*s, "-h" | "-help" | "--help" | "/?" | "--version" | "-version" | "--watch" | "--dry-run")) {
+    // javac -h takes an output directory for native headers.
+    if (exe != "javac" && args.contains(&"-h"))
+        || args.iter().any(|s| matches!(*s, "-help" | "--help" | "/?" | "--version" | "-version" | "--watch" | "--dry-run")) {
         return None;
     }
     let first = args.first().copied().unwrap_or_default();
-    let has_input = || args.iter().any(|arg| !arg.starts_with('-'));
+    let has_input = |options: &'static [&str], source: fn(&str) -> bool| {
+        goals(args, options).any(|arg| match arg.strip_prefix('@') {
+            Some(file) => !file.is_empty(),
+            None => !arg.is_empty() && source(arg),
+        })
+    };
     let compiler = exe.rsplit_once('-')
         .filter(|(_, version)| !version.is_empty() && version.bytes().all(|b| b.is_ascii_digit() || b == b'.'))
         .map_or(exe, |(name, _)| name);
@@ -221,10 +228,25 @@ fn classify(tool: &str, args: &[&str]) -> Option<Tool> {
             };
             matches!(script.split(':').next(), Some("build" | "compile")).then_some(Tool::Node)
         }
-        _ if matches!(compiler, "clang" | "clang++" | "gcc" | "g++" | "c++" | "cc" | "cl") => has_input().then_some(Tool::Cpp),
-        "javac" => has_input().then_some(Tool::Java),
-        "kotlinc" | "kotlinc-jvm" => (has_input() && !args.contains(&"-script")).then_some(Tool::Kotlin),
-        "csc" => has_input().then_some(Tool::CSharp),
+        _ if matches!(compiler, "clang" | "clang++" | "gcc" | "g++" | "c++" | "cc" | "cl") => {
+            let options = &["-I", "-L", "-D", "-o", "-x", "-isystem", "-isysroot", "-include", "-target", "-arch", "-MF", "-MT", "/I", "/Fo"];
+            has_input(options, |file| {
+                matches!(file.rsplit_once('.'), Some((_, "c" | "C" | "cc" | "cpp" | "cxx" | "cppm" | "m" | "mm" | "o" | "obj" | "s" | "S")))
+            }).then_some(Tool::Cpp)
+        }
+        "javac" => {
+            let options = &["-h", "-d", "-s", "-cp", "-classpath", "--class-path", "-sourcepath", "--source-path", "-processorpath", "--module-path"];
+            has_input(options, |file| file.ends_with(".java")).then_some(Tool::Java)
+        }
+        "kotlinc" | "kotlinc-jvm" => {
+            if args.iter().any(|arg| matches!(arg.split('=').next(), Some("-e" | "-expression" | "-script"))) {
+                return None;
+            }
+            // Kotlin also accepts source directories. With no sources it can enter a REPL.
+            let options = &["-cp", "-classpath", "-d", "-module-name", "-jvm-target", "-jdk-home", "-kotlin-home", "-language-version", "-api-version", "-P"];
+            has_input(options, |file| !file.ends_with(".jar") && !file.ends_with(".kts")).then_some(Tool::Kotlin)
+        }
+        "csc" => has_input(&[], |file| file.ends_with(".cs")).then_some(Tool::CSharp),
         _ => python(exe, args).then_some(Tool::Python),
     }
 }
@@ -325,6 +347,29 @@ mod tests {
         }
         assert!(shell(&format!("cargo build {}", "x".repeat(MAX_BYTES))).is_none());
         assert!(shell(&format!("cargo build {}", "x ".repeat(MAX_WORDS))).is_none());
+    }
+
+    #[test]
+    fn build_progress_compilers_require_source_inputs() {
+        for (line, expected) in [
+            ("javac -h headers Foo.java", Tool::Java),
+            ("javac -d build @sources.txt", Tool::Java),
+            ("kotlinc -classpath lib.jar 'source dir' -d app.jar", Tool::Kotlin),
+            ("kotlinc-jvm @compile.args", Tool::Kotlin),
+            ("g++ -I include -c main.cpp", Tool::Cpp),
+            ("clang++ @build.rsp", Tool::Cpp),
+            ("csc /target:library App.cs", Tool::CSharp),
+        ] {
+            assert_eq!(shell(line), Some(expected), "{line}");
+        }
+        for line in [
+            "javac -h headers", "javac -d out", "javac -cp core.jar", "javac -version", "javac -h Generated.java",
+            "kotlinc -e 'println(1)'", "kotlinc -expression 'println(1)'", "kotlinc -script run.kts", "kotlinc -classpath lib.jar",
+            "kotlinc -cp lib.jar -d app.jar", "kotlinc -jvm-target 17", "kotlinc -version", "kotlinc-jvm -d build",
+            "clang++ -I includes", "g++ -o program", "clang++ -v", "csc /version", "csc /target:library",
+        ] {
+            assert_eq!(shell(line), None, "{line}");
+        }
     }
 
     #[test]
