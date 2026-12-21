@@ -1041,9 +1041,12 @@ impl Workbench {
             if reasons.contains(&reason_text) {
                 continue;
             }
-            reasons.push(reason_text.clone());
             let offset = text.char_indices().nth(start.column).map_or(text.len(), |(offset, _)| offset);
             let token = editor.document().tokens.token_type_at(&editor.document().lines, anchor.line, offset);
+            if token == textmate::StandardTokenType::String && highlights.is_cyrillic_lookalike(*start) {
+                continue;
+            }
+            reasons.push(reason_text.clone());
             let args = json!({
                 "codePoint": c as u32,
                 "reason": unicode_reason_value(reason, &highlighter, &options.allowed_locales, c),

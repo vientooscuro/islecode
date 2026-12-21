@@ -38,7 +38,7 @@ impl Workbench {
         let value = |key: &str| settings.get_value(Some(&format!("editor.unicodeHighlight.{key}")), &overrides).unwrap_or(Value::Null);
         // `resolveOptions`: `inUntrustedWorkspace` is on only while the workspace is not trusted.
         let trusted = self.workspace_trust.is_trusted();
-        let resolved = |key: &str| match value(key) {
+        let resolved = |setting: Value| match setting {
             Value::String(text) if text == "inUntrustedWorkspace" => !trusted,
             value => value == Value::Bool(true),
         };
@@ -47,12 +47,14 @@ impl Workbench {
             Some(map) => map.iter().filter(|(_, enabled)| **enabled == Value::Bool(true)).map(|(key, _)| key.clone()).collect(),
             None => default.iter().map(|key| key.to_string()).collect::<Vec<_>>(),
         };
+        let non_basic_ascii = value("nonBasicASCII");
         let options = UnicodeHighlighterOptions {
-            non_basic_ascii: resolved("nonBasicASCII"),
+            allow_cyrillic_words: !trusted && non_basic_ascii == "inUntrustedWorkspace",
+            non_basic_ascii: resolved(non_basic_ascii),
             ambiguous_characters: boolean("ambiguousCharacters"),
             invisible_characters: boolean("invisibleCharacters"),
-            include_comments: resolved("includeComments"),
-            include_strings: resolved("includeStrings"),
+            include_comments: resolved(value("includeComments")),
+            include_strings: resolved(value("includeStrings")),
             allowed_code_points: true_keys("allowedCharacters", &[]).iter().filter_map(|key| key.chars().next()).collect(),
             // `_os` (Intl's locale) and `_vscode` (platform.language) are both English: the port has no language packs.
             allowed_locales: true_keys("allowedLocales", &["_os", "_vscode"]).into_iter().map(|locale| if locale.starts_with('_') { "en".into() } else { locale }).collect(),
@@ -103,7 +105,7 @@ impl Workbench {
             let offset = text.char_indices().nth(start.column).map_or(text.len(), |(offset, _)| offset);
             let hidden = match document.tokens.token_type_at(&document.lines, line, offset) {
                 StandardTokenType::Comment => !options.include_comments,
-                StandardTokenType::String => !options.include_strings,
+                StandardTokenType::String => !options.include_strings || highlights.is_cyrillic_lookalike(*start),
                 _ => false,
             };
             if hidden {

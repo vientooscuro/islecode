@@ -32,6 +32,20 @@ fn ambiguous_characters_depend_on_the_word_and_the_locales() {
 }
 
 #[test]
+fn automatic_highlighting_skips_cyrillic_words_before_the_cap() {
+    let strict = UnicodeHighlighterOptions { non_basic_ascii: true, ..options() };
+    let automatic = UnicodeHighlighterOptions { allow_cyrillic_words: true, ..strict.clone() };
+    let lines = [format!("{}\u{200b} vаlue", "Ёж ".repeat(501))];
+    let result = compute_unicode_highlights(&lines, 0, &automatic);
+    assert_eq!(ranges(&result), ["[1,1504 -> 1,1505]", "[1,1507 -> 1,1508]"]);
+    assert!(compute_unicode_highlights(&lines, 0, &strict).has_more);
+    let price = [r#"f"{cost} руб. vаlue""#.to_string()];
+    let marks = compute_unicode_highlights(&price, 3, &automatic);
+    assert_eq!(marks.ranges.iter().map(|(start, _)| marks.is_cyrillic_lookalike(*start)).collect::<Vec<_>>(), [true, true, true, false]);
+    assert!(!compute_unicode_highlights(&price, 3, &strict).is_cyrillic_lookalike(Position::new(3, 9)));
+}
+
+#[test]
 fn ascii_controls_still_reach_the_unicode_highlighter() {
     let all = UnicodeHighlighterOptions { non_basic_ascii: true, ..options() };
     let result = compute_unicode_highlights(&["\t ordinary text".into(), "x\x00\x7f".into()], 5, &all);

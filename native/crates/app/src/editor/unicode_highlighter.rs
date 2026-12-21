@@ -15,6 +15,7 @@ mod tests;
 #[derive(Clone, Debug, PartialEq, Default)]
 pub struct UnicodeHighlighterOptions {
     pub non_basic_ascii: bool,
+    pub allow_cyrillic_words: bool,
     pub ambiguous_characters: bool,
     pub invisible_characters: bool,
     pub include_comments: bool,
@@ -34,10 +35,18 @@ pub enum HighlightReason {
 pub struct UnicodeHighlights {
     /// Line and char range of each highlighted character.
     pub ranges: Vec<(Position, Position)>,
+    // Token types are only available when painting or hovering a tokenized line.
+    cyrillic_lookalikes: Vec<(usize, usize)>,
     pub has_more: bool,
     pub ambiguous_character_count: usize,
     pub invisible_character_count: usize,
     pub non_basic_ascii_character_count: usize,
+}
+
+impl UnicodeHighlights {
+    pub fn is_cyrillic_lookalike(&self, position: Position) -> bool {
+        self.cyrillic_lookalikes.binary_search(&(position.line, position.column)).is_ok()
+    }
 }
 
 /// The highlight cap of `computeUnicodeHighlights`; past it the banner offers to turn the highlight off.
@@ -163,6 +172,12 @@ impl<'a> CodePointHighlighter<'a> {
     }
 }
 
+// Only ordinary spaces can join words. Controls and invisible separators must remain candidates.
+static CYRILLIC_TEXT: LazyLock<regex::Regex> = LazyLock::new(|| {
+    let word = r"[\p{Cyrillic}&&\p{Letter}]+";
+    regex::Regex::new(&format!(r"\b{word}(?: +{word})*\b")).unwrap()
+});
+
 /// `UnicodeTextModelHighlighter.computeUnicodeHighlights` over `lines` (the document, or a viewport's lines
 /// starting at `first_line`).
 pub fn compute_unicode_highlights(lines: &[String], first_line: usize, options: &UnicodeHighlighterOptions) -> UnicodeHighlights {
@@ -175,12 +190,29 @@ pub fn compute_unicode_highlights(lines: &[String], first_line: usize, options: 
         if line.bytes().all(|byte| is_basic_ascii(char::from(byte))) {
             continue;
         }
-        for (column, c) in line.chars().enumerate() {
+        // A standalone look-alike identifier must still be marked, even if every letter is Cyrillic.
+        let mut words = options.allow_cyrillic_words.then(|| {
+            CYRILLIC_TEXT.find_iter(line).map(|text| {
+                let prose = text.as_str().chars().any(|c| c != ' ' && !highlighter.ambiguous.contains_key(&(c as u32)));
+                (text, prose)
+            }).peekable()
+        });
+        for (column, (byte, c)) in line.char_indices().enumerate() {
             if !highlighter.is_candidate(c) {
                 continue;
             }
-            // The word does not count when it ends before the character.
-            let word = pattern_word_at(&DEFAULT_WORD_REGEXP, line, column).filter(|word| word.end > column);
+            let mut lookalike = false;
+            if let Some(words) = &mut words {
+                while words.next_if(|(word, _)| word.end() <= byte).is_some() {}
+                if let Some((word, prose)) = words.peek() && word.start() <= byte {
+                    if *prose {
+                        continue;
+                    }
+                    lookalike = true;
+                }
+            }
+            // Only ambiguous-character detection needs the surrounding word.
+            let word = if options.non_basic_ascii { None } else { pattern_word_at(&DEFAULT_WORD_REGEXP, line, column).filter(|word| word.end > column) };
             let word: Option<String> = word.map(|word| line.chars().skip(word.start).take(word.len()).collect());
             let Some(reason) = highlighter.reason(c, word.as_deref()) else { continue };
             match reason {
@@ -193,6 +225,9 @@ pub fn compute_unicode_highlights(lines: &[String], first_line: usize, options: 
                 return result;
             }
             let line = first_line + index;
+            if lookalike {
+                result.cyrillic_lookalikes.push((line, column));
+            }
             result.ranges.push((Position::new(line, column), Position::new(line, column + 1)));
         }
     }

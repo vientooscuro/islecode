@@ -55,7 +55,7 @@ fn non_basic_ascii_defaults_on_only_in_an_untrusted_workspace(cx: &mut TestAppCo
     let dir = std::env::temp_dir().join(format!("code-gpui-unicode-trust-{}", std::process::id()));
     std::fs::create_dir_all(&dir).unwrap();
     let file = dir.join("a.ts");
-    std::fs::write(&file, "let caf\u{e9} = 1").unwrap();
+    std::fs::write(&file, r#"let café = "Стоимость по часам и ставке"; let а = vаlue"#).unwrap();
     let settings = Arc::new(Mutex::new(Settings::load(Registry::with_extensions(&[]), dir.join("User"), None)));
     let (workbench, cx) = cx.add_window_view(|window, cx| {
         let mut workbench = Workbench::new(theme, app_root.clone(), None, Languages::new(&[]), settings, HostSync::new(std::sync::mpsc::channel().0), cx);
@@ -70,6 +70,12 @@ fn non_basic_ascii_defaults_on_only_in_an_untrusted_workspace(cx: &mut TestAppCo
     assert!(!untrusted.is_trusted());
     workbench.update(cx, |workbench, _| workbench.workspace_trust = untrusted);
     assert!(non_basic_ascii(cx), "untrusted: `inUntrustedWorkspace` is on");
+    workbench.read_with(cx, |workbench, _| {
+        let editor = workbench.editors.active().unwrap();
+        let (_, highlights) = workbench.unicode_highlights(editor).unwrap();
+        let marked: String = highlights.ranges.iter().map(|(start, _)| editor.document().lines[start.line].chars().nth(start.column).unwrap()).collect();
+        assert_eq!(marked, "éаа");
+    });
     std::fs::remove_dir_all(dir).unwrap();
 }
 
