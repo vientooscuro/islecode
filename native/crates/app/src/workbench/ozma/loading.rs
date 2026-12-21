@@ -67,6 +67,7 @@ impl View {
             let query = self.query_at(r.scope);
             (r.token.clone(), query.loaded, query.page_size.max(query.loaded))
         });
+        let allow_arguments = scope.is_some_and(|scope| self.allows_arguments(scope));
         let selection_args = self.selection.as_ref().map_or(Value::Null, |s| s.args().clone());
         let parse = cx.background_executor().spawn(async move {
             if let Phase::Labels(mut page) = phase {
@@ -88,6 +89,10 @@ impl View {
                     return Page::Reload(request, data["error"].as_str().unwrap_or("Reload the view.").to_owned());
                 }
                 if data["error"].is_null() {
+                    if request.movement.changes_arguments() && (data["unchanged"] == true || !data["rowPatch"].is_null()) {
+                        let Phase::Loading(request) = phase else { unreachable!() };
+                        return Page::Error(request, "The server returned an update for a different query.".into());
+                    }
                     if data["unchanged"] == true {
                         if let Some((token, ..)) = &baseline
                             && data["base"].as_str() == Some(token.as_str())
@@ -138,14 +143,23 @@ impl View {
                 Phase::Loading(request) => match model {
                     Ok(mut model) => {
                         model.scope = request.scope;
+                        if !allow_arguments {
+                            model.arguments = None;
+                        }
                         model.page_token = realtime::token(&data["pageToken"]);
                         model.cache_bytes = super::cache::page_bytes(&data, &model);
+                        // Deltas retain the applied query and its labels in Model::merge_metadata.
+                        let pending = if patch.is_some() || request.movement == PageMove::Append {
+                            model.row_label_batches(&home)
+                        } else {
+                            model.label_batches(&home)
+                        };
                         Box::new(Labels {
                             patch,
                             events: None,
                             author: super::special::needs_author(&model),
                             markup: super::markup::Markup::pending(&mut model),
-                            pending: model.label_batches(&home).into(),
+                            pending: pending.into(),
                             model,
                             request,
                             restricted: data["restricted"] == true,
@@ -187,6 +201,7 @@ impl View {
                         }
                     } else {
                         view.accept_page(page, highlight, cx);
+                        view.resume_arguments(cx);
                     }
                     view.sync_live(&wb.host);
                     wb.schedule_refresh(ticket.tab, window, cx);
@@ -244,7 +259,11 @@ impl View {
                     refresh.restart = true;
                 }
                 // An initial query has no previous server type, so this can run only once.
-                let op = self.start_page(request.scope, super::PageQuery::first(request.scope));
+                let mut query = super::PageQuery::first(request.scope);
+                if request.scope != 0 && request.movement.changes_arguments() {
+                    query.search = request.query.search;
+                }
+                let op = self.start_read(request.scope, query, request.movement, request.args);
                 self.send(op);
                 return;
             }
@@ -257,6 +276,10 @@ impl View {
             Page::Error(request, error) => {
                 if self.live.inflight.is_some() {
                     self.live.failed();
+                    return;
+                }
+                if request.movement.changes_arguments() {
+                    self.argument_failure(&request, error);
                     return;
                 }
                 self.cache.stale |= self.model.is_some();
@@ -307,6 +330,12 @@ impl View {
             self.accept_more(*page.request, page.model, cx);
             return;
         }
+        // Never install a response under another query's token or placement.
+        if page.request.movement.changes_arguments() {
+            self.accept_filter_editor(&page.model, page.request.movement);
+        } else if self.filters.as_ref().is_some_and(|f| f.scope == page.request.scope || page.request.scope == 0) {
+            self.drop_filters();
+        }
         if page.model.scope != 0 {
             self.accept_related(*page.request, Ok(page.model), page.events, cx);
             return;
@@ -314,7 +343,11 @@ impl View {
         self.revision += 1;
         self.cache.stale = false;
         let Labels { request, mut model, restricted, events, .. } = *page;
-        let compatible = !schema && self.route.query.same_page(&request.query);
+        let changed = request.movement.changes_arguments();
+        if changed {
+            self.accept_arguments(request.args, request.movement);
+        }
+        let compatible = !changed && !schema && self.route.query.same_page(&request.query);
         let same_page = self.model.is_some() && compatible;
         let returning = self.return_to.take().filter(|_| compatible).or_else(|| {
             if same_page && self.detail.is_some() && !self.uncertain {
@@ -331,7 +364,7 @@ impl View {
         self.frames.clear();
         self.nested.clear_pages();
         self.nested.remap_saved(0, &model);
-        if schema || self.model.is_none() || !self.route.query.same_source(&request.query) {
+        if schema || changed || self.model.is_none() || !self.route.query.same_source(&request.query) {
             self.layout = Layout::from_attrs(&model.attrs);
         }
         self.detail = None;
@@ -348,7 +381,9 @@ impl View {
         self.route.query = request.query;
         if self.text_edit.is_some() || self.search.scope != 0 || self.input.input.value.trim() != self.grid.filter {
             self.search.scope = 0;
-            self.reset_input();
+            if self.argument_input().is_none() {
+                self.reset_input();
+            }
         }
         if std::mem::take(&mut self.route.seed_draft) {
             match model.insert(&self.route.defaults, vec![]) {
@@ -360,6 +395,7 @@ impl View {
             }
         }
         self.model = Some(model);
+        self.sync_argument_reset();
         self.watch_scroll(0, cx);
         if restricted {
             self.status.push_str(" Some fields are read-only because permissions could not be loaded.");

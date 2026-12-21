@@ -79,8 +79,12 @@ function pageMode(attributes) {
 	return Number.isInteger(size) && size > 0 ? 'pages' : 'infinite';
 }
 
+function initialWindowSize(scope) {
+	return scope === 0 ? 50 : 20;
+}
+
 function pageWidth(scope, size) {
-	return Math.ceil((scope === 0 ? 50 : 20) / size) * size;
+	return Math.ceil(initialWindowSize(scope) / size) * size;
 }
 
 function schemaOf({ info, result: { attributes, columnAttributes, argumentAttributes } }) {
@@ -301,6 +305,9 @@ async function localizeView(view, locale = 'en', translations, args) {
 		if (Array.isArray(attrs.board_columns)) {
 			for (const lane of attrs.board_columns) label(lane, 'name');
 		}
+		if (Array.isArray(attrs.form_modes)) {
+			for (const mode of attrs.form_modes) label(mode, 'caption');
+		}
 		if (attrs.form_mode_overrides) Object.values(attrs.form_mode_overrides).forEach(attributes);
 	}
 	// Cell controls consume the original JSON. Collect references to displayed labels only.
@@ -354,15 +361,20 @@ async function localizeView(view, locale = 'en', translations, args) {
 			else if (type === 'user_view') collect(cell.value.caption);
 		}
 	}
-	for (const column of info.columns ?? []) {
-		for (const types of [column.cellAttributeTypes, column.attributeTypes]) {
-			const mapping = types?.text?.mapping;
-			if (!mapping) continue;
-			label(mapping, 'default');
-			if (Array.isArray(mapping.entries)) {
-				for (const entry of mapping.entries) label(entry, 'value');
-			}
+	function textMapping(types) {
+		const mapping = types?.text?.mapping;
+		if (!mapping) return;
+		label(mapping, 'default');
+		if (Array.isArray(mapping.entries)) {
+			for (const entry of mapping.entries) label(entry, 'value');
 		}
+	}
+	for (const column of info.columns ?? []) {
+		textMapping(column.cellAttributeTypes);
+		textMapping(column.attributeTypes);
+	}
+	if (Array.isArray(info.arguments)) {
+		for (const argument of info.arguments) textMapping(argument?.attributeTypes);
 	}
 	if (!pending.length && !cellLabels.length) return;
 	const dictionary = await translations(language);
@@ -959,9 +971,13 @@ async function connect({ host, user, database }, password = '') {
 				}
 			}
 			const resolved = pageMode(view.result.attributes);
+			const infiniteWindow = native && !filter && resolved === 'infinite' && (append || !offset);
+			// A filter can replace pagination with infinite scrolling. Bind the
+			// receipt and live projection to the rows PageQuery::resolve will keep.
+			if (infiniteWindow && !auto && mode !== 'infinite') pageSize = Math.min(pageSize, initialWindowSize(scope));
 			const count = append && !delta ? offset + limit : prefix ?? pageSize;
 			const more = view.result.rows.length > count;
-			if (native && !filter && resolved === 'infinite' && (mode === 'infinite' || mode === 'auto') && (append || !offset) && more) {
+			if (infiniteWindow && more) {
 				const tail = view.result.rows.slice(Math.max(0, count - 8), count + 1);
 				const sameSchema = next && wire === next && next.same && receipt && receipt.key === source.projection.key;
 				window = {

@@ -1,13 +1,13 @@
 //! FormControl.vue Calendar. Local wall times and instants have different wire formats.
 use super::super::model::calendar_value;
-use super::{FieldEdit, Model, Workbench};
+use super::{Control, View, Workbench};
 use chrono::{DateTime, Datelike, Duration, Local, Months, NaiveDate, NaiveDateTime, NaiveTime};
 use gpui::{AnyElement, ClickEvent, Context, Role, div, prelude::*, px};
 use serde_json::Value;
 
 #[derive(Clone)]
 pub(in crate::workbench::ozma) struct Calendar {
-    target: FieldEdit,
+    target: Control,
     date: NaiveDate,
     month: NaiveDate,
     time: Option<NaiveTime>,
@@ -19,33 +19,43 @@ pub(in crate::workbench::ozma) struct Calendar {
 }
 
 impl Calendar {
-    pub(super) fn new(target: FieldEdit, model: &Model) -> Self {
-        let cell = model.field_cell(target.row, target.col).unwrap();
-        let value = target.row.and_then(|r| model.value(r, target.col).as_str()).unwrap_or_default();
+    pub(super) fn new(target: Control, view: &View) -> Option<Self> {
+        let (kind, nullable, raw, step, seconds, default) = match &target {
+            Control::Field(edit) => {
+                let model = view.model_at(edit.scope)?;
+                let cell = model.field_cell(edit.row, edit.col)?;
+                let attr = |key: &str| edit.row.map(|r| model.attr(r, edit.col, key)).unwrap_or(&model.column_attrs[edit.col][key]);
+                (&cell.kind, cell.nullable, edit.row.map(|r| model.value(r, edit.col)), attr("time_step"), attr("show_seconds"), attr("time_default"))
+            }
+            Control::Argument { scope, index, .. } => {
+                let arg = view.arguments_at(*scope)?.fields.get(*index)?;
+                (arg.kind(), arg.nullable(), view.argument_value(*scope, *index), &arg.attrs["time_step"], &arg.attrs["show_seconds"], &arg.attrs["time_default"])
+            }
+        };
+        let value = raw.and_then(Value::as_str).unwrap_or_default();
         let dt = DateTime::parse_from_rfc3339(value)
             .ok()
             .map(|date| date.with_timezone(&Local).naive_local())
             .or_else(|| value.parse::<NaiveDateTime>().ok());
         let date = dt.map(|time| time.date()).or_else(|| value.parse().ok()).unwrap_or_else(|| Local::now().date_naive());
-        let attr = |key: &str| target.row.map(|r| model.attr(r, target.col, key)).unwrap_or(&model.column_attrs[target.col][key]);
-        let step = attr("time_step").as_i64().unwrap_or(15).clamp(1, 720);
-        let seconds = attr("show_seconds") == true;
-        let time = (cell.kind["type"] != "date").then(|| {
+        let step = step.as_i64().unwrap_or(15).clamp(1, 720);
+        let seconds = seconds == true;
+        let time = (kind["type"] != "date").then(|| {
             dt.map(|d| d.time())
-                .or_else(|| attr("time_default").as_str().and_then(|s| NaiveTime::parse_from_str(s, "%H:%M").ok()))
+                .or_else(|| default.as_str().and_then(|s| NaiveTime::parse_from_str(s, "%H:%M").ok()))
                 .unwrap_or_else(|| NaiveTime::from_hms_opt(9, 0, 0).unwrap())
         });
-        Self {
+        Some(Self {
             target,
             date,
             month: date.with_day(1).unwrap(),
             time,
             original: dt.map(|dt| (dt, value.to_owned())),
-            local: cell.kind["type"] == "localdatetime",
-            nullable: cell.nullable,
+            local: kind["type"] == "localdatetime",
+            nullable,
             step,
             seconds,
-        }
+        })
     }
 
     fn value(&self) -> Result<Value, String> {
@@ -65,13 +75,14 @@ impl Workbench {
         let date = match key {
             "escape" => {
                 view.calendar = None;
+                view.resume_arguments(cx);
                 cx.notify();
                 return true;
             }
             "enter" => {
                 let target = cal.target.clone();
                 match cal.value() {
-                    Ok(value) => self.ozma_apply(&target, value, None, cx),
+                    Ok(value) => self.ozma_control_value(&target, value, None, cx),
                     Err(message) => self.ozma_error(message, cx),
                 }
                 return true;
@@ -167,7 +178,7 @@ impl Workbench {
                         .when(!selected, |el| el.hover(|el| el.bg(p.hover)))
                         .on_click(self.ozma_listener(cx, move |wb, _: &ClickEvent, _, cx| {
                             if immediate {
-                                wb.ozma_apply(&target, Value::from(date.to_string()), None, cx);
+                                wb.ozma_control_value(&target, Value::from(date.to_string()), None, cx);
                             } else {
                                 wb.change_calendar(cx, |c| {
                                     c.date = date;
@@ -196,7 +207,7 @@ impl Workbench {
                         wb.change_calendar(cx, |c| c.time = c.time.map(|t| t + Duration::minutes(c.step)))
                     }))
                     .child(self.ozma_button("cal-apply", "Apply", true, cx, move |wb, _, cx| match calendar.value() {
-                        Ok(value) => wb.ozma_apply(&calendar.target, value, None, cx),
+                        Ok(value) => wb.ozma_control_value(&calendar.target, value, None, cx),
                         Err(msg) => wb.ozma_error(msg, cx),
                     })),
             );
@@ -211,17 +222,25 @@ impl Workbench {
                     wb.ozma_calendar_key("home", cx);
                 }))
                 .child(self.ozma_button("cal-manual", "Type…", false, cx, move |wb, window, cx| {
-                    if let Some(view) = wb.ozma.as_mut().filter(|view| view.matches(&target.ticket)) {
+                    if let Some(view) = wb.ozma.as_mut().filter(|view| view.ticket() == target.ticket() && view.calendar.is_some()) {
                         view.calendar = None;
-                        view.begin_input(target.clone(), &wb.languages, &wb.theme, window, cx);
+                        match &target {
+                            Control::Field(edit) if view.matches(&edit.ticket) => view.begin_input(edit.clone(), &wb.languages, &wb.theme, window, cx),
+                            Control::Argument { scope, index, .. } => {
+                                view.type_argument(*scope, *index, window, cx);
+                                view.resume_arguments(cx);
+                            }
+                            _ => {}
+                        }
                     }
                 }))
                 .when(cal.nullable, |el| {
-                    el.child(self.ozma_button("cal-null", "Clear", false, cx, move |wb, _, cx| wb.ozma_apply(&clear, Value::Null, None, cx)))
+                    el.child(self.ozma_button("cal-null", "Clear", false, cx, move |wb, _, cx| wb.ozma_control_value(&clear, Value::Null, None, cx)))
                 })
                 .child(self.ozma_button("cal-cancel", "Cancel", false, cx, |wb, _, cx| {
                     if let Some(view) = wb.ozma.as_mut() {
                         view.calendar = None;
+                        view.resume_arguments(cx);
                         cx.notify();
                     }
                 })),

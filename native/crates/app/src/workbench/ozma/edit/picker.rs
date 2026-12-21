@@ -1,10 +1,10 @@
 //! CRM field options retain typed values and selected labels across server-side searches.
 use super::super::{
     Phase,
-    model::{Model, display},
+    model::{display, mapping},
     variant,
 };
-use super::{FieldEdit, View, Workbench};
+use super::{Control, View, Workbench};
 use crate::{commands::Outcome, input_box::InputBox};
 use gpui::{AnyElement, ClickEvent, Context, Keystroke, Role, ScrollStrategy, UniformListScrollHandle, Window, div, prelude::*, px, uniform_list};
 use serde_json::{Value, json};
@@ -23,7 +23,8 @@ pub(in crate::workbench::ozma) struct Picker {
     current_matches: std::collections::BTreeSet<i64>,
     entity: Option<Value>,
     pending_id: Option<i64>,
-    target: FieldEdit,
+    target: Control,
+    nullable: bool,
     choices: Vec<Choice>,
     selected: Vec<Value>,
     multiple: bool,
@@ -34,25 +35,46 @@ pub(in crate::workbench::ozma) struct Picker {
 }
 
 impl Picker {
-    fn make(model: &Model, target: FieldEdit, home: &str) -> Result<Self, String> {
-        let col = target.col;
-        let row = target.row;
-        let cell = model.field_cell(row, col).ok_or("Field no longer available.")?;
+    fn make(view: &View, target: Control) -> Result<Self, String> {
+        let (field, nullable, value) = match &target {
+            Control::Field(edit) => {
+                let model = view.model_at(edit.scope).ok_or("Missing view.")?;
+                let cell = model.field_cell(edit.row, edit.col).ok_or("Field no longer available.")?;
+                (&cell.kind, cell.nullable && edit.row.is_some(), edit.row.map(|r| model.value(r, edit.col)).unwrap_or(&Value::Null))
+            }
+            Control::Argument { scope, index, .. } => {
+                let arg = view.arguments_at(*scope).and_then(|a| a.fields.get(*index)).ok_or("Missing filter.")?;
+                (arg.kind(), arg.nullable(), view.argument_value(*scope, *index).ok_or("Missing filter.")?)
+            }
+        };
         let mut choices = Vec::new();
-        let multiple = cell.kind["type"] == "array";
-        let kind = if multiple { &cell.kind["subtype"] } else { &cell.kind };
-        let value = row.map(|r| model.value(r, col)).unwrap_or(&Value::Null);
+        let multiple = field["type"] == "array";
+        let kind = if multiple { &field["subtype"] } else { field };
+        let label = |item: &Value| match &target {
+            Control::Field(edit) => {
+                let model = view.model_at(edit.scope).unwrap();
+                if multiple && kind["type"] == "reference" {
+                    edit.row.map_or_else(|| display(item), |r| model.array_label(r, edit.col, item))
+                } else {
+                    model.enum_label(edit.col, item)
+                }
+            }
+            Control::Argument { scope, index, .. } => view.arguments_at(*scope).unwrap().fields[*index].label(item),
+        };
         let selected = if multiple { value.as_array().cloned().unwrap_or_default() } else { vec![value.clone()] };
         let mut source = None;
         match kind["type"].as_str() {
             Some("reference") => {
-                source = Some(model.picker_source(row, col, home)?);
+                source = Some(match &target {
+                    Control::Field(edit) => view.model_at(edit.scope).unwrap().picker_source(edit.row, edit.col, view.home_at(edit.scope))?,
+                    Control::Argument { scope, index, .. } => view.arguments_at(*scope).unwrap().fields[*index].source(view.home_at(*scope))?,
+                });
                 // Keep checked values even when they are not among this page of search results.
                 if multiple {
                     for item in &selected {
                         choices.push(Choice {
                             value: item.clone(),
-                            label: row.map_or_else(|| display(item), |r| model.array_label(r, col, item)),
+                            label: label(item),
                         });
                     }
                 }
@@ -71,13 +93,13 @@ impl Picker {
                 for value in kind["values"].as_array().into_iter().flatten() {
                     choices.push(Choice {
                         value: value.clone(),
-                        label: model.enum_label(col, value),
+                        label: label(value),
                     });
                 }
             }
             _ => return Err("This field has no choices.".into()),
         }
-        if cell.nullable && !multiple && row.is_some() {
+        if nullable && !multiple {
             choices.push(Choice {
                 value: Value::Null,
                 label: "Not Set".into(),
@@ -92,6 +114,7 @@ impl Picker {
             entity: source.as_ref().map(|_| kind["entity"].clone()),
             pending_id: None,
             target,
+            nullable,
             choices,
             selected,
             multiple,
@@ -203,11 +226,9 @@ impl Picker {
 }
 
 impl Workbench {
-    pub(super) fn ozma_begin_choices(&mut self, target: FieldEdit, window: &mut Window, cx: &mut Context<Self>) {
+    pub(super) fn ozma_begin_choices(&mut self, target: Control, window: &mut Window, cx: &mut Context<Self>) {
         let Some(view) = self.ozma.as_mut() else { return };
-        let scope = target.scope;
-        let Some(model) = view.model_at(scope) else { return };
-        let mut picker = match Picker::make(model, target, view.home_at(scope)) {
+        let mut picker = match Picker::make(view, target) {
             Ok(p) => p,
             Err(error) => return self.ozma_error(error, cx),
         };
@@ -255,7 +276,7 @@ impl Workbench {
         view.phase = Phase::Idle;
         let outcome = view.wait_for_request();
         let ticket = view.ticket();
-        if let Some(picker) = view.picker.as_mut().filter(|p| p.target.ticket == ticket) {
+        if let Some(picker) = view.picker.as_mut().filter(|p| p.target.ticket() == ticket) {
             picker.error = data["error"].as_str().map(str::to_owned);
             if let Some(id) = picker.pending_id.take() {
                 if picker.record_id(&view.input.input.value) != Ok(Some(id)) {
@@ -276,6 +297,9 @@ impl Workbench {
             if picker.error.is_some() {
                 picker.filtered.clear();
             }
+        } else if view.picker.is_none() {
+            // Escape can close the picker while the request still owns the reply.
+            view.resume_arguments(cx);
         }
         cx.notify();
         outcome
@@ -358,25 +382,26 @@ impl Workbench {
         }
         view.reset_input();
         cx.notify();
-        if !view.matches(&picker.target.ticket) || !self.workspace_trust.is_trusted() {
+        if picker.target.ticket() != view.ticket() || !self.workspace_trust.is_trusted() {
             return;
         }
-        if picker.multiple
-            && picker.source.is_some()
-            && let Some(row) = picker.target.row
-            && let Some(model) = view.model_at_mut(picker.target.scope)
-        {
-            model.remember_array(
-                row,
-                picker.target.col,
-                picker
-                    .choices
-                    .iter()
-                    .filter(|c| picker.selected.contains(&c.value))
-                    .filter_map(|c| Some((c.value.as_i64()?, c.label.clone()))),
-            );
+        if picker.multiple && picker.source.is_some() {
+            let names = picker.choices.iter().filter(|c| picker.selected.contains(&c.value)).filter_map(|c| Some((c.value.as_i64()?, c.label.clone())));
+            match &picker.target {
+                Control::Field(edit) if view.matches(&edit.ticket) => {
+                    if let Some(row) = edit.row && let Some(model) = view.model_at_mut(edit.scope) {
+                        model.remember_array(row, edit.col, names);
+                    }
+                }
+                Control::Argument { scope, index, .. } => {
+                    if let Some(arg) = view.model_at_mut(*scope).and_then(|m| m.arguments.as_mut()).and_then(|a| a.fields.get_mut(*index)) {
+                        arg.names.extend(names);
+                    }
+                }
+                _ => return,
+            }
         }
-        self.ozma_apply(&picker.target, value, label, cx);
+        self.ozma_control_value(&picker.target, value, label, cx);
     }
 
     fn ozma_apply_array(&mut self, window: &mut Window, cx: &mut Context<Self>) {
@@ -422,10 +447,10 @@ impl Workbench {
         let choice = &picker.choices[i];
         let p = self.ozma_palette();
         let checked = picker.selected.contains(&choice.value);
-        let fill = view
-            .model_at(picker.target.scope)
-            .and_then(|m| m.mapped(picker.target.col, "option_variant", &choice.value))
-            .and_then(|v| variant(v).0);
+        let fill = match &picker.target {
+            Control::Field(edit) => view.model_at(edit.scope).and_then(|m| m.mapped(edit.col, "option_variant", &choice.value)),
+            Control::Argument { scope, index, .. } => view.arguments_at(*scope).and_then(|a| mapping(&a.fields[*index].info, "option_variant", &choice.value)),
+        }.and_then(|v| variant(v).0);
         let mut row = div()
             .id(("ozma-option", i))
             .debug_selector(move || format!("ozma-option-{i}"))
@@ -479,7 +504,6 @@ impl Workbench {
         let p = self.ozma_palette();
         let count = picker.filtered.len();
         let loading = matches!(view.phase, Phase::Options);
-        let cell = view.model_at(picker.target.scope).and_then(|m| m.field_cell(picker.target.row, picker.target.col));
         let mut popup = div()
             .id("ozma-options")
             .debug_selector(|| "ozma-options".into())
@@ -541,7 +565,7 @@ impl Workbench {
                     footer = footer.child(self.ozma_button("ozma-option-search", caption, false, cx, move |wb, w, cx| wb.ozma_fetch_choices(append, w, cx)));
                 }
                 if picker.multiple && picker.error.is_none() {
-                    if cell.is_some_and(|c| c.nullable) && picker.target.row.is_some() {
+                    if picker.nullable {
                         footer = footer.child(self.ozma_button("ozma-option-unset", "Not Set", false, cx, |wb, w, cx| wb.ozma_finish_picker(Value::Null, None, w, cx)));
                     }
                     footer = footer.child(self.ozma_button("ozma-option-apply", format!("Apply ({})", picker.selected.len()), true, cx, |wb, w, cx| {

@@ -287,6 +287,25 @@ test('native window isolates query identity and cannot serve cached rows after a
 	});
 });
 
+for (const [scope, size] of [[0, 50], [1, 20]]) {
+	for (const limit of [size, 100]) {
+		test(`native filter changes pages to infinite at scope ${scope} with a ${limit}-row request`, async () => {
+			await nativeRows(null, size + 1, async ({ load, state }) => {
+				const args = { q: 'open' };
+				const first = await load({ scope, limit, args, pageMode: 'pages' });
+				assert.equal(first.pageSize, size);
+				assert.equal(first.more, true);
+				assert.equal(first.cursor, undefined);
+				assert.equal(typeof first.boundary, 'string');
+				const next = await load({ scope, args, limit: size, pageMode: 'infinite', append: true, offset: size, boundary: first.boundary });
+				assert.equal(next.append, true);
+				assert.equal(next.more, false);
+				assert.deepEqual([...first.view.result.rows, ...next.view.result.rows], state.rows);
+			});
+		});
+	}
+}
+
 test('native window appends a verified overlap including legal duplicate rows and replaces a moved boundary', async () => {
 	await nativeRows(null, 67, async ({ first, load, state }) => {
 		state.rows[50] = structuredClone(state.rows[49]);
@@ -1019,5 +1038,30 @@ test('public reads revoke all cached pages on access denial while optional metad
 			assert.deepEqual(events.map(e => e.reason), ['access', 'access', 'access']);
 			assert.ok(events[0].generation < events[1].generation && events[1].generation < events[2].generation);
 		} finally { db.close(); }
+	});
+});
+
+test('native UserString argument controls translate modes and choices without rewriting values', async () => {
+	const item = { schema: 'crm', name: 'cards' };
+	const label = { schema: 'crm', message: 'Open' };
+	const info = { columns: [], arguments: [{
+		name: 'state', argType: { type: 'enum', values: ['open'] }, defaultValue: 'open',
+		attributeTypes: { text: { mapping: { entries: [{ when: 'open', value: label }], default: label } } },
+	}] };
+	const result = {
+		attributes: { type: 'form', form_modes: [{ value: 'open', caption: label }] },
+		argumentAttributes: { state: { caption: label, options_view: { ref: item, args: { title: label } } } },
+		rows: [],
+	};
+	await fixture(async url => url.endsWith('/translations_by_language/entries')
+		? entries(['schema_name', 'message', 'translation'], [['crm', 'Open', 'Abrir']])
+		: Response.json({ info, result }), async () => {
+		const db = await connect({ host: 'sample' });
+		const { view } = await db.userView({ item, args: {}, language: 'pt', operation: { type: 'load', offset: 0, limit: 1 } });
+		assert.deepEqual(view.result.attributes.form_modes, [{ value: 'open', caption: 'Abrir' }]);
+		assert.equal(view.result.argumentAttributes.state.caption, 'Abrir');
+		assert.deepEqual(view.result.argumentAttributes.state.options_view.args.title, label);
+		assert.equal(view.info.arguments[0].defaultValue, 'open');
+		assert.deepEqual(view.info.arguments[0].attributeTypes.text.mapping, { entries: [{ when: 'open', value: 'Abrir' }], default: 'Abrir' });
 	});
 });

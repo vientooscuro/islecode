@@ -142,6 +142,9 @@ impl Workbench {
                 && let Some(m) = loaded
             {
                 let scope = m.scope;
+                if form && !disabled && child.detail.is_none() {
+                    header = self.ozma_argument_buttons(header, view, m, cx);
+                }
                 if m.rows.len() == 1 && view.layout_at(scope) == Layout::Form && !m.deleted(0) && !m.is_new(0) && label(&m.row_attrs[0]["title"]).is_none() {
                     header = header.child(self.ozma_row_tools_at(scope, 0, cx));
                 }
@@ -260,6 +263,9 @@ impl Workbench {
         };
         let scope = m.scope;
         let layout = if child.detail.is_some() { Layout::Form } else { view.layout_at(scope) };
+        if !disabled && child.detail.is_none() {
+            body = body.children(self.ozma_argument_chips(view, m, cx));
+        }
         if !disabled && child.detail.is_none() && child.grid.sizes_open && view.idle() && !view.page_dirty(scope) {
             body = body.child(self.ozma_sizes(view, m, cx));
         }

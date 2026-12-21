@@ -303,6 +303,7 @@ impl Workbench {
             && let Some(view) = self.ozma.get_mut(tab).filter(|v| !matches!(v.phase, Phase::Closed))
         {
             view.resume_search(cx);
+            view.resume_arguments(cx);
         }
     }
 

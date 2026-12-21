@@ -36,6 +36,7 @@ struct SavedPage {
     auto_height: gpui::Pixels,
     restore: Option<Box<super::table::SavedGrid>>,
     target: Value,
+    applied: Option<Value>,
     defaults: Value,
     query: PageQuery,
 }
@@ -45,6 +46,7 @@ struct Child {
     row: usize,
     col: usize,
     target: Value,
+    applied: Option<Value>,
     defaults: Value,
     read_only: bool,
     soft_disabled: bool,
@@ -232,7 +234,11 @@ impl View {
     }
 
     pub(super) fn args_at(&self, scope: usize) -> &Value {
-        self.nested.entries.get(&scope).map_or(&self.route.args, |c| &c.target["args"])
+        self.nested.entries.get(&scope).map_or(&self.route.args, |c| c.applied.as_ref().unwrap_or(&c.target["args"]))
+    }
+
+    pub(super) fn opening_args(&self, scope: usize) -> &Value {
+        self.nested.entries.get(&scope).map_or_else(|| self.route.initial_args.as_deref().unwrap_or(&self.route.args), |c| &c.target["args"])
     }
 
     pub(super) fn defaults_at(&self, scope: usize) -> &Value {
@@ -282,6 +288,7 @@ impl View {
                 auto_height: child.auto_height.get().map(|h| h.get()).unwrap_or_default(),
                 restore,
                 target: child.target.clone(),
+                applied: child.applied.clone(),
                 defaults: child.defaults.clone(),
                 query,
             })
@@ -515,15 +522,16 @@ impl View {
         if !manual && parent != 0 {
             self.nested.recursive_loads += 1;
         }
-        let saved = self.nested.saved.remove(&slot).filter(|s| s.target == target && s.defaults == defaults);
+        // A disabled child has no filter controls. Its link must be the whole query.
+        let saved = self.nested.saved.remove(&slot).filter(|s| !soft_disabled && s.target == target && s.defaults == defaults);
         let auto_height = saved.as_ref().filter(|s| !manual && s.restore.is_some() && s.auto_height > gpui::px(0.))
             .map(|s| OnceCell::from(Rc::new(Cell::new(s.auto_height)))).unwrap_or_default();
         self.nested.restoring_heights |= auto_height.get().is_some();
-        let (scope, query, restore) = if let Some(saved) = saved {
-            (saved.scope, saved.query, saved.restore)
+        let (scope, query, restore, applied) = if let Some(saved) = saved {
+            (saved.scope, saved.query, saved.restore, saved.applied)
         } else {
             self.nested.serial += 1;
-            (self.nested.serial, PageQuery::initial(PAGE), None)
+            (self.nested.serial, PageQuery::initial(PAGE), None, None)
         };
         self.nested.placements.insert(slot, scope);
         self.nested.entries.insert(
@@ -533,6 +541,7 @@ impl View {
                 row,
                 col,
                 target,
+                applied,
                 defaults,
                 read_only,
                 soft_disabled,
@@ -624,6 +633,7 @@ impl View {
     }
 
     pub(super) fn require_reload(&mut self, scope: usize, message: String, cx: &mut Context<Workbench>) {
+        self.drop_filters();
         self.finish_page(scope, Some(PageMove::Reload));
         // A hidden overlay must not keep the old field as a copy target or
         // intercept the next Retry while its model is unavailable.
@@ -697,10 +707,13 @@ impl View {
     }
 
     pub(super) fn accept_live(
-        &mut self, request: PageRequest, page: Model, patch: Option<super::realtime::Patch>,
+        &mut self, request: PageRequest, mut page: Model, patch: Option<super::realtime::Patch>,
         events: Option<super::special::Events>, highlight: bool, cx: &mut Context<Workbench>,
     ) {
         let PageRequest { scope, query, .. } = request;
+        if patch.is_none() {
+            self.check_filter_metadata(&mut page);
+        }
         let Some(old) = self.model_at(scope) else { return };
         if patch.as_ref().is_some_and(|delta| !delta.compatible(old, &page)) {
             self.retry_full_read(scope);
@@ -783,6 +796,7 @@ impl View {
         *current = Some(model);
         *committed = query;
         self.trim_expanded();
+        self.sync_argument_reset();
         if self.model_at(self.search.scope).is_none() {
             self.search = Default::default();
             self.reset_input();
@@ -845,7 +859,7 @@ impl View {
     }
 
     pub(super) fn accept_related(&mut self, request: PageRequest, page: Result<Model, String>, events: Option<super::special::Events>, cx: &mut Context<Workbench>) {
-        let PageRequest { scope, query, movement, .. } = request;
+        let PageRequest { scope, query, movement, args, .. } = request;
         let result = page.and_then(|mut model| {
             model.scope = scope;
             let entry = &self.nested.entries[&scope];
@@ -879,7 +893,11 @@ impl View {
                 });
             }
             Ok(model) => {
-                let same_page = entry.query.same_page(&query);
+                let same_page = !movement.changes_arguments() && entry.query.same_page(&query);
+                if movement.changes_arguments() {
+                    // Keep the original link intact for Child::matches and Reset.
+                    entry.applied = Some(args);
+                }
                 entry.detail = if let Some(saved) = entry.restore.take().filter(|_| same_page) {
                     entry.grid.restore(&model, &query, events, *saved)
                 } else {
@@ -892,10 +910,13 @@ impl View {
                 entry.error = None;
                 if self.search.scope != 0 && (self.model_at(self.search.scope).is_none() || self.layout_at(self.search.scope) != Layout::Table) {
                     self.search.scope = 0;
-                    self.reset_input();
-                } else if self.search.scope == scope && self.input.input.value.trim() != self.grid_at(scope).filter {
+                    if self.argument_input().is_none() {
+                        self.reset_input();
+                    }
+                } else if self.argument_input().is_none() && self.search.scope == scope && self.input.input.value.trim() != self.grid_at(scope).filter {
                     self.reset_input();
                 }
+                self.sync_argument_reset();
                 self.watch_scroll(scope, cx);
                 self.queue_visible(scope, self.detail_at(scope).unwrap_or(0));
             }
@@ -906,7 +927,9 @@ impl View {
     fn finish_related(&mut self, scope: usize, cx: &mut Context<Workbench>) {
         self.revision += 1;
         self.remeasure_ancestors(scope);
-        self.next_related();
+        if !self.filters_active() {
+            self.next_related();
+        }
         // A sibling request borrows the same reply and invalidates the active search timer.
         if self.idle() {
             self.resume_search(cx);

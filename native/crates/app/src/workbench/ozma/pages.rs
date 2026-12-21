@@ -104,7 +104,10 @@ impl PageQuery {
         let initial = self.mode == Mode::Initial;
         let changed = !initial && (self.source_layout != layout || self.mode != mode);
         let more = data["more"] == true;
-        if changed && data["view"]["result"]["rows"].is_array() && (self.offset != 0 || !self.search.is_empty() || (more && self.page_size < size)) {
+        // driver.js::loadView binds a live token to the resolved mode and requested pageSize.
+        // Never relabel even a short, complete page with a different live identity.
+        let different_token = data["pageToken"].is_string() && data["pageSize"].as_u64().unwrap_or(self.page_size as u64) != size as u64;
+        if changed && data["view"]["result"]["rows"].is_array() && (different_token || self.offset != 0 || !self.search.is_empty() || (more && self.page_size < size)) {
             return false;
         }
         let prefix = self.prefix().filter(|_| !changed);
@@ -143,6 +146,19 @@ pub(super) enum PageMove {
     Turn,
     Append,
     Prefix,
+    Filters,
+    AutoFilters { replace: bool },
+    FormMode,
+}
+
+impl PageMove {
+    pub fn filters(self) -> bool {
+        matches!(self, Self::Filters | Self::AutoFilters { .. })
+    }
+
+    pub fn changes_arguments(self) -> bool {
+        self.filters() || self == Self::FormMode
+    }
 }
 
 pub(super) struct PageRequest {
@@ -207,9 +223,32 @@ impl View {
     }
 
     fn start_move(&mut self, scope: usize, query: PageQuery, movement: PageMove) -> Value {
+        self.start_read(scope, query, movement, self.args_at(scope).clone())
+    }
+
+    pub(super) fn change_arguments(&mut self, scope: usize, args: Value, movement: PageMove) {
+        let old = self.query_at(scope);
+        // Arguments can change the server layout or lazy_load. Let the driver size its
+        // first window before staging the new token. Keep an explicit page-size choice.
+        let mut query = PageQuery::first(scope);
+        if old.paginated() && self.model_at(scope).and_then(|m| declared_size(&m.attrs)).is_some_and(|size| old.page_size != size) {
+            query.mode = Mode::Pages;
+            query.source_layout = old.source_layout;
+            query.page_size = old.page_size;
+        }
+        // UserView.vue::applyUpdatedArguments navigates at the root. Nested reloads
+        // use the existing remoteSearch, even as they start again at the first row.
+        if scope != 0 || !movement.filters() {
+            query.search.clone_from(&old.search);
+        }
+        self.status.clear();
+        let op = self.start_read(scope, query, movement, args);
+        self.send(op);
+    }
+
+    pub(super) fn start_read(&mut self, scope: usize, query: PageQuery, movement: PageMove, args: Value) -> Value {
         self.search.timer = None;
         self.search.queued = false;
-        let args = self.args_at(scope).clone();
         let mode = match query.mode {
             Mode::Initial => "auto",
             Mode::Pages => "pages",
@@ -223,7 +262,7 @@ impl View {
             op["offset"] = query.loaded.into();
         } else if movement == PageMove::Reload && let Some(depth) = query.prefix() {
             op["prefix"] = depth.into();
-        } else if self.live.inflight.is_none() && self.query_at(scope).uses_cursor() {
+        } else if !movement.changes_arguments() && self.live.inflight.is_none() && self.query_at(scope).uses_cursor() {
             let cursor = self.query_at_mut(scope).continuation.take();
             if movement == PageMove::Turn && let Some(cursor) = cursor {
                 op["cursor"] = cursor.into();
@@ -231,6 +270,9 @@ impl View {
         }
         if let Some(target) = self.target_at(scope) {
             op["target"] = target.clone();
+            if target["args"] != args {
+                op["target"]["args"] = args.clone();
+            }
         }
         if query.mode == Mode::Initial {
             op["autoPage"] = true.into();
@@ -301,7 +343,9 @@ impl View {
     pub(super) fn pause_search(&mut self, cx: &mut Context<Workbench>) {
         let marked = self.input.view.marked.is_some();
         self.input.view.reset();
-        if marked && self.text_edit.is_none() && self.selection.is_none() && self.picker.is_none() {
+        if marked && self.argument_input().is_some() {
+            self.pause_argument_composition();
+        } else if marked && !self.filters_open() && self.text_edit.is_none() && self.selection.is_none() && self.picker.is_none() {
             self.search_changed(cx);
         }
         self.search.timer = None;
@@ -310,7 +354,7 @@ impl View {
 
     pub(super) fn resume_search(&mut self, cx: &mut Context<Workbench>) {
         let scope = self.search.scope;
-        if self.model_at(scope).is_none() || !self.grid_at(scope).pending_search || self.page_dirty(scope) || self.input.view.marked.is_some() {
+        if self.filters_open() || self.model_at(scope).is_none() || !self.grid_at(scope).pending_search || self.page_dirty(scope) || self.input.view.marked.is_some() {
             return;
         }
         let ticket = self.ticket();
