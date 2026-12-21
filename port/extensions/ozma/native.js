@@ -1,6 +1,7 @@
 'use strict';
 
 const { randomUUID } = require('node:crypto');
+const files = require('./files');
 const { validName } = require('./driver');
 
 // The worker outlives the catalog while a native tab is open. Route each reply to one tab.
@@ -39,7 +40,7 @@ async function open({ vscode, worker, actions, item, text, args, connection, can
 	const command = '_isle.ozma.userView';
 	const invoke = payload => vscode.commands.executeCommand(command, { ...payload, session });
 	const title = item.schema + '.' + item.name + ' · ' + connection + (text ? ' · Draft' : '');
-	let disposed = false, subscribed = false, finish;
+	let disposed = false, subscribed = false, finish, exportJob;
 	const closed = new Promise(resolve => { finish = resolve; });
 	function dispose() {
 		if (disposed) return;
@@ -55,11 +56,55 @@ async function open({ vscode, worker, actions, item, text, args, connection, can
 		subscribed = tokens.length > 0;
 		worker.postMessage({ type: 'watch', session, tokens });
 	}
+	async function beginExport(operation) {
+		const job = { id: randomUUID(), invalid: false };
+		exportJob = job;
+		try {
+			job.destination = await files.choose(vscode, operation);
+			if (!job.destination) return { exported: false };
+			if (!await canSave(job)) return { exported: false, error: 'The view changed. Export again.' };
+			worker.postMessage({ type: 'userView', session, exportId: job.id, item, text, args: parameters, language: vscode.env.language, operation });
+		} catch {
+			return { exported: false, error: 'Choose a local file with the requested extension.' };
+		}
+	}
+	function active(job) {
+		return !disposed && job === exportJob && !job.invalid && vscode.workspace.isTrusted;
+	}
+	async function canSave(job) {
+		return active(job) && (!canDispatch || await canDispatch()) && active(job) && await invoke({ checkFile: true }) === true && active(job);
+	}
+	async function finishExport(data) {
+		const job = exportJob;
+		if (!job || job.id !== data.exportId || job.saving) return;
+		job.saving = true;
+		let status;
+		try {
+			if (data.error || data.reload || !data.bytes) {
+				status = { exported: false, error: data.error || 'The view changed. Export again.' };
+			} else if (await files.save(job.destination, data.bytes, () => canSave(job), () => active(job))) {
+				status = { exported: true };
+			} else {
+				status = { exported: false, error: 'The view changed. Export again.' };
+			}
+		} catch {
+			status = { exported: false, error: 'Could not save the file. Check the destination.' };
+		}
+		exportJob = undefined;
+		if (!disposed) await dispatch(await invoke(status));
+	}
 	async function dispatch(operation) {
 		while (!disposed) {
 			if (operation && canDispatch && !await canDispatch()) return dispose();
 			if (disposed) return;
 			if (!operation || !vscode.workspace.isTrusted) return dispose();
+			if (operation.type === 'export') {
+				const status = await beginExport(operation);
+				if (!status || disposed) return;
+				exportJob = undefined;
+				operation = await invoke(status);
+				continue;
+			}
 			if (operation.type !== 'openTab') {
 				worker.postMessage({ type: 'userView', session, item, text, args: parameters, language: vscode.env.language, operation });
 				return;
@@ -86,6 +131,7 @@ async function open({ vscode, worker, actions, item, text, args, connection, can
 		if (disposed) return;
 		try {
 			if (data.invalidate) {
+				if (exportJob && (exportJob.saving || data.invalidate.reason !== 'auth')) exportJob.invalid = true;
 				// Deliver before any later result, even for tabs without a live feed.
 				await invoke({ invalidate: data.invalidate }).then(undefined, () => {});
 				return;
@@ -95,6 +141,10 @@ async function open({ vscode, worker, actions, item, text, args, connection, can
 				// Never dispatch a value returned by the event handler.
 				if (!subscribed || (canDispatch && !await canDispatch()) || disposed || !vscode.workspace.isTrusted) return;
 				await invoke({ realtime: data.realtime }).then(undefined, () => {});
+				return;
+			}
+			if (data.exportId || data.bytes || exportJob) {
+				await finishExport(data);
 				return;
 			}
 			if (data.pageToken) subscribed = true;

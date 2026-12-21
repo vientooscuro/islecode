@@ -2,6 +2,8 @@
 
 const { createHash, randomUUID } = require('node:crypto');
 const { isDeepStrictEqual: equal } = require('node:util');
+const files = require('./files');
+const { encodeCsv } = require('./csv');
 const { createRealtime } = require('./realtime');
 
 // OzmaDBSchema/src/System.cs has different name and source fields for each object.
@@ -131,6 +133,88 @@ function identityOf(view) {
 	};
 }
 
+// A selection can move between the click and the server read. Never substitute
+// a different occurrence of a joined record, even if its main ID still exists.
+function selectCsvRows(view, selection) {
+	const { main, rows, entry } = selection;
+	const column = view.result.columnAttributes?.findIndex(a => a?.entry_id === true) ?? -1;
+	const entity = view.info.mainEntity?.entity;
+	const changed = () => new Error('The selection changed. Reload before exporting.');
+	if (!Array.isArray(rows) || !rows.length || rows.length > 10000 || (entity?.name ?? null) !== (main?.name ?? null) ||
+		(entity?.schema ?? null) !== (main?.schema ?? null) || (view.info.columns[column]?.name ?? null) !== entry) throw changed();
+	const ids = new Map();
+	for (const row of view.result.rows) {
+		const id = JSON.stringify([row.mainId ?? null, column < 0 ? null : row.values[column]?.value]);
+		ids.set(id, ids.has(id) ? null : row);
+	}
+	view.result.rows = rows.map(key => {
+		const id = JSON.stringify(key);
+		const row = ids.get(id);
+		const value = key[column < 0 ? 0 : 1];
+		if (!row || !(Number.isSafeInteger(value) || (column >= 0 && typeof value === 'string' && value.length))) throw changed();
+		ids.delete(id);
+		return row;
+	});
+}
+
+// The query exposes a reference as an integer in valueType. A pun may
+// refer to another entity even when this projection has no writable field.
+function csvEntities({ info, result }) {
+	const entities = new Map();
+	function include(entity) {
+		if (!entity?.schema || !entity.name) return;
+		entities.set(permissionKey(entity), entity);
+	}
+	function reference(type) {
+		const field = type?.type === 'array' ? type.subtype : type;
+		if (field?.type === 'reference') include(field.entity);
+	}
+	const columns = new Set();
+	for (const [i, column] of info.columns.entries()) {
+		if (result.columnAttributes?.[i]?.csv_skip) continue;
+		columns.add(column.name);
+		reference(column.valueType);
+		reference(column.mainField?.field?.fieldType);
+	}
+	const domains = new Map();
+	for (const row of result.rows) {
+		let ids = domains.get(row.domainId);
+		if (!ids) {
+			ids = new Set();
+			for (const [name, binding] of Object.entries(info.domains?.[row.domainId] ?? {})) {
+				if (!columns.has(name)) continue;
+				include(binding.ref?.entity);
+				reference(binding.field?.fieldType);
+				ids.add(binding.idColumn);
+			}
+			domains.set(row.domainId, ids);
+		}
+		for (const id of ids) include(row.entityIds?.[id]?.subEntity);
+	}
+	return entities;
+}
+
+function exportAllowed({ info, result, permissions }) {
+	if (Object.values(permissions).some(rights => rights.access.select === false)) return false;
+	const selected = payload => payload?.access?.select !== false;
+	const readable = (entity, name) => {
+		if (!entity?.schema || !entity.name) return true;
+		const rights = permissions[permissionKey(entity)];
+		return !!rights && selected(rights) && (name == null || selected(rights.columnFields[name]));
+	};
+	if (!readable(info.mainEntity?.entity)) return false;
+	return info.columns.every((column, i) => {
+		if (result.columnAttributes?.[i]?.csv_skip) return true;
+		if (!selected(column) || !selected(column.mainField?.field) || !readable(info.mainEntity?.entity, column.mainField?.name)) return false;
+		return result.rows.every(row => {
+			const field = info.domains?.[row.domainId]?.[column.name];
+			if (!field) return true;
+			return selected(field.field) && readable(field.ref?.entity, field.ref?.name)
+				&& readable(row.entityIds?.[field.idColumn]?.subEntity, field.ref?.name);
+		});
+	});
+}
+
 function movedRow(previous, view) {
 	const identity = identityOf(view);
 	const edge = new Set(previous.tail.map(identity));
@@ -207,7 +291,7 @@ async function localizeView(view, locale = 'en', translations, args) {
 	}
 	function attributes(attrs) {
 		if (!object(attrs)) return;
-		for (const key of ['caption', 'title', 'description', 'placeholder']) label(attrs, key);
+		for (const key of ['caption', 'title', 'description', 'placeholder', 'csv_column_name']) label(attrs, key);
 		for (const key of ['buttons', 'panel_buttons', 'actions', 'extra_actions', 'create_buttons', 'form_buttons']) buttons(attrs[key]);
 		confirm(attrs.save_confirm);
 		for (const block of Object.values(attrs.sub_block_titles ?? {})) {
@@ -371,7 +455,7 @@ async function connect({ host, user, database }, password = '') {
 		finally { invalidate(true, 'write'); }
 	}
 
-	async function post(url, body, auth, method = 'POST') {
+	async function post(url, body, auth, method = 'POST', read) {
 		const headers = {};
 		if (auth) headers.authorization = 'Bearer ' + auth;
 		if (!(body instanceof URLSearchParams)) {
@@ -392,6 +476,7 @@ async function connect({ host, user, database }, password = '') {
 				response.status === 408 || response.status >= 500 || (method === 'GET' && response.status === 429) ? InconclusiveResponse : Error;
 			throw new Failure(`${target} HTTP ${response.status}.${hint}`);
 		}
+		if (read) return read(response);
 		try { return await response.json(); } catch { throw new InconclusiveResponse('Expected an Ozma JSON response.'); }
 	}
 
@@ -975,6 +1060,37 @@ async function connect({ host, user, database }, password = '') {
 		}
 	}
 
+	// UserViewCommon.vue::exportToCsv exports the query, not just the rendered window.
+	async function exportFile({ item, text, args, operation, language, started }) {
+		await authorize();
+		started?.();
+		if (operation.format === 'document') {
+			const { url, ext } = files.report(base, refPath(operation.document_template), operation);
+			return { bytes: await post(url, undefined, token, 'GET', response => files.readBody(response, ext)) };
+		}
+		const { target, search, selection } = operation;
+		const parameters = operation.args ?? (target == null ? args : target.args) ?? {};
+		if (operation.format !== 'csv' || target?.new || !object(parameters)) throw Error('Invalid export.');
+		const draft = target == null && text;
+		const path = draft ? 'anonymous' : 'by_name/' + refPath(target ?? item);
+		const chunk = { limit: 10001 };
+		if (search?.trim()) chunk.search = search.trim();
+		const body = { ...(draft ? { query: text } : {}), args: parameters, chunk };
+		const bytes = await post(base + '/views/' + path + '/entries', body, token, 'POST', files.readBody);
+		const view = JSON.parse(new TextDecoder().decode(bytes));
+		const { info, result } = view;
+		if (!result?.attributes?.export_to_csv) throw Error('CSV export is not enabled.');
+		if (result.rows.length > 10000) throw Error('Too many entries to export');
+		if (selection != null) selectCsvRows(view, selection);
+		const restricted = await prepareView(view, language, parameters, csvEntities(view), true, result.rows, true);
+		if (restricted || !exportAllowed(view)) throw Error('Check permissions before exporting.');
+		// Translate headings without applying screen-only transformations to the values.
+		if ([result.attributes, ...result.columnAttributes ?? []].some(attrs => object(attrs?.csv_column_name))) {
+			await localizeView({ info, result: { ...result, rows: [] } }, language, translations, parameters);
+		}
+		return { bytes: encodeCsv(view, language) };
+	}
+
 	// The Rust editor owns edits and action ordering. Only the worker has connection credentials.
 	async function runUserView(message) {
 		const { operation } = message;
@@ -984,6 +1100,7 @@ async function connect({ host, user, database }, password = '') {
 		}
 		switch (operation.type) {
 			case 'load': return loadView(message);
+			case 'export': return exportFile(message);
 			case 'author': {
 				const { rows } = await entries({ query: 'select $$user as username', limit: 1 });
 				return { username: typeof rows[0]?.[0] === 'string' ? rows[0][0] : null };
