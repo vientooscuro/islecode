@@ -109,7 +109,8 @@ impl Workbench {
             return self.ozma_input_field(view, window, cx);
         }
         let allows_actions = view.allows_actions_at(scope);
-        let enabled = view.idle() && allows_actions && !disabled && !model.deleted(row) && attr("soft_disabled") != true;
+        // Preserve the focused field and its child buttons under the read-only overlay.
+        let enabled = view.idle_except_inspector() && allows_actions && !disabled && !model.deleted(row) && attr("soft_disabled") != true;
         let text_type = attr("text_type").as_str().unwrap_or("");
         let text_editor = form && kind == "string" && matches!(text_type, "markdown" | "wysiwyg" | "multiline" | "codeeditor");
         // A picker or a related request suspends interaction, not the field's layout.
@@ -139,7 +140,7 @@ impl Workbench {
             .id(id.clone())
             .debug_selector(move || selector.clone())
             .role(if editable { Role::Button } else { Role::Group })
-            .aria_label(format!("{}: {}", model.columns[col], value_label))
+            .aria_label(format!("{}: {}", model.field_caption(Some(row), col), value_label))
             .flex()
             .w_full()
             .min_w_0()
@@ -480,7 +481,7 @@ impl Workbench {
                         self.ozma_icon_button(model.ui_id(format!("ozma-clear-{row}-{col}")), "close", "Clear", cx, move |wb, _, cx| {
                             wb.ozma_patch(scope, vec![(row, col, Value::Null)], cx)
                         })
-                        .aria_label(format!("Clear {}", model.columns[col]))
+                        .aria_label(format!("Clear {}", model.field_caption(Some(row), col)))
                         .size(px(20.))
                         .focus_visible(move |el| el.border_1().border_color(p.focus)),
                     );

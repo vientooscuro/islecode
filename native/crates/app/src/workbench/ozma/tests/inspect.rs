@@ -15,7 +15,7 @@ fn read_only_code_reaches_the_last_wrapped_line_and_copies_the_original(cx: &mut
     let (wb, cx) = fixture(cx);
     cx.simulate_accessibility_activation();
     let code = format!("{}{}tail-marker", "let answer = 'a long value';\r\n".repeat(760), "Результат".repeat(500));
-    let caption = "A long heading that needs to remain legible even when the table column is narrow";
+    let caption = "A long heading that needs to remain legible even when the table column is narrow. ".repeat(15);
     let mut request = show(&wb, cx, json!({
         "info":{"columns":[{"name":"script","valueType":{"type":"string"}}]},
         "result":{"attributes":{"type":"table","read_only":true},"columnAttributes":[{"caption":caption,"text_type":"codeeditor","column_width":180}],
@@ -25,10 +25,18 @@ fn read_only_code_reaches_the_last_wrapped_line_and_copies_the_original(cx: &mut
     assert!(cx.debug_bounds("ozma-inspector").is_some());
     assert!(cx.debug_bounds("ozma-inspector-last").is_none());
     let tree = cx.update(|window, _| window.debug_a11y_tree_json()).unwrap();
-    assert!(tree.contains(caption) && !tree.contains("tail-marker"));
+    assert!(tree.contains(&caption) && !tree.contains("tail-marker"));
+    let header = cx.debug_bounds("ozma-inspector-caption").unwrap();
+    let title = cx.debug_bounds("ozma-inspector-title").unwrap();
+    assert!(title.size.height > header.size.height);
+    cx.simulate_keystrokes("shift-tab end");
+    cx.run_until_parked();
+    assert!(cx.debug_bounds("ozma-inspector-title").unwrap().origin.y < title.origin.y);
+    cx.simulate_keystrokes("tab");
+    cx.run_until_parked();
     cx.simulate_keystrokes("end");
     cx.run_until_parked();
-    assert!(cx.debug_bounds("ozma-inspector-last").is_some());
+    assert!(cx.debug_bounds("ozma-inspector-last").unwrap().size.height > gpui::px(21.));
     let tree = cx.update(|window, _| window.debug_a11y_tree_json()).unwrap();
     assert!(tree.contains("tail-marker"));
     click(cx, "ozma-inspector-copy");
@@ -93,11 +101,12 @@ fn inspection_excludes_hidden_disabled_sensitive_and_link_payloads(cx: &mut gpui
             {"name":"code","valueType":{"type":"string"}}
         ]},
         "result":{"attributes":{"type":"form","read_only":true},
-            "columnAttributes":[{},{"visible":false},{"soft_disabled":true},{},{"link":{"ref":{"name":"detail"}}},{},{"text_type":"password"}],
+            "columnAttributes":[{"caption":"Readable heading ".repeat(12)},{"visible":false},{"soft_disabled":true},{},{"link":{"ref":{"name":"detail"}}},{},{"text_type":"password"}],
             "rows":[{"values":[{"value":{"description":"Show me"}},{"value":"hidden"},{"value":"locked"},{"value":"masked"},
                 {"value":{"ref":{"name":"detail"},"args":{"id":7}}},{"value":17},{"value":"masked"}]}]}
     }));
     assert!(cx.debug_bounds("ozma-inspect-0-0").is_some());
+    assert!(cx.debug_bounds("ozma-caption-0-0").unwrap().size.height > gpui::px(18.));
     for selector in ["ozma-inspect-0-1", "ozma-inspect-0-2", "ozma-inspect-0-3", "ozma-inspect-0-4", "ozma-inspect-0-5", "ozma-inspect-0-6"] {
         assert!(cx.debug_bounds(selector).is_none(), "{selector}");
     }
@@ -105,5 +114,141 @@ fn inspection_excludes_hidden_disabled_sensitive_and_link_payloads(cx: &mut gpui
     click(cx, "ozma-inspector-copy");
     let text = cx.read_from_clipboard().unwrap().text().unwrap();
     assert_eq!(serde_json::from_str::<Value>(&text).unwrap(), json!({"description":"Show me"}));
+    assert!(request.try_recv().unwrap().is_none());
+}
+
+#[gpui::test]
+fn narrow_cells_keep_their_text_and_switching_tabs_discards_the_viewer(cx: &mut gpui::TestAppContext) {
+    let (wb, cx) = fixture(cx);
+    cx.simulate_accessibility_activation();
+    let mut request = show(&wb, cx, json!({
+        "info":{"columns":[{"name":"internal_count","valueType":{"type":"int"}}]},
+        "result":{"attributes":{"type":"table","read_only":true},"columnAttributes":[{"column_width":50,"caption":false}],
+            "rows":[{"values":[{"value":42}]}]}
+    }));
+    let value = cx.debug_bounds("ozma-value-0-0").unwrap();
+    assert!(value.size.width >= gpui::px(20.), "the compact action left only {:?} for the number", value.size.width);
+    click(cx, "ozma-inspect-0-0");
+    assert!(cx.debug_bounds("ozma-inspector").is_some());
+    let tree = cx.update(|window, _| window.debug_a11y_tree_json()).unwrap();
+    assert!(!tree.contains("internal_count"));
+    cx.simulate_keystrokes("tab");
+    cx.run_until_parked();
+    cx.simulate_keystrokes("enter");
+    cx.run_until_parked();
+    assert_eq!(cx.read_from_clipboard().unwrap().text().as_deref(), Some("42"));
+    wb.update_in(cx, |wb, window, cx| {
+        wb.execute_command("_isle.ozma.userView", vec![json!({"session":"another","open":true,"schema":"demo"})], window, cx)
+    });
+    click(cx, "tab-name-0");
+    assert!(cx.debug_bounds("ozma-value-0-0").is_some());
+    assert!(cx.debug_bounds("ozma-inspector").is_none());
+    assert!(request.try_recv().unwrap().is_none());
+}
+
+#[test]
+fn reference_arrays_use_resolved_names_and_cannot_fall_back_to_keys() {
+    let mut model = Model::parse(&json!({
+        "info":{"columns":[{"name":"teams","valueType":{"type":"array","subtype":{"type":"reference"}}}]},
+        "result":{"attributes":{"type":"table"},"rows":[{"values":[{"value":[4827,4828]}]}]}
+    })).unwrap();
+    model.remember_array(0, 0, std::iter::once((4827, "Team, West".to_owned())));
+    let text = model.inspection_text(0, 0).unwrap();
+    assert_eq!(text, "Team, West\nUnresolved Reference");
+}
+
+#[test]
+fn json_projections_and_reference_names_take_precedence_over_underlying_values() {
+    let secret = json!({"metadata":{"id":7},"details":{"token":"masked"}});
+    let model = Model::parse(&json!({
+        "info":{"columns":[
+            {"name":"caption","valueType":{"type":"json"}},
+            {"name":"mapped","valueType":{"type":"json"},"cellAttributeTypes":{"text":{"mapping":{"default":"Rendered"}}}},
+            {"name":"document","valueType":{"type":"json"}},
+            {"name":"people","valueType":{"type":"reference"}},
+            {"name":"formatted","valueType":{"type":"json"}}
+        ]},
+        "result":{"attributes":{"type":"form"},"columnAttributes":[{},{},{},{"number_format":"en"},{"control":"text","text_type":"markdown"}],
+            "rows":[{"values":[{"value":secret,"pun":"Open"},{"value":secret},
+                {"value":[{"content":{"token":"masked"}}]},{"value":4826,"pun":"Alice"},{"value":secret}]}]}
+    })).unwrap();
+    assert_eq!(model.inspection_text(0, 0).as_deref(), Some("Open"));
+    assert_eq!(model.inspection_text(0, 1).as_deref(), Some("Rendered"));
+    assert!(model.inspection_text(0, 2).is_none());
+    assert_eq!(model.inspection_text(0, 3).as_deref(), Some("Alice"));
+    assert!(model.inspection_text(0, 4).is_none());
+}
+
+#[gpui::test]
+fn form_overrides_control_inspection_and_hidden_captions_remain_private(cx: &mut gpui::TestAppContext) {
+    let (wb, cx) = fixture(cx);
+    cx.simulate_accessibility_activation();
+    let mut request = show(&wb, cx, json!({
+        "info":{"columns":[
+            {"name":"omitted","valueType":{"type":"string"}},
+            {"name":"internal_name","valueType":{"type":"string"}},
+            {"name":"internal_note","valueType":{"type":"string"}},
+            {"name":"not_shown","valueType":{"type":"string"}}
+        ]},
+        "result":{"attributes":{"type":"form","read_only":true,"block_sizes":[8,4]},
+            "columnAttributes":[{},{"form_block":1,"visible":true,"soft_disabled":false,"show_caption":false},
+                {"form_block":1,"caption":false},{"form_block":1,"visible":false}],
+            "rows":[{"attributes":{"visible":false,"soft_disabled":true},"values":[{"value":"none"},{"value":"Displayed"},
+                {"value":"Also Displayed","attributes":{"visible":true,"soft_disabled":false}},
+                {"value":"none","attributes":{"visible":true,"soft_disabled":false}}]}]}
+    }));
+    assert!(cx.debug_bounds("ozma-inspect-0-0").is_none() && cx.debug_bounds("ozma-inspect-0-3").is_none());
+    for selector in ["ozma-inspect-0-1", "ozma-inspect-0-2"] {
+        click(cx, selector);
+        let tree = cx.update(|window, _| window.debug_a11y_tree_json()).unwrap();
+        assert!(tree.contains("Value") && !tree.contains("internal_name") && !tree.contains("internal_note"));
+        click(cx, "ozma-inspector-close");
+    }
+    assert!(request.try_recv().unwrap().is_none());
+}
+
+#[gpui::test]
+fn page_up_from_the_end_stays_near_the_last_page(cx: &mut gpui::TestAppContext) {
+    let (wb, cx) = fixture(cx);
+    cx.simulate_accessibility_activation();
+    let text = format!("{}{}last-line", "early-section\n".repeat(380), "late-section\n".repeat(379));
+    let mut request = show(&wb, cx, json!({
+        "info":{"columns":[{"name":"script","valueType":{"type":"string"}}]},
+        "result":{"attributes":{"type":"table","read_only":true},"columnAttributes":[{"text_type":"codeeditor"}],
+            "rows":[{"values":[{"value":text}]}]}
+    }));
+    click(cx, "ozma-inspect-0-0");
+    cx.simulate_keystrokes("end");
+    cx.run_until_parked();
+    assert!(cx.debug_bounds("ozma-inspector-last").is_some());
+    cx.simulate_keystrokes("pageup");
+    cx.run_until_parked();
+    assert!(cx.debug_bounds("ozma-inspector-last").is_none());
+    let tree = cx.update(|window, _| window.debug_a11y_tree_json()).unwrap();
+    assert!(tree.contains("late-section"));
+    assert!(request.try_recv().unwrap().is_none());
+}
+
+#[gpui::test]
+fn keyboard_inspection_from_clear_keeps_the_original_focus_handle(cx: &mut gpui::TestAppContext) {
+    let (wb, cx) = fixture(cx);
+    let mut page = model::tests::response();
+    page["permissions"]["crm.deals"]["columnFields"]["score"]["fieldType"] = json!({"type":"enum","values":["A","B"]});
+    page["result"]["rows"][0]["values"][0] = json!({"value":"A"});
+    let mut request = show(&wb, cx, page);
+    click(cx, "ozma-inspect-0-0");
+    cx.simulate_keystrokes("escape");
+    cx.run_until_parked();
+    cx.update(|window, cx| window.focus_prev(cx));
+    cx.run_until_parked();
+    for _ in 0..2 {
+        cx.simulate_keystrokes("alt-enter");
+        cx.run_until_parked();
+        assert!(cx.debug_bounds("ozma-inspector").is_some());
+        assert!(cx.debug_bounds("ozma-clear-0-0").is_some());
+        cx.simulate_keystrokes("escape");
+        cx.run_until_parked();
+    }
+    wb.update(cx, |wb, _| assert!(!wb.ozma.as_ref().unwrap().dirty()));
     assert!(request.try_recv().unwrap().is_none());
 }

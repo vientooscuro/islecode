@@ -256,7 +256,10 @@ impl Workbench {
                 .when(inline, |d| d.min_h(px(33.)).items_center().when(index > 0, |d| d.border_t_1().border_color(p.border)))
                 .when(!inline, |d| d.flex_col().when(!embed || caption.is_some() || fields.len() > 1, |d| d.p(px(7.))));
             if let Some(caption) = caption {
+                let selector = model.ui_id(format!("ozma-caption-{row}-{col}"));
                 let mut label = div()
+                    .id(selector.clone())
+                    .debug_selector(move || selector.clone())
                     .flex()
                     .items_center()
                     .gap(px(4.))

@@ -2,7 +2,7 @@
 //! out of the widget tree and lay out only the part that is on screen.
 use super::{Layout, Model, View, Workbench};
 use crate::workbench::hover::{HoverContent, HoverOptions};
-use gpui::{AnyElement, ClickEvent, ClipboardItem, Context, FocusHandle, FontWeight, KeyDownEvent, Keystroke, ListAlignment, ListState, MouseButton, Role, Window, div, list, prelude::*, px};
+use gpui::{AnyElement, ClickEvent, ClipboardItem, Context, FocusHandle, FontWeight, KeyDownEvent, Keystroke, ListAlignment, ListState, MouseButton, Role, ScrollHandle, Window, div, list, point, prelude::*, px};
 use std::ops::Range;
 
 const LINE_HEIGHT: f32 = 21.;
@@ -13,6 +13,8 @@ pub(super) struct Inspector {
     code: bool,
     lines: Vec<Range<usize>>,
     scroll: ListState,
+    title_scroll: ScrollHandle,
+    title_focus: FocusHandle,
     origin: FocusHandle,
     body: FocusHandle,
     copy: FocusHandle,
@@ -73,23 +75,34 @@ impl Workbench {
         }
         let p = self.ozma_palette();
         let cell = &model.rows[row][col];
-        let always = self.theme.kind.is_high_contrast() || cell.rich.is_some() || cell.kind["type"] == "array" || cell.display.len() > 48;
+        let long = cell.rich.is_some() || cell.kind["type"] == "array" || cell.display.len() > 48;
+        let always = self.theme.kind.is_high_contrast() || long;
+        // A 50px column has only 26px between its gutters. Keep small values
+        // at their natural width and put the contextual button in the gutter.
+        let overlay = !form && (!always || super::table::width(view, model, col) < 88.);
+        let right_aligned = matches!(cell.kind["type"].as_str(), Some("int" | "bigint" | "decimal"));
         let button = self.ozma_icon_button(model.ui_id(format!("ozma-inspect-{row}-{col}")), "screen-full", "Show Full Value", cx,
             move |wb, window, cx| wb.ozma_show_value(scope, row, col, window, cx))
             .relative()
             .size(px(20.))
-            .aria_description(format!("{} · Alt+Enter", model.columns[col]))
+            .when(overlay, |el| {
+                el.absolute().bg(p.surface)
+                    .when(right_aligned, |el| el.left(px(-10.)))
+                    .when(!right_aligned, |el| el.right(px(-10.)))
+            })
+            .aria_description(format!("{} · Alt+Enter", model.field_caption(Some(row), col)))
             .when(!always, |button| button.opacity(0.).group_hover("ozma-field", |el| el.opacity(1.)))
             .focus_visible(move |el| el.opacity(1.).border_1().border_color(p.focus))
             .child(self.hover_target("ozma-inspect-tip", HoverContent::Text("Show Full Value (Alt+Enter)".into()), HoverOptions::mouse()));
         div()
             .group("ozma-field")
+            .relative()
             .flex()
             .w_full()
             .min_w_0()
             .gap(px(3.))
-            .when(form && always, |el| el.items_start())
-            .when(!form || !always, |el| el.items_center())
+            .when(form && long, |el| el.items_start())
+            .when(!form || !long, |el| el.items_center())
             .on_key_down(self.ozma_listener(cx, move |wb, event: &KeyDownEvent, window, cx| {
                 let mods = event.keystroke.modifiers;
                 if event.keystroke.key == "enter" && mods.alt && !mods.shift && !mods.control && !mods.platform {
@@ -107,13 +120,14 @@ impl Workbench {
         let Some(model) = view.model_at(scope).filter(|m| view.shows_field(m, row, col)) else { return };
         let Some(text) = model.inspection_text(row, col).filter(|s| !s.is_empty()) else { return };
         let code = model.rows[row][col].kind["type"] == "json" || model.attr(row, col, "text_type") == "codeeditor" || model.control(row, col) == "codeeditor";
-        let title = model.user_label(model.attr(row, col, "caption"))
-            .or(Some(&model.columns[col])).filter(|s| !s.trim().is_empty()).unwrap_or("Value").to_string();
+        let title = model.field_caption(Some(row), col).to_string();
         let lines = text_ranges(&text);
         let inspector = Inspector {
             title, text, code,
-            scroll: ListState::new(lines.len(), ListAlignment::Top, px(LINE_HEIGHT)),
+            scroll: ListState::new(lines.len(), ListAlignment::Top, px(LINE_HEIGHT)).with_uniform_item_height(px(LINE_HEIGHT)),
             lines,
+            title_scroll: ScrollHandle::new(),
+            title_focus: cx.focus_handle(),
             origin: window.focused(cx).unwrap_or_else(|| self.editor_focus.clone()),
             body: cx.focus_handle(),
             copy: cx.focus_handle().tab_stop(true),
@@ -145,13 +159,35 @@ impl Workbench {
         let scroll = &inspector.scroll;
         let page = (scroll.viewport_bounds().size.height - px(LINE_HEIGHT)).max(px(LINE_HEIGHT));
         let primary = key.modifiers.platform || key.modifiers.control;
+        let title = &inspector.title_scroll;
+        let max_title_scroll = title.max_offset().y;
+        if inspector.title_focus.is_focused(window) && max_title_scroll > px(0.) {
+            let top = -title.offset().y;
+            let next = match key.key.as_str() {
+                "up" => Some(top - px(20.)),
+                "down" => Some(top + px(20.)),
+                "pageup" => Some(top - title.bounds().size.height),
+                "pagedown" => Some(top + title.bounds().size.height),
+                "home" => Some(px(0.)),
+                "end" => Some(max_title_scroll),
+                _ => None,
+            };
+            if let Some(next) = next {
+                title.set_offset(point(px(0.), -next.clamp(px(0.), max_title_scroll)));
+                cx.notify();
+                return true;
+            }
+        }
         match key.key.as_str() {
             "escape" => self.ozma_close_value(window, cx),
+            "enter" | "space" if !key.modifiers.modified() && inspector.copy.is_focused(window) => self.ozma_copy_value(cx),
+            "enter" | "space" if !key.modifiers.modified() && inspector.close.is_focused(window) => self.ozma_close_value(window, cx),
             "c" if primary && !key.modifiers.alt && !key.modifiers.shift => self.ozma_copy_value(cx),
             "tab" if !primary && !key.modifiers.alt => {
-                let stops = [&inspector.body, &inspector.copy, &inspector.close];
+                let stops = [&inspector.body, &inspector.copy, &inspector.close, &inspector.title_focus];
+                let count = if max_title_scroll > px(0.) { 4 } else { 3 };
                 let index = stops.iter().position(|f| f.is_focused(window)).unwrap_or(0);
-                window.focus(stops[(index + if key.modifiers.shift { 2 } else { 1 }) % 3], cx);
+                window.focus(stops[(index + if key.modifiers.shift { count - 1 } else { 1 }) % count], cx);
             }
             "home" => scroll.scroll_to(Default::default()),
             "end" => scroll.scroll_to_end(),
@@ -179,8 +215,12 @@ impl Workbench {
         let header = div().flex_none().flex().items_center().gap(px(6.)).px(px(14.)).py(px(10.))
             .border_b_1().border_color(p.border).bg(p.header)
             .child(self.icon(if inspector.code { "code" } else { "note" }, 18., 16., p.link))
-            .child(div().id("ozma-inspector-caption").flex_1().min_w_0().max_h(px(116.)).overflow_y_scroll()
-                .font_weight(FontWeight::SEMIBOLD).text_size(px(14.)).line_height(px(20.)).child(inspector.title.clone()))
+            .child(div().id("ozma-inspector-caption").debug_selector(|| "ozma-inspector-caption".into()).flex_1().min_w_0().max_h(px(116.)).overflow_y_scroll()
+                .track_scroll(&inspector.title_scroll)
+                .track_focus(&inspector.title_focus)
+                .focus_visible(move |el| el.bg(p.selected))
+                .font_weight(FontWeight::SEMIBOLD).text_size(px(14.)).line_height(px(20.))
+                .child(div().id("ozma-inspector-title").debug_selector(|| "ozma-inspector-title".into()).child(inspector.title.clone())))
             .when(inspector.copied, |el| el.child(div().text_color(p.muted).text_size(px(12.)).child("Copied")))
             .child(copy)
             .child(close);

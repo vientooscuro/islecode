@@ -138,37 +138,79 @@ fn private_name(name: &str) -> bool {
     })
 }
 
+// Called only while preparing a JSON preview. The render path can check
+// the cached preview instead of traversing the document in every frame.
+fn public_json(value: &Value) -> bool {
+    match value {
+        Value::Object(fields) => value["visible"] != false && value["disabled"] != true && value["soft_disabled"] != true
+            && fields.iter().all(|(name, child)| {
+                !private_name(name) && !matches!(name.as_str(), "ref" | "action" | "href" | "iframe" | "link" | "url")
+                    && public_json(child)
+            }),
+        Value::Array(items) => items.iter().all(public_json),
+        _ => true,
+    }
+}
+
 impl Model {
+    fn text_control(&self, row: usize, col: usize) -> bool {
+        matches!(self.control(row, col), "" | "static_text" | "codeeditor" | "text" | "multiline" | "markdown" | "wysiwyg")
+    }
+
+    pub(in crate::workbench::ozma) fn field_caption(&self, row: Option<usize>, col: usize) -> &str {
+        let attr = |key: &str| match row {
+            Some(row) => self.attr(row, col, key),
+            None => self.column_attrs[col].get(key).unwrap_or(&self.attrs[key]),
+        };
+        let caption = attr("caption");
+        if caption == false || attr("show_caption") == false {
+            return "Value";
+        }
+        self.user_label(caption).filter(|s| !s.trim().is_empty())
+            .or_else(|| self.column_info[col]["name"].as_str().filter(|s| !s.trim().is_empty()))
+            .unwrap_or("Value")
+    }
+
+    fn projected_label(&self, row: usize, col: usize) -> Option<&str> {
+        let cell = &self.rows[row][col];
+        self.mapped(col, "text", self.value(row, col)).and_then(label)
+            .or_else(|| self.labels.get(cell.field.as_ref()?).map(String::as_str))
+            .or_else(|| (!cell.dirty).then_some(cell.pun.as_deref()).flatten())
+    }
+
     pub(in crate::workbench::ozma) fn inspectable(&self, row: usize, col: usize) -> bool {
         let cell = &self.rows[row][col];
         let info = &self.column_info[col];
         let value = self.value(row, col);
+        let visible = self.attr(row, col, "visible");
         if value.is_null()
             || value.as_str() == Some("")
+            || cell.display.is_empty()
             || cell.media.is_some()
             || self.deleted(row)
-            || !matches!(self.control(row, col), "" | "static_text" | "codeeditor" | "text" | "multiline" | "markdown" | "wysiwyg")
+            || !self.text_control(row, col)
+            || !cell.dirty && cell.pun.is_some() && matches!(info["punType"]["type"].as_str(), Some("json" | "array"))
             || !matches!(self.attr(row, col, "text_type").as_str(), None | Some("" | "text" | "multiline" | "codeeditor" | "markdown" | "wysiwyg"))
             || info["mainField"]["field"]["access"]["select"] == false
             || [info["name"].as_str(), info["mainField"]["name"].as_str(), cell.field.as_ref().map(|field| field.1.as_str())]
                 .into_iter().flatten().any(private_name)
+            || visible == false || visible == 0 || visible == "" || self.column_attrs[col]["visible"] == false
+            || self.attr(row, col, "soft_disabled") == true
             || [&cell.attrs, &self.column_attrs[col], &self.row_attrs[row], &self.attrs].iter().any(|a| {
-                a["visible"] == false || a["visible"] == 0 || a["visible"] == "" || a["hidden"] == true
-                    || a["soft_disabled"] == true || a["disabled"] == true || a["password"] == true || a["sensitive"] == true
+                a["hidden"] == true || a["disabled"] == true || a["password"] == true || a["sensitive"] == true
+                    || self.attrs["type"] != "form" && a["soft_disabled"] == true
             })
         {
             return false;
         }
         match cell.kind["type"].as_str() {
-            Some("json") => self.attr(row, col, "link").is_null()
-                && ["ref", "action", "href", "iframe", "password", "secret", "token", "key", "meta"].iter().all(|key| value.get(*key).is_none()),
+            Some("json") => cell.rich.is_some(),
             Some("array") => value.as_array().is_some_and(|items| !items.is_empty())
                 && matches!(cell.kind["subtype"]["type"].as_str(), Some("string" | "enum" | "reference" | "int" | "bigint" | "decimal" | "bool" | "date" | "datetime" | "localdatetime")),
-            Some("reference") => !cell.display.is_empty() && ((!cell.dirty && cell.pun.is_some())
-                || cell.field.as_ref().is_some_and(|field| self.labels.contains_key(field))
-                || self.mapped(col, "text", value).and_then(label).is_some()),
+            Some("reference") => self.projected_label(row, col).is_some(),
             Some("string" | "enum") => value.is_string(),
-            Some("int" | "bigint" | "decimal") => (value.is_number() || value.is_string()) && info["name"] != "id",
+            Some("int" | "bigint" | "decimal") => (value.is_number() || value.is_string()) && info["name"] != "id"
+                && (info["punType"].is_null() || !cell.dirty && cell.pun.is_some()),
             _ => false,
         }
     }
@@ -202,9 +244,9 @@ impl Model {
                 }
                 Some(text)
             }
+            _ if let Some(label) = self.projected_label(row, col) => Some(label.to_owned()),
             "json" => serde_json::to_string_pretty(value).ok(),
-            "reference" | "enum" => Some(cell.display.clone()),
-            _ if !cell.dirty && cell.pun.is_some() || self.mapped(col, "text", value).and_then(label).is_some() => Some(cell.display.clone()),
+            "reference" => None,
             _ => Some(display(value)),
         }
     }
@@ -248,6 +290,7 @@ impl Model {
         let signed = self.attr(row, col, "number_sign") == "except_zero";
         let format = self.attr(row, col, "number_format").as_str();
         if use_format
+            && cell.kind["type"] != "reference"
             && let Some(amount) = value.as_f64()
             && (signed || format.is_some())
         {
@@ -303,7 +346,12 @@ impl Model {
             self.attr(row, col, "format").as_str(),
         );
         let text_type = self.attr(row, col, "text_type").as_str();
-        let rich = if self.control(row, col) == "iframe" {
+        let json = kind["type"] == "json" && self.text_control(row, col);
+        let projected = json && self.projected_label(row, col).is_some();
+        let rich = if json && !projected && (!self.attr(row, col, "link").is_null() || !public_json(self.value(row, col))) {
+            display = "Restricted Value".into();
+            None
+        } else if self.control(row, col) == "iframe" {
             super::super::markup::preview(self, row, col)
         } else if matches!(text_type, Some("markdown" | "wysiwyg")) {
             let (body, compact) = Preview::note(&display);
@@ -317,9 +365,13 @@ impl Model {
                     language: self.attr(row, col, "language").as_str().filter(|s| !s.is_empty()).unwrap_or("sql").to_owned(),
                     text: preview(&display).into_owned(),
                 }]),
-                _ if kind["type"] == "json" && self.control(row, col).is_empty() => Some(vec![crate::markdown::Block::Code {
+                _ if json => Some(vec![crate::markdown::Block::Code {
                     language: "json".into(),
-                    text: preview(&serde_json::to_string_pretty(self.value(row, col)).unwrap_or_default()).into_owned(),
+                    text: if projected {
+                        preview(&display).into_owned()
+                    } else {
+                        preview(&serde_json::to_string_pretty(self.value(row, col)).unwrap_or_default()).into_owned()
+                    },
                 }]),
                 _ => None,
             }

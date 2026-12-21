@@ -313,7 +313,7 @@ impl Model {
     }
 }
 
-fn width(view: &View, model: &Model, col: usize) -> f32 {
+pub(super) fn width(view: &View, model: &Model, col: usize) -> f32 {
     if let Some(w) = view.grid_at(model.scope).columns.width(col) {
         return w;
     }
@@ -422,7 +422,7 @@ impl Workbench {
                 .child(self.ozma_widget(view, model, row, col, false, false, window, cx))
                 .into_any_element();
         }
-        let caption = label(&model.column_attrs[col]["caption"]).unwrap_or(&model.columns[col]).to_owned();
+        let caption = model.field_caption(None, col).to_owned();
         let scope = model.scope;
         let selector = model.ui_id(format!("ozma-column-{col}"));
         base.id(("ozma-column", col))
