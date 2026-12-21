@@ -1,0 +1,4 @@
+Subject,Priority,Computed
+"  One, two  ",true,ignored
+"Three
+""Four""",false,ignored

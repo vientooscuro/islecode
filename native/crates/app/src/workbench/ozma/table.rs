@@ -128,6 +128,10 @@ impl Default for Grid {
 }
 
 impl Grid {
+    pub(super) fn visible_columns(&self) -> &[usize] {
+        &self.cols
+    }
+
     pub(super) fn shows_cell(&self, row: usize, col: usize) -> bool {
         self.cols.contains(&col) && self.rows.contains(&row)
     }

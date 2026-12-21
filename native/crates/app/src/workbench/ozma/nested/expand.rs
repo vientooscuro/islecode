@@ -9,6 +9,40 @@ impl View {
         self.nested.expanded.last().copied()
     }
 
+    // A menu may outlive a placement, a collapsed section or the expanded panel.
+    pub(in crate::workbench::ozma) fn scope_available(&self, mut scope: usize) -> bool {
+        if !self.visible() {
+            return false;
+        }
+        let expanded = self.expanded_scope().unwrap_or(0);
+        let mut in_panel = false;
+        loop {
+            in_panel |= scope == expanded;
+            let Some(model) = self.model_at(scope) else { return false };
+            if model.attrs["disabled"] == true || model.attrs["soft_disabled"] == true {
+                return false;
+            }
+            if scope == 0 {
+                return in_panel;
+            }
+            let Some(child) = self.expandable(scope) else { return false };
+            let Some(parent) = self.model_at(child.parent) else { return false };
+            let grid = self.grid_at(child.parent);
+            let (row, col) = (child.row, child.col);
+            if parent.deleted(row) || parent.attr(row, col, "disabled") == true
+                || !self.form_layout(parent, row).iter().enumerate().any(|(block, b)| {
+                    b.sections.iter().enumerate().any(|(section, s)| {
+                        !grid.collapsed.contains(&(row, block, section))
+                            && s.fields.iter().chain(&s.right).chain(&s.inset).any(|f| f.col == col && !f.disabled)
+                    })
+                })
+            {
+                return false;
+            }
+            scope = child.parent;
+        }
+    }
+
     // A mirrored deletion keeps dirty models for undo, but can hide a panel
     // anywhere in the chain, including a parent that was never expanded.
     pub(super) fn trim_expanded(&mut self) {

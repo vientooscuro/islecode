@@ -6,9 +6,7 @@ use std::sync::OnceLock;
 mod format;
 mod group;
 mod patch;
-pub(super) use format::{calendar_value, markdown, preview, table_preview};
-#[cfg(test)]
-pub(super) use format::CalendarFormat;
+pub(super) use format::{CalendarFormat, calendar_value, markdown, preview, table_preview};
 pub(super) mod records;
 pub(super) mod references;
 
@@ -73,6 +71,7 @@ pub struct Action {
     pub confirm: Option<String>,
 }
 
+#[derive(Default)]
 pub struct Model {
     pub scope: usize,
     pub(super) page_token: Option<String>,
@@ -94,6 +93,7 @@ pub struct Model {
     pub(super) board_labels: BTreeMap<i64, String>,
     names: BTreeMap<(usize, usize), BTreeMap<i64, String>>,
     template: Option<Vec<Cell>>,
+    pub(super) csv_columns: Vec<usize>,
     records: Vec<Option<Record>>,
     main_ids: Vec<Option<i64>>,
     selections: Vec<Option<Record>>,
@@ -380,6 +380,7 @@ impl Model {
                 .collect(),
             delete_allowed: false,
             template: None,
+            csv_columns: Vec::new(),
             removed: BTreeSet::new(),
             defaults: BTreeMap::new(),
             board: OnceLock::new(),
