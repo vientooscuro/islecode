@@ -15,7 +15,8 @@ pub(super) fn token(value: &Value) -> Option<String> {
 
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum Change {
-    Data,
+    Patch,
+    Reload,
     Schema,
 }
 
@@ -41,7 +42,7 @@ pub(super) struct Live {
     wake: Option<(gpui::Subscription, gpui::Subscription)>,
     pending: BTreeMap<String, Change>,
     pub inflight: Option<Refresh>,
-    scheduled: bool,
+    scheduled: Option<(Duration, gpui::Task<()>)>,
     failures: u8,
     reread: Option<String>,
     online: Option<bool>,
@@ -77,7 +78,7 @@ impl Live {
     }
 
     fn waiting(&self) -> bool {
-        !self.pending.is_empty() && self.inflight.is_none() && !self.scheduled
+        !self.pending.is_empty() && self.inflight.is_none() && self.scheduled.is_none()
     }
 
     fn receive(&mut self, event: &Value) -> bool {
@@ -93,7 +94,8 @@ impl Live {
             let Some(token) = token(&page["token"]).filter(|t| self.watched.contains(t)) else { continue };
             let change = match page["kind"].as_str() {
                 Some("schema") => Change::Schema,
-                Some("patch" | "reload") if !self.paused.contains(&token) => Change::Data,
+                Some("patch") if !self.paused.contains(&token) => Change::Patch,
+                Some("reload") if !self.paused.contains(&token) => Change::Reload,
                 _ => continue,
             };
             if self.pending.get(&token).is_none_or(|&old| old != change && change == Change::Schema) {
@@ -138,6 +140,7 @@ impl View {
         }
         if self.live.pending.is_empty() {
             self.live.failures = 0;
+            self.live.scheduled = None;
             self.live.wake = None;
         }
         if tokens.is_empty() {
@@ -166,18 +169,18 @@ impl View {
         })
     }
 
-    fn begin_refresh(&mut self) {
-        // Prefer a schema change, then the parent. A parent may remove or rebind
-        // a child, in which case its obsolete token must never be read.
-        let request = self.models().filter_map(|model| {
+    // Prefer a schema change, then the parent. A parent may remove or rebind
+    // a child, in which case its obsolete token must never be read.
+    fn next_refresh(&self) -> Option<(usize, Change, &String)> {
+        self.models().filter_map(|model| {
             let token = model.page_token.as_ref()?;
-            let change = *self.live.pending.get(token)?;
-            Some((change != Change::Schema, model.scope, change, token))
-        }).min_by_key(|&(data, scope, ..)| (data, scope)).map(|(_, scope, change, token)| Refresh {
-            scope, change, token: token.clone(), restart: false,
-        });
-        let Some(refresh) = request else { return };
-        let scope = refresh.scope;
+            Some((model.scope, *self.live.pending.get(token)?, token))
+        }).min_by_key(|&(scope, change, _)| (change != Change::Schema, scope))
+    }
+
+    fn begin_refresh(&mut self) {
+        let Some((scope, change, token)) = self.next_refresh() else { return };
+        let refresh = Refresh { scope, change, token: token.clone(), restart: false };
         let query = if refresh.schema() { PageQuery::first(scope) } else { self.query_at(scope).clone() };
         self.live.inflight = Some(refresh);
         let mut op = self.start_page(scope, query);
@@ -257,11 +260,20 @@ impl Workbench {
         if !self.refresh_visible(tab, window, cx) {
             return;
         }
-        let Some(view) = self.ozma.get_mut(tab).filter(|v| v.live.waiting() && v.idle() && v.reply.is_some() && !v.protected(window)) else { return };
-        view.live.scheduled = true;
-        let millis = if view.live.failures == 0 { 250 } else { 500 << view.live.failures.min(5) };
-        let delay = cx.background_executor().timer(Duration::from_millis(millis));
-        cx.spawn_in(window, async move |wb, cx| {
+        let Some(view) = self.ozma.get_mut(tab).filter(|v| v.live.inflight.is_none() && !v.live.pending.is_empty()
+            && v.idle() && v.reply.is_some() && !v.protected(window)) else { return };
+        let Some((_, change, _)) = view.next_refresh() else { return };
+        let interval = Duration::from_millis(match (view.live.failures, change) {
+            (0, Change::Patch) => 16,
+            (0, _) => 250,
+            (failures, _) => 500 << failures.min(5),
+        });
+        // Keep a single deadline for the burst. A schema upgrade cancels a short patch timer.
+        if view.live.scheduled.as_ref().is_some_and(|(delay, _)| *delay == interval) {
+            return;
+        }
+        let delay = cx.background_executor().timer(interval);
+        let task = cx.spawn_in(window, async move |wb, cx| {
             delay.await;
             while let Ok(Some(wait)) = wb.read_with(cx, |wb, _| wb.ozma.wait_for_drain()) {
                 let _ = wait.await;
@@ -269,12 +281,13 @@ impl Workbench {
             let _ = wb.update_in(cx, |wb, window, cx| {
                 let visible = wb.refresh_visible(tab, window, cx);
                 let Some(view) = wb.ozma.get_mut(tab) else { return };
-                view.live.scheduled = false;
+                view.live.scheduled = None;
                 if visible && view.live.waiting() && view.idle() && view.reply.is_some() && !view.protected(window) {
                     view.begin_refresh();
                 }
             });
-        }).detach();
+        });
+        view.live.scheduled = Some((interval, task));
     }
 }
 

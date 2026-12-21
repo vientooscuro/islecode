@@ -69,7 +69,7 @@ fn save_prompt(view: &View) -> Option<CustomDialog> {
 impl View {
     // Keep the source field in place while a popover owns input. Mutations still check idle().
     fn show_controls(&self) -> bool {
-        self.idle() || self.picker.is_some() || self.live.inflight.is_some()
+        self.idle_except_inspector() || self.picker.is_some() || self.live.inflight.is_some()
     }
 }
 
@@ -364,19 +364,22 @@ impl Workbench {
             self.ozma_actions(Some(row), &model.row_actions[row], cx)
         };
         if table_row && model.attrs["soft_disabled"] != true && model.row_attrs[row]["soft_disabled"] != true {
-            let id = model.ui_id(format!("ozma-open-{row}"));
-            let button = if let Some(link) = model.row_link(row) {
-                self.ozma_link_control(self.ozma_icon_face(id, "open-preview", "Open Record"), scope, None, move |_| Some(link.clone()), cx)
-            } else {
-                self.ozma_icon_button(id, "open-preview", "Open Record", cx, move |wb, _, cx| {
-                    if let Some(view) = wb.ozma.as_mut().filter(|v| v.idle()) {
+            bar = bar.child(contextual(self.ozma_icon_button(
+                model.ui_id(format!("ozma-open-{row}")),
+                "open-preview",
+                "Open Record",
+                cx,
+                move |wb, w, cx| {
+                    if let Some(view) = wb.ozma.as_mut().filter(|v| v.idle() && v.can_edit_at(scope)) {
+                        if view.expanded_scope() == Some(scope) {
+                            w.focus(&view.focus, cx);
+                        }
                         view.set_detail(scope, Some(row));
                         view.load_visible(scope);
                         cx.notify();
                     }
-                })
-            };
-            bar = bar.child(contextual(button));
+                },
+            )));
         }
         if model.can_delete(row) {
             bar = bar.child(contextual(self.ozma_icon_button(
@@ -439,7 +442,7 @@ impl Workbench {
             }
             toolbar = toolbar.child(self.ozma_button("ozma-discard", "Discard", false, cx, |wb, _, cx| wb.discard_ozma(cx)));
         }
-        if !view.show_controls() {
+        if !view.show_controls() || view.expanded_scope().is_some() {
             return toolbar.into_any_element();
         }
         if view.detail.is_some() {
@@ -680,11 +683,12 @@ impl Workbench {
             .py(px(if view.design.native() { 6. } else { 10. }))
             .gap(px(if view.design.native() { 8. } else { 6. }));
         let layout = if view.detail.is_some() { Layout::Form } else { view.layout };
+        let expanded = view.expanded_scope().is_some();
         let mut header = div().flex().items_center().gap(px(8.)).flex_none().min_h(px(36.));
-        if !view.history.is_empty() && view.show_controls() && !view.dirty() {
+        if !expanded && !view.history.is_empty() && view.show_controls() && !view.dirty() {
             header = header.child(self.ozma_icon_button("ozma-back", "arrow-left", "Back", cx, |wb, _, cx| wb.ozma_back(cx)));
         }
-        if !view.dirty() && view.show_controls() && view.model.is_some() {
+        if !expanded && !view.dirty() && view.show_controls() && view.model.is_some() {
             let offset = view.route.query.offset;
             header = header.child(self.ozma_icon_button("ozma-reload", "refresh", "Refresh", cx, move |wb, _, cx| wb.ozma_page(0, offset, None, cx)));
         }
@@ -775,7 +779,7 @@ impl Workbench {
                     .when(!compact, |el| el.child(status)),
             );
         }
-        if view.model.is_some() && view.show_controls() {
+        if !expanded && view.model.is_some() && view.show_controls() {
             header = header.child(self.ozma_icon_button("ozma-more", "ellipsis", "View Options", cx, |wb, _, cx| {
                 if let Some(v) = wb.ozma.as_mut() {
                     v.grid.columns.layouts = !v.grid.columns.layouts;
@@ -784,7 +788,7 @@ impl Workbench {
                 }
             }));
         }
-        let inline_tools = layout == Layout::Form
+        let inline_tools = !expanded && layout == Layout::Form
             && view.design.cards()
             && !view.dirty()
             && view.detail.is_none()
@@ -795,7 +799,7 @@ impl Workbench {
             header = header.child(div().max_w(gpui::relative(0.6)).min_w_0().child(self.ozma_toolbar(view, model, cx)));
         }
         body = body.child(header);
-        if let Some(model) = &view.model
+        if !expanded && let Some(model) = &view.model
             && view.grid.columns.layouts
             && view.show_controls()
         {
@@ -856,7 +860,7 @@ impl Workbench {
                     return body.into_any_element();
                 }
             }
-        } else {
+        } else if !expanded {
             if layout == Layout::Table && (view.show_controls() || view.search.running == Some(0)) {
                 body = body.child(
                     div()
@@ -892,6 +896,12 @@ impl Workbench {
             {
                 frame = frame.child(self.ozma_toolbar(view, model, cx));
             }
+        }
+        if let Some(panel) = self.ozma_expanded_panel(view, window, cx) {
+            if view.text_edit.is_none() && (view.dirty() || view.uncertain) {
+                body = body.child(self.ozma_toolbar(view, model, cx));
+            }
+            return self.ozma_overlays(body.child(panel), view, window, cx);
         }
         let content = self.ozma_content(view, model, layout, window, cx);
         frame = frame.child(content);
@@ -956,8 +966,13 @@ impl Workbench {
             }
             frame = frame.child(footer);
         }
-        body = body.child(frame);
-        if let Some(select) = &view.selection {
+        self.ozma_overlays(body.child(frame), view, window, cx)
+    }
+
+    fn ozma_overlays(&self, mut body: gpui::Stateful<Div>, view: &View, window: &Window, cx: &mut Context<Self>) -> AnyElement {
+        if let Some(inspector) = &view.inspector {
+            body = body.child(self.ozma_inspector(inspector, cx));
+        } else if let Some(select) = &view.selection {
             body = body.child(self.ozma_overlay(self.ozma_selection(view, select, window, cx), cx));
         } else if let Some(picker) = &view.picker {
             body = body.child(self.ozma_popover(view, self.ozma_choices(view, picker, window, cx), cx));

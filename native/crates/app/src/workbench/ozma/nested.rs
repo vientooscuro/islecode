@@ -1,5 +1,6 @@
 //! FormControl.vue::user_view. Each placement owns a real page, grid and query defaults.
 //! The parent owns input, connection and transaction. Zero is always the root scope.
+mod expand;
 mod render;
 use super::{Grid, Layout, Model, PageQuery, PageRequest, View, Workbench, navigation, pages::PageMove};
 use gpui::Context;
@@ -18,6 +19,8 @@ pub(super) struct Nested {
     saved: BTreeMap<(usize, usize, usize), SavedPage>,
     parent_rows: BTreeMap<usize, super::model::records::SavedRows>,
     queue: VecDeque<usize>,
+    // Ancestors remain mounted in the model but only the top panel is laid out.
+    pub(super) expanded: Vec<usize>,
     serial: usize,
     recursive_loads: usize,
 }
@@ -39,6 +42,7 @@ struct Child {
     defaults: Value,
     read_only: bool,
     soft_disabled: bool,
+    expand_focus: std::cell::OnceCell<gpui::FocusHandle>,
     query: PageQuery,
     retry: Option<(PageQuery, PageMove)>,
     restore: Option<Box<super::table::SavedGrid>>,
@@ -96,10 +100,15 @@ impl Nested {
         }
         false
     }
+    fn remove_entry(&mut self, scope: usize) -> Option<Child> {
+        self.expanded.retain(|&s| s != scope);
+        self.entries.remove(&scope)
+    }
+
     fn prune(&mut self, scope: usize) {
         let remove = self.entries.keys().copied().filter(|&s| s != scope && self.contains(scope, s)).collect::<Vec<_>>();
         for s in remove {
-            if let Some(child) = self.entries.remove(&s) {
+            if let Some(child) = self.remove_entry(s) {
                 self.placements.remove(&(child.parent, child.row, child.col));
             }
         }
@@ -118,7 +127,7 @@ impl Nested {
             .collect::<Vec<_>>();
         for scope in removed {
             self.prune(scope);
-            self.entries.remove(&scope);
+            self.remove_entry(scope);
         }
         self.placements.clear();
         for (&scope, c) in &mut self.entries {
@@ -147,6 +156,7 @@ impl Nested {
     }
 
     pub fn discard(&mut self) {
+        self.expanded.clear();
         for child in self.entries.values_mut() {
             if let Some(model) = &mut child.model {
                 model.discard();
@@ -398,11 +408,12 @@ impl View {
         for s in stale {
             if !self.nested.dirty_below(s) {
                 self.nested.prune(s);
-                let Some(child) = self.nested.entries.remove(&s) else { continue };
+                let Some(child) = self.nested.remove_entry(s) else { continue };
                 self.nested.placements.remove(&(child.parent, child.row, child.col));
                 self.frames.remove_scope(s);
             }
         }
+        self.trim_expanded();
     }
 
     pub(super) fn dirty_children(&self, scope: usize, rows: &[usize]) -> bool {
@@ -454,7 +465,7 @@ impl View {
         let Some(model) = self.model_at(parent) else { return };
         let Some(target) = self.nested_target(model, row, col) else { return };
         let disabled = model.attr(row, col, "soft_disabled") == true;
-        if self.nested_limit(parent, &target).is_some() || model.attr(row, col, "visible") == false || (disabled && model.attrs["type"] != "form") {
+        if self.nested_limit(parent, &target).is_some() || !model.form_visible(row, col) || (disabled && model.attrs["type"] != "form") {
             return;
         }
         let link = model.value(row, col);
@@ -474,7 +485,7 @@ impl View {
                 return;
             }
             self.nested.prune(s);
-            self.nested.entries.remove(&s);
+            self.nested.remove_entry(s);
             self.frames.remove_scope(s);
         }
         if !manual && parent != 0 {
@@ -498,6 +509,7 @@ impl View {
                 defaults,
                 read_only,
                 soft_disabled,
+                expand_focus: Default::default(),
                 query,
                 retry: None,
                 restore,
@@ -584,6 +596,9 @@ impl View {
 
     pub(super) fn require_reload(&mut self, scope: usize, message: String, cx: &mut Context<Workbench>) {
         self.finish_page(scope, Some(PageMove::Reload));
+        // A hidden overlay must not keep the old field as a copy target or
+        // intercept the next Retry while its model is unavailable.
+        self.inspector = None;
         if self.page_dirty(scope) || self.uncertain {
             // A denied reconciliation must neither expose the old rows nor make the
             // outstanding changes eligible for another transaction.
@@ -604,6 +619,7 @@ impl View {
             self.status = message;
         } else {
             self.remove_branch(scope);
+            self.nested.expanded.retain(|&s| s != scope);
             let Some(entry) = self.nested.entries.get_mut(&scope) else { return };
             entry.grid = Grid::default();
             entry.query = PageQuery::first(scope);
@@ -632,7 +648,7 @@ impl View {
                 }
                 let disabled = model.attr(r, col, "soft_disabled") == true || !self.allows_actions_at(scope);
                 let read_only = disabled || !self.can_edit_at(scope) || model.attrs["read_only"] == true || model.attr(r, col, "read_only") == true;
-                child.read_only == read_only && child.soft_disabled == disabled && model.attr(r, col, "visible") != false
+                child.read_only == read_only && child.soft_disabled == disabled && model.form_visible(r, col)
                     && self.nested_target(model, r, col).is_some_and(|target| child.matches(&target, model.value(r, col)))
             });
             (id, row)
@@ -646,7 +662,7 @@ impl View {
                 self.nested.placements.insert((scope, row, child.col), id);
             } else {
                 self.remove_branch(id);
-                self.nested.entries.remove(&id);
+                self.nested.remove_entry(id);
             }
         }
     }
@@ -669,15 +685,18 @@ impl View {
         let children = self.nested.entries.values().filter(|c| c.parent == scope).map(|c| c.row).collect::<BTreeSet<_>>();
         let detail = self.detail_at(scope);
         let grid = self.grid_at(scope);
-        let quick = patch.as_ref().is_some_and(|p| p.replacements && children.is_empty() && detail.is_none() && grid.can_replace_cells(old, &page, &p.indices));
-        let saved = (!quick).then(|| grid.remember(old, detail));
-        let dormant = (!quick && self.search.scope != scope && grid.pending_search)
+        let widths = patch.as_ref()
+            .filter(|p| p.replacements && children.is_empty() && detail.is_none() && grid.can_replace_cells(old, &page, &p.indices))
+            .map(|p| grid.replacement_widths(old, &page, p));
+        let saved = widths.is_none().then(|| grid.remember(old, detail));
+        let dormant = (saved.is_some() && self.search.scope != scope && grid.pending_search)
             .then(|| (grid.filter.clone(), grid.local_filter));
         let child_rows = old.save_rows(&children);
         // Computed forms often have no row keys at all. Keep such a placement only
         // for the same projection, exact link, arguments, defaults and access mode.
         let anonymous = old.main == page.main && old.column_info == page.column_info
             && !old.column_attrs.iter().chain(&page.column_attrs).any(|c| c["entry_id"] == true);
+        let retained = patch.as_ref().filter(|_| anonymous).map(|delta| &delta.reverse[..old.rows.len()]);
         let placements: Vec<_> = children.iter().filter(|&&r| anonymous && old.main_id(r).is_none()).filter_map(|&r| {
             let to = if let Some(delta) = &patch {
                 // Never let a deleted row claim the destination of a move. An
@@ -713,7 +732,7 @@ impl View {
         };
         if let Some(saved) = saved {
             let scroll = grid.detail_scroll.offset();
-            *detail = grid.restore(&model, &query, events, *saved);
+            *detail = grid.restore_moved(&model, &query, events, *saved, retained);
             if let Some((filter, preview)) = dormant {
                 grid.filter = filter;
                 grid.pending_search = true;
@@ -725,11 +744,12 @@ impl View {
             if detail.is_some() {
                 grid.detail_scroll.set_offset(scroll);
             }
-        } else if let Some(patch) = &patch {
-            grid.replace_cells(&patch.indices);
+        } else if let (Some(patch), Some(widths)) = (&patch, widths) {
+            grid.replace_cells(&patch.indices, widths);
         }
         *current = Some(model);
         *committed = query;
+        self.trim_expanded();
         if self.model_at(self.search.scope).is_none() {
             self.search = Default::default();
             self.reset_input();

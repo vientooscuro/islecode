@@ -144,7 +144,7 @@ impl View {
                             patch,
                             events: None,
                             author: super::special::needs_author(&model),
-                            markup: super::markup::Markup::pending(&model),
+                            markup: super::markup::Markup::pending(&mut model),
                             pending: model.label_batches(&home).into(),
                             model,
                             request,
@@ -268,7 +268,16 @@ impl View {
                 }
                 return;
             }
-            Page::Main(page) => page,
+            Page::Main(mut page) => {
+                // Appends and sparse patches join the existing model and keep
+                // its resolved references, including errors awaiting Retry.
+                if (page.request.movement == PageMove::Append || page.patch.is_some())
+                    && let Some(model) = self.model_at(page.request.scope)
+                {
+                    page.markup.retain(|item| !item.resolved(model));
+                }
+                page
+            }
         };
         if page.author {
             self.phase = Phase::Labels(page);
@@ -280,6 +289,7 @@ impl View {
             self.send(request);
             return;
         }
+        self.inspector = None;
         self.finish_page(page.request.scope, None);
         let refresh = self.live.inflight.take();
         let schema = refresh.as_ref().is_some_and(|r| r.schema());
@@ -336,7 +346,7 @@ impl View {
             self.grid.replace(self.model.as_ref(), &model, &request.query, same_page, events);
         }
         self.route.query = request.query;
-        if self.search.scope != 0 || self.input.input.value.trim() != self.grid.filter {
+        if self.text_edit.is_some() || self.search.scope != 0 || self.input.input.value.trim() != self.grid.filter {
             self.search.scope = 0;
             self.reset_input();
         }

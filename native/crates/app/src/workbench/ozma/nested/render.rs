@@ -81,6 +81,7 @@ impl Workbench {
             .and_then(|s| view.nested.entries.get(s))
             .filter(|child| child.matches(&target, link));
         let loaded = entry.and_then(|c| c.model.as_ref());
+        let expanded = loaded.is_some_and(|m| view.expanded_scope() == Some(m.scope));
         // UserView.vue emits the source name until it has a title, including after a failed load.
         let title = field_caption
             .or_else(|| {
@@ -101,7 +102,11 @@ impl Workbench {
             .gap(px(5.))
             .px(px(8.))
             .min_h(px(34.))
-            .child(div().flex_1().min_w_0().truncate().font_weight(FontWeight::SEMIBOLD).child(title.clone()));
+            .when(form, |d| d.flex_wrap().py(px(3.)))
+            .child(div().flex_1().min_w_0()
+                .when(form, |d| d.min_w(px(96.)).line_height(px(18.)))
+                .when(!form, |d| d.truncate())
+                .font_weight(FontWeight::SEMIBOLD).child(title.clone()));
         if let Some(m) = loaded {
             if m.dirty() {
                 header = header.child(div().size(px(7.)).rounded_full().bg(self.color("editorWarning.foreground")));
@@ -142,8 +147,11 @@ impl Workbench {
                 }
                 if child.detail.is_some() && child.target["new"] != true {
                     header = header.child(
-                        self.ozma_icon_button(m.ui_id("ozma-close-detail"), "arrow-left", "Back to Related Records", cx, move |wb, _, cx| {
+                        self.ozma_icon_button(m.ui_id("ozma-close-detail"), "arrow-left", "Back to Related Records", cx, move |wb, window, cx| {
                             if let Some(v) = wb.ozma.as_mut().filter(|v| v.idle()) {
+                                if expanded {
+                                    window.focus(&v.focus, cx);
+                                }
                                 v.set_detail(scope, None);
                                 cx.notify();
                             }
@@ -177,12 +185,18 @@ impl Workbench {
                         }));
                     }
                 }
+                if form && !disabled && !child.soft_disabled && limit.is_none() {
+                    header = self.ozma_expand_header(header, child, m, expanded, cx);
+                }
                 if view.can_edit_at(scope)
                     && m.can_insert()
                     && (m.blank || (child.target["new"] != true && child.detail.is_none() && matches!(view.layout_at(scope), Layout::Table | Layout::Form)))
                 {
                     header = header.child(
-                        self.ozma_icon_button(m.ui_id("ozma-new"), "add", if m.blank { "Use Defaults" } else { "Add Record" }, cx, move |wb, _, cx| {
+                        self.ozma_icon_button(m.ui_id("ozma-new"), "add", if m.blank { "Use Defaults" } else { "Add Record" }, cx, move |wb, window, cx| {
+                            if expanded && let Some(view) = wb.ozma.as_ref() {
+                                window.focus(&view.focus, cx);
+                            }
                             wb.ozma_insert_at(scope, vec![], cx)
                         }),
                     );
@@ -201,7 +215,8 @@ impl Workbench {
             .id(key.clone())
             .role(Role::Group)
             .aria_label(title)
-            .flex_none()
+            .when(expanded, |el| el.flex_1().min_h_0())
+            .when(!expanded, |el| el.flex_none())
             .w_full()
             .min_w_0()
             .flex()
@@ -240,6 +255,9 @@ impl Workbench {
                     body = body.child(self.ozma_links(scope, panel, None, &format!("{key}-actions"), cx));
                 }
             }
+        }
+        if expanded {
+            return body.child(self.ozma_content(view, m, layout, window, cx)).into_any_element();
         }
         let height = model.attr(row, col, "control_height").as_f64().map(|h| h.clamp(100., 1200.) as f32);
         let record = child.detail.or_else(|| (m.rows.len() == 1).then_some(0));

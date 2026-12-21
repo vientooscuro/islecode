@@ -324,6 +324,9 @@ impl Workbench {
         if self.ozma.draining() || self.ozma_note_shortcut(key, window, cx) {
             return true;
         }
+        if self.ozma.as_ref().is_some_and(|v| v.inspector.is_some()) {
+            return self.ozma_inspector_key(key, window, cx);
+        }
         if self.ozma.as_ref().is_some_and(|v| v.picker.is_some()) {
             return self.ozma_option_key(key, window, cx);
         }
@@ -332,6 +335,14 @@ impl Workbench {
         }
         if self.ozma.as_ref().is_some_and(|v| v.calendar.is_some()) {
             return self.ozma_calendar_key(&key.key, cx);
+        }
+        if key.key == "escape"
+            && let Some(view) = self.ozma.as_ref().filter(|v| v.idle() && v.input.view.marked.is_none())
+            && !view.input.focus.is_focused(window)
+            && let Some(scope) = view.expanded_scope()
+        {
+            self.ozma_escape_panel(scope, window, cx);
+            return true;
         }
         if self.ozma.as_ref().is_some_and(|v| v.parent.is_some())
             && key.key == "s"
@@ -350,14 +361,16 @@ impl Workbench {
             && !key.modifiers.control
             && !key.modifiers.platform
             && !key.modifiers.alt
-            && self.editor_focus.is_focused(window)
-            && let Some(view) = self
-                .ozma
-                .as_mut()
-                .filter(|v| v.idle() && v.detail.is_none() && v.layout == Layout::Table && v.model.is_some())
+            && let Some(view) = self.ozma.as_mut().filter(|v| v.idle())
+            && (self.editor_focus.is_focused(window) || view.expanded_scope().is_some() && !view.input.focus.is_focused(window))
         {
-            if view.search.scope != 0 {
+            let scope = view.expanded_scope().unwrap_or(0);
+            if view.detail_at(scope).is_some() || view.layout_at(scope) != Layout::Table || view.model_at(scope).is_none() {
+                return false;
+            }
+            if view.search.scope != scope {
                 view.search = Default::default();
+                view.search.scope = scope;
                 view.reset_input();
                 view.resume_search(cx);
             }

@@ -298,7 +298,13 @@ impl Workbench {
         let attrs = |key: &str| model.row_attrs[row].get(key).unwrap_or(&model.attrs[key]);
         let hc = self.theme.kind.is_high_contrast();
         let colors = if hc { base } else { base.resolve(attrs("card_variant"), attrs("card_color"), true) };
-        let label: SharedString = card.lines.first().map_or("No Title", |&c| model.rows[row][c].card_text()).to_owned().into();
+        let label: SharedString = card
+            .lines
+            .first()
+            .map(|&col| model.rows[row][col].card_text())
+            .or_else(|| model.board_row_title(row))
+            .map_or_else(|| format!("Record {}", view.offset_at(scope) + row + 1), str::to_owned)
+            .into();
         let focus = self.color("focusBorder");
         let board_enabled = view.idle() && view.allows_actions_at(scope) && model.attrs["soft_disabled"] != true;
         let can_edit = board_enabled && view.can_edit_at(scope);
@@ -331,7 +337,7 @@ impl Workbench {
                 row,
                 workbench: cx.entity_id(),
                 generation: board.generation.clone(),
-                label,
+                label: label.clone(),
                 colors,
             };
             let keyboard = payload.clone();
@@ -370,12 +376,24 @@ impl Workbench {
             body = body
                 .tab_index(0)
                 .role(Role::Link)
-                .aria_label("Open Card")
+                .aria_label(format!("Open Card {label}"))
                 .cursor_pointer()
                 .focus_visible(move |s| s.border_1().border_color(focus));
             body = self.ozma_link_control(body, scope, None, move |_| Some(link.clone()), cx);
         }
-        for &col in &card.lines {
+        if card.lines.is_empty() {
+            body = body.child(
+                div()
+                    .id(("ozma-board-fallback", row))
+                    .debug_selector(move || format!("ozma-board-fallback-{row}"))
+                    .px(px(4.))
+                    .h(px(24.))
+                    .font_weight(FontWeight::SEMIBOLD)
+                    .truncate()
+                    .child(label),
+            );
+        }
+        for (line_index, &col) in card.lines.iter().enumerate() {
             let cell = &model.rows[row][col];
             let variant_attr = model.attr(row, col, "cell_variant");
             let color = model.attr(row, col, "cell_color");
@@ -393,6 +411,8 @@ impl Workbench {
                 .px(px(4.))
                 .h(px(24.))
                 .rounded(px(8.))
+                .when(line_index == 0, |d| d.font_weight(FontWeight::SEMIBOLD))
+                .when(line_index > 0, |d| d.text_size(px(if view.design.native() { 13. } else { 14. })))
                 .text_color(line.fg)
                 .bg(line.bg);
             if let Some(icon) = model.attr(row, col, "icon").as_str() {
@@ -426,11 +446,14 @@ impl Workbench {
             } else {
                 (format!("ozma-open-{row}"), "open-preview", "Open Record")
             };
-            let button = self.ozma_icon_button(model.ui_id(id), icon, title, cx, move |wb, _, cx| {
+            let button = self.ozma_icon_button(model.ui_id(id), icon, title, cx, move |wb, window, cx| {
                 let Some(view) = wb.ozma.as_mut().filter(|v| v.idle() && (!edit || v.can_edit_at(scope)) && v.allows_actions_at(scope)) else { return };
                 if let Some(board) = view.model_at(scope).and_then(|m| Board::get(m).ok())
                     && Arc::ptr_eq(&generation, &board.generation)
                 {
+                    if view.expanded_scope() == Some(scope) {
+                        window.focus(&view.focus, cx);
+                    }
                     view.set_detail(scope, Some(row));
                     view.load_visible(scope);
                     cx.notify();

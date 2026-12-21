@@ -37,12 +37,18 @@ fn required(model: &Model, col: usize) -> bool {
     model.attrs["editorial_required_columns"].as_array().is_some_and(|cols| cols.contains(name))
 }
 
+impl Model {
+    pub(super) fn fixed(&self, col: usize) -> bool {
+        crate::contextkey::truthy(self.column_attr(col, "fixed")) || required(self, col)
+    }
+}
+
 impl Grid {
     pub(super) fn project(&mut self, model: &Model) {
         self.cols = (0..model.columns.len())
-            .filter(|&c| model.column_attrs[c]["visible"] != false && (!self.columns.hidden.contains(&c) || required(model, c)))
+            .filter(|&c| model.column_visible(c) && (!self.columns.hidden.contains(&c) || required(model, c)))
             .collect();
-        self.cols.sort_by_key(|&col| model.column_attrs[col]["fixed"] != true);
+        self.cols.sort_by_key(|&col| !model.fixed(col));
         if self.order.is_some_and(|(col, _)| !self.cols.contains(&col)) {
             self.order = None
         }
@@ -50,7 +56,7 @@ impl Grid {
     }
 
     fn toggle(&mut self, model: &Model, col: usize) {
-        if required(model, col) || model.column_attrs[col]["visible"] == false {
+        if required(model, col) || !model.column_visible(col) {
             return;
         }
         if !self.columns.hidden.remove(&col) {
@@ -147,17 +153,19 @@ impl Workbench {
             .border_1()
             .border_color(p.border)
             .rounded(px(9.));
-        for (col, name) in model.columns.iter().enumerate() {
-            if model.column_attrs[col]["visible"] == false {
+        for col in 0..model.columns.len() {
+            if !model.column_visible(col) {
                 continue;
             }
-            let on = !view.grid.columns.hidden.contains(&col);
-            let locked = required(model, col) || (on && view.grid.cols.len() == 1);
+            let name = model.column_caption(col);
+            let required = required(model, col);
+            let on = required || !view.grid.columns.hidden.contains(&col);
+            let locked = required || (on && view.grid.cols.len() == 1);
             let mut option = div()
                 .id(("ozma-visible", col))
                 .debug_selector(move || format!("ozma-visible-{col}"))
                 .role(Role::CheckBox)
-                .aria_label(name.clone())
+                .aria_label(name.to_owned())
                 .flex()
                 .items_center()
                 .gap(px(5.))
@@ -177,7 +185,7 @@ impl Workbench {
                     13.,
                     if on { p.accent } else { p.muted },
                 ))
-                .child(div().truncate().max_w(px(196.)).child(name.clone()));
+                .child(div().truncate().max_w(px(196.)).child(name.to_owned()));
             if !locked {
                 option = option
                     .tab_index(0)

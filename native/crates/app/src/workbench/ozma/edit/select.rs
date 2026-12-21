@@ -105,8 +105,8 @@ impl Selection {
                 return;
             }
         };
-        let columns = (0..model.columns.len()).filter(|&i| model.column_attrs[i]["visible"] != false).collect::<Vec<_>>();
-        self.headers = columns.iter().map(|&i| model.columns[i].clone()).collect();
+        let columns = (0..model.columns.len()).filter(|&i| model.column_visible(i)).collect::<Vec<_>>();
+        self.headers = columns.iter().map(|&i| model.column_caption(i).to_owned()).collect();
         self.more = more;
         for (row, cells) in model.rows.iter().enumerate() {
             let Some(id) = model.selection_id(row, &self.entity) else { continue };
@@ -116,7 +116,7 @@ impl Selection {
             let cells = columns
                 .iter()
                 .map(|&i| {
-                    if model.attr(row, i, "visible") == false || !model.control(row, i).is_empty() {
+                    if !model.visible(row, i) || !model.control(row, i).is_empty() {
                         return String::new();
                     }
                     cells[i].display.chars().take(256).collect::<String>()

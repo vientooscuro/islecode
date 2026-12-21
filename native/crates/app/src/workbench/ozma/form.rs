@@ -257,7 +257,10 @@ impl Workbench {
                 .when(inline, |d| d.min_h(px(33.)).items_center().when(index > 0, |d| d.border_t_1().border_color(p.border)))
                 .when(!inline, |d| d.flex_col().when(!embed || caption.is_some() || fields.len() > 1, |d| d.p(px(7.))));
             if let Some(caption) = caption {
+                let selector = model.ui_id(format!("ozma-caption-{row}-{col}"));
                 let mut label = div()
+                    .id(selector.clone())
+                    .debug_selector(move || selector.clone())
                     .flex()
                     .items_center()
                     .gap(px(4.))
@@ -265,7 +268,7 @@ impl Workbench {
                     .text_size(px(if inline { 13. } else { 12. }))
                     .when(!inline, |d| d.font_weight(FontWeight::MEDIUM))
                     .when(inline, |d| d.max_w(relative(0.48)).min_w_0())
-                    .child(div().truncate().child(caption.to_owned()));
+                    .child(div().min_w_0().child(caption.to_owned()));
                 if cell.required || (!cell.nullable && view.writable_form_field(model, row, col, field.disabled)) {
                     label = label.child(div().text_color(self.color("errorForeground")).child("*"));
                 }
