@@ -24,7 +24,7 @@
 	"updateUrl": null,
 	"downloadUrl": null,
 	"releaseNotesUrl": null,
-	"release": 4,
+	"release": 5,
 	"extensionEnabledApiProposals": {
 		"rscode.xcode": [
 			"contribTitleBar"
