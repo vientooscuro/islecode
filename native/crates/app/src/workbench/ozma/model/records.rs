@@ -31,7 +31,7 @@ pub(in crate::workbench::ozma) struct SavedRows {
 }
 
 pub(in crate::workbench::ozma) struct SavedDetail {
-    row: usize,
+    pub(in crate::workbench::ozma) row: usize,
     links: Vec<(usize, Field)>,
 }
 

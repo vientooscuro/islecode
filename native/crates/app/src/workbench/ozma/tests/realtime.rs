@@ -1,0 +1,436 @@
+//! OzmaCRM e2e/realtime.spec.js, through the normal native command and its single reply.
+use super::*;
+use gpui::{Entity, EntityInputHandler, VisualTestContext};
+use std::time::Duration;
+
+type Request = oneshot::Receiver<Result<Value, Value>>;
+const FIRST: &str = "01234567-89ab-4cde-8fab-000000000001";
+const SECOND: &str = "01234567-89ab-4cde-8fab-000000000002";
+const THIRD: &str = "01234567-89ab-4cde-8fab-000000000003";
+const FOURTH: &str = "01234567-89ab-4cde-8fab-000000000004";
+
+fn invoke(wb: &Entity<Workbench>, cx: &mut VisualTestContext, data: Value) -> Outcome {
+    let result = wb.update_in(cx, |wb, window, cx| wb.execute_command("_isle.ozma.userView", vec![data], window, cx));
+    cx.run_until_parked();
+    result
+}
+
+fn open(wb: &Entity<Workbench>, cx: &mut VisualTestContext, session: &str) {
+    wb.update_in(cx, |_, window, _| window.activate_window());
+    cx.run_until_parked();
+    let payload = json!({"open":true,"session":session,"routingKey":FOURTH,"schema":"crm","args":{"state":"open"}});
+    assert!(matches!(invoke(wb, cx, payload), Outcome::Ready(Ok(_))));
+}
+
+fn reply(wb: &Entity<Workbench>, cx: &mut VisualTestContext, payload: Value) -> Request {
+    let Outcome::Pending(rx) = invoke(wb, cx, payload) else { panic!("lost the native command reply") };
+    rx
+}
+
+fn sent(rx: &mut Request) -> Value {
+    rx.try_recv().unwrap().expect("expected a refresh on the previous native reply").unwrap()
+}
+
+fn advance(cx: &mut VisualTestContext, millis: u64) {
+    cx.executor().advance_clock(Duration::from_millis(millis));
+    cx.run_until_parked();
+}
+
+fn event(wb: &Entity<Workbench>, cx: &mut VisualTestContext, token: &str, kind: &str) {
+    let payload = json!({"session":"one","realtime":{"online":true,"pages":[{"token":token,"kind":kind}]}});
+    assert!(matches!(invoke(wb, cx, payload), Outcome::Ready(Ok(Value::Null))));
+}
+
+fn table(rows: &[(i64, &str)]) -> Value {
+    let mut page = model::records::tests::writable();
+    page["result"]["rows"] = Value::Array(rows.iter().map(|(id, value)| {
+        json!({"mainId":id,"domainId":1,"entityIds":{"1":{"id":id}},"values":[{"value":value},{"value":"new"},{}]})
+    }).collect());
+    page
+}
+
+#[gpui::test]
+fn sparse_rows_move_atomically_preserving_selection_and_the_current_reply(cx: &mut gpui::TestAppContext) {
+    let (wb, cx) = fixture(cx);
+    open(&wb, cx, "one");
+    let data = json!({"session":"one","view":table(&[(7,"one"),(8,"two"),(9,"old"),(10,"remove")]),"pageToken":FIRST});
+    let mut pending = reply(&wb, cx, data);
+    click(cx, "ozma-check-0");
+    event(&wb, cx, THIRD, "reload");
+    advance(cx, 400);
+    assert!(pending.try_recv().unwrap().is_none());
+    event(&wb, cx, FIRST, "patch");
+    event(&wb, cx, FIRST, "patch");
+    advance(cx, 400);
+    let refresh = sent(&mut pending);
+    assert_eq!(refresh["type"], "load");
+    assert_eq!(refresh["args"], json!({"state":"open"}));
+    assert_eq!(refresh["realtime"], FIRST);
+    // This notification must not be interpreted as the in-flight page response.
+    event(&wb, cx, FIRST, "patch");
+    let mut next = reply(&wb, cx, json!({
+        "session":"one","view":table(&[(9,"updated"),(11,"new")]),"pageToken":SECOND,"more":false,"pageSize":50,
+        "rowPatch":{"base":FIRST,"length":4,"moves":[[1,0],[0,1]],"indices":[2,3]}
+    }));
+    wb.update(cx, |wb, _| {
+        let view = wb.ozma.as_ref().unwrap();
+        let model = view.model.as_ref().unwrap();
+        assert_eq!(model.rows.len(), 4);
+        assert_eq!(view.route.query.loaded, 4);
+        assert_eq!((0..4).map(|row| model.value(row, 0).as_str().unwrap()).collect::<Vec<_>>(), ["two", "one", "updated", "new"]);
+        assert_eq!(view.grid.selected, std::collections::BTreeSet::from([1]));
+    });
+    event(&wb, cx, FIRST, "reload");
+    advance(cx, 2000);
+    assert!(next.try_recv().unwrap().is_none());
+    wb.update(cx, |wb, _| {
+        let model = wb.ozma.as_mut().unwrap().model.as_mut().unwrap();
+        model.edit(1, 0, Some("after")).unwrap();
+        assert_eq!(model.value(1, 0), "after");
+        assert_eq!(model.operations()[0]["id"], 7);
+    });
+}
+
+#[gpui::test]
+fn hidden_drafts_composition_and_focus_defer_a_refresh_and_failure_keeps_it_retryable(cx: &mut gpui::TestAppContext) {
+    let (wb, cx) = fixture(cx);
+    open(&wb, cx, "one");
+    let mut first = reply(&wb, cx, json!({"session":"one","view":table(&[(7,"original")]),"pageToken":FIRST}));
+    open(&wb, cx, "two");
+    let mut second = reply(&wb, cx, json!({"session":"two","view":table(&[(7,"other")]),"pageToken":SECOND}));
+    event(&wb, cx, FIRST, "reload");
+    advance(cx, 1000);
+    assert!(first.try_recv().unwrap().is_none());
+    click(cx, "tab-name-0");
+    click(cx, "ozma-input");
+    wb.update_in(cx, |wb, w, cx| wb.replace_and_mark_text_in_range(None, "京", Some(1..1), w, cx));
+    advance(cx, 1000);
+    assert!(first.try_recv().unwrap().is_none());
+    wb.update_in(cx, |wb, w, cx| wb.replace_text_in_range(None, "", w, cx));
+    advance(cx, 1000);
+    assert!(first.try_recv().unwrap().is_none());
+    wb.update_in(cx, |wb, window, cx| {
+        window.focus(&wb.editor_focus, cx);
+        let view = wb.ozma.as_mut().unwrap();
+        view.model.as_mut().unwrap().edit(0, 0, Some("local")).unwrap();
+        view.changed(cx);
+    });
+    advance(cx, 1000);
+    assert!(first.try_recv().unwrap().is_none());
+    wb.update(cx, |wb, cx| wb.discard_ozma(cx));
+    advance(cx, 2000);
+    assert_eq!(sent(&mut first)["realtime"], FIRST);
+    let mut retry = reply(&wb, cx, json!({"session":"one","error":"Request failed"}));
+    wb.update(cx, |wb, _| assert_eq!(wb.ozma.as_ref().unwrap().model.as_ref().unwrap().value(0, 0), "original"));
+    advance(cx, 2000);
+    assert_eq!(sent(&mut retry)["realtime"], FIRST);
+    assert!(second.try_recv().unwrap().is_none());
+}
+
+#[gpui::test]
+fn parent_without_ids_keeps_paused_and_live_children_independent_until_schema_changes(cx: &mut gpui::TestAppContext) {
+    let (wb, cx) = fixture(cx);
+    let parent = json!({
+        "info":{"columns":[{"name":"live","valueType":{"type":"json"}},{"name":"paused","valueType":{"type":"json"}}]},
+        "result":{"attributes":{"type":"form"},"columnAttributes":[{"control":"user_view"},{"control":"user_view"}],
+            "rows":[{"values":[{"value":{"ref":{"name":"live"},"args":{}}},{"value":{"ref":{"name":"paused"},"args":{}}}]}]}
+    });
+    open(&wb, cx, "one");
+    let mut root = reply(&wb, cx, json!({"session":"one","view":parent,"pageToken":FIRST}));
+    assert_eq!(sent(&mut root)["target"]["name"], "live");
+    let mut live = reply(&wb, cx, json!({"session":"one","view":table(&[(1,"live0")]),"pageToken":SECOND}));
+    assert_eq!(sent(&mut live)["target"]["name"], "paused");
+    let mut paused = table(&[(2, "paused0")]);
+    paused["result"]["attributes"]["realtime"] = false.into();
+    let mut pending = reply(&wb, cx, json!({"session":"one","view":paused,"pageToken":THIRD}));
+    event(&wb, cx, FIRST, "reload");
+    event(&wb, cx, SECOND, "reload");
+    advance(cx, 400);
+    assert_eq!(sent(&mut pending)["scope"], 0);
+    let mut next = reply(&wb, cx, json!({"session":"one","view":parent,"pageToken":FOURTH}));
+    advance(cx, 1000);
+    assert_eq!(sent(&mut next)["realtime"], SECOND);
+    let mut idle = reply(&wb, cx, json!({"session":"one","view":table(&[(1,"live1")]),"pageToken":FIRST}));
+    advance(cx, 1500);
+    assert!(idle.try_recv().unwrap().is_none());
+    wb.update(cx, |wb, _| {
+        let view = wb.ozma.as_ref().unwrap();
+        assert_eq!(view.model_at(1).unwrap().value(0, 0), "live1");
+        assert_eq!(view.model_at(2).unwrap().value(0, 0), "paused0");
+    });
+    event(&wb, cx, THIRD, "schema");
+    advance(cx, 400);
+    assert_eq!(sent(&mut idle)["autoPage"], true);
+}
+
+#[gpui::test]
+fn search_entered_during_a_slow_refresh_takes_the_next_reply(cx: &mut gpui::TestAppContext) {
+    let (wb, cx) = fixture(cx);
+    open(&wb, cx, "one");
+    let mut initial = reply(&wb, cx, json!({"session":"one","view":table(&[(7,"old")]),"pageToken":FIRST}));
+    event(&wb, cx, FIRST, "reload");
+    advance(cx, 400);
+    assert_eq!(sent(&mut initial)["realtime"], FIRST);
+    click(cx, "ozma-input");
+    cx.simulate_input("north");
+    cx.simulate_keystrokes("enter");
+    let mut pending = reply(&wb, cx, json!({"session":"one","view":table(&[(8,"stale")]),"pageToken":SECOND}));
+    advance(cx, 1000);
+    let query = sent(&mut pending);
+    assert_eq!(query["search"], "north");
+    assert!(query.get("realtime").is_none());
+    wb.update(cx, |wb, _| {
+        let view = wb.ozma.as_ref().unwrap();
+        assert_eq!(view.grid.filter, "north");
+        assert_eq!(view.input.input.value, "north");
+        assert_eq!(view.model_at(0).unwrap().value(0, 0), "old");
+    });
+}
+
+fn paired_children(wb: &Entity<Workbench>, cx: &mut VisualTestContext) -> Request {
+    let parent = json!({
+        "info":{"columns":[{"name":"left","valueType":{"type":"json"}},{"name":"right","valueType":{"type":"json"}}]},
+        "result":{"attributes":{"type":"form","block_sizes":[12]},"columnAttributes":[{"control":"user_view","caption":false},{"control":"user_view","caption":false}],
+            "rows":[{"values":[{"value":{"ref":{"name":"left"},"args":{}}},{"value":{"ref":{"name":"right"},"args":{}}}]}]}
+    });
+    let mut root = reply(wb, cx, json!({"session":"one","view":parent,"pageToken":FIRST}));
+    assert_eq!(sent(&mut root)["scope"], 1);
+    let mut left = reply(wb, cx, json!({"session":"one","view":table(&[(7,"north")]),"pageToken":SECOND}));
+    assert_eq!(sent(&mut left)["scope"], 2);
+    reply(wb, cx, json!({"session":"one","view":table(&[(9,"right")]),"pageToken":THIRD}))
+}
+
+#[gpui::test]
+fn an_inactive_child_search_does_not_starve_a_sibling_subscription(cx: &mut gpui::TestAppContext) {
+    let (wb, cx) = fixture(cx);
+    open(&wb, cx, "one");
+    let mut pending = paired_children(&wb, cx);
+    click(cx, "ozma-child-1-input");
+    cx.simulate_input("north");
+    click(cx, "ozma-child-2-input");
+    cx.simulate_keystrokes("escape");
+    event(&wb, cx, THIRD, "patch");
+    advance(cx, 1000);
+    assert_eq!(sent(&mut pending)["realtime"], THIRD);
+    let mut after = reply(&wb, cx, json!({"session":"one","view":table(&[(9,"updated")]),"pageToken":FOURTH}));
+    advance(cx, 1000);
+    assert!(after.try_recv().unwrap().is_none());
+    click(cx, "ozma-child-1-input");
+    advance(cx, 1000);
+    let query = sent(&mut after);
+    assert_eq!(query["scope"], 1);
+    assert_eq!(query["search"], "north");
+}
+
+#[gpui::test]
+fn an_explicit_move_beats_a_deleted_anonymous_parent_with_the_same_link(cx: &mut gpui::TestAppContext) {
+    let (wb, cx) = fixture(cx);
+    open(&wb, cx, "one");
+    let row = json!({"values":[{"value":{"ref":{"name":"items"},"args":{}}}]});
+    let mut parent = json!({
+        "info":{"columns":[{"name":"items","valueType":{"type":"json"}}]},
+        "result":{"attributes":{"type":"form"},"columnAttributes":[{"control":"user_view"}],"rows":[row,row]}
+    });
+    let mut root = reply(&wb, cx, json!({"session":"one","view":parent,"pageToken":FIRST}));
+    assert_eq!(sent(&mut root)["scope"], 1);
+    let mut first = reply(&wb, cx, json!({"session":"one","view":table(&[(7,"discard")]),"pageToken":SECOND}));
+    wb.update(cx, |wb, _| wb.ozma.as_mut().unwrap().load_visible_row(0, 1));
+    assert_eq!(sent(&mut first)["scope"], 2);
+    let mut second = reply(&wb, cx, json!({"session":"one","view":table(&[(8,"retain")]),"pageToken":THIRD}));
+    event(&wb, cx, FIRST, "patch");
+    advance(cx, 400);
+    assert_eq!(sent(&mut second)["realtime"], FIRST);
+    parent["result"]["rows"] = json!([]);
+    let mut idle = reply(&wb, cx, json!({
+        "session":"one","view":parent,"pageToken":FOURTH,
+        "rowPatch":{"base":FIRST,"length":1,"moves":[[0,1]],"indices":[]}
+    }));
+    assert!(idle.try_recv().unwrap().is_none());
+    wb.update(cx, |wb, _| {
+        let view = wb.ozma.as_ref().unwrap();
+        assert!(view.model_at(1).is_none());
+        assert_eq!(view.model_at(2).unwrap().value(0, 0), "retain");
+    });
+}
+
+#[gpui::test]
+fn an_invalid_internal_delta_retries_as_a_full_read_without_advancing_the_page(cx: &mut gpui::TestAppContext) {
+    let (wb, cx) = fixture(cx);
+    open(&wb, cx, "one");
+    let mut initial = reply(&wb, cx, json!({"session":"one","view":table(&[(7,"old")]),"pageToken":FIRST}));
+    event(&wb, cx, FIRST, "patch");
+    advance(cx, 400);
+    assert_eq!(sent(&mut initial)["realtime"], FIRST);
+    let mut pending = reply(&wb, cx, json!({
+        "session":"one","view":table(&[(8,"stale")]),"pageToken":SECOND,
+        "rowPatch":{"base":THIRD,"length":1,"moves":[],"indices":[0]}
+    }));
+    advance(cx, 2000);
+    let query = sent(&mut pending);
+    assert_eq!(query["type"], "load");
+    assert!(query.get("realtime").is_none());
+    wb.update(cx, |wb, _| assert_eq!(wb.ozma.as_ref().unwrap().model_at(0).unwrap().value(0, 0), "old"));
+}
+
+#[gpui::test]
+fn unchanged_permissions_advance_only_the_page_token(cx: &mut gpui::TestAppContext) {
+    let (wb, cx) = fixture(cx);
+    open(&wb, cx, "one");
+    let mut initial = reply(&wb, cx, json!({"session":"one","view":table(&[(7,"original")]),"pageToken":FIRST}));
+    click(cx, "ozma-check-0");
+    let before = wb.update(cx, |wb, _| wb.ozma.as_ref().unwrap().revision);
+    event(&wb, cx, FIRST, "patch");
+    advance(cx, 400);
+    assert_eq!(sent(&mut initial)["realtime"], FIRST);
+    let mut idle = reply(&wb, cx, json!({"session":"one","base":FIRST,"unchanged":true,"pageToken":SECOND}));
+    wb.update(cx, |wb, _| {
+        let view = wb.ozma.as_ref().unwrap();
+        assert_eq!(view.revision, before);
+        assert!(view.grid.selected.contains(&0));
+        assert_eq!(view.model_at(0).unwrap().page_token.as_deref(), Some(SECOND));
+        assert_eq!(view.model_at(0).unwrap().value(0, 0), "original");
+    });
+    event(&wb, cx, FIRST, "patch");
+    advance(cx, 2000);
+    assert!(idle.try_recv().unwrap().is_none());
+    event(&wb, cx, SECOND, "patch");
+    advance(cx, 400);
+    assert_eq!(sent(&mut idle)["realtime"], SECOND);
+}
+
+#[gpui::test]
+fn patch_moves_anonymous_group_anchors_only_while_the_original_row_survives(cx: &mut gpui::TestAppContext) {
+    let (wb, cx) = fixture(cx);
+    open(&wb, cx, "one");
+    let page = |rows: &[(i64, i64)]| json!({
+        "info":{"columns":[{"name":"group","valueType":{"type":"int"}},{"name":"total","valueType":{"type":"int"}}]},
+        "result":{"attributes":{"type":"table"},"columnAttributes":[{},{}],
+            "rows":rows.iter().map(|(group,total)| json!({"values":[{"value":group},{"value":total}]})).collect::<Vec<_>>()}
+    });
+    let mut pending = reply(&wb, cx, json!({"session":"one","view":page(&[(2,360),(3,190)]),"pageToken":FIRST}));
+    click(cx, "ozma-check-0");
+    click(cx, "ozma-check-1");
+    click(cx, "ozma-open-1");
+    wb.update(cx, |wb, _| {
+        let view = wb.ozma.as_mut().unwrap();
+        assert_eq!(view.detail, Some(1));
+        view.grid.collapsed.insert((1, 0, 0));
+        view.grid.list.scroll_to(gpui::ListOffset { item_ix: 1, offset_in_item: gpui::px(5.) });
+    });
+    event(&wb, cx, FIRST, "patch");
+    advance(cx, 280);
+    assert_eq!(sent(&mut pending)["realtime"], FIRST);
+    let mut next = reply(&wb, cx, json!({
+        "session":"one","view":page(&[(1,10),(2,350)]),"pageToken":SECOND,
+        "rowPatch":{"base":FIRST,"length":3,"moves":[[2,1]],"indices":[0,1]}
+    }));
+    wb.update(cx, |wb, _| {
+        let view = wb.ozma.as_ref().unwrap();
+        assert_eq!(view.model_at(0).unwrap().value(2, 0), 3);
+        assert_eq!(view.grid.selected, std::collections::BTreeSet::from([2]));
+        assert_eq!(view.detail, Some(2));
+        assert!(view.grid.collapsed.contains(&(2, 0, 0)));
+        assert_eq!(view.grid.list.logical_scroll_top(), gpui::ListOffset { item_ix: 2, offset_in_item: gpui::px(5.) });
+    });
+    event(&wb, cx, SECOND, "patch");
+    advance(cx, 280);
+    assert_eq!(sent(&mut next)["realtime"], SECOND);
+    let _idle = reply(&wb, cx, json!({
+        "session":"one","view":page(&[]),"pageToken":THIRD,
+        "rowPatch":{"base":SECOND,"length":2,"moves":[],"indices":[]}
+    }));
+    wb.update(cx, |wb, _| {
+        let view = wb.ozma.as_ref().unwrap();
+        assert!(view.grid.selected.is_empty() && view.detail.is_none() && view.grid.collapsed.is_empty());
+    });
+}
+
+#[gpui::test]
+fn patch_replacements_grow_and_shrink_a_fitted_column(cx: &mut gpui::TestAppContext) {
+    let (wb, cx) = fixture(cx);
+    open(&wb, cx, "one");
+    let page = |label: &str| json!({
+        "info":{"columns":[{"name":"title","valueType":{"type":"string"}}]},
+        "result":{"attributes":{"type":"table"},"columnAttributes":[{"column_width":90,"column_fit_content":true}],
+            "rows":[{"values":[{"value":label}]}]}
+    });
+    let mut pending = reply(&wb, cx, json!({"session":"one","view":page("Demo"),"pageToken":FIRST}));
+    let width = |cx: &mut VisualTestContext| cx.debug_bounds("ozma-column-0").unwrap().size.width;
+    let initial = width(cx);
+    assert_eq!(initial, gpui::px(90.));
+    for (base, next, text) in [(FIRST, SECOND, "Updated name with a much longer label"), (SECOND, THIRD, "Short")] {
+        event(&wb, cx, base, "patch");
+        advance(cx, 280);
+        assert_eq!(sent(&mut pending)["realtime"], base);
+        pending = reply(&wb, cx, json!({
+            "session":"one","view":page(text),"pageToken":next,
+            "rowPatch":{"base":base,"length":1,"moves":[],"indices":[0]}
+        }));
+        if next == SECOND {
+            assert!(width(cx) > initial + gpui::px(130.));
+        } else {
+            assert_eq!(width(cx), initial);
+        }
+    }
+}
+
+#[gpui::test]
+fn patch_siblings_wait_for_a_draft_then_refresh_one_per_frame(cx: &mut gpui::TestAppContext) {
+    let (wb, cx) = fixture(cx);
+    open(&wb, cx, "one");
+    let mut pending = paired_children(&wb, cx);
+    wb.update(cx, |wb, _| wb.ozma.as_mut().unwrap().model_at_mut(1).unwrap().edit(0, 0, Some("draft")).unwrap());
+    event(&wb, cx, THIRD, "patch");
+    event(&wb, cx, SECOND, "patch");
+    advance(cx, 300);
+    assert!(pending.try_recv().unwrap().is_none());
+    wb.update(cx, |wb, cx| {
+        assert_eq!(wb.ozma.as_ref().unwrap().model_at(1).unwrap().value(0, 0), "draft");
+        wb.discard_ozma(cx);
+    });
+    cx.run_until_parked();
+    for (scope, base, next, id) in [(1, SECOND, FOURTH, 7), (2, THIRD, SECOND, 9)] {
+        assert!(pending.try_recv().unwrap().is_none());
+        advance(cx, 17);
+        let request = sent(&mut pending);
+        assert_eq!(request["scope"], scope);
+        assert_eq!(request["realtime"], base);
+        pending = reply(&wb, cx, json!({
+            "session":"one","view":table(&[(id,"updated")]),"pageToken":next,
+            "rowPatch":{"base":base,"length":1,"moves":[],"indices":[0]}
+        }));
+    }
+    advance(cx, 300);
+    assert!(pending.try_recv().unwrap().is_none());
+    wb.update(cx, |wb, _| {
+        let view = wb.ozma.as_ref().unwrap();
+        assert_eq!(view.model_at(1).unwrap().value(0, 0), "updated");
+        assert_eq!(view.model_at(2).unwrap().value(0, 0), "updated");
+    });
+}
+
+#[gpui::test]
+fn patch_coalesces_with_schema_and_preserves_failure_backoff(cx: &mut gpui::TestAppContext) {
+    let (wb, cx) = fixture(cx);
+    open(&wb, cx, "one");
+    let mut pending = reply(&wb, cx, json!({"session":"one","view":table(&[(7,"old")]),"pageToken":FIRST}));
+    event(&wb, cx, FIRST, "patch");
+    advance(cx, 17);
+    assert_eq!(sent(&mut pending)["realtime"], FIRST);
+    let mut retry = reply(&wb, cx, json!({"session":"one","error":"Request failed"}));
+    event(&wb, cx, FIRST, "patch");
+    advance(cx, 900);
+    assert!(retry.try_recv().unwrap().is_none());
+    advance(cx, 110);
+    assert_eq!(sent(&mut retry)["realtime"], FIRST);
+    let mut next = reply(&wb, cx, json!({"session":"one","view":table(&[(7,"new")]),"pageToken":SECOND}));
+    event(&wb, cx, SECOND, "patch");
+    event(&wb, cx, SECOND, "schema");
+    event(&wb, cx, SECOND, "patch");
+    advance(cx, 50);
+    assert!(next.try_recv().unwrap().is_none());
+    advance(cx, 210);
+    let request = sent(&mut next);
+    assert_eq!(request["realtime"], SECOND);
+    assert_eq!(request["autoPage"], true);
+}

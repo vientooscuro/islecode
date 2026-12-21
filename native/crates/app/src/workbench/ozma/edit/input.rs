@@ -468,17 +468,20 @@ impl Workbench {
         let selector = id.clone();
         let look = InputLook {
             password: false,
-            placeholder: edit.is_none().then(|| {
-                if view.picker.as_ref().is_some_and(|p| p.is_reference()) {
-                    "Search, Paste an ID or QR Code".into()
-                } else if view.picker.is_some() {
-                    "Search Options".into()
-                } else if search {
-                    view.search_placeholder(view.search.scope).into()
-                } else {
-                    "Search This Page".into()
-                }
-            }),
+            placeholder: if let Some(edit) = edit {
+                let target = &edit.target;
+                view.model_at(target.scope).and_then(|model| {
+                    model.user_label(model.attr(target.row?, target.col, "placeholder")).map(str::to_owned)
+                })
+            } else if view.picker.as_ref().is_some_and(|p| p.is_reference()) {
+                Some("Search, Paste an ID or QR Code".into())
+            } else if view.picker.is_some() {
+                Some("Search Options".into())
+            } else if search {
+                Some(view.search_placeholder(view.search.scope).into())
+            } else {
+                Some("Search This Page".into())
+            },
             focused,
         };
         let multiline = edit.is_some_and(|e| e.multiline);

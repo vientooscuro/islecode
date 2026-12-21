@@ -5,7 +5,10 @@ use std::sync::OnceLock;
 
 mod format;
 mod group;
-pub(super) use format::{markdown, preview};
+mod patch;
+pub(super) use format::{calendar_value, markdown, preview};
+#[cfg(test)]
+pub(super) use format::CalendarFormat;
 pub(super) mod records;
 pub(super) mod references;
 
@@ -72,6 +75,7 @@ pub struct Action {
 
 pub struct Model {
     pub scope: usize,
+    pub(super) page_token: Option<String>,
     // A nested creation form displays its defaults without submitting an untouched row.
     pub blank: bool,
     pub(super) frame_markup: super::markup::Cache,
@@ -340,6 +344,7 @@ impl Model {
         let column_attrs: Vec<_> = (0..columns.len()).map(|i| attributes(&result["columnAttributes"][i])).collect();
         let mut model = Self {
             scope: 0,
+            page_token: None,
             blank: false,
             frame_markup: BTreeMap::new(),
             form_mode: mode.map(Into::into),
@@ -517,8 +522,9 @@ impl Model {
 
     // The driver verified the raw overlap. Preserve repeated rows and merge the field aliases
     // so an edit through either side of a join reaches every occurrence of the same record.
-    pub(super) fn append(&mut self, page: Self) {
+    pub(super) fn append(&mut self, mut page: Self) {
         let start = self.rows.len();
+        self.merge_metadata(&mut page);
         self.original_rows += page.original_rows;
         self.rows.extend(page.rows);
         self.row_attrs.extend(page.row_attrs);
@@ -527,20 +533,24 @@ impl Model {
         self.records.extend(page.records);
         self.main_ids.extend(page.main_ids);
         self.selections.extend(page.selections);
-        self.parents.extend(page.parents);
-        self.board.take();
-        self.board_labels.extend(page.board_labels);
         self.names.extend(page.names.into_iter().map(|((r, c), names)| ((r + start, c), names)));
         for (field, cells) in page.aliases {
             self.aliases.entry(field).or_default().extend(cells.into_iter().map(|(r, c)| (r + start, c)));
         }
-        self.changes.extend(page.changes);
-        self.labels.extend(page.labels);
-        self.removed.extend(page.removed);
-        for (schema, entries) in page.frame_markup {
+    }
+
+    fn merge_metadata(&mut self, page: &mut Self) {
+        self.page_token = page.page_token.take();
+        self.parents.append(&mut page.parents);
+        self.board.take();
+        self.board_labels.append(&mut page.board_labels);
+        self.changes.append(&mut page.changes);
+        self.labels.append(&mut page.labels);
+        self.removed.append(&mut page.removed);
+        for (schema, entries) in std::mem::take(&mut page.frame_markup) {
             self.frame_markup.entry(schema).or_default().extend(entries);
         }
-        if let Value::Object(groups) = page.user_strings {
+        if let Value::Object(groups) = page.user_strings.take() {
             for (schema, messages) in groups {
                 if let Value::Object(messages) = messages {
                     for (key, value) in messages {
@@ -614,6 +624,8 @@ impl Model {
         let value = self.value(row, col);
         if value.is_null() {
             String::new()
+        } else if let Some(kind @ ("date" | "datetime" | "localdatetime")) = self.rows[row][col].kind["type"].as_str() {
+            value.as_str().and_then(|raw| self.calendar_format(row, col, true).text(kind, raw)).unwrap_or_else(|| display(value))
         } else if self.rows[row][col].kind["type"] == "json" {
             value.to_string()
         } else {
@@ -625,7 +637,14 @@ impl Model {
         let cell = self.editable(row, col)?;
         let value = match input {
             Some(input) if !input.trim().is_empty() => {
-                if self.attr(row, col, "allow_signed_grouped_number") == true
+                if let Some(kind @ ("date" | "datetime" | "localdatetime")) = cell.kind["type"].as_str() {
+                    let input = input.trim();
+                    // An unchanged localized minute can hide seconds or a DST offset.
+                    if self.input(row, col) == input {
+                        return Ok(());
+                    }
+                    parse_value(&cell.kind, input).or_else(|_| self.calendar_format(row, col, true).parse(kind, input, self.value(row, col).as_str()))?
+                } else if self.attr(row, col, "allow_signed_grouped_number") == true
                     && matches!(cell.kind["type"].as_str(), Some("int" | "decimal"))
                     && let Some(number) = ungroup(input)
                 {
@@ -639,12 +658,12 @@ impl Model {
         self.patch(vec![(row, col, value)])
     }
 
-    fn editable(&self, row: usize, col: usize) -> Result<&Cell, String> {
+    pub(super) fn editable(&self, row: usize, col: usize) -> Result<&Cell, &'static str> {
         self.rows
             .get(row)
             .and_then(|r| r.get(col))
             .filter(|c| c.editable && !self.deleted(row) && c.field.as_ref().is_none_or(|f| !self.removed.contains(&f.0)))
-            .ok_or_else(|| "This cell is read-only.".to_owned())
+            .ok_or("This cell is read-only.")
     }
 
     pub fn patch(&mut self, values: Vec<(usize, usize, Value)>) -> Result<(), String> {

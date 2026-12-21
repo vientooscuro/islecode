@@ -1,0 +1,102 @@
+//! Keep parsed cells, media and labels when the worker only moved a wire row.
+//! Field aliases and row-indexed caches must move with the original row.
+use super::{BTreeMap, BTreeSet, Model};
+use crate::workbench::ozma::realtime::Patch;
+
+fn replace<T>(rows: &mut [T], replacements: Vec<T>, indices: &[usize]) {
+    for (&index, replacement) in indices.iter().zip(replacements) {
+        rows[index] = replacement;
+    }
+}
+
+fn reorder<T: Default>(rows: &mut Vec<T>, order: &[usize]) {
+    *rows = order.iter().map(|&from| std::mem::take(&mut rows[from])).collect();
+}
+
+impl Model {
+    pub(in crate::workbench::ozma) fn apply_rows(&mut self, page: Self, patch: &Patch) {
+        if patch.replacements {
+            self.replace_rows(page, &patch.indices);
+            return;
+        }
+        self.append(page);
+        self.original_rows = patch.order.len();
+        reorder(&mut self.rows, &patch.order);
+        reorder(&mut self.row_attrs, &patch.order);
+        reorder(&mut self.row_actions, &patch.order);
+        reorder(&mut self.records, &patch.order);
+        reorder(&mut self.main_ids, &patch.order);
+        reorder(&mut self.selections, &patch.order);
+        self.names = std::mem::take(&mut self.names).into_iter()
+            .filter_map(|((r, c), names)| Some(((patch.reverse[r]?, c), names))).collect();
+        self.aliases.retain(|_, positions| {
+            positions.retain_mut(|(row, _)| {
+                let Some(new) = patch.reverse[*row] else { return false };
+                *row = new;
+                true
+            });
+            !positions.is_empty()
+        });
+    }
+
+    fn replace_rows(&mut self, mut page: Self, indices: &[usize]) {
+        self.merge_metadata(&mut page);
+        for &row in indices {
+            for (col, cell) in self.rows[row].iter().enumerate() {
+                self.names.remove(&(row, col));
+                if let Some(field) = &cell.field && let Some(positions) = self.aliases.get_mut(field) {
+                    positions.retain(|&(r, _)| r != row);
+                    if positions.is_empty() {
+                        self.aliases.remove(field);
+                    }
+                }
+            }
+        }
+        self.names.extend(page.names.into_iter().map(|((r, c), names)| ((indices[r], c), names)));
+        for (field, cells) in page.aliases {
+            self.aliases.entry(field).or_default().extend(cells.into_iter().map(|(r, c)| (indices[r], c)));
+        }
+        replace(&mut self.rows, page.rows, indices);
+        replace(&mut self.row_attrs, page.row_attrs, indices);
+        replace(&mut self.row_actions, page.row_actions, indices);
+        replace(&mut self.records, page.records, indices);
+        replace(&mut self.main_ids, page.main_ids, indices);
+        replace(&mut self.selections, page.selections, indices);
+    }
+
+    pub(in crate::workbench::ozma) fn changed_cells(&self, page: &Self, patch: Option<&Patch>) -> BTreeSet<(usize, usize)> {
+        let mut changed = BTreeSet::new();
+        if self.main != page.main || self.column_info != page.column_info {
+            return changed;
+        }
+        let mut previous = None;
+        for (index, cells) in page.rows.iter().enumerate() {
+            let to = patch.map_or(index, |p| p.indices[index]);
+            let from = match page.main_id(index) {
+                Some(id) if self.main_id(to) != Some(id) => {
+                    let previous = previous.get_or_insert_with(|| {
+                        let mut map = BTreeMap::new();
+                        for (row, id) in self.main_ids.iter().enumerate() {
+                            if let Some(id) = id {
+                                map.entry(*id).and_modify(|unique| *unique = None).or_insert(Some(row));
+                            }
+                        }
+                        map
+                    });
+                    previous.get(&id).copied().flatten()
+                }
+                _ => Some(to),
+            };
+            let before = from.and_then(|r| self.rows.get(r));
+            for (col, cell) in cells.iter().enumerate() {
+                if before.is_none_or(|row| row[col].initial != cell.initial || row[col].display != cell.display) {
+                    changed.insert((to, col));
+                    if changed.len() == 4096 {
+                        return changed;
+                    }
+                }
+            }
+        }
+        changed
+    }
+}

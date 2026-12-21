@@ -2,6 +2,7 @@
 
 const { createHash, randomUUID } = require('node:crypto');
 const { isDeepStrictEqual: equal } = require('node:util');
+const { createRealtime } = require('./realtime');
 
 // OzmaDBSchema/src/System.cs has different name and source fields for each object.
 const metadata = new Map([
@@ -86,6 +87,25 @@ function schemaOf({ info, result: { attributes, columnAttributes, argumentAttrib
 
 function sliceView(view, start, count) {
 	return { ...view, result: { ...view.result, rows: view.result.rows.slice(start, start + count) } };
+}
+
+// Translate the original HTTP window into the displayed slice. A move from an
+// unseen row or a repeated source must supply a new row to the native model.
+function visiblePatch(page, rows) {
+	const { offset, loaded } = page.projection;
+	const from = offset - page.wire.start;
+	const sources = new Map();
+	for (let i = 0; i < loaded; i++) sources.set(page.wire.raw.result.rows[from + i], i);
+	const moves = [], indices = [];
+	for (const [i, row] of rows.entries()) {
+		const source = sources.get(row);
+		if (source === undefined) indices.push(i);
+		else {
+			sources.delete(row);
+			if (source !== i) moves.push([i, source]);
+		}
+	}
+	return { base: page.token, length: rows.length, indices, moves };
 }
 
 function signature(value) {
@@ -346,14 +366,17 @@ async function connect({ host, user, database }, password = '') {
 				response.status === 401 ? ' Check credentials.' :
 				response.status === 404 ? ' Check server support for this API.' : '';
 			const Failure = response.status === 401 || response.status === 403 ? AccessDenied :
-				response.status === 408 || response.status >= 500 ? InconclusiveResponse : Error;
+				response.status === 408 || response.status >= 500 || (method === 'GET' && response.status === 429) ? InconclusiveResponse : Error;
 			throw new Failure(`${target} HTTP ${response.status}.${hint}`);
 		}
 		try { return await response.json(); } catch { throw new InconclusiveResponse('Expected an Ozma JSON response.'); }
 	}
 
+	let authorizing;
 	async function authorize() {
-		if (user && Date.now() >= expires) {
+		if (!user || Date.now() < expires) return;
+		if (authorizing) return authorizing;
+		authorizing = (async () => {
 			const result = await post(tokenUrl, new URLSearchParams({
 				grant_type: 'client_credentials', client_id: user, client_secret: password,
 			}));
@@ -362,7 +385,8 @@ async function connect({ host, user, database }, password = '') {
 			dictionary = undefined;
 			token = result.access_token;
 			expires = Date.now() + Math.max(0, (Number(result.expires_in) || 60) - 10) * 1000;
-		}
+		})();
+		try { await authorizing; } finally { authorizing = undefined; }
 	}
 
 	async function request(path, data, method) {
@@ -578,11 +602,35 @@ async function connect({ host, user, database }, password = '') {
 		return dictionary.pending;
 	}
 
-	async function prepareView(view, language, parameters, entities, requirePermissions) {
+	function advanceWindow({ session, scope, token, snapshot }) {
+		const window = windows.get(JSON.stringify([session, scope]));
+		if (!window || !token || window.pageToken !== token) return;
+		window.revisions = signature([snapshot.schema, snapshot.topics]);
+		if (window.raw) window.raw = { ...window.raw, realtime: { ...snapshot } };
+	}
+
+	const live = createRealtime(base, async () => {
+		try { return await request('/views/realtime-ticket', undefined, 'POST'); }
+		catch (error) {
+			if (user && error instanceof AccessDenied) expires = 0;
+			throw error;
+		}
+	}, (session, scope, schema, token) => {
+		if (schema) {
+			invalidate(true);
+			dictionary = undefined;
+			optionsMetadata.clear();
+		} else {
+			const slot = JSON.stringify([session, scope]);
+			if (windows.get(slot)?.pageToken === token) windows.delete(slot);
+		}
+	}, advanceWindow);
+
+	async function prepareView(view, language, parameters, entities, requirePermissions, visible = view.result.rows, permissionsOnly = false) {
 		const main = view.info.mainEntity?.entity;
 		if (main) entities.set(permissionKey(main), main);
 		const columnIndices = new Map((view.info.columns ?? []).map((column, index) => [column.name, index]));
-		for (const row of view.result.rows) {
+		for (const row of visible) {
 			if (row.domainId == null) continue;
 			for (const [name, binding] of Object.entries(view.info.domains?.[row.domainId] || {})) {
 				const target = row.entityIds?.[binding.idColumn];
@@ -622,7 +670,7 @@ async function connect({ host, user, database }, password = '') {
 		}
 		await Promise.all([
 			...Array.from({ length: Math.min(4, queue.length) }, loadPermissions),
-			localizeView(view, language, translations, parameters),
+			permissionsOnly ? undefined : localizeView(view, language, translations, parameters),
 		]);
 		if (requirePermissions && transient && !restricted) throw transient;
 		return restricted || !!transient;
@@ -646,10 +694,6 @@ async function connect({ host, user, database }, password = '') {
 		const slot = scoped && JSON.stringify([session, scope]);
 		const previous = slot && windows.get(slot);
 		const receipt = slot && receipts.get(slot);
-		if (slot) {
-			windows.delete(slot);
-			receipts.delete(slot);
-		}
 		const parameters = operation.args ?? (target == null ? args : target.args) ?? {};
 		if (!object(parameters) || typeof search !== 'string') throw Error('Invalid UserView parameters.');
 		const draft = target == null && text;
@@ -659,12 +703,26 @@ async function connect({ host, user, database }, password = '') {
 		const usesCursor = mode => mode === 'pages' || (mode === 'infinite' && filter.length > 0);
 		const identity = (mode, size) => signature([item, text, target, parameters, language, search, mode, size]);
 		const reload = (error = 'The view or its permissions changed. Reload the view.') => ({ reload: true, error });
-		const read = (offset, size) => {
+		const auto = operation.autoPage === true && offset === 0;
+		const source = operation.realtime && live.find(operation.realtime);
+		if (operation.realtime != null && (!scoped || !source?.kind || source.session !== session || source.scope !== scope || append ||
+			(source.kind === 'schema' ? !auto : auto || source.projection.offset !== offset || source.projection.identity !== identity(mode, limit)))) {
+			throw Error('This UserView update is no longer current.');
+		}
+		if (slot) {
+			windows.delete(slot);
+			receipts.delete(slot);
+		}
+		let wire;
+		const read = async (offset, size) => {
 			const chunk = { offset, limit: size + 1 };
 			if (filter) chunk.search = filter;
-			return request('/views/' + path + '/entries', { ...(draft ? { query: text } : {}), args: parameters, chunk });
+			const raw = await request('/views/' + path + '/entries', {
+				...(draft ? { query: text } : {}), args: parameters, chunk, ...(native && { realtimeRows: true }),
+			});
+			wire = native && raw.realtime?.cursor ? { raw, start: offset, limit: chunk.limit } : undefined;
+			return raw;
 		};
-		const auto = operation.autoPage === true && offset === 0;
 		if (target?.new !== true) chunkFor(operation, 5000);
 		const infinite = native && !filter && mode === 'infinite' && !auto;
 		if (prefix != null && (!infinite || append || offset || !Number.isSafeInteger(prefix) || prefix < limit || prefix > (depths.get(session) ?? 5000))) {
@@ -679,29 +737,66 @@ async function connect({ host, user, database }, password = '') {
 			const valid = native && !auto && previous && previous.epoch === epoch && previous.identity === identity(mode, limit);
 			const adjacent = valid && usesCursor(mode) && offset % limit === 0 && previous.key === operation.cursor && Math.abs(previous.offset - offset) === limit;
 			const witnessed = append && valid && previous.key === receipt.key;
+			const owner = valid && previous.pageToken && live.find(previous.pageToken);
+			// Before the first revision frame and after a disconnect, cached rows
+			// beyond the visible boundary need a new, authorized HTTP read.
+			const buffered = valid && (!previous.pageToken || (owner && !owner.kind && live.connected(owner.token)));
+			let origin;
 			const entities = new Map(witnessed ? previous.entities : []);
 			let pageSize = limit;
 			let view, window, delta = false;
-			if (target?.new === true) {
+			const next = source?.kind === 'patch' && source.projection.epoch === epoch && source.next;
+			const start = next && offset - next.start;
+			const countNeeded = (prefix ?? limit) + 1;
+			if (next && start >= 0 && (start + countNeeded <= next.limit || next.raw.result.rows.length < next.limit)) {
+				wire = next;
+				view = sliceView(wire.raw, start, countNeeded);
+				if (usesCursor(mode)) {
+					const width = pageWidth(scope, limit);
+					const base = offset - offset % width;
+					if (base >= wire.start && base - wire.start + width + 1 <= wire.limit) {
+						window = { start: base, raw: sliceView(wire.raw, base - wire.start, width + 1) };
+					}
+				}
+			} else if (target?.new === true) {
 				// Creation forms use constant metadata, even if the entries query needs an id.
 				const meta = await request('/views/' + path + '/info', undefined, 'GET');
-				view = { info: meta.info, result: {
+				view = { info: meta.info, realtime: meta.realtime, result: {
 					attributes: meta.constAttributes, columnAttributes: meta.constColumnAttributes, rows: [],
 					...(meta.constArgumentAttributes && { argumentAttributes: meta.constArgumentAttributes }),
 				} };
 			} else if (append) {
-				// Compare complete raw values positionally. Duplicate joined rows are legal.
-				if (witnessed) {
+				const baseline = witnessed && buffered && owner?.wire;
+				if (baseline && baseline.start === 0 && offset + limit <= 5000) {
+					// Grow geometrically. A server cursor for only the tail cannot prove
+					// freshness of the prefix the user is still looking at.
+					const depth = offset + limit;
+					const available = baseline.limit - 1;
+					wire = baseline;
+					if (available < depth && baseline.raw.result.rows.length === baseline.limit) {
+						await read(0, Math.min(5000, Math.max(depth, Math.ceil(available * 2 / limit) * limit)));
+					}
+					const raw = wire?.raw;
+					if (raw) {
+						if (receipt.schema !== signature(schemaOf(raw))) return reload();
+						if (raw === baseline.raw) origin = owner.token;
+						delta = raw === baseline.raw || equal(baseline.raw.result.rows.slice(0, offset + 1), raw.result.rows.slice(0, offset + 1));
+						view = sliceView(raw, delta ? offset : 0, (delta ? limit : depth) + 1);
+					}
+				} else if (witnessed && buffered) {
+					// Compare complete raw values positionally. Duplicate joined rows are legal.
 					const overlap = previous.tail.length - 1;
 					view = await read(offset - overlap, limit + overlap);
 					if (receipt.schema !== signature(schemaOf(view))) return reload();
-					delta = equal(previous.tail, view.result.rows.slice(0, overlap + 1));
+					delta = equal(previous.tail, view.result.rows.slice(0, overlap + 1))
+						&& equal(previous.revisions, view.realtime && signature([view.realtime.schema, view.realtime.topics]));
+					if (offset !== overlap) wire = undefined;
 					if (delta) {
 						view = sliceView(view, overlap, limit + 1);
 						if (movedRow(previous, view)) delta = false;
 					}
 				}
-				if (!delta) {
+				if (!delta && !wire) {
 					// A moved edge or explicit retry needs a single authoritative prefix.
 					view = await read(0, offset + limit);
 					if (receipt.schema !== signature(schemaOf(view))) return reload();
@@ -709,8 +804,12 @@ async function connect({ host, user, database }, password = '') {
 			} else if (native && usesCursor(mode) && !auto && limit <= 500) {
 				const width = pageWidth(scope, limit);
 				const start = offset % limit ? offset : offset - offset % width;
-				const raw = await readWindow(read, adjacent ? previous : null, start, width);
+				const raw = await readWindow(read, adjacent && buffered ? previous : null, start, width);
 				if (!raw) return reload('The order or structure of the view changed. Reload before paging.');
+				if (adjacent && raw === previous.raw && owner) {
+					origin = owner.token;
+					wire = owner.wire;
+				}
 				window = { start, raw };
 				view = sliceView(raw, offset - start, limit + 1);
 			} else {
@@ -738,27 +837,70 @@ async function connect({ host, user, database }, password = '') {
 				};
 			} else if (window?.raw && usesCursor(resolved) && (offset || more) && offset % pageSize === 0) {
 				const bound = pageWidth(scope, pageSize) + 1;
-				if (window.raw.result.rows.length > bound) window.raw.result.rows.length = bound;
-				// Localizing attributes mutates info, column metadata and rows.
-				view = structuredClone(view);
+				if (window.raw.result.rows.length > bound) window.raw = sliceView(window.raw, 0, bound);
 			} else {
 				window = null;
 			}
-			if (more) view.result.rows.length = count;
-			const restricted = await prepareView(view, language, parameters, entities, append || adjacent || prefix);
+			if (more) view = sliceView(view, 0, count);
+			const snapshot = view.realtime;
+			const visible = view.result.rows;
+			let rowPatch;
+			const permissionsOnly = next && wire === next && next.empty && source.projection.loaded === visible.length;
+			if (permissionsOnly) {
+				view = sliceView(view, 0, 0);
+			} else if (next && wire === next && next.same && source.wire && !['board', 'timeline', 'menu', 'multi_select'].includes(view.result.attributes?.type)) {
+				rowPatch = visiblePatch(source, visible);
+				view = { ...view, result: { ...view.result, rows: rowPatch.indices.map(i => visible[i]) } };
+			}
+			// Localization mutates metadata and rows. Never mutate a cursor baseline or
+			// allow its opaque server identifiers to cross the worker boundary.
+			if (wire || window?.raw) view = structuredClone(view);
+			delete view.realtime;
+			const restricted = await prepareView(view, language, parameters, entities, append || adjacent || prefix || source, visible, permissionsOnly);
 			const changed = (witnessed || adjacent) && Object.entries(previous.permissions).some(([key, permission]) =>
 				(append || Object.hasOwn(view.permissions, key)) && !equal(view.permissions[key], permission));
 			const denied = restricted || Object.values(view.permissions).some(p => p.access.select === false);
 			if (denied || changed) invalidate();
-			if ((append || adjacent || prefix) && (changed || denied || epoch !== generation)) return reload();
+			if ((append || adjacent || prefix || source) && (changed || denied || epoch !== generation)) return reload();
+			if (origin && (owner.kind || !live.connected(origin))) {
+				// A patch, fallback or disconnect during the permission check makes
+				// the buffered rows stale. Retry without the consumed window.
+				if (append) remember(receipts, slot, receipt, 128);
+				return loadView({ session, item, text, args, operation, language });
+			}
+			const loaded = (delta ? offset : 0) + visible.length;
+			const query = identity(resolved, pageSize);
+			const permissions = signature(Object.entries(view.permissions).sort(([a], [b]) => a.localeCompare(b)));
+			if (permissionsOnly && permissions === source.projection.permissions) {
+				const pageToken = live.stage(session, scope, snapshot, false, source.projection, wire);
+				if (previous?.pageToken === source.token) {
+					remember(windows, slot, { ...previous, pageToken }, 12);
+					advanceWindow({ session, scope, token: pageToken, snapshot });
+				}
+				if (receipt) remember(receipts, slot, receipt, 128);
+				return { unchanged: true, base: source.token, pageToken };
+			}
+			if ((rowPatch || permissionsOnly) && permissions !== source.projection.permissions) {
+				// Rebuild every binding with the new rights, without running the query twice.
+				const full = structuredClone(sliceView(wire.raw, start, visible.length));
+				delete full.realtime;
+				full.permissions = view.permissions;
+				await localizeView(full, language, translations, parameters);
+				view = full;
+				rowPatch = undefined;
+			}
 			const result = { view, more, restricted, pageSize };
+			if (rowPatch) result.rowPatch = rowPatch;
+			if (scoped && snapshot && !denied) {
+				const projection = { identity: query, permissions, bound: entities.size > 0, loaded, offset: append ? 0 : offset, epoch };
+				result.pageToken = live.stage(session, scope, snapshot, view.result.attributes?.realtime === false, projection, wire, origin);
+			}
 			if (append) Object.assign(result, { append: delta, offset: delta ? offset : 0 });
-			const loaded = (delta ? offset : 0) + view.result.rows.length;
 			if (native && resolved === 'infinite' && loaded > (depths.get(session) ?? 5000)) remember(depths, session, loaded, 64);
 			if (window && epoch === generation && !denied) {
 				const key = randomUUID();
-				const query = identity(resolved, pageSize);
-				remember(windows, slot, { ...window, key, epoch, identity: query, offset, entities, permissions: view.permissions }, 12);
+				const revisions = snapshot && signature([snapshot.schema, snapshot.topics]);
+				remember(windows, slot, { ...window, key, pageToken: result.pageToken, revisions, epoch, identity: query, offset, entities, permissions: view.permissions }, 12);
 				if (!window.raw) remember(receipts, slot, { scope, key, identity: query, loaded, schema: window.schema }, 128);
 				result[window.raw ? 'cursor' : 'boundary'] = key;
 			}
@@ -769,8 +911,15 @@ async function connect({ host, user, database }, password = '') {
 				if (user) expires = 0;
 				return reload(error.message);
 			}
-			if (append && epoch === generation && !receipts.has(slot)) {
-				// A failed read drops the witness. Only an explicit retry can reread the prefix.
+			if (error instanceof InconclusiveResponse && source?.kind === 'patch' && wire?.empty && source.next === wire &&
+				previous?.pageToken === source.token && previous.epoch === generation && live.find(source.token) === source &&
+				!windows.has(slot) && !receipts.has(slot)) {
+				// An empty patch preserves the rows. The pending notification blocks
+				// buffered reads until a successful retry confirms the rights.
+				remember(windows, slot, previous, 12);
+			}
+			if ((append || source) && receipt && epoch === generation && !receipts.has(slot)) {
+				// The receipt alone permits a fresh authorized read of the prefix.
 				remember(receipts, slot, receipt, 128);
 			}
 			throw error;
@@ -803,9 +952,9 @@ async function connect({ host, user, database }, password = '') {
 	}
 
 	return {
-		catalog, source, preview, query, userView,
+		catalog, source, preview, query, userView, watch: live.watch,
 		publish: (...args) => writing(() => publish(...args)),
-		close: () => { invalidate(true); depths.clear(); controller.abort(); },
+		close: () => { live.close(); invalidate(true); depths.clear(); controller.abort(); },
 	};
 }
 

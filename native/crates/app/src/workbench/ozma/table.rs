@@ -22,6 +22,8 @@ pub(super) fn row_link_enabled(link: &Value) -> bool {
 pub(super) struct Grid {
     pub timeline: super::special::Timeline,
     pub selected: BTreeSet<usize>,
+    pub changed: BTreeSet<(usize, usize)>,
+    pub changed_token: Option<String>,
     pub selection_captions: Vec<String>,
     pub can_delete_selected: bool,
     pub rows: Vec<usize>,
@@ -99,6 +101,8 @@ impl Default for Grid {
         Self {
             timeline: Default::default(),
             selected: BTreeSet::new(),
+            changed: BTreeSet::new(),
+            changed_token: None,
             selection_captions: Vec::new(),
             can_delete_selected: false,
             rows: Vec::new(),
@@ -206,6 +210,8 @@ impl Grid {
     // Splice retains measured heights and moves the viewport anchor with the same row,
     // including when a sorted insertion lands before it.
     pub fn append(&mut self, model: &Model, start: usize) {
+        self.changed.clear();
+        self.changed_token = None;
         let end = model.rows.len();
         self.failed = None;
         self.timeline.invalidate();
@@ -229,18 +235,76 @@ impl Grid {
         }
     }
 
-    pub fn anchor_rows(&self) -> BTreeSet<usize> {
-        let mut rows = self.selected.clone();
-        rows.extend(self.collapsed.iter().map(|&(row, _, _)| row));
+    // For a replacement that cannot affect order, totals, actions or an identity
+    // anchor, keep virtualized rows and their layout caches in place.
+    pub fn can_replace_cells(&self, old: &Model, page: &Model, indices: &[usize]) -> bool {
+        !self.local_filter && self.order.is_none() && self.totals.iter().all(Option::is_none)
+            && self.anchors().next().is_none() && self.rows.len() == old.rows.len()
+            && indices.iter().enumerate().all(|(i, &r)| old.row_actions[r].len() == page.row_actions[i].len())
+    }
+
+    // Sparse replacements normally need just the new widths. Inspect the old column
+    // only if the patch removed a maximum, stopping at the first untouched tie.
+    pub fn replacement_widths(&self, old: &Model, page: &Model, patch: &super::realtime::Patch) -> Vec<(usize, u16)> {
+        let mut changes = Vec::new();
+        for &col in &self.cols {
+            if !old.fits_content(col) {
+                continue;
+            }
+            let previous = self.fitted[col];
+            let Some(mut width) = page.rows.iter().map(|row| row[col].fitted_width).max() else { continue };
+            if width < previous {
+                if !patch.indices.iter().any(|&row| old.rows[row][col].fitted_width == previous) {
+                    continue;
+                }
+                for (row, cells) in old.rows.iter().enumerate() {
+                    if patch.reverse[row].is_some() {
+                        width = width.max(cells[col].fitted_width);
+                        if width == previous {
+                            break;
+                        }
+                    }
+                }
+            }
+            if width != previous {
+                changes.push((col, width));
+            }
+        }
+        changes
+    }
+
+    pub fn replace_cells(&mut self, indices: &[usize], widths: Vec<(usize, u16)>) {
+        self.failed = None;
+        let mut resized = false;
+        for (col, width) in widths {
+            self.fitted[col] = width;
+            resized |= self.columns.width(col).is_none();
+        }
+        if resized {
+            self.list.remeasure();
+        }
+        for &row in indices {
+            if let Some(fields) = self.fields.get_mut(row) {
+                fields.take();
+            }
+            self.forms.remeasure_items(row..row + 1);
+            if !resized {
+                self.list.remeasure_items(row..row + 1);
+            }
+        }
+    }
+
+    fn anchors(&self) -> impl Iterator<Item = usize> + '_ {
         let forms = self.forms.logical_scroll_top();
-        if forms.item_ix > 0 || forms.offset_in_item > px(0.) {
-            rows.insert(forms.item_ix);
-        }
         let list = self.list.logical_scroll_top();
-        if (list.item_ix > 0 || list.offset_in_item > px(0.)) && let Some(row) = self.rows.get(list.item_ix) {
-            rows.insert(*row);
-        }
-        rows
+        self.selected.iter().copied()
+            .chain(self.collapsed.iter().map(|&(row, _, _)| row))
+            .chain((forms.item_ix > 0 || forms.offset_in_item > px(0.)).then_some(forms.item_ix))
+            .chain(self.rows.get(list.item_ix).copied().filter(move |_| list.item_ix > 0 || list.offset_in_item > px(0.)))
+    }
+
+    pub fn anchor_rows(&self) -> BTreeSet<usize> {
+        self.anchors().collect()
     }
 
     fn position(&self) -> Position {
@@ -291,6 +355,13 @@ impl Grid {
     }
 
     pub fn restore(&mut self, model: &Model, query: &PageQuery, events: Option<super::special::Events>, saved: SavedGrid) -> Option<usize> {
+        self.restore_moved(model, query, events, saved, None)
+    }
+
+    pub fn restore_moved(
+        &mut self, model: &Model, query: &PageQuery, events: Option<super::special::Events>, saved: SavedGrid,
+        retained: Option<&[Option<usize>]>,
+    ) -> Option<usize> {
         self.columns = saved.columns;
         let compatible = self.columns.reconcile(model);
         self.scroll = ScrollHandle::new();
@@ -299,11 +370,21 @@ impl Grid {
             self.order = saved.order;
             self.scroll.set_offset(saved.horizontal);
         }
-        self.replace(None, model, query, false, events);
         if !compatible {
+            self.replace(None, model, query, false, events);
             return None;
         }
-        let remap = model.map_rows(&saved.rows);
+        let mut remap = model.map_rows(&saved.rows);
+        // Only an unchanged wire row has a reverse edge. A replacement at the same
+        // position cannot supply an anonymous identity, even when its values match.
+        if let Some(retained) = retained {
+            for from in self.anchors().chain(saved.detail.as_ref().map(|detail| detail.row)) {
+                if let Some(&Some(to)) = retained.get(from) && model.main_id(to).is_none() {
+                    remap.insert(from, to);
+                }
+            }
+        }
+        self.replace(None, model, query, false, events);
         self.apply_position(model, saved.position, &remap);
         model.map_detail(saved.detail?, &remap)
     }
@@ -521,6 +602,7 @@ impl Workbench {
                 .when(vertical == Some("bottom"), |d| d.items_end())
                 .when_some(background, |el, color| el.bg(color))
                 .when_some(fg, |el, color| el.text_color(color))
+                .when(view.grid_at(model.scope).changed.contains(&(row, col)), |el| el.bg(p.selected).border_b_2().border_color(p.link))
                 .when(cell.dirty, |el| el.border_b_2().border_color(p.accent))
                 .child(self.ozma_widget(view, model, row, col, false, false, window, cx))
                 .into_any_element();

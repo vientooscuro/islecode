@@ -5,6 +5,10 @@ use geometry::Field;
 use gpui::{AnyElement, ClickEvent, Context, Div, FontWeight, Role, Window, div, list, prelude::*, px, relative};
 
 impl View {
+    pub(super) fn writable_form_field(&self, model: &Model, row: usize, col: usize, disabled: bool) -> bool {
+        !disabled && model.editable(row, col).is_ok() && self.can_edit_at(model.scope) && model.attr(row, col, "read_only") != true
+    }
+
     pub(super) fn form_layout(&self, model: &Model, row: usize) -> &[geometry::Block] {
         self.grid_at(model.scope).fields[row].get_or_init(|| {
             let cells = model.rows[row].iter().map(|c| &c.attrs).collect::<Vec<_>>();
@@ -249,6 +253,7 @@ impl Workbench {
                 .min_w_0()
                 .flex()
                 .gap(px(6.))
+                .when(!embed && view.grid_at(model.scope).changed.contains(&(row, col)), |d| d.bg(p.selected).rounded(px(4.)))
                 .when(inline, |d| d.min_h(px(33.)).items_center().when(index > 0, |d| d.border_t_1().border_color(p.border)))
                 .when(!inline, |d| d.flex_col().when(!embed || caption.is_some() || fields.len() > 1, |d| d.p(px(7.))));
             if let Some(caption) = caption {
@@ -261,7 +266,7 @@ impl Workbench {
                     .when(!inline, |d| d.font_weight(FontWeight::MEDIUM))
                     .when(inline, |d| d.max_w(relative(0.48)).min_w_0())
                     .child(div().truncate().child(caption.to_owned()));
-                if cell.required || (cell.editable && !cell.nullable && !inline) {
+                if cell.required || (!cell.nullable && view.writable_form_field(model, row, col, field.disabled)) {
                     label = label.child(div().text_color(self.color("errorForeground")).child("*"));
                 }
                 container = container.child(label);

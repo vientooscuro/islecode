@@ -600,6 +600,9 @@ impl View {
         let moves = self.nested.entries.iter().filter(|(_, child)| child.parent == scope).map(|(&id, child)| {
             let row = remap.get(&child.row).copied().filter(|&r| {
                 let col = child.col;
+                if model.rows.get(r).and_then(|cells| cells.get(col)).is_none() {
+                    return false;
+                }
                 let disabled = model.attr(r, col, "soft_disabled") == true || !self.allows_actions_at(scope);
                 let read_only = disabled || !self.can_edit_at(scope) || model.attrs["read_only"] == true || model.attr(r, col, "read_only") == true;
                 child.read_only == read_only && child.soft_disabled == disabled && model.visible(r, col)
@@ -619,6 +622,98 @@ impl View {
                 self.nested.entries.remove(&id);
             }
         }
+    }
+
+    pub(super) fn accept_live(
+        &mut self, request: PageRequest, page: Model, patch: Option<super::realtime::Patch>,
+        events: Option<super::special::Events>, highlight: bool, cx: &mut Context<Workbench>,
+    ) {
+        let PageRequest { scope, query, .. } = request;
+        let Some(old) = self.model_at(scope) else { return };
+        if patch.as_ref().is_some_and(|delta| !delta.compatible(old, &page)) {
+            self.retry_full_read(scope);
+            return;
+        }
+        let cells = if highlight && matches!(self.layout_at(scope), Layout::Table | Layout::Form) {
+            old.changed_cells(&page, patch.as_ref())
+        } else {
+            BTreeSet::new()
+        };
+        let children = self.nested.entries.values().filter(|c| c.parent == scope).map(|c| c.row).collect::<BTreeSet<_>>();
+        let detail = self.detail_at(scope);
+        let grid = self.grid_at(scope);
+        let widths = patch.as_ref()
+            .filter(|p| p.replacements && children.is_empty() && detail.is_none() && grid.can_replace_cells(old, &page, &p.indices))
+            .map(|p| grid.replacement_widths(old, &page, p));
+        let saved = widths.is_none().then(|| grid.remember(old, detail));
+        let dormant = (saved.is_some() && self.search.scope != scope && grid.pending_search)
+            .then(|| (grid.filter.clone(), grid.local_filter));
+        let child_rows = old.save_rows(&children);
+        // Computed forms often have no row keys at all. Keep such a placement only
+        // for the same projection, exact link, arguments, defaults and access mode.
+        let anonymous = old.main == page.main && old.column_info == page.column_info
+            && !old.column_attrs.iter().chain(&page.column_attrs).any(|c| c["entry_id"] == true);
+        let retained = patch.as_ref().filter(|_| anonymous).map(|delta| &delta.reverse[..old.rows.len()]);
+        let placements: Vec<_> = children.iter().filter(|&&r| anonymous && old.main_id(r).is_none()).filter_map(|&r| {
+            let to = if let Some(delta) = &patch {
+                // Never let a deleted row claim the destination of a move. An
+                // explicit replacement can keep its position if its link matches.
+                delta.reverse.get(r).copied().flatten()
+                    .or_else(|| delta.order.get(r).is_some_and(|&src| src >= old.rows.len()).then_some(r))?
+            } else {
+                r
+            };
+            Some((r, to))
+        }).collect();
+        let model = if let Some(patch) = &patch {
+            let mut model = if scope == 0 { self.model.take() } else { self.nested.entries.get_mut(&scope).and_then(|entry| entry.model.take()) }.unwrap();
+            model.apply_rows(page, patch);
+            model
+        } else {
+            page
+        };
+        let mut remap = model.map_rows(&child_rows);
+        for (from, to) in placements {
+            if to < model.rows.len() && model.main_id(to).is_none() && !remap.values().any(|&dest| dest == to) {
+                remap.insert(from, to);
+            }
+        }
+        self.rebase_children(&model, &remap);
+        let (current, grid, committed, detail) = if scope == 0 {
+            (&mut self.model, &mut self.grid, &mut self.route.query, &mut self.detail)
+        } else {
+            let entry = self.nested.entries.get_mut(&scope).unwrap();
+            entry.retry = None;
+            entry.error = None;
+            (&mut entry.model, &mut entry.grid, &mut entry.query, &mut entry.detail)
+        };
+        if let Some(saved) = saved {
+            let scroll = grid.detail_scroll.offset();
+            *detail = grid.restore_moved(&model, &query, events, *saved, retained);
+            if let Some((filter, preview)) = dormant {
+                grid.filter = filter;
+                grid.pending_search = true;
+                if preview && model.rows.len() <= 500 && grid.selected.is_empty() {
+                    grid.local_filter = true;
+                    grid.refresh(&model);
+                }
+            }
+            if detail.is_some() {
+                grid.detail_scroll.set_offset(scroll);
+            }
+        } else if let (Some(patch), Some(widths)) = (&patch, widths) {
+            grid.replace_cells(&patch.indices, widths);
+        }
+        *current = Some(model);
+        *committed = query;
+        if self.model_at(self.search.scope).is_none() {
+            self.search = Default::default();
+            self.reset_input();
+        }
+        self.highlight(scope, cells, cx);
+        self.watch_scroll(scope, cx);
+        self.queue_visible(scope, self.detail_at(scope).unwrap_or(0));
+        self.finish_related(scope, cx);
     }
 
     pub(super) fn accept_more(&mut self, request: PageRequest, mut page: Model, cx: &mut Context<Workbench>) {
