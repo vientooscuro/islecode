@@ -5,7 +5,9 @@ use std::sync::OnceLock;
 
 mod format;
 mod group;
-pub(super) use format::{markdown, preview};
+pub(super) use format::{calendar_value, markdown, preview};
+#[cfg(test)]
+pub(super) use format::CalendarFormat;
 pub(super) mod records;
 pub(super) mod references;
 
@@ -529,6 +531,8 @@ impl Model {
         let value = self.value(row, col);
         if value.is_null() {
             String::new()
+        } else if let Some(kind @ ("date" | "datetime" | "localdatetime")) = self.rows[row][col].kind["type"].as_str() {
+            value.as_str().and_then(|raw| self.calendar_format(row, col, true).text(kind, raw)).unwrap_or_else(|| display(value))
         } else if self.rows[row][col].kind["type"] == "json" {
             value.to_string()
         } else {
@@ -540,7 +544,14 @@ impl Model {
         let cell = self.editable(row, col)?;
         let value = match input {
             Some(input) if !input.trim().is_empty() => {
-                if self.attr(row, col, "allow_signed_grouped_number") == true
+                if let Some(kind @ ("date" | "datetime" | "localdatetime")) = cell.kind["type"].as_str() {
+                    let input = input.trim();
+                    // An unchanged localized minute can hide seconds or a DST offset.
+                    if self.input(row, col) == input {
+                        return Ok(());
+                    }
+                    parse_value(&cell.kind, input).or_else(|_| self.calendar_format(row, col, true).parse(kind, input))?
+                } else if self.attr(row, col, "allow_signed_grouped_number") == true
                     && matches!(cell.kind["type"].as_str(), Some("int" | "decimal"))
                     && let Some(number) = ungroup(input)
                 {

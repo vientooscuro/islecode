@@ -1,6 +1,7 @@
 //! FormControl.vue Calendar. Local wall times and instants have different wire formats.
+use super::super::model::calendar_value;
 use super::{FieldEdit, Model, Workbench};
-use chrono::{DateTime, Datelike, Duration, Local, Months, NaiveDate, NaiveDateTime, NaiveTime, TimeZone};
+use chrono::{DateTime, Datelike, Duration, Local, Months, NaiveDate, NaiveDateTime, NaiveTime};
 use gpui::{AnyElement, ClickEvent, Context, Role, div, prelude::*, px};
 use serde_json::Value;
 
@@ -10,6 +11,7 @@ pub(in crate::workbench::ozma) struct Calendar {
     date: NaiveDate,
     month: NaiveDate,
     time: Option<NaiveTime>,
+    original: Option<(NaiveDateTime, String)>,
     local: bool,
     nullable: bool,
     step: i64,
@@ -30,18 +32,15 @@ impl Calendar {
         let seconds = attr("show_seconds") == true;
         let time = (cell.kind["type"] != "date").then(|| {
             dt.map(|d| d.time())
-                .or_else(|| {
-                    attr("time_default")
-                        .as_str()
-                        .and_then(|s| NaiveTime::parse_from_str(s, "%H:%M").ok().or_else(|| s.parse().ok()))
-                })
-                .unwrap_or_default()
+                .or_else(|| attr("time_default").as_str().and_then(|s| NaiveTime::parse_from_str(s, "%H:%M").ok()))
+                .unwrap_or_else(|| NaiveTime::from_hms_opt(9, 0, 0).unwrap())
         });
         Self {
             target,
             date,
             month: date.with_day(1).unwrap(),
             time,
+            original: dt.map(|dt| (dt, value.to_owned())),
             local: cell.kind["type"] == "localdatetime",
             nullable: cell.nullable,
             step,
@@ -52,14 +51,10 @@ impl Calendar {
     fn value(&self) -> Result<Value, String> {
         let Some(time) = self.time else { return Ok(self.date.to_string().into()) };
         let dt = self.date.and_time(time);
-        if self.local {
-            return Ok(dt.format("%Y-%m-%dT%H:%M:%S%.f").to_string().into());
+        if let Some((original, raw)) = &self.original && dt == *original {
+            return Ok(Value::from(raw.clone()));
         }
-        Local
-            .from_local_datetime(&dt)
-            .single()
-            .map(|time| Value::from(time.to_rfc3339()))
-            .ok_or("Choose an unambiguous local time or specify a UTC offset manually.".into())
+        calendar_value(dt, self.local)
     }
 }
 
@@ -157,6 +152,7 @@ impl Workbench {
                 days = days.child(
                     div()
                         .id(("ozma-day", (week * 7 + d) as usize))
+                        .debug_selector(move || format!("ozma-day-{date}"))
                         .role(Role::Button)
                         .aria_label(date.to_string())
                         .w(px(41.))

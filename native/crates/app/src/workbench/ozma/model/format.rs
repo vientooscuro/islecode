@@ -1,7 +1,63 @@
 //! Format on load and edit, never from the row paint path. Keep raw values for transactions.
 use super::super::preview::Preview;
 use super::*;
-use chrono::{DateTime, Local, NaiveDate, NaiveDateTime};
+use chrono::{DateTime, Local, NaiveDate, NaiveDateTime, SecondsFormat, TimeZone};
+
+// values.ts::valueToText and Calendar.vue use Moment's L and LT (LTS with show_seconds).
+pub(in crate::workbench::ozma) struct CalendarFormat {
+    date: &'static str,
+    time: &'static str,
+}
+
+impl CalendarFormat {
+    pub(in crate::workbench::ozma) fn new(language: &str, seconds: bool) -> Self {
+        let language = language.split(['-', '_']).next().unwrap_or("en");
+        let date = match language {
+            "en" => "%m/%d/%Y",
+            "es" | "fr" | "pt" => "%d/%m/%Y",
+            "zh" | "ja" => "%Y/%m/%d",
+            _ => "%d.%m.%Y",
+        };
+        let time = match (language, seconds) {
+            ("en", false) => "%-I:%M %p",
+            ("en", true) => "%-I:%M:%S %p",
+            (_, false) => "%H:%M",
+            (_, true) => "%H:%M:%S",
+        };
+        Self { date, time }
+    }
+
+    pub(in crate::workbench::ozma) fn text(&self, kind: &str, raw: &str) -> Option<String> {
+        let local = match kind {
+            "date" => return Some(raw.parse::<NaiveDate>().ok()?.format(self.date).to_string()),
+            "datetime" => DateTime::parse_from_rfc3339(raw).ok()?.with_timezone(&Local).naive_local(),
+            "localdatetime" => raw.parse::<NaiveDateTime>().ok()?,
+            _ => return None,
+        };
+        Some(format!("{} {}", local.date().format(self.date), local.time().format(self.time)))
+    }
+
+    pub(in crate::workbench::ozma) fn parse(&self, kind: &str, input: &str) -> Result<Value, String> {
+        if kind == "date" {
+            return NaiveDate::parse_from_str(input, self.date)
+                .map(|date| Value::from(date.to_string()))
+                .map_err(|_| "Enter a valid local date or YYYY-MM-DD.".into());
+        }
+        let local = NaiveDateTime::parse_from_str(input, &format!("{} {}", self.date, self.time))
+            .map_err(|_| "Enter a valid local date and time or an ISO timestamp.")?;
+        calendar_value(local, kind == "localdatetime")
+    }
+}
+
+pub(in crate::workbench::ozma) fn calendar_value(local: NaiveDateTime, wall_time: bool) -> Result<Value, String> {
+    if wall_time {
+        return Ok(local.format("%Y-%m-%dT%H:%M:%S%.f").to_string().into());
+    }
+    let instant = Local.from_local_datetime(&local).single()
+        .ok_or("Choose an unambiguous local time or specify a UTC offset manually.")?;
+    let precision = if instant.timestamp_subsec_nanos() == 0 { SecondsFormat::Millis } else { SecondsFormat::AutoSi };
+    Ok(instant.to_utc().to_rfc3339_opts(precision, true).into())
+}
 
 pub fn mapping<'a>(info: &'a Value, name: &str, raw: &Value) -> Option<&'a Value> {
     let map = info["cellAttributeTypes"][name].get("mapping").unwrap_or(&info["attributeTypes"][name]["mapping"]);
@@ -77,6 +133,10 @@ impl Model {
             .unwrap_or_else(|| display(value))
     }
 
+    pub(super) fn calendar_format(&self, row: usize, col: usize, use_format: bool) -> CalendarFormat {
+        CalendarFormat::new(&exthost::language_packs::nls().language, use_format && self.attr(row, col, "show_seconds") == true)
+    }
+
     fn formatted(&self, row: usize, col: usize, layout: Option<&str>) -> String {
         let cell = &self.rows[row][col];
         let value = self.value(row, col);
@@ -109,32 +169,10 @@ impl Model {
         {
             return text.clone();
         }
-        let date_format = match exthost::language_packs::nls().language.split('-').next().unwrap_or("en") {
-            "en" => "%-m/%-d/%Y",
-            "es" | "fr" | "pt" => "%d/%m/%Y",
-            "zh" | "ja" => "%Y/%m/%d",
-            _ => "%d.%m.%Y",
-        };
-        let time = if use_format && self.attr(row, col, "show_seconds") == true {
-            "%H:%M:%S"
-        } else {
-            "%H:%M"
-        };
         match cell.kind["type"].as_str() {
-            Some("date") => {
-                if let Some(date) = value.as_str().and_then(|s| NaiveDate::parse_from_str(s, "%Y-%m-%d").ok()) {
-                    return date.format(date_format).to_string();
-                }
-            }
-            Some("datetime") => {
-                if let Some(date) = value.as_str().and_then(|s| DateTime::parse_from_rfc3339(s).ok()) {
-                    let date = date.with_timezone(&Local);
-                    return format!("{} {}", date.format(date_format), date.format(time));
-                }
-            }
-            Some("localdatetime") => {
-                if let Some(date) = value.as_str().and_then(|s| s.parse::<NaiveDateTime>().ok()) {
-                    return format!("{} {}", date.format(date_format), date.format(time));
+            Some(kind @ ("date" | "datetime" | "localdatetime")) => {
+                if let Some(text) = value.as_str().and_then(|raw| self.calendar_format(row, col, use_format).text(kind, raw)) {
+                    return text;
                 }
             }
             Some("array") => {
