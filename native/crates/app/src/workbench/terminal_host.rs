@@ -292,8 +292,8 @@ impl Workbench {
         let home = std::env::var("HOME").unwrap_or_default();
         let user_zdotdir = launch.env.get("ZDOTDIR").cloned().unwrap_or(home);
         let user = std::env::var("USER").unwrap_or_default();
-        // terminalProcess.ts: `${tmpdir}/${username}-${applicationName}-zsh`.
-        let zdotdir = std::env::temp_dir().join(format!("{user}-rscode-zsh"));
+        // terminalEnvironment.ts: `${tmpdir}/${username}-${applicationName}-zsh`.
+        let zdotdir = std::env::temp_dir().join(format!("{user}-{}-zsh", crate::product::application_name()));
         let path_prefix = launch.env.get("VSCODE_PATH_PREFIX").cloned().unwrap_or_default();
         let Some(injection) = injection::injection(&launch.executable, &launch.args, &launch.nonce, &scripts, &path_prefix, &zdotdir, &user_zdotdir) else { return };
         for (source, dest) in &injection.files_to_copy {

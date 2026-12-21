@@ -11,7 +11,7 @@ use super::Workbench;
 use crate::commands::Outcome;
 use crate::dialog::{self, InTests};
 use crate::nls::{localize_args, localize_key};
-use crate::product;
+use crate::product::{self, application_name};
 
 impl Workbench {
     pub(super) fn register_shell_command_commands(&mut self) {
@@ -47,10 +47,6 @@ impl Workbench {
 struct ShellCommandLink {
     source: PathBuf,
     target: PathBuf,
-}
-
-fn application_name() -> &'static str {
-    product::get("applicationName").as_str().expect("product.json has applicationName")
 }
 
 fn shell_command_link(app_root: &Path, bin: &Path) -> Result<ShellCommandLink, String> {
