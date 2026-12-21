@@ -4,9 +4,15 @@ use std::ops::Range;
 
 use objc2::rc::autoreleasepool;
 use objc2_app_kit::NSSpellChecker;
-use objc2_foundation::{NSGrammarRange, NSRange, NSString, NSTextCheckingType, NSValue};
+use objc2_foundation::{NSArray, NSGrammarCorrections, NSGrammarRange, NSRange, NSString, NSTextCheckingType, NSValue};
 
-pub(super) fn check(text: &str) -> Vec<(Range<usize>, bool)> {
+pub(super) struct Issue {
+    pub range: Range<usize>,
+    pub grammar: bool,
+    pub corrections: Vec<String>,
+}
+
+pub(super) fn check(text: &str) -> Vec<Issue> {
     autoreleasepool(|_| {
         let text = NSString::from_str(text);
         let length = text.length();
@@ -35,14 +41,52 @@ pub(super) fn check(text: &str) -> Vec<(Range<usize>, bool)> {
                     let Some(relative) = value.downcast_ref::<NSValue>().and_then(NSValue::get_range) else { continue };
                     if relative.length > 0 && relative.location.saturating_add(relative.length) <= range.length {
                         let start = range.location + relative.location;
-                        issues.push((start..start + relative.length, true));
+                        // SAFETY: NSGrammarCorrections is an immutable Foundation constant.
+                        let values = detail.objectForKey(unsafe { NSGrammarCorrections });
+                        let corrections = values.as_ref().and_then(|v| v.downcast_ref::<NSArray<objc2::runtime::AnyObject>>())
+                            .map(|array| array.iter().filter_map(|v| v.downcast_ref::<NSString>().map(ToString::to_string)).take(5).collect()).unwrap_or_default();
+                        issues.push(Issue { range: start..start + relative.length, grammar, corrections });
                     }
                 }
             }
             if issues.len() == before {
-                issues.push((range.location..end, grammar));
+                issues.push(Issue { range: range.location..end, grammar, corrections: Vec::new() });
             }
         }
         issues
+    })
+}
+
+fn russian_layout(word: &str) -> Option<String> {
+    if word.len() < 3 {
+        return None;
+    }
+    word.chars().map(|c| {
+        let index = "qwertyuiopasdfghjklzxcvbnm".find(c.to_ascii_lowercase())?;
+        let letter = "йцукенгшщзфывапролдячсмить".chars().nth(index)?;
+        if c.is_ascii_uppercase() { letter.to_uppercase().next() } else { Some(letter) }
+    }).collect()
+}
+
+pub(super) fn guesses(word: &str) -> Vec<String> {
+    autoreleasepool(|_| {
+        let checker = NSSpellChecker::sharedSpellChecker();
+        let mut suggestions = Vec::new();
+        if let Some(converted) = russian_layout(word)
+            && check(&converted).is_empty()
+        {
+            suggestions.push(converted);
+        }
+        let language = NSString::from_str(if word.chars().any(|c| matches!(c, 'а'..='я' | 'А'..='Я' | 'ё' | 'Ё')) { "ru" } else { "en" });
+        let text = NSString::from_str(word);
+        if let Some(guesses) = checker.guessesForWordRange_inString_language_inSpellDocumentWithTag(NSRange::new(0, text.length()), &text, Some(&language), 0) {
+            for value in guesses.iter().take(6) {
+                let candidate = value.to_string();
+                if candidate != word && !suggestions.contains(&candidate) {
+                    suggestions.push(candidate);
+                }
+            }
+        }
+        suggestions
     })
 }

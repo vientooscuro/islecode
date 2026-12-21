@@ -207,9 +207,13 @@ impl Workbench {
         let providers = self.language_features.ordered(REGISTER, &candidate);
         let snippets = self.snippet_code_actions_enabled(editor);
         let settings_renderer = self.has_unsupported_settings_code_actions(editor);
-        context.insert("editorHasCodeActionsProvider".into(), json!(!providers.is_empty() || snippets || settings_renderer));
+        let local = self.has_local_fixes(editor);
+        context.insert("editorHasCodeActionsProvider".into(), json!(!providers.is_empty() || snippets || settings_renderer || local));
         if self.active_editor_readonly().is_none() {
             let mut kinds: Vec<&str> = providers.iter().flat_map(|registration| provided_kinds(&registration.metadata)).collect();
+            if local && !kinds.contains(&QUICK_FIX) {
+                kinds.push(QUICK_FIX);
+            }
             // `FileTemplateCodeActionProvider.providedCodeActionKinds`.
             if snippets {
                 kinds.push("refactor.surround");
@@ -229,6 +233,7 @@ impl Workbench {
             super::inline_completions::REGISTER => self.inline_completion_providers_changed(),
             super::document_symbols::REGISTER => {
                 self.outline_providers_changed(cx);
+                self.inspection_providers_changed(cx);
                 self.sticky_outline_providers_changed(cx);
             }
             "$registerInlayHintsProvider" => self.inlay_hints_registrations_changed(cx),
@@ -311,7 +316,8 @@ impl Workbench {
         let candidate = Candidate { uri: &uri, language: &language };
         let no_providers = self.language_features.ordered(REGISTER, &candidate).is_empty()
             && !self.snippet_code_actions_enabled(editor)
-            && !self.has_unsupported_settings_code_actions(editor);
+            && !self.has_unsupported_settings_code_actions(editor)
+            && !self.has_local_fixes(editor);
         if no_providers || self.active_editor_readonly().is_some() {
             return;
         }
@@ -395,8 +401,9 @@ impl Workbench {
         }
         // The settings renderer's provider matches the file's path, so it scores above the snippet providers' `*`,
         // which snippetCodeActionProvider.ts registers at startup, so they come last.
+        let local = self.local_quick_fixes(editor, &range);
         let settings_actions = self.unsupported_settings_code_actions(editor, &range);
-        for (handle, list) in settings_actions.into_iter().chain(self.snippet_code_actions(editor, &range)) {
+        for (handle, list) in local.into_iter().chain(settings_actions).chain(self.snippet_code_actions(editor, &range)) {
             let (sender, receiver) = oneshot::channel();
             let _ = sender.send(Ok(list));
             calls.push((handle, receiver, Value::Null));

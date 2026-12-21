@@ -962,3 +962,17 @@ fn escape_cancels_a_new_file_before_it_leaves_the_explorer(cx: &mut TestAppConte
     cx.run_until_parked();
     assert!(workbench.update_in(cx, |workbench, window, _| workbench.editor_focus.is_focused(window)));
 }
+
+#[test]
+fn alt_enter_offers_fixes_across_editor_keymaps() {
+    for os in SYSTEMS {
+        for keymap in ["vscode", "idea"] {
+            let resolver = resolver(os, keymap, &[], Vec::new());
+            let mut editor = context(keymap, EDITOR);
+            assert_eq!(press(&resolver, &editor, "alt+enter"), "editor.action.quickFix");
+            editor.insert("editorReadonly".into(), json!(true));
+            assert_ne!(press(&resolver, &editor, "alt+enter"), "editor.action.quickFix");
+            assert_ne!(press(&resolver, &context(keymap, FIND_INPUT), "alt+enter"), "editor.action.quickFix");
+        }
+    }
+}

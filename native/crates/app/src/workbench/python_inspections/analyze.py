@@ -21,38 +21,83 @@ def name(node):
     return ""
 
 
-def needs_init(cls, dataclasses):
+def init_fields(cls, dataclasses):
     if cls.keywords or any(name(base) != "object" for base in cls.bases):
-        return False
+        return []
     for decorator in cls.decorator_list:
         # Unknown class decorators may also synthesize constructors.
         if name(decorator) not in dataclasses or not isinstance(decorator, ast.Call):
-            return False
+            return []
         if not any(k.arg == "init" and isinstance(k.value, ast.Constant) and k.value.value is False
                    for k in decorator.keywords):
-            return False
-    fields = False
+            return []
+    fields = []
     for item in cls.body:
         if isinstance(item, METHOD) and item.name in ("__init__", "__new__"):
-            return False
+            return []
         if isinstance(item, ast.Assign) and any(name(t) == "__init__" for t in item.targets):
-            return False
+            return []
         if isinstance(item, ast.AnnAssign) and item.value is None and isinstance(item.target, ast.Name):
             if name(item.annotation) != "ClassVar" and not item.target.id.startswith("__"):
-                fields = True
+                fields.append(item.target.id)
     return fields
 
 
-def returns_value(method):
+def value_returns(method):
     pending = list(method.body)
     while pending:
         node = pending.pop()
         if isinstance(node, ast.Return) and node.value is not None:
             if not isinstance(node.value, ast.Constant) or node.value.value is not None:
-                return True
+                yield node
         if not isinstance(node, (*METHOD, ast.ClassDef, ast.Lambda)):
             pending.extend(ast.iter_child_nodes(node))
-    return False
+
+
+
+def units(text):
+    return len(text.encode("utf-16-le")) // 2
+
+
+def edit(line, start, end, text):
+    return dict(range=dict(startLineNumber=line, endLineNumber=line,
+                           startColumn=start, endColumn=end), text=text)
+
+
+def constructor(cls, fields, lines):
+    body = cls.body[0]
+    indent = lines[body.lineno - 1].encode()[:body.col_offset].decode()
+    outer = lines[cls.lineno - 1].encode()[:cls.col_offset].decode()
+    step = indent[len(outer):]
+    if not step or not indent.isspace() or "self" in fields or len(fields) != len(set(fields)):
+        return []
+    if any(isinstance(n, ast.Assign) and any(name(t) == "__slots__" for t in n.targets) for n in cls.body):
+        return []
+    if any(isinstance(d, ast.Call) and any(k.arg == "frozen" for k in d.keywords) for d in cls.decorator_list):
+        return []
+    text = f"\n\n{indent}def __init__(self, {', '.join(fields)}):"
+    text += "".join(f"\n{indent}{step}self.{field} = {field}" for field in fields)
+    end = 1 + units(lines[cls.end_lineno - 1].rstrip("\r"))
+    return [edit(cls.end_lineno, end, end, text)]
+
+
+def return_edits(returns, lines):
+    edits = []
+    for node in returns:
+        if node.lineno != node.end_lineno:
+            return []
+        line = lines[node.lineno - 1].encode()
+        start = 1 + units(line[:node.col_offset].decode())
+        end = 1 + units(line[:node.end_col_offset].decode())
+        expression = line[node.col_offset + len("return"):node.end_col_offset].decode().strip()
+        replacement = "return"
+        if not isinstance(node.value, ast.Constant):
+            # Keep side effects and early exit, including a one-line suite.
+            indent = line[:node.col_offset].decode()
+            separator = "\n" + indent if indent.isspace() else "; "
+            replacement = expression + separator + "return"
+        edits.append(edit(node.lineno, start, end, replacement))
+    return edits
 
 
 def inspect(source):
@@ -60,7 +105,11 @@ def inspect(source):
     lines = source.split("\n")
     markers = []
 
-    def warn(node, code, message):
+    reserved = {getattr(n, "name", None) or name(n) for n in ast.walk(tree)}
+    reserved.update(n.asname or n.name.split(".")[0] for n in ast.walk(tree) if isinstance(n, ast.alias))
+    suffix = {}
+
+    def warn(node, code, message, title=None, edits=None):
         if len(markers) >= 500:
             return
         line = lines[node.lineno - 1]
@@ -70,10 +119,33 @@ def inspect(source):
         match = re.match(r"(?:async\s+)?(?:class|def)\s+([^\s:(\[]+)", line[start:])
         if not match:
             return
-        column = 1 + len(line[:start + match.start(1)].encode("utf-16-le")) // 2
+        column = 1 + units(line[:start + match.start(1)])
+        end = column + units(match[1])
+        if code.startswith("duplicate-"):
+            i = suffix.get(node.name, 2)
+            while f"{node.name}_{i}" in reserved:
+                i += 1
+            suffix[node.name] = i + 1
+            new_name = f"{node.name}_{i}"
+            title = f"Rename '{node.name}' to '{new_name}'"
+            edits = [edit(node.lineno, column, end, new_name)]
+        elif code in ("missing-self", "missing-cls"):
+            receiver = code.split("-")[1]
+            args = node.args
+            params = args.posonlyargs + args.args + args.kwonlyargs + [args.vararg, args.kwarg]
+            opening = re.match(r"\s*\(", line[start + match.end(1):])
+            # A differently named first parameter may already be the receiver.
+            positional = args.posonlyargs + args.args
+            uses_receiver = any(isinstance(n, ast.Name) and n.id == receiver and isinstance(n.ctx, ast.Load)
+                                for stmt in node.body for n in ast.walk(stmt))
+            if opening and (not positional or uses_receiver) and not any(p and p.arg == receiver for p in params):
+                position = end + units(opening[0])
+                title = f"Add '{receiver}' as first parameter"
+                edits = [edit(node.lineno, position, position, receiver + (", " if any(params) else ""))]
+        fixes = [dict(title=title, edits=edits)] if edits else []
         markers.append(dict(code=code, message=message, severity=4, source="Python",
                             startLineNumber=node.lineno, endLineNumber=node.lineno,
-                            startColumn=column, endColumn=column + len(match[1].encode("utf-16-le")) // 2))
+                            startColumn=column, endColumn=end, fixes=fixes))
 
     dataclasses = {"dataclass"}
     for stmt in tree.body:
@@ -90,8 +162,9 @@ def inspect(source):
                 if node.name in classes:
                     warn(node, "duplicate-class", f"Class '{node.name}' is already defined in this scope")
                 classes.add(node.name)
-                if needs_init(node, dataclasses):
-                    warn(node, "missing-init", "Class has no '__init__' method")
+                if fields := init_fields(node, dataclasses):
+                    warn(node, "missing-init", "Class has no '__init__' method",
+                         f"Add '__init__' to class '{node.name}'", constructor(node, fields, lines))
             elif isinstance(scope, ast.ClassDef) and isinstance(node, METHOD):
                 decorators = {name(d) for d in node.decorator_list}
                 if decorators & {"overload", "setter", "getter", "deleter", "register"}:
@@ -99,8 +172,9 @@ def inspect(source):
                 if node.name in methods:
                     warn(node, "duplicate-method", f"Method '{node.name}' is already defined in this class")
                 methods.add(node.name)
-                if node.name == "__init__" and returns_value(node):
-                    warn(node, "init-return", "'__init__' must not return a value other than None")
+                if node.name == "__init__" and (returns := list(value_returns(node))):
+                    warn(node, "init-return", "'__init__' must not return a value other than None",
+                         "Remove return values from '__init__'", return_edits(returns, lines))
                 if "staticmethod" in decorators:
                     continue
                 args = node.args.posonlyargs + node.args.args

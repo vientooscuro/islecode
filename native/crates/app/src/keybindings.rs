@@ -980,6 +980,12 @@ fn base_default_keybindings(os: Os) -> &'static (Vec<Item>, Vec<Weighted>) {
 fn parse_default_table(os: Os) -> (Vec<Item>, Vec<Weighted>) {
     let rows: Vec<Value> = serde_json::from_str(default_table(os)).expect("the bundled default keybindings are JSON");
     let mut items = Vec::new();
+    // A fallback below widget, keymap and user bindings. Keep Cmd/Ctrl+. as the primary shortcut.
+    let fix = serde_json::json!({
+        "command": "editor.action.quickFix",
+        "when": "editorTextFocus && editorHasCodeActionsProvider && !editorReadonly && !findWidgetVisible && !notebookEditorFocused"
+    });
+    items.push(rule_item(&fix, "alt+enter", true).expect("quick fix command"));
     let mut weighted = Vec::new();
     for row in &rows {
         // windowActions.ts binds these to window-wide scaling, which GPUI cannot apply.

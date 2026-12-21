@@ -474,7 +474,7 @@ impl Workbench {
         }
         let uri = crate::editor::uri_string(scheme, path);
         self.semantic_tokens_language_changed(&uri, cx);
-        self.schedule_python_inspections(cx);
+        self.schedule_inspections(cx);
         self.rainbow_language_changed(&uri, cx);
         self.ensure_language_for_model(scheme, path, cx);
         cx.notify();

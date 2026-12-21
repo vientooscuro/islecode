@@ -470,3 +470,85 @@ fn editor_localization_code_actions_preserve_requested_kind() {
     assert_eq!(none_message(None, true, "code actions"), "Keine bevorzugten Codeaktionen");
     assert_eq!(none_message(None, false, "source actions"), "No source actions available");
 }
+
+fn local_fix(text: &str, language: &str, keys: &str, title: &str, expected: &str, cx: &mut TestAppContext) {
+    let (wb, cx, _receiver) = open(text, cx);
+    wb.update_in(cx, |wb, window, cx| {
+        window.activate_window();
+        wb.language_features.unregister(7);
+        wb.load_keybindings(crate::keybindings::default_keybindings(&[]), test_dir().join("keybindings.json"));
+        wb.set_active_language(language, cx);
+        wb.code_actions_model_changed(cx);
+        window.focus(&wb.editor_focus, cx);
+        window.refresh();
+    });
+    cx.run_until_parked();
+    if !keys.is_empty() {
+        cx.simulate_keystrokes(keys);
+    }
+    cx.executor().advance_clock(Duration::from_millis(600));
+    cx.run_until_parked();
+    cx.simulate_keystrokes("alt-enter");
+    cx.run_until_parked();
+    wb.read_with(cx, |wb, _| {
+        let labels = wb.action_widget_labels();
+        assert!(labels.iter().any(|label| label.contains(title)), "{language}: {labels:?}");
+    });
+    cx.simulate_keystrokes("enter");
+    cx.run_until_parked();
+    wb.read_with(cx, |wb, _| assert_eq!(wb.editors.active().unwrap().document().lines.join("\n"), expected));
+    std::fs::remove_dir_all(test_dir()).unwrap();
+}
+
+#[gpui::test]
+fn alt_enter_removes_a_duplicate_in_rust_without_a_server(cx: &mut TestAppContext) {
+    local_fix("fn fn run() {}", "rust", "right right right", "Remove duplicate keyword", "fn run() {}", cx);
+}
+
+#[cfg(target_os = "macos")]
+#[gpui::test]
+fn alt_enter_corrects_the_keyboard_layout(cx: &mut TestAppContext) {
+    local_fix("ghbdtn", "plaintext", "", "привет", "привет", cx);
+}
+
+#[gpui::test]
+fn alt_enter_generates_a_python_constructor(cx: &mut TestAppContext) {
+    if crate::workbench::python_inspections::interpreter().is_some() {
+        local_fix("class Signed:\n    pdf: bytes", "python", "right right right right right right", "Add '__init__'", "class Signed:\n    pdf: bytes\n\n    def __init__(self, pdf):\n        self.pdf = pdf", cx);
+    }
+}
+
+#[gpui::test]
+fn alt_enter_uses_document_symbols_without_a_language_allowlist(cx: &mut TestAppContext) {
+    let (wb, cx, receiver) = open("class C {\n  f() {}\n  f() {}\n  f(x) {}\n}", cx);
+    wb.update_in(cx, |wb, window, cx| {
+        window.activate_window();
+        wb.language_features.unregister(7);
+        wb.load_keybindings(crate::keybindings::default_keybindings(&[]), test_dir().join("keybindings.json"));
+        wb.set_active_language("custom", cx);
+        let register = crate::workbench::document_symbols::REGISTER;
+        wb.language_features.register(register, vec![json!(11), json!("*"), json!("Test")]);
+        wb.language_providers_changed(register, cx);
+        window.focus(&wb.editor_focus, cx);
+    });
+    cx.run_until_parked();
+    cx.simulate_keystrokes("down down right right");
+    cx.executor().advance_clock(Duration::from_millis(600));
+    cx.run_until_parked();
+    let range = |line, start, end| json!({"startLineNumber":line,"startColumn":start,"endLineNumber":line,"endColumn":end});
+    let method = |line, end| json!({"name":"f","kind":5,"range":range(line,3,end),"selectionRange":range(line,3,4)});
+    let mut class = json!({"name":"C","kind":4,"range":range(1,1,10),"selectionRange":range(1,7,8),"children":[method(2,9),method(3,9),method(4,10)]});
+    class["range"]["endLineNumber"] = json!(5);
+    class["range"]["endColumn"] = json!(2);
+    for message in receiver.try_iter().filter(|m| m.method == "$provideDocumentSymbols") {
+        let _ = message.reply.unwrap().send(Ok(json!([class])));
+    }
+    cx.run_until_parked();
+    wb.read_with(cx, |wb, _| assert_eq!(wb.editors.active().unwrap().text_model().markers.len(), 1));
+    cx.simulate_keystrokes("alt-enter");
+    wb.read_with(cx, |wb, _| assert_eq!(wb.action_widget_labels(), ["Quick Fix", "Remove duplicate method 'f'"]));
+    cx.simulate_keystrokes("enter");
+    cx.run_until_parked();
+    wb.read_with(cx, |wb, _| assert_eq!(wb.editors.active().unwrap().document().lines.join("\n"), "class C {\n  f() {}\n  f(x) {}\n}"));
+    std::fs::remove_dir_all(test_dir()).unwrap();
+}

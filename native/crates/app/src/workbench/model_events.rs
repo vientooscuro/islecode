@@ -91,7 +91,7 @@ impl Workbench {
         self.send_model_change(&change, shown, cursor.source);
         let search_view = self.model_listeners(&change, cx);
         if shown {
-            self.schedule_python_inspections(cx);
+            self.schedule_inspections(cx);
             self.editor_listeners(Some(&change), Reason::Edit, cursor, cx);
         }
         Some(shown && !search_view)
