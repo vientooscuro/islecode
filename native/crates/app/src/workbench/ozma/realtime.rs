@@ -153,6 +153,11 @@ impl View {
         self.live.retained = retained;
     }
 
+    pub(super) fn schema_pending(&self, scope: usize) -> bool {
+        !self.live.pending.is_empty() && self.placement_chain(scope)
+            .filter_map(|model| model.page_token.as_ref()).any(|token| self.live.pending.get(token) == Some(&Change::Schema))
+    }
+
     fn protected(&self, window: &Window) -> bool {
         self.uncertain || self.hidden_until_reload || self.selection.is_some() || self.picker.is_some() || self.calendar.is_some()
             || self.text_edit.is_some() || self.input.view.marked.is_some() || self.input.focus.is_focused(window)
@@ -236,6 +241,7 @@ impl Workbench {
         view.cache.live_event(event);
         view.sync_evictions(&self.host);
         if view.live.receive(event) {
+            view.discard_range_on_schema_change();
             if !view.live.pending.is_empty() && view.live.wake.is_none() {
                 view.live.wake = Some((
                     cx.observe_window_activation(window, move |wb, w, cx| wb.schedule_refresh(tab, w, cx)),

@@ -214,10 +214,14 @@ impl View {
                         // notification may have changed during parsing or label reads.
                         view.phase = Phase::Idle;
                         view.live.inflight = None;
+                        view.range = None;
                         if visible {
                             view.resume_after_refresh(cx);
                         }
                     } else {
+                        if updating && view.focused_table_range(window).is_none() {
+                            view.range = None;
+                        }
                         view.accept_page(page, highlight, cx);
                         view.resume_arguments(cx);
                     }
@@ -283,6 +287,7 @@ impl View {
         let mut page = match page {
             Page::Unchanged(scope, token) => {
                 self.live.inflight = None;
+                self.copied_refs = None;
                 if let Some(model) = self.model_at_mut(scope) {
                     model.page_token = Some(token);
                 }
@@ -370,7 +375,6 @@ impl View {
             }
         }
         self.inspector = None;
-        self.range = None;
         self.copied_refs = None;
         self.finish_page(page.request.scope, None);
         let refresh = self.live.inflight.take();
@@ -378,9 +382,13 @@ impl View {
         if refresh.is_some() && !schema && self.query_at(page.request.scope).same_page(&page.request.query) && !self.route.metadata_only()
             && self.target_at(page.request.scope).is_none_or(|t| t["new"] != true)
         {
+            if page.restricted {
+                self.range = None;
+            }
             self.accept_live(*page.request, page.model, page.patch, page.events, highlight, cx);
             return;
         }
+        self.range = None;
         if page.patch.is_some() {
             self.retry_full_read(page.request.scope);
             return;
