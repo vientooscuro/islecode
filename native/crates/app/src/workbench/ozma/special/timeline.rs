@@ -205,35 +205,40 @@ impl Workbench {
                             )),
                     ),
             );
-        } else if let Some(col) = cols.message
-            && view.idle()
-            && view.can_edit_at(scope)
-            && model.can_insert()
-            && model.field_cell(None, col).is_some_and(|cell| cell.editable)
-        {
+        } else if let Some(col) = cols.message {
+            let writable = view.can_edit_at(scope) && model.can_insert() && model.field_cell(None, col).is_some_and(|cell| cell.editable);
+            let enabled = writable && view.idle();
+            let id = model.ui_id(if enabled { "ozma-compose" } else if writable { "ozma-compose-busy" } else { "ozma-compose-readonly" });
+            let label = if writable { "Write a Comment" } else { "Comments Are Read-Only" };
             body = body.child(
                 div()
-                    .id("ozma-compose")
-                    .debug_selector(|| "ozma-compose".into())
-                    .role(Role::Button)
-                    .aria_label("Write a Comment")
-                    .tab_index(0)
-                    .cursor_pointer()
+                    .id(id.clone())
+                    .debug_selector(move || id.clone())
+                    .role(if enabled { Role::Button } else { Role::Group })
+                    .aria_label(label)
+                    .aria_disabled(!enabled)
                     .flex_none()
                     .flex()
                     .items_center()
-                    .justify_between()
+                    .gap(px(8.))
                     .mb(px(16.))
-                    .h(px(48.))
+                    .h(px(if writable { 48. } else { 36. }))
                     .px(px(12.))
                     .rounded(px(8.))
                     .border_1()
                     .bg(crate::theme::color_mix(p.control, 0.16, p.page))
                     .border_color(p.border)
-                    .hover(|el| el.border_color(self.color("focusBorder")))
-                    .child(div().text_color(self.color("descriptionForeground")).child("Write a Comment…"))
-                    .child(div().font_weight(FontWeight::BOLD).text_color(p.muted).child("Send"))
-                    .on_click(self.ozma_listener(cx, move |wb, _: &ClickEvent, window, cx| wb.ozma_add_field(scope, col, window, cx))),
+                    .text_color(p.muted)
+                    .when(!writable, |el| el.text_size(px(13.)).child(self.icon("lock", 16., 14., p.muted)))
+                    .child(div().flex_1().min_w_0().truncate().child(if writable { "Write a Comment…" } else { label }))
+                    .when(enabled, |el| {
+                        el.tab_index(0)
+                            .cursor_pointer()
+                            .hover(|el| el.border_color(p.focus))
+                            .focus_visible(move |el| el.border_color(p.focus))
+                            .child(div().font_weight(FontWeight::BOLD).child("Send"))
+                            .on_click(self.ozma_listener(cx, move |wb, _: &ClickEvent, window, cx| wb.ozma_add_field(scope, col, window, cx)))
+                    }),
             );
         }
         if view.grid_at(scope).timeline.list.item_count() == 0 {

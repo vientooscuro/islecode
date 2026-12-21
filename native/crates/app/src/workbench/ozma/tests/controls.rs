@@ -206,6 +206,23 @@ fn only_a_table_cell_toggles_immediately_its_detail_uses_choices(cx: &mut gpui::
 }
 
 #[gpui::test]
+fn frozen_timeline_keeps_an_inactive_comment_row(cx: &mut gpui::TestAppContext) {
+    let (wb, cx) = fixture(cx);
+    let mut page = model::records::tests::writable();
+    page["result"]["attributes"]["type"] = "timeline".into();
+    page["result"]["columnAttributes"] = json!([{"timeline_message":true},{"timeline_datetime":true},{}]);
+    page["info"]["columns"][1]["valueType"] = json!({"type":"datetime"});
+    page["info"]["mainEntity"]["forInsert"] = false.into();
+    page["permissions"]["crm.deals"]["isFrozen"] = true.into();
+    let mut request = open(&wb, cx, page);
+    click(cx, "ozma-compose-readonly");
+    assert!(cx.debug_bounds("ozma-compose").is_none());
+    assert!(cx.debug_bounds("ozma-send").is_none());
+    assert!(request.try_recv().unwrap().is_none());
+    wb.update(cx, |wb, _| assert!(!wb.ozma.as_ref().unwrap().composing_comment()));
+}
+
+#[gpui::test]
 fn a_disabled_or_read_only_choice_has_no_clear_or_picker(cx: &mut gpui::TestAppContext) {
     let (wb, cx) = fixture(cx);
     let mut page = form("bool", json!(false), true);
@@ -238,6 +255,22 @@ fn an_embedded_form_clears_false_without_editing_the_parent(cx: &mut gpui::TestA
     click(cx, "ozma-save");
     let op = save.try_recv().unwrap().unwrap().unwrap();
     assert_eq!(op["operations"], json!([{"type":"update","entity":{"schema":"crm","name":"deals"},"id":2,"fields":{"score":null}}]));
+}
+
+#[gpui::test]
+fn loading_keeps_the_writable_comment_slot_but_prevents_input(cx: &mut gpui::TestAppContext) {
+    let (wb, cx) = fixture(cx);
+    let mut page = model::records::tests::writable();
+    page["result"]["attributes"]["type"] = "timeline".into();
+    page["result"]["columnAttributes"] = json!([{"timeline_message":true},{"timeline_datetime":true},{}]);
+    page["info"]["columns"][1]["valueType"] = json!({"type":"datetime"});
+    let mut request = open(&wb, cx, page);
+    let height = cx.debug_bounds("ozma-compose").unwrap().size.height;
+    click(cx, "ozma-reload");
+    assert_eq!(request.try_recv().unwrap().unwrap().unwrap()["type"], "load");
+    assert_eq!(cx.debug_bounds("ozma-compose-busy").unwrap().size.height, height);
+    click(cx, "ozma-compose-busy");
+    assert!(cx.debug_bounds("ozma-send").is_none());
 }
 
 #[gpui::test]
