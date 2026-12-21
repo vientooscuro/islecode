@@ -916,6 +916,28 @@ fn scroll_board(cx: &mut VisualTestContext) -> gpui::Point<gpui::Pixels> {
 }
 
 #[gpui::test]
+fn board_scroll_stays_with_the_top_card_when_a_rank_patch_moves_another_ahead(cx: &mut gpui::TestAppContext) {
+    let (wb, cx) = fixture(cx);
+    let mut page = long_board();
+    let _pending = open(&wb, cx, page.clone());
+    let position = scroll_board(cx);
+    let mut last = page["result"]["rows"].as_array_mut().unwrap().pop().unwrap();
+    last["values"][1]["value"] = json!(-1);
+    page["result"]["rows"] = json!([last]);
+    wb.update(cx, |wb, cx| {
+        let view = wb.ozma.as_mut().unwrap();
+        view.load();
+        let Phase::Loading(request) = std::mem::replace(&mut view.phase, Phase::Idle) else { panic!() };
+        let patch = super::super::realtime::Patch::parse(json!({"base":"a","length":20,"indices":[19],"moves":[]}), "a", 20, 20, 1).unwrap();
+        view.accept_live(*request, Model::parse(&page).unwrap(), Some(patch), None, false, cx);
+        assert_eq!(view.model_at(0).unwrap().value(19, 1), -1);
+        cx.notify();
+    });
+    cx.run_until_parked();
+    assert_eq!(cx.debug_bounds("ozma-board-card-4").unwrap().origin, position);
+}
+
+#[gpui::test]
 fn board_scroll_survives_another_native_tab_and_a_shorter_lane_starts_at_the_top(cx: &mut gpui::TestAppContext) {
     let (wb, cx) = fixture(cx);
     let mut page = long_board();
@@ -958,9 +980,10 @@ fn board_scroll_in_a_child_follows_the_lane_key_on_back(cx: &mut gpui::TestAppCo
     // Leave enough content after the moved lane to restore its full inset.
     page["result"]["attributes"]["board_column_width"] = json!(1120);
     page["result"]["attributes"]["board_columns"] = json!(["doing","new","done"]);
+    page["result"]["rows"].as_array_mut().unwrap().remove(0);
     let _idle = load(&wb, cx, page);
     click(cx, "ozma-child-1-expand");
-    assert_eq!(cx.debug_bounds("ozma-board-card-4").unwrap().origin, position);
+    assert_eq!(cx.debug_bounds("ozma-board-card-3").unwrap().origin, position);
 }
 
 #[gpui::test]

@@ -40,7 +40,23 @@ impl Model {
     }
 
     fn replace_rows(&mut self, mut page: Self, indices: &[usize]) {
+        // A text-only patch can reuse the sorted cards. Keep the drag generation
+        // only when the row identities and their writable field bindings also match.
+        let board = self.board.take().filter(|entry| {
+            let Ok(board) = entry else { return false };
+            page.board_labels.iter().all(|(id, label)| self.board_labels.get(id) == Some(label))
+                && indices.iter().enumerate().all(|(i, &r)| {
+                    self.main_ids[r] == page.main_ids[i] && self.records[r] == page.records[i]
+                        && self.rows[r].iter().zip(&page.rows[i]).enumerate().all(|(col, (a, b))| {
+                            a.field == b.field && (self.column_attrs[col]["entry_id"] != true || a.initial == b.initial)
+                        })
+                        && board.same_card_layout(self, r, &page, i)
+                })
+        });
         self.merge_metadata(&mut page);
+        if let Some(board) = board {
+            self.board = std::sync::OnceLock::from(board);
+        }
         for &row in indices {
             for (col, cell) in self.rows[row].iter().enumerate() {
                 self.names.remove(&(row, col));

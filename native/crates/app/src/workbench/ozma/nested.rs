@@ -665,6 +665,7 @@ impl View {
             .filter(|p| p.replacements && children.is_empty() && detail.is_none() && grid.can_replace_cells(old, &page, &p.indices))
             .map(|p| grid.replacement_widths(old, &page, p));
         let saved = widths.is_none().then(|| grid.remember(old, detail));
+        let board = widths.as_ref().and_then(|_| grid.board_scroll.remember(old));
         let dormant = (saved.is_some() && self.search.scope != scope && grid.pending_search)
             .then(|| (grid.filter.clone(), grid.local_filter));
         let child_rows = old.save_rows(&children);
@@ -718,6 +719,9 @@ impl View {
             }
         } else if let (Some(patch), Some(widths)) = (&patch, widths) {
             grid.replace_cells(&patch.indices, widths);
+            if model.board.get().is_none() {
+                grid.board_scroll.restore(&model, board, |row| patch.reverse[row]);
+            }
         }
         *current = Some(model);
         *committed = query;
@@ -743,12 +747,12 @@ impl View {
             page.inherit(other);
         }
         let remap = if movement == PageMove::Prefix {
-            let mut wanted = self.grid_at(scope).anchor_rows();
+            let (mut wanted, position) = self.grid_at(scope).anchor_rows(old);
             wanted.extend(self.nested.entries.values().filter(|c| c.parent == scope).map(|c| c.row));
             let remap = page.restored_rows(old, &wanted);
             self.frames.remove_scope(scope);
             self.rebase_children(&page, &remap);
-            Some(remap)
+            Some((position, remap))
         } else {
             None
         };
@@ -760,14 +764,16 @@ impl View {
             entry.error = None;
             (&mut entry.model, &mut entry.grid, &mut entry.query)
         };
-        if let Some(remap) = remap {
-            grid.rebase(&page, &query, &remap);
+        if let Some((position, remap)) = remap {
+            grid.rebase(&page, &query, position, &remap);
             *current = Some(page);
         } else {
             let model = current.as_mut().unwrap();
             let start = model.rows.len();
+            let board = grid.board_scroll.remember(model);
             model.append(page);
             grid.append(model, start);
+            grid.board_scroll.restore(model, board, Some);
         }
         *committed = query;
         if self.model_at(self.search.scope).is_none() {

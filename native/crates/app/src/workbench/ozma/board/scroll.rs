@@ -1,6 +1,6 @@
 //! Board.vue keys columns by their value. Keep GPUI handles on the owning Grid,
 //! and only logical positions in navigation history.
-use super::{Board, Model};
+use super::{Board, Lane, Model};
 use gpui::{ListAlignment, ListOffset, ListState, ScrollHandle, point, px};
 use serde_json::Value;
 use std::{cell::{OnceCell, Ref, RefCell}, collections::HashMap, sync::Arc};
@@ -13,7 +13,31 @@ pub(in crate::workbench::ozma) struct Position {
     main: Value,
     group: usize,
     first: Option<(Value, f32)>,
-    cards: HashMap<Value, ListOffset>,
+    cards: HashMap<Value, CardPosition>,
+}
+
+impl Position {
+    pub(in crate::workbench::ozma) fn rows(&self) -> impl Iterator<Item = usize> + '_ {
+        self.cards.values().filter_map(|p| p.row)
+    }
+}
+
+#[derive(Clone)]
+struct CardPosition {
+    top: ListOffset,
+    row: Option<usize>,
+    rank: f64,
+}
+
+impl CardPosition {
+    fn resolve(&self, lane: &Lane) -> ListOffset {
+        // The stable rank sort breaks ties in source-row order. Look for the old
+        // rank too, so a card moved to the bottom cannot pull the viewport along.
+        let index = self.row.and_then(|row| lane.cards.binary_search_by(|card| {
+            card.rank.unwrap_or(0.).total_cmp(&self.rank).then_with(|| card.row.cmp(&row))
+        }).ok());
+        ListOffset { item_ix: index.unwrap_or(self.top.item_ix), ..self.top }
+    }
 }
 
 #[derive(Default)]
@@ -35,10 +59,13 @@ impl Scroll {
         self.0.get()?.borrow().position(model)
     }
 
-    pub(in crate::workbench::ozma) fn restore(&mut self, model: &Model, position: Option<Box<Position>>) {
-        if let Some(position) = position.filter(|p| p.scope == model.scope && p.main == model.main
+    pub(in crate::workbench::ozma) fn restore(&mut self, model: &Model, position: Option<Box<Position>>, remap: impl Fn(usize) -> Option<usize>) {
+        if let Some(mut position) = position.filter(|p| p.scope == model.scope && p.main == model.main
             && model.column_attrs.get(p.group).is_some_and(|a| a["board_group"] == true))
         {
+            for card in position.cards.values_mut() {
+                card.row = card.row.and_then(&remap);
+            }
             self.0.get_or_init(Default::default).borrow_mut().pending = Some(position);
         }
     }
@@ -80,9 +107,18 @@ impl Viewport {
         } else {
             None
         };
-        let cards: HashMap<_, _> = self.lanes.iter().filter_map(|(key, list)| {
+        // Only an already-rendered projection can resolve the list's old indices.
+        let board = model.board.get().and_then(|result| result.as_ref().ok())
+            .filter(|board| self.generation.as_ref().is_some_and(|g| Arc::ptr_eq(g, &board.generation)));
+        let cards: HashMap<_, _> = self.lanes.iter().enumerate().filter_map(|(index, (key, list))| {
             let top = list.as_ref()?.logical_scroll_top();
-            (top != ListOffset::default()).then(|| (key.clone(), top))
+            if top == ListOffset::default() {
+                return None;
+            }
+            let card = board.and_then(|b| b.lanes[index].cards.get(top.item_ix));
+            let row = card.map(|c| c.row);
+            let rank = card.and_then(|c| c.rank).unwrap_or(0.);
+            Some((key.clone(), CardPosition { top, row, rank }))
         }).collect();
         (first.is_some() || !cards.is_empty()).then(|| Box::new(Position {
             scope: model.scope, main: model.main.clone(), group: self.group, first, cards,
@@ -107,7 +143,7 @@ impl Viewport {
                 let state = ListState::new(lane.cards.len(), ListAlignment::Top, px(100.));
                 if let Some(top) = saved.as_ref().and_then(|p| p.cards.get(&lane.value)) {
                     // ListState clamps the index and fills backwards for a shorter lane.
-                    state.scroll_to(*top);
+                    state.scroll_to(top.resolve(lane));
                 }
                 state
             });
