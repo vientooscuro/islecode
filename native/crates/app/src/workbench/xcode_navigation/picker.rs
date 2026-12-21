@@ -172,7 +172,7 @@ impl Workbench {
             .h(px(30.))
             .gap(px(6.))
             .px(px(9.))
-            .rounded(px(12.))
+            .rounded(px(self.ui_radius(12.)))
             .border_1()
             .border_color(contrast.unwrap_or(color_mix(fg, 0.15, surface)))
             .bg(color_mix(fg, 0.06, surface))
@@ -231,7 +231,7 @@ impl Workbench {
             .top(px(top))
             .left(px(left))
             .w(px(width))
-            .rounded(px(15.))
+            .rounded(px(self.ui_radius(15.)))
             .flex()
             .flex_col()
             .pt(px(8.))
@@ -240,7 +240,7 @@ impl Workbench {
             .text_color(fg)
             .border_1()
             .border_color(contrast.unwrap_or(color_mix(fg, 0.17, surface)))
-            .child(self.frosted_glass("quickInput.background", 15.))
+            .child(self.frosted_glass("quickInput.background", self.ui_radius(15.)))
             .shadow(vec![BoxShadow {
                 color: rgba(0x00000045).into(),
                 offset: point(px(0.), px(7.)),
@@ -329,7 +329,7 @@ impl Workbench {
             .flex()
             .items_center()
             .gap(px(6.))
-            .rounded(px(7.))
+            .rounded(px(self.ui_radius(7.)))
             .cursor_pointer()
             .h(px(ROW_HEIGHT))
             .px(px(7.))

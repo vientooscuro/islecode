@@ -417,9 +417,9 @@ impl Workbench {
             .flex()
             .flex_col()
             // cornerRadius.large under Modern UI (roundedCorners.css).
-            .rounded(px(RADIUS))
+            .rounded(px(self.ui_radius(RADIUS)))
             .when(!frosted, |widget| widget.bg(self.color("quickInput.background")))
-            .when(frosted, |widget| widget.child(self.frosted_glass("quickInput.background", RADIUS)))
+            .when(frosted, |widget| widget.child(self.frosted_glass("quickInput.background", self.ui_radius(RADIUS))))
             .when(interactive, |widget| widget.child(self.quick_input_drag_tracker(cx)))
             .text_color(self.foreground_or("quickInput.foreground"))
             .when_some(self.theme.color("widget.border"), |widget, border| widget.border_1().border_color(border))
@@ -627,7 +627,7 @@ impl Workbench {
             .relative()
             .flex()
             .items_center()
-            .rounded_t(px(RADIUS))
+            .rounded_t(px(self.ui_radius(RADIUS)))
             .pt(px(2.))
             .bg(self.color("quickInputTitle.background"))
             .cursor_grab()
@@ -669,7 +669,7 @@ impl Workbench {
             .role(gpui::Role::Button)
             .when_some(tooltip, |item, text| item.aria_label(text.clone()).relative().child(self.hover_target(("quick-input-button-hover", handle as u64), HoverContent::Text(text), HoverOptions::quick_input())))
             .cursor_pointer()
-            .rounded(px(4.))
+            .rounded(px(self.ui_radius(4.)))
             .when(toggle == Some(true), |button| {
                 button.bg(self.color("inputOption.activeBackground")).border_1().border_color(self.color("inputOption.activeBorder"))
             })
@@ -754,7 +754,7 @@ impl Workbench {
             .px(px(10.))
             .flex()
             .items_center()
-            .rounded(px(4.))
+            .rounded(px(self.ui_radius(4.)))
             .bg(self.color(background))
             .text_color(self.color(foreground))
             .border_1()
@@ -797,7 +797,7 @@ impl Workbench {
             .h(px(25.))
             .flex()
             .items_center()
-            .rounded(px(4.))
+            .rounded(px(self.ui_radius(4.)))
             .border_1()
             .border_color(border.unwrap_or(rgba(0x00000000)))
             .bg(self.color("input.background"))
@@ -1005,7 +1005,7 @@ impl Workbench {
                             item.aria_label(text.clone()).relative().child(self.hover_target(format!("quick-input-item-button-{row_index}-{index}"), HoverContent::Text(text), HoverOptions::quick_input()))
                         })
                         .mr(px(2.))
-                        .rounded(px(4.))
+                        .rounded(px(self.ui_radius(4.)))
                         .hover(|button| button.bg(self.color("toolbar.hoverBackground")))
                         .on_click(cx.listener(move |workbench, _: &ClickEvent, window, cx| {
                             cx.stop_propagation();
@@ -1022,8 +1022,8 @@ impl Workbench {
         // its focused row 1px solid list.focusOutline, inside the row.
         let list_focused = input.hide_input && self.quick_inputs.focus.is_focused(window);
         let outline = match list_focused {
-            true => self.theme.color("list.focusOutline").filter(|_| focused).map(|color| div().absolute().inset_0().rounded(px(4.)).border_1().border_color(color)),
-            false => self.theme.color("contrastActiveBorder").filter(|_| focused).map(|color| div().absolute().inset_0().rounded(px(4.)).border_1().border_dashed().border_color(color)),
+            true => self.theme.color("list.focusOutline").filter(|_| focused).map(|color| div().absolute().inset_0().rounded(px(self.ui_radius(4.))).border_1().border_color(color)),
+            false => self.theme.color("contrastActiveBorder").filter(|_| focused).map(|color| div().absolute().inset_0().rounded(px(self.ui_radius(4.))).border_1().border_dashed().border_color(color)),
         };
         let header = row.header.clone();
         // quickInputList.ts `focusInsideSeparator`: the separator's buttons also show while an item of its section is active or under the pointer.
@@ -1036,7 +1036,7 @@ impl Workbench {
             .h(px(item_height(row)))
             // modernUI roundedCorners.css: list rows 4px, over quickInput.css's 3px.
             .cursor_pointer()
-            .rounded(px(4.))
+            .rounded(px(self.ui_radius(4.)))
             .when_some(background, |row, background| row.bg(background))
             .when_some(foreground, |row, color| row.text_color(color))
             .child(entry)
@@ -1102,7 +1102,7 @@ impl Workbench {
                         })
                         .debug_selector(|| "quick-input-header-button".into())
                         .mr(px(2.))
-                        .rounded(px(4.))
+                        .rounded(px(self.ui_radius(4.)))
                         .cursor_pointer()
                         .hover(|button| button.bg(self.color("toolbar.hoverBackground")))
                         .on_click(cx.listener(move |workbench, _: &ClickEvent, window, cx| {

@@ -351,7 +351,7 @@ impl Workbench {
             .p(px(PADDING))
             .border_1()
             .border_color(self.color("editorHoverWidget.border"))
-            .rounded(px(RADIUS))
+            .rounded(px(self.ui_radius(RADIUS)))
             .font_family(UI_FONT)
             .text_size(px(FONT_SIZE))
             .text_color(self.foreground_or("menu.foreground"))
@@ -359,7 +359,7 @@ impl Workbench {
             .when(high_contrast, |widget| widget.bg(self.color("menu.background")))
             .when(!high_contrast, |widget| {
                 // --vscode-shadow-lg blurs 12px; GPUI's blur_radius is the sigma, half the CSS blur.
-                widget.child(self.frosted_glass("menu.background", RADIUS)).shadow(vec![BoxShadow { color: rgba(0x00000024).into(), offset: point(px(0.), px(0.)), blur_radius: px(6.), spread_radius: px(0.), inset: false }])
+                widget.child(self.frosted_glass("menu.background", self.ui_radius(RADIUS))).shadow(vec![BoxShadow { color: rgba(0x00000024).into(), offset: point(px(0.), px(0.)), blur_radius: px(6.), spread_radius: px(0.), inset: false }])
             })
             .on_any_mouse_down(|_, _, cx| cx.stop_propagation())
             .child(list)
@@ -393,7 +393,7 @@ impl Workbench {
         let selection_border = self.theme.color("menu.selectionBorder");
         let mut row_element = base
             .gap(px(GAP))
-            .rounded(px(ROW_RADIUS))
+            .rounded(px(self.ui_radius(ROW_RADIUS)))
             .when(!item.disabled, |row| row.cursor_pointer())
             .when_some(foreground, |row, color| row.text_color(color))
             .when(focused, |row| row.bg(self.color("list.hoverBackground")))

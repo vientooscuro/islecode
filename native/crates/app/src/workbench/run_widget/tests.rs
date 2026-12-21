@@ -40,7 +40,7 @@ fn without_a_configuration_the_widget_offers_to_add_one(cx: &mut TestAppContext)
     assert!(shown(cx, "run-widget-configuration").is_some());
     assert_eq!(buttons(cx), [true, true, false, false]);
     let menu = workbench.update(cx, |workbench, _| workbench.run_configuration_menu());
-    assert_eq!(titles(&menu), [("Edit Configurations...".to_owned(), false)]);
+    assert_eq!(titles(&menu), [("Edit Scheme…".to_owned(), false), ("Edit Configurations...".to_owned(), false)]);
     let (widget, search) = (shown(cx, "run-widget").unwrap(), shown(cx, "islands-search").unwrap());
     assert!(widget.right() < search.left(), "the widget is before the search icon");
 
@@ -57,7 +57,7 @@ fn the_menu_selects_a_configuration_without_starting_it(cx: &mut TestAppContext)
     let selected = |cx: &mut VisualTestContext| workbench.read_with(cx, |workbench, _| workbench.selected_launch().1);
     assert_eq!(selected(cx).as_deref(), Some("Server"));
     let menu = workbench.update(cx, |workbench, _| workbench.run_configuration_menu());
-    let expected = [("Server", true), ("Worker", false), ("-", false), ("Edit Configurations...", false)].map(|(title, checked)| (title.to_owned(), checked));
+    let expected = [("Server", true), ("Worker", false), ("-", false), ("Edit Scheme…", false), ("Edit Configurations...", false)].map(|(title, checked)| (title.to_owned(), checked));
     assert_eq!(titles(&menu), expected, "hidden ones stay out");
     let MenuAction::Command { id, .. } = &menu[1] else { panic!("a configuration") };
     workbench.update_in(cx, |workbench, window, cx| drop(workbench.execute_command(id, Vec::new(), window, cx)));

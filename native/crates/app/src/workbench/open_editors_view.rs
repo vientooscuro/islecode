@@ -239,7 +239,7 @@ impl Workbench {
             .min_w(px(18.))
             .px(px(4.))
             .py(px(2.))
-            .rounded(px(4.))
+            .rounded(px(self.ui_radius(4.)))
             .when_some(self.theme.color("contrastBorder"), |badge, border| badge.border_1().border_color(border))
             .text_size(px(11.))
             .line_height(px(13.))
@@ -288,7 +288,7 @@ impl Workbench {
             let action = self
                 .icon(icon, 20., 16., foreground)
                 .id(command)
-                .rounded(px(4.))
+                .rounded(px(self.ui_radius(4.)))
                 .cursor_pointer()
                 .hover(|action| action.bg(hover))
                 .on_click(cx.listener(move |workbench, _: &gpui::ClickEvent, window, cx| {
@@ -450,7 +450,7 @@ impl Workbench {
     /// `.monaco-list:focus .monaco-list-row.focused`: the focused row's outline while the list has focus.
     fn open_editors_focus_outline(&self, shown: bool) -> Option<Div> {
         let outline = self.theme.color("list.focusOutline").or(self.theme.color("focusBorder")).filter(|_| shown)?;
-        Some(div().absolute().inset_0().rounded(px(4.)).border_1().border_color(outline))
+        Some(div().absolute().inset_0().rounded(px(self.ui_radius(4.))).border_1().border_color(outline))
     }
 
     /// `.monaco-action-bar` at the row's start: hidden until the row is hovered, unless `shown` (focused or dirty).
@@ -471,7 +471,7 @@ impl Workbench {
             .line_height(px(ITEM_HEIGHT))
             // The modern list's rows sit in from the view's edges, rounded.
             .mx(px(self.pane_row_inset()))
-            .rounded(px(4.))
+            .rounded(px(self.ui_radius(4.)))
             .pl(px(8.))
             .flex()
             .items_center()

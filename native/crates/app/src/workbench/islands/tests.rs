@@ -116,6 +116,8 @@ fn the_setting_switches_the_whole_window_without_a_restart(cx: &mut TestAppConte
     assert_eq!((height("titlebar", bare_cx), height("islands-stripe", bare_cx), height("islands-backdrop", bare_cx)), (Some(35.), None, None));
 
     let (workbench, cx) = window(&folder, "islands", cx);
+    let radii = |cx: &mut VisualTestContext| workbench.read_with(cx, |wb, _| (wb.card_radius(), wb.ui_radius(4.)));
+    assert_eq!(radii(cx), (12., 6.));
     assert_eq!(height("titlebar", cx), Some(TITLE_BAR_HEIGHT));
     assert!(height("islands-stripe", cx).is_some() && height("islands-backdrop", cx).is_some());
     assert_eq!(part(&workbench, Part::ActivityBar, cx)[2], ISLANDS_STRIPE_WIDTH);
@@ -125,6 +127,7 @@ fn the_setting_switches_the_whole_window_without_a_restart(cx: &mut TestAppConte
 
     set(&workbench, "rscode.design", json!("classic"), cx);
     assert_eq!((height("titlebar", cx), height("islands-stripe", cx), height("islands-backdrop", cx)), (Some(35.), None, None));
+    assert_eq!(radii(cx), (8., 4.));
     assert_eq!(part(&workbench, Part::ActivityBar, cx)[2], 48.);
     assert_eq!(workbench.read_with(cx, |workbench, _| workbench.status_bar_height()), 28.);
 

@@ -187,8 +187,36 @@ async function manageSchemes(env, element) {
 	}
 }
 
+async function editScheme(env, element) {
+	if (!await ui.requireTrust()) return;
+	const name = element?.scheme ?? ui.currentSelection(env).scheme;
+	if (!env.container || !name || typeof name !== 'string') {
+		return vscode.window.showInformationMessage('Select a scheme to edit.');
+	}
+	const current = require('./lib/picker').stillCurrent(env);
+	const { sourcesFor, launchConfiguration } = require('./lib/scheme-picker');
+	const source = await sourcesFor(env, [name], current);
+	if (!current()) return;
+	const { owner, file } = source.files.get(name) ?? {};
+	if (!file) return vscode.window.showWarningMessage('The selected scheme needs a unique, local scheme file.');
+	const { editor } = require('./lib/edit-xcode');
+	const adapter = editor(name, owner, file, source.projects, ref, async (next, expected) => {
+		const selected = (await sourcesFor(env, [name], current))?.files.get(name);
+		if (!current() || selected?.file?.path !== file.path) throw new Error('The scheme location changed. Reopen Edit Scheme.');
+		await write(file.path, next, expected);
+		if (!current()) return;
+		const configuration = launchConfiguration(next);
+		const product = env.productContainer === env.container.path && env.schemeProducts?.get(name);
+		if (product) product.configuration = configuration;
+		if (env.launch?.path === env.container.path && env.launch.scheme === name) env.launch.configuration = configuration;
+		ui.refreshToolbar(env);
+		env.destinationChanged?.fire();
+	});
+	return require('../schemes/scheme-editor').open(env, adapter);
+}
+
 function register(env) {
-	const commands = { newScheme, manageSchemes };
+	const commands = { newScheme, manageSchemes, editScheme };
 	return Object.entries(commands).map(([name, handler]) => vscode.commands.registerCommand(`rscode.xcode.${name}`, (...args) => handler(env, args[0])));
 }
 

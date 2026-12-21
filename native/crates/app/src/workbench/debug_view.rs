@@ -258,7 +258,7 @@ impl Workbench {
                 .flex()
                 .items_center()
                 .justify_center()
-                .rounded(px(4.))
+                .rounded(px(self.ui_radius(4.)))
                 .bg(background)
                 .text_color(foreground)
                 .cursor_pointer()
@@ -312,7 +312,7 @@ impl Workbench {
             .items_center()
             .min_w_0()
             .overflow_hidden()
-            .rounded(px(5.))
+            .rounded(px(self.ui_radius(5.)))
             .border_1()
             .border_color(border)
             .bg(self.color("dropdown.background"))
@@ -501,7 +501,7 @@ impl Workbench {
             .debug_selector(move || key)
             .h(px(ROW_HEIGHT))
             .mx(px(self.pane_row_inset()))
-            .rounded(px(4.))
+            .rounded(px(self.ui_radius(4.)))
             .flex()
             .items_center()
             .cursor_pointer()
@@ -590,7 +590,7 @@ impl Workbench {
             .flex_none()
             .self_center()
             .ml(px(3.))
-            .rounded(px(4.))
+            .rounded(px(self.ui_radius(4.)))
             .hover(|button| button.bg(self.color("toolbar.hoverBackground")))
             .on_click(cx.listener(move |workbench, _: &ClickEvent, window, cx| {
                 cx.stop_propagation();
@@ -801,7 +801,7 @@ impl Workbench {
         let label_foreground = self.color("debugView.stateLabelForeground");
         // callStackView.ts: the state labels are `.monaco-count-badge.long`, which modernUI padding.css and
         // roundedCorners.css pad 2px 4px to an 18px minimum height with 4px corners.
-        let state_label = |text: String| div().ml_auto().mr(px(8.)).px(px(4.)).py(px(2.)).min_h(px(18.)).flex().items_center().rounded(px(4.)).text_size(px(10.)).bg(label_background).text_color(label_foreground).child(text.to_uppercase());
+        let state_label = |text: String| div().ml_auto().mr(px(8.)).px(px(4.)).py(px(2.)).min_h(px(18.)).flex().items_center().rounded(px(self.ui_radius(4.))).text_size(px(10.)).bg(label_background).text_color(label_foreground).child(text.to_uppercase());
         for (session, session_depth) in shown {
             let depth = session_depth + usize::from(several);
             if several {
@@ -810,7 +810,7 @@ impl Workbench {
                 // modernUI fontRamp.css: session state labels are `text-transform: capitalize` at `fontSize.label2`, and
                 // padding.css drops their right margin.
                 let state = super::capitalize_words(&state);
-                let state = div().flex_none().ml_auto().px(px(4.)).py(px(2.)).min_h(px(18.)).flex().items_center().rounded(px(4.)).text_size(px(11.)).bg(label_background).text_color(label_foreground).child(state);
+                let state = div().flex_none().ml_auto().px(px(4.)).py(px(2.)).min_h(px(18.)).flex().items_center().rounded(px(self.ui_radius(4.))).text_size(px(11.)).bg(label_background).text_color(label_foreground).child(state);
                 let item = CallStackItem::Session(session.id.clone());
                 rows.push((self.debug_row(format!("session/{}", session.id), session_depth, Some(true), false, list_focused, cx).child(self.icon("bug", 16., 16., self.foreground_or("icon.foreground"))).child(div().min_w_0().truncate().child(session.name.clone())).child(state).on_mouse_down(MouseButton::Right, call_stack_menu(item)).into_any_element(), session_depth, false));
             }
@@ -1092,7 +1092,7 @@ impl Workbench {
         let mut checkbox = div().id(gpui::SharedString::from(format!("check-{id}"))).debug_selector({
             let id = id.clone();
             move || format!("check-{id}")
-        }).size(px(18.)).flex_none().mr(px(4.)).rounded(px(3.)).border_1().border_color(border).bg(background).flex().items_center().justify_center();
+        }).size(px(18.)).flex_none().mr(px(4.)).rounded(px(self.ui_radius(3.))).border_1().border_color(border).bg(background).flex().items_center().justify_center();
         if enabled {
             checkbox = checkbox.child(self.icon("check", 14., 14., self.color("checkbox.foreground")));
         }
@@ -1171,7 +1171,7 @@ impl Workbench {
                     .mr(px(4.))
                     .px(px(4.))
                     .flex()
-                    .when_some(style, |field, style| field.rounded(px(6.)).px(px(6.)).font_family(style.family).font_features(style.features.clone()).text_size(px(12.)))
+                    .when_some(style, |field, style| field.rounded(px(self.ui_radius(6.))).px(px(6.)).font_family(style.family).font_features(style.features.clone()).text_size(px(12.)))
                     .bg(self.color("input.background"))
                     .border_1()
                     .border_color(border)

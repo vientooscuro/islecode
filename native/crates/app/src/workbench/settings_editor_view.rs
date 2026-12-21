@@ -993,7 +993,7 @@ impl Workbench {
             .icon("clear-all", 16., 16., clear_color)
             .id("settings.action.clearSearchResults")
             .p(px(3.))
-            .rounded(px(4.))
+            .rounded(px(self.ui_radius(4.)))
             .when(has_value, |clear| {
                 clear.cursor_pointer().hover(|clear| clear.bg(self.color("toolbar.hoverBackground"))).on_click(cx.listener(|workbench, _, window, cx| {
                     workbench.set_settings_search(String::new(), window, cx);
@@ -1006,7 +1006,7 @@ impl Workbench {
             .id("settings.action.suggestFilters")
             .p(px(3.))
             .mr(px(3.))
-            .rounded(px(4.))
+            .rounded(px(self.ui_radius(4.)))
             .cursor_pointer()
             .hover(|filter| filter.bg(self.color("toolbar.hoverBackground")))
             .on_mouse_down(MouseButton::Left, cx.listener(|workbench, event: &MouseDownEvent, window, cx| {
@@ -1023,7 +1023,7 @@ impl Workbench {
             .flex()
             .items_center()
             .when_some(count, |widgets, count| {
-                widgets.child(div().mr(px(3.)).px(px(3.)).pt(px(2.)).pb(px(3.)).rounded(px(4.)).text_size(px(11.)).text_color(self.color("descriptionForeground")).child(count))
+                widgets.child(div().mr(px(3.)).px(px(3.)).pt(px(2.)).pb(px(3.)).rounded(px(self.ui_radius(4.))).text_size(px(11.)).text_color(self.color("descriptionForeground")).child(count))
             })
             .child(clear)
             .child(filter);
@@ -1032,7 +1032,7 @@ impl Workbench {
             .py(px(2.))
             .flex()
             .items_center()
-            .rounded(px(4.))
+            .rounded(px(self.ui_radius(4.)))
             .bg(self.color("input.background"))
             .border_1()
             .border_color(border)
@@ -1071,7 +1071,7 @@ impl Workbench {
                 .mr(px(4.))
                 .px(px(8.))
                 .py(px(2.))
-                .rounded(px(4.))
+                .rounded(px(self.ui_radius(4.)))
                 .font_weight(FontWeight::SEMIBOLD)
                 .text_color(foreground)
                 .when_some(background, |tab, background| tab.bg(background))
@@ -1382,7 +1382,7 @@ impl Workbench {
             .pt(px(11.))
             .px(px(13.))
             .pb(px(if is_bool || is_list { 25. } else { 17. }))
-            .rounded(px(6.))
+            .rounded(px(self.ui_radius(6.)))
             .border_1()
             .border_color(if focused { self.color("settings.focusedRowBorder") } else { transparent() })
             .when(focused, |contents| contents.bg(self.color("settings.focusedRowBackground")))
@@ -1409,7 +1409,7 @@ impl Workbench {
                     .absolute()
                     .left(px(-22.))
                     .top(px(8.))
-                    .rounded(px(4.))
+                    .rounded(px(self.ui_radius(4.)))
                     .cursor_pointer()
                     .hover(|gear| gear.bg(self.color("toolbar.hoverBackground")))
                     .on_mouse_down(MouseButton::Left, cx.listener(move |workbench, event: &MouseDownEvent, window, cx| {
@@ -1441,7 +1441,7 @@ impl Workbench {
     fn setting_indicators(&self, setting: &crate::default_settings::Setting, inspection: &Inspection) -> Vec<AnyElement> {
         let mut indicators = Vec::new();
         let badge = |label: String| {
-            div().mr(px(4.)).px(px(4.)).pb(px(2.)).rounded(px(4.)).italic().bg(self.color("badge.background")).text_color(self.color("badge.foreground")).child(label).into_any_element()
+            div().mr(px(4.)).px(px(4.)).pb(px(2.)).rounded(px(self.ui_radius(4.))).italic().bg(self.color("badge.background")).text_color(self.color("badge.foreground")).child(label).into_any_element()
         };
         if model::has_tag(setting, "preview") {
             indicators.push(badge(crate::nls::localize_key(Some("vs/workbench/contrib/preferences/browser/settingsEditorSettingIndicators#previewLabel"), "Preview").into_owned()));
@@ -1614,7 +1614,7 @@ impl Workbench {
             .size(px(18.))
             .flex_none()
             .mr(px(9.))
-            .rounded(px(3.))
+            .rounded(px(self.ui_radius(3.)))
             .border_1()
             .border_color(border)
             .bg(self.color("settings.checkboxBackground"))
@@ -1684,7 +1684,7 @@ impl Workbench {
             .flex()
             .items_center()
             .justify_between()
-            .rounded(px(4.))
+            .rounded(px(self.ui_radius(4.)))
             .border_1()
             .border_color(self.theme.color("settings.dropdownBorder").unwrap_or(transparent()))
             .bg(self.color("settings.dropdownBackground"))
@@ -1729,7 +1729,7 @@ impl Workbench {
             .flex()
             .flex_col()
             .py(px(2.))
-            .rounded(px(8.))
+            .rounded(px(self.ui_radius(8.)))
             .border_1()
             .border_color(self.theme.color("settings.dropdownListBorder").or(self.theme.color("settings.dropdownBorder")).unwrap_or(transparent()))
             .bg(self.color("settings.dropdownBackground"))
@@ -1804,7 +1804,7 @@ impl Workbench {
             .px(px(6.))
             .flex()
             .items_center()
-            .rounded(px(4.))
+            .rounded(px(self.ui_radius(4.)))
             .border_1()
             .border_color(border)
             .bg(self.color(background))

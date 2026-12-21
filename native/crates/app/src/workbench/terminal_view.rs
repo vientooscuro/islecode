@@ -1772,7 +1772,7 @@ impl Workbench {
                         .flex()
                         .items_center()
                         .gap(px(4.))
-                        .rounded(px(4.))
+                        .rounded(px(self.ui_radius(4.)))
                         .text_size(px(11.))
                         .cursor_pointer()
                         .text_color(self.foreground_or("foreground"))
@@ -1795,7 +1795,7 @@ impl Workbench {
                 let split = self.turned_icon("split-horizontal", 22., 16., foreground, self.panel_title_icon_turns())
                     .id("workbench.action.terminal.split")
                     .debug_selector(|| "terminal-split".into())
-                    .rounded(px(4.))
+                    .rounded(px(self.ui_radius(4.)))
                     .cursor_pointer()
                     .hover(|action| action.bg(hover))
                     .on_click(cx.listener(|workbench, _, window, cx| {
@@ -1881,7 +1881,7 @@ impl Workbench {
             .ml(px(-3.))
             .relative()
             .id("workbench.action.terminal.newWithProfile")
-            .rounded(px(4.))
+            .rounded(px(self.ui_radius(4.)))
             .cursor_pointer()
             .hover(|action| action.bg(hover))
             .child(super::output_view::bounds_tracker(bounds))
@@ -1977,7 +1977,7 @@ impl Workbench {
         let hover = self.color("toolbar.hoverBackground");
         self.icon("toolbar-more", 22., 16., foreground)
             .id("terminal-more-actions")
-            .rounded(px(4.))
+            .rounded(px(self.ui_radius(4.)))
             .cursor_pointer()
             .hover(|action| action.bg(hover))
             .child(super::output_view::bounds_tracker(self.terminal_view.more_actions_bounds.clone()))
@@ -2755,14 +2755,14 @@ impl Workbench {
                     .flex()
                     .items_center()
                     .mx(px(self.pane_row_inset()))
-                    .rounded(px(4.))
+                    .rounded(px(self.ui_radius(4.)))
                     .text_size(px(13.))
                     .cursor_pointer()
                     .text_color(foreground)
                     .when(active, |row| row.bg(self.color("list.inactiveSelectionBackground")).text_color(self.foreground_or("list.inactiveSelectionForeground")))
                     .when(!active, |row| row.hover(|row| row.bg(self.color("list.hoverBackground"))))
                     // `.is-active::before`, cut by the row's rounded corners.
-                    .when(active, |row| row.child(div().absolute().inset_0().rounded(px(4.)).border_l_1().border_color(self.color("terminal.tab.activeBorder"))))
+                    .when(active, |row| row.child(div().absolute().inset_0().rounded(px(self.ui_radius(4.))).border_l_1().border_color(self.color("terminal.tab.activeBorder"))))
                     // terminalTabsList.ts labels the tab `${prefix}$(icon) title`, one line of text: spaces, not a gap, around the icon.
                     .when(!prefix.is_empty(), |row| row.child(div().debug_selector(|| "terminal-tab-prefix".into()).flex_none().whitespace_nowrap().child(format!("{prefix} "))))
                     .map(|row| {
@@ -2842,7 +2842,7 @@ impl Workbench {
 
     fn terminal_tab_action(&self, icon: &'static str, id: u32, kill: bool, cx: &mut Context<Self>) -> impl IntoElement {
         let hover = self.color("toolbar.hoverBackground");
-        self.icon(icon, 20., 16., self.foreground_or("icon.foreground")).id((icon, id as usize)).rounded(px(4.)).cursor_pointer().hover(|action| action.bg(hover)).on_click(cx.listener(move |workbench, _: &gpui::ClickEvent, window, cx| {
+        self.icon(icon, 20., 16., self.foreground_or("icon.foreground")).id((icon, id as usize)).rounded(px(self.ui_radius(4.))).cursor_pointer().hover(|action| action.bg(hover)).on_click(cx.listener(move |workbench, _: &gpui::ClickEvent, window, cx| {
             cx.stop_propagation();
             if kill {
                 workbench.kill_terminal(id, window, cx);

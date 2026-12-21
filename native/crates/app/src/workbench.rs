@@ -1570,7 +1570,7 @@ impl Workbench {
     fn navigation_button(&self, icon: &'static str, title: &'static str, command: &'static str, enabled: bool, cx: &mut Context<Self>) -> Stateful<Div> {
         self.icon(icon, 22., 16., self.navigation_icon_color(enabled))
             .id(command)
-            .rounded(px(4.))
+            .rounded(px(self.ui_radius(4.)))
             .when(enabled, |button| {
                 button.cursor_pointer().hover(|button| button.bg(self.color("toolbar.hoverBackground"))).on_click(cx.listener(move |workbench, _, window, cx| {
                     workbench.execute_command(command, Vec::new(), window, cx);
@@ -1650,7 +1650,7 @@ impl Workbench {
             .h(px(24.))
             .pl(px(8.))
             .border_1()
-            .rounded(px(6.))
+            .rounded(px(self.ui_radius(6.)))
             .bg(self.color(if self.command_center_debugging() { "commandCenter.debuggingBackground" } else { "commandCenter.background" }))
             .border_color(self.color(if active { "commandCenter.border" } else { "commandCenter.inactiveBorder" }))
             .text_color(if active { self.color("commandCenter.foreground") } else { foreground })
@@ -2346,7 +2346,7 @@ impl Workbench {
                 .mx(px(row_inset))
                 .flex()
                 .items_center()
-                .rounded(px(4.))
+                .rounded(px(self.ui_radius(4.)))
                 // list.css `.monaco-list-row:hover:not(.selected):not(.focused)`.
                 .when(!is_focused && !is_selected && !sticky, |row| row.hover(|row| row.bg(self.color("list.hoverBackground"))))
                 .map(|row| match (file_icon, twistie.is_some() || has_folder_icons) {
@@ -2378,7 +2378,7 @@ impl Workbench {
                 .when(is_selected, |row| {
                     // Dashed: GPUI has no dotted border.
                     // An overlay, since a border on the row would push its content 1px like a CSS border, not an outline.
-                    let outline = selection_outline.filter(|_| !is_edited).map(|color| div().absolute().inset_0().rounded(px(4.)).border_1().border_dashed().border_color(color));
+                    let outline = selection_outline.filter(|_| !is_edited).map(|color| div().absolute().inset_0().rounded(px(self.ui_radius(4.))).border_1().border_dashed().border_color(color));
                     row.relative().bg(selection).when_some(selection_foreground, |row, color| row.text_color(color)).children(outline)
                 })
                 .when(is_drop_target, |row| row.bg(drop_background))
@@ -2387,7 +2387,7 @@ impl Workbench {
                     row.relative().child(if top { line.top_0() } else { line.bottom_0() })
                 })
                 .when_some(focus_outline.filter(|_| is_focused && !is_edited), |row, color| {
-                    row.relative().child(div().absolute().inset_0().rounded(px(4.)).border_1().border_color(color))
+                    row.relative().child(div().absolute().inset_0().rounded(px(self.ui_radius(4.))).border_1().border_color(color))
                 })
                 .when_some(drag, |row, drag| row.on_drag(drag, |drag, _, _, cx| cx.new(|_| drag.clone())))
                 .when(!row.is_new, |row| {

@@ -286,6 +286,10 @@ impl Grid {
         self.arrangement
     }
 
+    pub(super) fn is_islands(&self) -> bool {
+        self.style == CardStyle::Islands
+    }
+
     pub fn is_compact(&self) -> bool {
         self.style == CardStyle::Compact
     }

@@ -154,7 +154,7 @@ impl Workbench {
             .pl(px(2.))
             .flex()
             .items_center()
-            .rounded(px(8.))
+            .rounded(px(self.ui_radius(8.)))
             .bg(self.color("debugToolBar.background"))
             .shadow(vec![gpui::BoxShadow { color: self.color("widget.shadow").into(), offset: gpui::point(px(0.), px(2.)), blur_radius: px(8.), spread_radius: px(0.), inset: false }])
             .when_some(self.theme.color("contrastBorder"), |bar, border| bar.border_1().border_color(border))
@@ -209,7 +209,7 @@ impl Workbench {
         let item = self
             .debug_toolbar_icon(&command, &title, enabled)
             .id(gpui::SharedString::from(format!("debug-toolbar-{command}")))
-            .rounded(px(4.))
+            .rounded(px(self.ui_radius(4.)))
             .child(self.hover_target(gpui::SharedString::from(format!("debug-toolbar-hover-{command}")), HoverContent::Text(tooltip), HoverOptions::mouse()))
             .when(enabled, |item| {
                 item.cursor_pointer().when(!dropdown, |item| item.hover(|item| item.bg(self.color("toolbar.hoverBackground")))).on_click(cx.listener(move |workbench, _: &ClickEvent, window, cx| {
@@ -264,7 +264,7 @@ impl Workbench {
             .pl(px(8.))
             .pr(px(24.))
             .border_1()
-            .rounded(px(4.))
+            .rounded(px(self.ui_radius(4.)))
             .cursor_pointer()
             .text_size(px(11.))
             .whitespace_nowrap()
@@ -329,7 +329,7 @@ impl Workbench {
             .id("debug-toolbar-stop-actions")
             .flex()
             .items_center()
-            .rounded(px(5.))
+            .rounded(px(self.ui_radius(5.)))
             .hover(|item| item.bg(self.color("toolbar.hoverBackground")))
             .child(primary)
             .child(chevron)

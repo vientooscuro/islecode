@@ -16,9 +16,9 @@
 	--warning: var(--vscode-editorWarning-foreground, #b7780b);
 	--mono: var(--vscode-editor-font-family, ui-monospace, monospace);
 	--gutter: clamp(12px, 3vw, 32px);
-	--radius: 10px;
-	--control-radius: 6px;
-	--row-radius: 4px;
+	--radius: 12px;
+	--control-radius: 8px;
+	--row-radius: 6px;
 	--small: max(11px, .92em);
 	color-scheme: light dark;
 }
@@ -87,7 +87,7 @@ button:is(.secondary, .quiet, .danger):hover:enabled { background: color-mix(in 
 	align-items: stretch;
 	background: var(--inset);
 	border: 1px solid var(--edge);
-	border-radius: 8px;
+	border-radius: 10px;
 	padding: 2px;
 	gap: 2px;
 	width: fit-content;

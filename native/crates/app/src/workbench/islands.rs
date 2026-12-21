@@ -18,7 +18,7 @@ use crate::theme::{color_mix, is_lighter, make_opaque};
 const DESIGN_SETTING: &str = "rscode.design";
 pub(super) const TITLE_BAR_HEIGHT: f32 = 40.;
 pub(super) const STATUS_BAR_HEIGHT: f32 = 30.;
-pub(super) const CARD_RADIUS: f32 = 10.;
+pub(super) const CARD_RADIUS: f32 = 12.;
 pub(super) const TAB_STRIP_HEIGHT: f32 = 40.;
 pub(super) const TAB_HEIGHT: f32 = 28.;
 /// A tool window's header: the side bar's and the panel's title.
@@ -36,9 +36,9 @@ const PROJECT_TITLE: &str = "islands-project-title";
 pub(super) const XCODE_VIEW: &str = "rscode.xcode.project";
 const PROJECT_VIEW_KEY: &str = "islecode.explorer.projectView";
 const CELL_SIZE: f32 = 30.;
-const CELL_RADIUS: f32 = 6.;
-const GLASS_CELL_RADIUS: f32 = 11.;
-pub(super) const GLASS_TAB_RADIUS: f32 = 10.;
+pub(super) const CELL_RADIUS: f32 = 8.;
+const GLASS_CELL_RADIUS: f32 = 13.;
+pub(super) const GLASS_TAB_RADIUS: f32 = 12.;
 const CELL_GAP: f32 = 10.;
 const ICON_SIZE: f32 = 18.;
 /// Where the project's color is strongest, the right end of its glow and how far it runs down the stripe.
@@ -109,7 +109,7 @@ fn project_initials(name: &str) -> String {
 
 fn project_badge(name: &str, active: bool) -> Div {
     div().when(active, |badge| badge.debug_selector(|| "islands-project-badge".into()))
-        .size(px(20.)).flex_none().rounded(px(4.)).flex().items_center().justify_center()
+        .size(px(20.)).flex_none().rounded(px(6.)).flex().items_center().justify_center()
         .bg(project_color(name)).text_color(gpui::white()).text_size(px(11.)).font_weight(gpui::FontWeight::SEMIBOLD).child(project_initials(name))
 }
 
@@ -158,6 +158,11 @@ impl Workbench {
     /// The only reader of the setting. One lookup in the merged settings, never stale, so nothing caches it.
     pub(super) fn islands_design(&self) -> bool {
         self.setting(DESIGN_SETTING) == "islands"
+    }
+
+    /// Use the laid-out style so rows never lock settings to paint their corners.
+    pub(super) fn ui_radius(&self, classic: f32) -> f32 {
+        if self.part_grid.grid.as_ref().is_some_and(super::layout::Grid::is_islands) { classic + 2. } else { classic }
     }
 
     /// The picker previews a theme before its settings id is written to disk.
@@ -505,7 +510,7 @@ impl Workbench {
             ]
         };
         let button = |icon: &str, title: &'static str, command: &'static str, cx: &mut Context<Self>| {
-            let action = self.icon(icon, 22., 16., foreground).id(command).debug_selector(move || command.to_owned()).role(gpui::Role::Button).aria_label(title).rounded(px(4.)).cursor_pointer().hover(move |action| action.bg(hover));
+            let action = self.icon(icon, 22., 16., foreground).id(command).debug_selector(move || command.to_owned()).role(gpui::Role::Button).aria_label(title).rounded(px(6.)).cursor_pointer().hover(move |action| action.bg(hover));
             let action = action.child(self.action_hover(title, command, HoverOptions::instant())).on_click(cx.listener(move |workbench, _: &ClickEvent, window, cx| drop(workbench.execute_command(command, Vec::new(), window, cx))));
             self.action_bar_item(PROJECT_TITLE, command, action, cx)
         };
@@ -523,7 +528,7 @@ impl Workbench {
             .role(gpui::Role::Button)
             .aria_label("Project Views")
             .flex().min_w_0().items_center().gap(px(2.)).h(px(26.)).px(px(6.)).ml(px(2.))
-            .rounded(px(5.))
+            .rounded(px(7.))
             .cursor_pointer()
             .hover(move |menu| menu.bg(hover))
             .child(div().debug_selector(|| "side-bar-title-label".into()).truncate().min_w_0().text_size(px(13.)).font_weight(gpui::FontWeight::SEMIBOLD)

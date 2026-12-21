@@ -705,7 +705,7 @@ impl Workbench {
         clicked: impl Fn(&mut Self, &mut Window, &mut Context<Self>) + 'static) -> gpui::Stateful<Div> {
         let hover = self.color("toolbar.hoverBackground");
         let active = self.color("list.inactiveSelectionBackground");
-        div().id(key).debug_selector(move || key.into()).px(px(6.)).rounded(px(5.)).h(px(21.)).flex_none()
+        div().id(key).debug_selector(move || key.into()).px(px(6.)).rounded(px(self.ui_radius(5.))).h(px(21.)).flex_none()
             .text_size(px(11.)).line_height(px(21.)).cursor_pointer().whitespace_nowrap()
             .when(selected, |chip| chip.bg(active).font_weight(gpui::FontWeight::SEMIBOLD))
             .hover(move |chip| chip.bg(hover))
@@ -723,12 +723,12 @@ impl Workbench {
         let mut header = self.action_bar(VARIABLE_TOOLS, false, div(), cx).h(px(32.)).flex_none().flex().items_center().gap(px(2.)).px(px(8.))
             .border_b_1().border_color(self.color("editorWidget.border"));
         let mut tabs = div().id("isle-variable-tabs").role(Role::TabList).aria_label("Debug Variables")
-            .flex().flex_none().items_center().rounded(px(7.)).bg(hover).p(px(2.));
+            .flex().flex_none().items_center().rounded(px(self.ui_radius(7.))).bg(hover).p(px(2.));
         for (key, label, symbol, expressions) in [("isle-locals", "Variables", "symbol-variable", false), ("isle-watches", "Watch", "eye", true)] {
             let selected = expressions == state.expressions;
             let color = if selected { self.foreground_or("foreground") } else { muted };
             let tab = div().id(key).debug_selector(move || key.into()).role(Role::Tab).aria_label(label).aria_selected(selected)
-                .flex().items_center().justify_center().px(px(8.)).h(px(21.)).rounded(px(5.)).cursor_pointer()
+                .flex().items_center().justify_center().px(px(8.)).h(px(21.)).rounded(px(self.ui_radius(5.))).cursor_pointer()
                 .whitespace_nowrap().text_size(px(12.)).line_height(px(18.)).text_color(color)
                 .when(selected, |tab| tab.bg(self.color("editor.background")).font_weight(FontWeight::SEMIBOLD)
                     .when_some(self.theme.color("contrastActiveBorder"), |tab, color| tab.border_1().border_color(color)))
@@ -764,7 +764,7 @@ impl Workbench {
         ] {
             let toggle = self.icon(symbol, 22., 15., if selected { active } else { muted }).id(key).debug_selector(move || key.into())
                 .role(Role::Button).aria_label(title).aria_toggled(if selected { gpui::Toggled::True } else { gpui::Toggled::False })
-                .rounded(px(6.)).cursor_pointer().when(selected, |toggle| {
+                .rounded(px(self.ui_radius(6.))).cursor_pointer().when(selected, |toggle| {
                     toggle.bg(crate::theme::color_mix(active, 0.12, gpui::transparent_black().into()))
                         .when_some(self.theme.color("contrastActiveBorder"), |toggle, color| toggle.border_1().border_color(color))
                 })
@@ -782,7 +782,7 @@ impl Workbench {
             header = header.child(self.action_bar_item(VARIABLE_TOOLS, key, toggle, cx));
         }
         let add = self.search_action("add", "workbench.debug.viewlet.action.addWatchExpression", true, cx)
-            .debug_selector(|| "isle-add-watch".into()).role(Role::Button).aria_label("Add Watch Expression").rounded(px(6.))
+            .debug_selector(|| "isle-add-watch".into()).role(Role::Button).aria_label("Add Watch Expression").rounded(px(self.ui_radius(6.)))
             .child(self.hover_target("isle-add-watch", HoverContent::Text("Add Watch Expression".into()), HoverOptions::action_item()));
         header.child(self.action_bar_item(VARIABLE_TOOLS, "add", add, cx))
     }
@@ -794,7 +794,7 @@ impl Workbench {
         let muted = self.foreground_or("descriptionForeground");
         let filtered = !self.debug_view.variables.filter.value.is_empty();
         let icon = if filtered { self.foreground_or("textLink.foreground") } else { muted };
-        let field = div().id("isle-variable-filter").debug_selector(|| "isle-variable-filter".into()).flex_1().min_w_0().h(px(26.)).rounded(px(7.))
+        let field = div().id("isle-variable-filter").debug_selector(|| "isle-variable-filter".into()).flex_1().min_w_0().h(px(26.)).rounded(px(self.ui_radius(7.)))
             .border_1().border_color(border).bg(self.color("input.background")).cursor_text().flex().items_center().gap(px(5.)).px(px(6.))
             .child(self.icon("list-filter", 15., 14., icon))
             .child(div().flex_1().min_w_0().flex().h(px(18.)).text_size(px(12.)).child(input))
@@ -811,7 +811,7 @@ impl Workbench {
             }))
             .when(filtered, |field| {
                 field.child(self.icon("close", 17., 13., muted).id("isle-var-clear").debug_selector(|| "isle-var-clear".into())
-                    .role(Role::Button).aria_label("Clear Filter").rounded(px(5.)).cursor_pointer()
+                    .role(Role::Button).aria_label("Clear Filter").rounded(px(self.ui_radius(5.))).cursor_pointer()
                     .hover(|button| button.bg(self.color("toolbar.hoverBackground")))
                     .child(self.hover_target("isle-var-clear", HoverContent::Text("Clear Filter (Esc)".into()), HoverOptions::action_item()))
                     .on_click(cx.listener(|wb, _: &ClickEvent, _, cx| wb.edit_variable_filter(|input| input.set_value(String::new()), cx))))
@@ -883,7 +883,7 @@ impl Workbench {
                 .child(tree).when_some(empty, |items, (icon, label)| {
                 let color = self.foreground_or(if expressions { "textLink.foreground" } else { "descriptionForeground" });
                 let hint = div().id("isle-debug-empty").debug_selector(|| "isle-debug-empty".into()).flex().items_center().gap(px(5.))
-                    .rounded(px(6.)).px(px(7.)).py(px(4.)).text_color(color).text_size(px(12.))
+                    .rounded(px(self.ui_radius(6.))).px(px(7.)).py(px(4.)).text_color(color).text_size(px(12.))
                     .when(expressions, |hint| hint.role(Role::Button).aria_label(label).cursor_pointer()
                         .hover(|style| style.bg(self.color("toolbar.hoverBackground")))
                         .on_click(cx.listener(|wb, _: &ClickEvent, window, cx| wb.start_debug_view_edit(Editing::NewWatch, window, cx))))

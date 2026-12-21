@@ -62,6 +62,8 @@ test('portable packages keep shared editor files without installing macOS tools'
 			expect(require(join(out, 'memory-graph/../xcode-catalogs/html')).page).toBeFunction();
 			expect(require(join(out, 'xcode-catalogs/catalog-index')).indexCatalog).toBeFunction();
 			expect(require(join(out, 'xcode/lib/safe')).insideWorkspace).toBeFunction();
+			expect(require(join(out, 'xcode/lib/webview-page')).page).toBeFunction();
+			expect(existsSync(join(out, 'schemes/webview/editor.js'))).toBe(true);
 			expect(existsSync(join(out, 'xcode/webview/ui/islands.css'))).toBe(true);
 		} finally {
 			rmSync(out, { recursive: true, force: true });

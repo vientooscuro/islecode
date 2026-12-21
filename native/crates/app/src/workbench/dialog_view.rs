@@ -380,7 +380,7 @@ impl Workbench {
                 .absolute()
                 .top(px(8.))
                 .right(px(8.))
-                .rounded(px(4.))
+                .rounded(px(self.ui_radius(4.)))
                 .cursor_pointer()
                 .hover(|button| button.bg(self.color("toolbar.hoverBackground")))
                 .child(self.hover_target(
@@ -397,7 +397,7 @@ impl Workbench {
             .p(px(4.))
             .flex()
             .flex_col()
-            .rounded(px(8.))
+            .rounded(px(self.ui_radius(8.)))
             .border_1()
             .border_color(self.color("widget.border"))
             .text_color(foreground)
@@ -410,9 +410,9 @@ impl Workbench {
         // frostedGlass.css (1.148): the glass sits on `.dialog-shadow`, behind the dialog box's border.
         let dialog_shadow = div()
             .relative()
-            .rounded(px(8.))
+            .rounded(px(self.ui_radius(8.)))
             .shadow(vec![BoxShadow { color: rgba(0x00000026).into(), offset: point(px(0.), px(0.)), blur_radius: px(20.), spread_radius: px(0.), inset: false }])
-            .child(self.frosted_glass_fill("editorWidget.background", 8.))
+            .child(self.frosted_glass_fill("editorWidget.background", self.ui_radius(8.)))
             .child(dialog_box);
         Some(
             div()
@@ -447,7 +447,7 @@ impl Workbench {
             .flex()
             .items_center()
             .justify_center()
-            .rounded(px(4.))
+            .rounded(px(self.ui_radius(4.)))
             .text_size(px(12.))
             .line_height(px(16.))
             .bg(self.color(background))
@@ -459,7 +459,7 @@ impl Workbench {
             .child(drawn_label(mnemonic, access_key.is_some() && shown.show_mnemonics));
         // button.css: the focus outline is 1px, offset 1px, around the text button only. It sits in 2px of the
         // button's 4px margin, so the ring and its gap are a 1px border and padding inside a 2px margin.
-        let text_button = div().p(px(1.)).rounded(px(5.)).border_1().border_color(gpui::transparent_black()).when(focused, |ring| ring.border_color(self.color("focusBorder"))).child(text_button);
+        let text_button = div().p(px(1.)).rounded(px(self.ui_radius(5.))).border_1().border_color(gpui::transparent_black()).when(focused, |ring| ring.border_color(self.color("focusBorder"))).child(text_button);
         div()
             .id(("dialog-button", index))
             .role(gpui::Role::Button)

@@ -1,0 +1,26 @@
+{
+	"name": "schemes",
+	"displayName": "Run Schemes",
+	"description": "Edit launch configurations and tasks for any workspace.",
+	"version": "1.0.0",
+	"publisher": "rscode",
+	"license": "LicenseRef-IsleCode-1.1",
+	"engines": { "vscode": "^1.148.0" },
+	"main": "./extension.js",
+	"activationEvents": ["onCommand:rscode.schemes.edit"],
+	"capabilities": { "untrustedWorkspaces": { "supported": false } },
+	"enabledApiProposals": ["contribViewContainerTitle"],
+	"contributes": {
+		"commands": [
+			{ "command": "rscode.schemes.edit", "title": "Edit Scheme…", "category": "Run", "icon": "$(settings-gear)", "enablement": "workbenchState != empty && isWorkspaceTrusted" }
+		],
+		"menus": {
+			"viewContainer/title": [
+				{ "command": "rscode.schemes.edit", "when": "viewContainer == workbench.view.debug && workbenchState != empty", "group": "navigation@19" }
+			],
+			"explorer/context": [
+				{ "command": "rscode.schemes.edit", "when": "explorerResourceIsRoot", "group": "4_debug@1" }
+			]
+		}
+	}
+}

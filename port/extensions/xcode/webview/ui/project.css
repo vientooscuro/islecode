@@ -10,8 +10,8 @@ body {
 	--section-gap: clamp(20px, 3.5vh, 30px);
 	--pad: clamp(12px, 2vw, 20px);
 	--small: max(11px, .92em);
-	--radius: 13px;
-	--control-radius: 7px;
+	--radius: 15px;
+	--control-radius: 9px;
 	background: var(--backdrop);
 }
 body:is(.vscode-dark, .vscode-high-contrast) {

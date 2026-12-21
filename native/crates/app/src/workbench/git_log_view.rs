@@ -1080,7 +1080,7 @@ impl Workbench {
                 .px(px(8.))
                 .flex()
                 .items_center()
-                .rounded(px(6.))
+                .rounded(px(self.ui_radius(6.)))
                 .border_1()
                 .border_color(gpui::transparent_black())
                 .text_size(px(13.))
@@ -1107,7 +1107,7 @@ impl Workbench {
             .debug_selector(move || id.to_owned())
             .role(Role::Button)
             .aria_label(title)
-            .rounded(px(6.))
+            .rounded(px(self.ui_radius(6.)))
             .when(toggled, |button| button.bg(self.color("inputOption.activeBackground")))
             .when(enabled, |button| button.cursor_pointer().hover(move |button| button.bg(hover)).on_click(cx.listener(move |workbench, _: &ClickEvent, window, cx| run(workbench, window, cx))));
         self.action_bar_item(bar, id, button, cx).child(self.hover_target(id, HoverContent::Text(title.into()), HoverOptions::element()))
@@ -1268,7 +1268,7 @@ impl Workbench {
             .items_center()
             .px(px(4.))
             .border_1()
-            .rounded(px(4.))
+            .rounded(px(self.ui_radius(4.)))
             .bg(self.color("input.background"))
             .border_color(border)
             .text_color(self.foreground_or("input.foreground"))
@@ -1391,7 +1391,7 @@ impl Workbench {
             .items_center()
             .pl(px(6.))
             .pr(px(2.))
-            .rounded(px(4.))
+            .rounded(px(self.ui_radius(4.)))
             .cursor_pointer()
             .text_color(if set { self.color("foreground") } else { muted })
             .hover(move |chip| chip.bg(hover))
@@ -1400,7 +1400,7 @@ impl Workbench {
             .on_click(cx.listener(move |workbench, _: &ClickEvent, window, cx| workbench.choose_git_filter(chip, window, cx)));
         let clear = clearable.then(|| {
             let key = format!("clear-{name}");
-            let cross = self.icon("close", 18., 12., muted).id(SharedString::from(key.clone())).debug_selector(move || format!("git-filter-clear-{name}")).role(Role::Button).aria_label(format!("Clear {name}")).rounded(px(4.)).cursor_pointer().hover(move |cross| cross.bg(hover));
+            let cross = self.icon("close", 18., 12., muted).id(SharedString::from(key.clone())).debug_selector(move || format!("git-filter-clear-{name}")).role(Role::Button).aria_label(format!("Clear {name}")).rounded(px(self.ui_radius(4.))).cursor_pointer().hover(move |cross| cross.bg(hover));
             self.action_bar_item(LOG_BAR, &key, cross.on_click(cx.listener(move |workbench, _: &ClickEvent, _, cx| workbench.clear_chip(chip, cx))), cx)
         });
         div().flex().flex_none().items_center().child(self.action_bar_item(LOG_BAR, name, item, cx)).children(clear)

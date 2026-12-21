@@ -271,6 +271,11 @@
 				"category": "Xcode Project"
 			},
 			{
+				"command": "rscode.xcode.editScheme",
+				"title": "Edit Scheme…",
+				"category": "Xcode Project"
+			},
+			{
 				"command": "rscode.xcode.manageSchemes",
 				"title": "Manage Schemes...",
 				"category": "Xcode Project"
@@ -590,6 +595,10 @@
 				},
 				{
 					"command": "rscode.xcode.newScheme",
+					"when": "rscode.xcode.active"
+				},
+				{
+					"command": "rscode.xcode.editScheme",
 					"when": "rscode.xcode.active"
 				},
 				{

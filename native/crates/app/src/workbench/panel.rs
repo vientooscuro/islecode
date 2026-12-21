@@ -760,7 +760,7 @@ impl Workbench {
         });
         let global_actions = div().relative().flex_none().h_full().flex().items_center().child(size_tracker(bar.global_actions_bounds.clone())).child(self.action_bar(global_bar, false, div().flex().items_center().gap(px(4.)).children(actions.into_iter().map(|(icon, title, command, toggled)| {
                 let toggled_background = self.theme.color("actionBar.toggledBackground").unwrap_or(self.color("inputOption.activeBackground"));
-                let action = self.icon(icon, 22., 16., foreground).id(command).debug_selector(move || command.to_owned()).rounded(px(4.)).cursor_pointer().when(toggled, |action| action.bg(toggled_background)).child(self.action_hover(title, command, HoverOptions::managed())).on_click(cx.listener(
+                let action = self.icon(icon, 22., 16., foreground).id(command).debug_selector(move || command.to_owned()).rounded(px(self.ui_radius(4.))).cursor_pointer().when(toggled, |action| action.bg(toggled_background)).child(self.action_hover(title, command, HoverOptions::managed())).on_click(cx.listener(
                     move |workbench, _, window, cx| {
                         workbench.execute_command(command, Vec::new(), window, cx);
                     },
@@ -864,7 +864,7 @@ impl Workbench {
             return island_pane_tab().group_hover(group.clone(), move |indicator| indicator.bg(background));
         }
         let height = if icon { TITLE_HEIGHT } else { self.title_height() };
-        let indicator = div().absolute().top(px((height - 24.) / 2.)).h(px(24.)).rounded(px(4.));
+        let indicator = div().absolute().top(px((height - 24.) / 2.)).h(px(24.)).rounded(px(self.ui_radius(4.)));
         let indicator = if icon { indicator.left(px((ICON_TAB_WIDTH - 24.) / 2.)).w(px(24.)) } else { indicator.left(px(2.)).right(px(2.)) };
         if self.theme.kind.is_high_contrast() {
             let border = self.color("contrastActiveBorder");
@@ -1112,7 +1112,7 @@ fn panel_tab_label(view: &CompositeTab, workbench: &Workbench) -> String {
 
 fn island_pane_tab() -> Div {
     use super::islands::{HEADER_HEIGHT, TAB_HEIGHT};
-    div().absolute().left(px(2.)).right(px(2.)).top(px((HEADER_HEIGHT - TAB_HEIGHT) / 2.)).h(px(TAB_HEIGHT)).rounded(px(6.))
+    div().absolute().left(px(2.)).right(px(2.)).top(px((HEADER_HEIGHT - TAB_HEIGHT) / 2.)).h(px(TAB_HEIGHT)).rounded(px(super::islands::CELL_RADIUS))
 }
 
 /// The width `panel_tab` paints: 16px padding each side, the title, and the badge 2px after it.

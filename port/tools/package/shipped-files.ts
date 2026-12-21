@@ -95,7 +95,7 @@ export function copyFetchedBuiltin(extension: string, to: string, target: string
 // The catalog, storyboard, Core Data and memory graph editors share these files with the macOS-only Xcode extension.
 export function copySharedEditorFiles(extensions: string, target: string) {
 	if (target.startsWith('darwin-')) return;
-	for (const file of ['xcode/lib/safe.js', 'xcode/webview/ui/islands.css']) {
+	for (const file of ['xcode/lib/safe.js', 'xcode/lib/webview-page.js', 'xcode/webview/ui/islands.css']) {
 		cpSync(join(import.meta.dir, '../../extensions', file), join(extensions, file));
 	}
 }

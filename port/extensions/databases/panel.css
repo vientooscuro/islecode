@@ -20,7 +20,10 @@ body.vscode-light,body.vscode-high-contrast-light { color-scheme:light }
 body[data-isle-design="islands"]:not(.vscode-high-contrast,.vscode-high-contrast-light) {
 	--shell: var(--vscode-modernUI-shellBackground,var(--vscode-titleBar-activeBackground,var(--bg)));
 	--gap: 5px;
-	--radius: 10px;
+	--radius: 12px;
+	--control-radius: 8px;
+	--row-radius: 6px;
+	--dialog-radius: 12px;
 	--divider: none;
 }
 body:is([data-vscode-theme-id="Islands Dark"],[data-vscode-theme-id="Islands Light"],[data-vscode-theme-id="IsleCode Glass"],[data-vscode-theme-id="IsleCode Glass Light"]) {
@@ -58,7 +61,7 @@ body[data-vscode-theme-id="IsleCode Glass Light"] {
 body { margin:0; padding:0; background:var(--shell); color:var(--fg); font:var(--vscode-font-size,13px)/1.4 var(--vscode-font-family,system-ui) }
 body>svg { position:absolute }
 svg { width:16px; height:16px; fill:none; stroke:currentColor; stroke-width:1.6; stroke-linejoin:round; flex:none }
-button,input,select,textarea { font:inherit; color:inherit; background:none; border:1px solid var(--vscode-contrastBorder,transparent); border-radius:6px; padding:4px 9px; min-width:0 }
+button,input,select,textarea { font:inherit; color:inherit; background:none; border:1px solid var(--vscode-contrastBorder,transparent); border-radius:var(--control-radius,6px); padding:4px 9px; min-width:0 }
 button,select { cursor:pointer; white-space:nowrap }
 button:where(:enabled:hover) { background:var(--vscode-toolbar-hoverBackground,var(--hover)) }
 :focus-visible { outline:1px solid var(--accent); outline-offset:-1px }
@@ -115,7 +118,7 @@ aside #search { margin:0 12px 8px; width:calc(100% - 24px) }
 nav,#grid { overflow:auto; flex:1; min-height:0 }
 nav { padding:0 12px 12px }
 summary { padding:4px 6px; cursor:pointer; font-weight:600; overflow-wrap:anywhere }
-nav button { text-align:left; width:100%; height:24px; padding:0 8px 0 18px; border-radius:4px; gap:6px }
+nav button { text-align:left; width:100%; height:24px; padding:0 8px 0 18px; border-radius:var(--row-radius,4px); gap:6px }
 nav button:where(:enabled:hover),tr:hover { background:var(--hover); color:var(--vscode-list-hoverForeground,inherit) }
 nav button[aria-pressed=true] { background:var(--vscode-list-activeSelectionBackground,var(--hover)); color:var(--vscode-list-activeSelectionForeground,inherit); border-color:var(--vscode-contrastActiveBorder,transparent) }
 nav svg { color:var(--vscode-icon-foreground,currentColor) }
@@ -132,7 +135,7 @@ th { position:sticky; top:0; background:var(--soft); font-weight:600 }
 td { cursor:zoom-in }
 td:first-child,.null { color:var(--muted); font-style:italic }
 #grid p { padding:36px; text-align:center }
-dialog { padding:0; border:1px solid var(--line); border-radius:10px; background:var(--bg); color:var(--fg); width:min(540px,90vw) }
+dialog { padding:0; border:1px solid var(--line); border-radius:var(--dialog-radius,10px); background:var(--bg); color:var(--fg); width:min(540px,90vw) }
 dialog::backdrop { background:#0006 }
 pre { margin:16px; max-height:60vh; overflow:auto; white-space:pre-wrap; overflow-wrap:anywhere }
 @media (max-width:540px) {
@@ -160,7 +163,7 @@ pre { margin:16px; max-height:60vh; overflow:auto; white-space:pre-wrap; overflo
 #paint .decorator { color:var(--decorator,var(--vscode-symbolIcon-functionForeground,var(--code))) }
 #paint .property,#paint .enumMember { color:var(--field,var(--vscode-symbolIcon-propertyForeground,var(--code))) }
 #paint .variable,#paint .parameter { color:var(--vscode-symbolIcon-variableForeground,var(--code)) }
-dl { display:grid; grid-template-columns:minmax(80px,30%) 1fr; margin:12px; border:1px solid var(--line); border-radius:10px; overflow:hidden }
+dl { display:grid; grid-template-columns:minmax(80px,30%) 1fr; margin:12px; border:1px solid var(--line); border-radius:var(--dialog-radius,10px); overflow:hidden }
 dt,dd { margin:0; padding:8px 12px; border-bottom:1px solid var(--line); overflow-wrap:anywhere; white-space:pre-wrap }
 dt { background:var(--soft); color:var(--muted) }
 dd { font-family:var(--mono) }

@@ -399,7 +399,7 @@ impl Workbench {
     pub(super) fn turned_action(&self, icon: &str, turns: f32, command: &'static str, enabled: bool, cx: &mut Context<Self>) -> gpui::Stateful<Div> {
         let foreground = if enabled { self.foreground_or("icon.foreground") } else { self.color("disabledForeground") };
         let hover = self.color("toolbar.hoverBackground");
-        self.turned_icon(icon, 22., 16., foreground, turns).id(command).rounded(px(4.)).when(enabled, |action| {
+        self.turned_icon(icon, 22., 16., foreground, turns).id(command).rounded(px(self.ui_radius(4.))).when(enabled, |action| {
             action.cursor_pointer().hover(|action| action.bg(hover)).on_click(cx.listener(move |workbench, _: &ClickEvent, window, cx| {
                 cx.stop_propagation();
                 workbench.execute_command(command, Vec::new(), window, cx);
@@ -425,7 +425,7 @@ impl Workbench {
             .bottom_0()
             .left_0()
             .w(px(16.))
-            .rounded(px(4.))
+            .rounded(px(self.ui_radius(4.)))
             .flex()
             .items_center()
             .justify_center()
@@ -551,7 +551,7 @@ impl Workbench {
             .pl(px(6.))
             .pr(px(2.))
             .border_1()
-            .rounded(px(4.))
+            .rounded(px(self.ui_radius(4.)))
             .bg(self.color("input.background"))
             .border_color(border)
             .text_color(self.foreground_or("input.foreground"))
@@ -570,7 +570,7 @@ impl Workbench {
         let hover = self.color("inputOption.hoverBackground");
         self.icon(icon, 20., 16., foreground)
             .id(gpui::SharedString::from(format!("search-toggle-{icon}")))
-            .rounded(px(3.))
+            .rounded(px(self.ui_radius(3.)))
             .border_1()
             .border_color(gpui::transparent_black())
             .when(checked, |toggle| toggle.bg(self.color("inputOption.activeBackground")).border_color(self.color("inputOption.activeBorder")))
@@ -671,11 +671,11 @@ impl Workbench {
             .pl(px(11. + indent))
             .flex()
             .items_center()
-            .rounded(px(4.))
+            .rounded(px(self.ui_radius(4.)))
             .when(!is_focused && !is_selected, |row| row.hover(|row| row.bg(self.color("list.hoverBackground"))))
             .when(is_focused && !is_selected && tree_focused, |row| row.when_some(self.theme.color("list.focusBackground"), |row, color| row.bg(color)))
             .when(is_selected, |row| row.bg(selection).when_some(selection_foreground, |row, color| row.text_color(color)))
-            .when_some(focus_outline, |row, color| row.child(div().absolute().inset_0().rounded(px(4.)).border_1().border_color(color)))
+            .when_some(focus_outline, |row, color| row.child(div().absolute().inset_0().rounded(px(self.ui_radius(4.))).border_1().border_color(color)))
             .child(twistie)
             .child(content.ml(px(3.)))
             .on_hover({
@@ -809,7 +809,7 @@ impl Workbench {
             self.icon(icon, 20., 16., foreground)
                 .id(gpui::SharedString::from(format!("search-row-{icon}")))
                 .mr(px(2.6))
-                .rounded(px(4.))
+                .rounded(px(self.ui_radius(4.)))
                 .cursor_pointer()
                 .hover(|action| action.bg(hover))
                 .on_click(cx.listener(move |workbench, _: &ClickEvent, window, cx| {

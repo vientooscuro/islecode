@@ -305,6 +305,7 @@ pub(super) struct ViewPane {
 /// The header a pane drag carries, drawn as the drag image (`setDragImage(header)`).
 #[derive(Clone)]
 pub(super) struct DraggedPane {
+    radius: f32,
     container: PaneContainer,
     pub(super) id: &'static str,
     title: String,
@@ -322,7 +323,7 @@ impl Render for DraggedPane {
             .pl(px(4.))
             .flex()
             .items_center()
-            .rounded(px(4.))
+            .rounded(px(self.radius))
             .bg(self.background)
             .text_color(self.foreground)
             .child(div().size(px(16.)).mx(px(2.)).flex().items_center().justify_center().child(svg().external_path(self.chevron.clone()).size(px(16.)).text_color(self.foreground)))
@@ -876,6 +877,7 @@ impl Workbench {
         // The root of the Project tree: its name keeps its room, the folder's path after it is cut.
         let island_root = id == FILE_VIEW && self.islands_design();
         let dragged = DraggedPane {
+            radius: self.ui_radius(4.),
             container,
             id,
             title: title.to_string(),
@@ -900,7 +902,7 @@ impl Workbench {
                 .pl(px(4.))
                 .flex()
                 .items_center()
-                .rounded(px(4.))
+                .rounded(px(self.ui_radius(4.)))
                 .bg(background)
                 .hover(|header| header.bg(self.color("list.hoverBackground")))
                 .text_color(foreground)
@@ -928,7 +930,7 @@ impl Workbench {
                 // extensionsViews.ts `renderHeader`: the count badge after the actions, at the right end.
                 .when(container == PaneContainer::Extensions, |header| header.children(self.extensions_view_badge(id).map(|badge| badge.when(!has_actions, |badge| badge.ml_auto()))))
                 .when(id == FILE_VIEW && !island_root, |header| header.child(self.explorer_title_actions(window, cx)))
-                .when(focused && self.panes(container).pointer_focused != Some(id), |header| header.child(div().absolute().inset(px(1.)).rounded(px(3.)).border_1().border_color(self.color("focusBorder"))))
+                .when(focused && self.panes(container).pointer_focused != Some(id), |header| header.child(div().absolute().inset(px(1.)).rounded(px(self.ui_radius(3.))).border_1().border_color(self.color("focusBorder"))))
                 .on_click(cx.listener(move |workbench, event: &gpui::ClickEvent, window, cx| {
                     let panes = workbench.panes_mut(container);
                     panes.pointer_focused = (!event.is_keyboard()).then_some(id);

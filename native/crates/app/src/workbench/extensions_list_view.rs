@@ -52,7 +52,7 @@ impl Workbench {
             .flex()
             .gap(px(4.))
             .child(self.search_action("refresh", "workbench.extensions.action.refreshExtension", true, cx))
-            .child(self.icon("ellipsis", 22., 16., self.foreground_or("icon.foreground")).id("extensions-more").rounded(px(4.)).cursor_pointer().hover(|action| action.bg(self.color("toolbar.hoverBackground"))).on_mouse_down(
+            .child(self.icon("ellipsis", 22., 16., self.foreground_or("icon.foreground")).id("extensions-more").rounded(px(self.ui_radius(4.))).cursor_pointer().hover(|action| action.bg(self.color("toolbar.hoverBackground"))).on_mouse_down(
                 MouseButton::Left,
                 cx.listener(|workbench, event: &MouseDownEvent, window, cx| {
                     cx.stop_propagation();
@@ -118,7 +118,7 @@ impl Workbench {
             "workbench.views.extensions.searchOutdated" if !pane.extensions.is_empty() => {
                 let command = "workbench.extensions.action.updateAllExtensions";
                 // actionbar.css `.action-label` of an action without an icon: its title, 11px, 3px padding.
-                let label = div().id(command).px(px(3.)).rounded(px(4.)).text_size(px(11.)).cursor_pointer().hover(|label| label.bg(self.color("toolbar.hoverBackground"))).child(localize_key(Some("vs/workbench/contrib/extensions/browser/extensions.contribution#updateAll"), "Update All Extensions").into_owned()).on_click(cx.listener(move |workbench, _: &ClickEvent, window, cx| {
+                let label = div().id(command).px(px(3.)).rounded(px(self.ui_radius(4.))).text_size(px(11.)).cursor_pointer().hover(|label| label.bg(self.color("toolbar.hoverBackground"))).child(localize_key(Some("vs/workbench/contrib/extensions/browser/extensions.contribution#updateAll"), "Update All Extensions").into_owned()).on_click(cx.listener(move |workbench, _: &ClickEvent, window, cx| {
                     cx.stop_propagation();
                     drop(workbench.execute_command(command, Vec::new(), window, cx));
                 }));
@@ -147,7 +147,7 @@ impl Workbench {
         let placeholder = Some(localize_key(Some("vs/workbench/contrib/extensions/browser/extensionsViewlet#searchExtensions"), "Search Extensions in Marketplace").into_owned());
         let has_value = !viewlet.search.value.is_empty();
         let clear = self.search_action("clear-all", "workbench.extensions.action.clearExtensionsSearchResults", has_value, cx);
-        let filter = self.icon("filter", 22., 16., self.foreground_or("icon.foreground")).id("extensions-filter").rounded(px(4.)).cursor_pointer().hover(|action| action.bg(self.color("toolbar.hoverBackground"))).on_mouse_down(
+        let filter = self.icon("filter", 22., 16., self.foreground_or("icon.foreground")).id("extensions-filter").rounded(px(self.ui_radius(4.))).cursor_pointer().hover(|action| action.bg(self.color("toolbar.hoverBackground"))).on_mouse_down(
             MouseButton::Left,
             cx.listener(|workbench, event: &MouseDownEvent, window, cx| {
                 cx.stop_propagation();
@@ -164,7 +164,7 @@ impl Workbench {
             .pl(px(6.))
             .pr(px(2.))
             .border_1()
-            .rounded(px(4.))
+            .rounded(px(self.ui_radius(4.)))
             .bg(self.color("input.background"))
             .border_color(border)
             .text_color(self.foreground_or("input.foreground"))
@@ -304,12 +304,12 @@ impl Workbench {
             .size_full()
             .pl(px(16.))
             .flex()
-            .rounded(px(4.))
+            .rounded(px(self.ui_radius(4.)))
             .when(disabled && !is_selected, |row| row.text_color(self.color("disabledForeground")))
             .when(!is_focused && !is_selected, |row| row.hover(|row| row.bg(self.color("list.hoverBackground"))))
             .when(is_focused && !is_selected && list_focused, |row| row.when_some(self.theme.color("list.focusBackground"), |row, color| row.bg(color)))
             .when(is_selected, |row| row.bg(selection).when_some(selection_foreground, |row, color| row.text_color(color)))
-            .when_some(focus_outline, |row, color| row.child(div().absolute().inset_0().rounded(px(4.)).border_1().border_color(color)))
+            .when_some(focus_outline, |row, color| row.child(div().absolute().inset_0().rounded(px(self.ui_radius(4.))).border_1().border_color(color)))
             .child(div().flex().items_center().child(icon.when(disabled, |icon| icon.opacity(0.5))))
             .child(div().flex_1().min_w_0().flex().flex_col().justify_center().overflow_hidden().child(header).child(description).child(footer))
             .children(bookmark.map(|bookmark| bookmark.absolute().top_0().left_0()))
@@ -382,8 +382,8 @@ impl Workbench {
                 .flex()
                 .items_center()
                 .justify_center()
-                .rounded_tl(px(4.))
-                .rounded_br(px(4.))
+                .rounded_tl(px(self.ui_radius(4.)))
+                .rounded_br(px(self.ui_radius(4.)))
                 .bg(background)
                 .when(high_contrast, |mark| mark.border_1().border_color(foreground))
                 .child(self.icon("versions", 12., 12., foreground)),
@@ -436,7 +436,7 @@ impl Workbench {
                 .id(gpui::SharedString::from(format!("manage-{id}")))
                 .ml(px(6.))
                 .mt(px(2.))
-                .rounded(px(4.))
+                .rounded(px(self.ui_radius(4.)))
                 .cursor_pointer()
                 .hover(|gear| gear.bg(self.color("toolbar.hoverBackground")))
                 .on_mouse_down(
@@ -540,7 +540,7 @@ impl Workbench {
             .id(gpui::SharedString::from(format!("extension-action-{}-{}", button.label, button.args.first().and_then(Value::as_str).unwrap_or_default())))
             .flex()
             .items_center()
-            .rounded(px(4.))
+            .rounded(px(self.ui_radius(4.)))
             .overflow_hidden()
             .text_color(foreground)
             .when_some(background, |button, background| button.bg(background))

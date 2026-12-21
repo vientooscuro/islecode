@@ -523,7 +523,7 @@ impl Workbench {
             // `min-width: 160px` holds for the content box, inside the 1px border.
             .when(!menu.reaction_picker, |panel| panel.min_w(px(MIN_WIDTH + 2.)))
             .py(px(BAR_PADDING))
-            .rounded(px(RADIUS))
+            .rounded(px(self.ui_radius(RADIUS)))
             .when_some(border, |panel, border| panel.border_1().border_color(border))
             .text_size(px(FONT_SIZE))
             .text_color(self.foreground_or("menu.foreground"))
@@ -532,7 +532,7 @@ impl Workbench {
             .when(high_contrast, |panel| panel.bg(self.color("menu.background")))
             .when(!high_contrast, |panel| {
                 // --vscode-shadow-lg blurs 12px; GPUI's blur_radius is the sigma, half the CSS blur.
-                panel.child(self.frosted_glass("menu.background", RADIUS)).shadow(vec![BoxShadow { color: rgba(0x00000024).into(), offset: point(px(0.), px(0.)), blur_radius: px(6.), spread_radius: px(0.), inset: false }])
+                panel.child(self.frosted_glass("menu.background", self.ui_radius(RADIUS))).shadow(vec![BoxShadow { color: rgba(0x00000024).into(), offset: point(px(0.), px(0.)), blur_radius: px(6.), spread_radius: px(0.), inset: false }])
             })
             .on_modifiers_changed(cx.listener(|workbench, event: &ModifiersChangedEvent, _, cx| {
                 if let Some(menu) = workbench.context_menu.as_mut() {
@@ -572,7 +572,7 @@ impl Workbench {
                 true => self.theme.color("contrastActiveBorder").unwrap_or(border),
                 false => border,
             };
-            div().absolute().inset_0().rounded(px(ITEM_RADIUS)).border_1().when(dashed, |outline| outline.border_dashed()).border_color(color)
+            div().absolute().inset_0().rounded(px(self.ui_radius(ITEM_RADIUS))).border_1().when(dashed, |outline| outline.border_dashed()).border_color(color)
         });
         let keybinding_opacity = match (enabled, selected) {
             (false, _) => 0.4,
@@ -624,7 +624,7 @@ impl Workbench {
             .mx(px(ITEM_MARGIN))
             .flex()
             .items_center()
-            .rounded(px(ITEM_RADIUS))
+            .rounded(px(self.ui_radius(ITEM_RADIUS)))
             .when(enabled, |item| item.cursor_pointer())
             // High contrast focused items have no background, only the outline.
             .when(selected && !high_contrast, |item| item.bg(self.color("list.hoverBackground")).when_some(self.theme.color("list.hoverForeground"), |item, color| item.text_color(color)))

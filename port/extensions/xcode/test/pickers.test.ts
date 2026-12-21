@@ -1,4 +1,5 @@
 import { afterEach, beforeEach, expect, mock, test } from 'bun:test';
+import { userInfo } from 'node:os';
 import { readFileSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
 import { workCopy } from './helpers';
 import { reset, state, vscode } from './vscode-mock';
@@ -214,14 +215,82 @@ test('scheme picker Edit opens only an unambiguous scheme and keeps the current 
 	const run = vscode.commands.executeCommand;
 	vscode.commands.executeCommand = async (id, ...args) => state.registered.has(id)
 		? state.registered.get(id)!(...args) : run(id, ...args);
-	const titles: string[] = [];
-	state.pick = (_items: any[], opts: any) => { titles.push(opts.title); };
-	await command.chooseScheme(env);
-	expect(titles).toEqual(['GroupsApp']);
-	expect(ui.currentSelection(env).scheme).toBe('GroupsApp');
-	work.write('GroupsApp.xcodeproj/xcuserdata/other.xcuserdatad/xcschemes/GroupsApp.xcscheme', '<Scheme/>');
-	await command.chooseScheme(env);
-	expect(titles[1]).toBe('Manage Schemes');
+	state.pick = () => { throw new Error('Edit must never ask for a project or management action'); };
+	const editor = require('../../schemes/scheme-editor');
+	const original = editor.open;
+	const opened: any[] = [];
+	editor.open = (_env: any, adapter: any) => opened.push(adapter);
+	try {
+		env.containers.unshift({ kind: 'project', path: work.dir + '/Other.xcodeproj' });
+		work.write('Other.xcodeproj/project.pbxproj', work.text());
+		const shared = work.xcodeproj + '/xcshareddata/xcschemes/GroupsApp.xcscheme';
+		const xml = readFileSync(shared, 'utf8');
+		work.write('Other.xcodeproj/xcshareddata/xcschemes/GroupsApp.xcscheme', xml);
+		work.write('GroupsApp.xcodeproj/xcuserdata/other.xcuserdatad/xcschemes/GroupsApp.xcscheme', '<Scheme/>');
+		await command.chooseScheme(env);
+		expect(opened[0].key).toBe(shared);
+		expect(ui.currentSelection(env).scheme).toBe('GroupsApp');
+		const user = work.write(`GroupsApp.xcodeproj/xcuserdata/${userInfo().username}.xcuserdatad/xcschemes/GroupsApp.xcscheme`, xml);
+		await command.chooseScheme(env);
+		const adapter = opened[1];
+		expect(adapter.key).toBe(user);
+		expect(adapter.actions.map((action: any) => action.id)).toEqual(['build', 'run', 'test', 'profile', 'analyze', 'archive']);
+		const changes = structuredClone(adapter.actions);
+		const field = (action: string, key: string) => changes.find((entry: any) => entry.id === action).fields.find((entry: any) => entry.key === key);
+		field('run', 'buildConfiguration').value = 'Release';
+		field('run', 'arguments').value = [{ argument: 'A | B & C', enabled: true }];
+		field('run', 'environment').value = [{ key: 'MODE', value: 'a=b', enabled: false }];
+		field('run', 'enableAddressSanitizer').value = true;
+		field('test', 'targets').value = [];
+		await adapter.save(changes);
+		const savedXml = readFileSync(user, 'utf8');
+		expect(require('../lib/xcscheme').read(savedXml)).toMatchObject({
+			arguments: field('run', 'arguments').value, environment: field('run', 'environment').value, testTargets: [],
+		});
+		expect(savedXml).toContain('enableAddressSanitizer = "YES"');
+		expect(ui.currentSelection(env).configuration).toBe('Release');
+		expect(readFileSync(shared, 'utf8')).toBe(xml);
+		writeFileSync(user, xml);
+		field('run', 'arguments').value = [];
+		await expect(adapter.save(changes)).rejects.toThrow('changed on disk');
+		expect(readFileSync(user, 'utf8')).toBe(xml);
+	} finally {
+		editor.open = original;
+	}
+});
+
+test('scheme picker Run changes only its local executable and known launcher pair', async () => {
+	const project = work.model();
+	const app = project.targets.find((target: any) => target.name === 'GroupsApp');
+	const tool = { id: 'TOOL', isa: 'PBXNativeTarget', productType: 'com.apple.product-type.tool', name: 'Run & Inspect' };
+	project.targets.push(tool);
+	project.objects.TOOL = { productReference: 'PRODUCT' };
+	project.objects.PRODUCT = { path: 'inspect' };
+	const original = require('../lib/xcscheme').create({
+		container: 'GroupsApp.xcodeproj', targets: [{ ...app, product: 'GroupsApp.app' }], runnable: true,
+	});
+	let saved = '';
+	const open = (text: string) => require('../lib/edit-xcode').editor('GroupsApp', project, { path: '/GroupsApp.xcscheme', text }, [project],
+		(_: any, target: any) => ({ ...target, product: 'inspect' }), async (next: string) => { saved = next; });
+	const fields = (editor: any) => Object.fromEntries(editor.actions.find((action: any) => action.id === 'run').fields.map((field: any) => [field.key, field]));
+	const adapter = open(original);
+	const run = fields(adapter);
+	expect(run.executable.options.map((option: any) => option.label)).toEqual(['GroupsApp.app', 'inspect']);
+	expect(run.debugExecutable.value).toBe(true);
+	run.executable.value = tool.id;
+	run.debugExecutable.value = false;
+	await adapter.save(adapter.actions);
+	const launch = /<LaunchAction[\s\S]*?<\/LaunchAction>/;
+	expect(saved.replace(launch, '')).toBe(original.replace(launch, ''));
+	expect(saved.match(launch)?.[0]).toContain('BlueprintName = "Run &amp; Inspect"');
+	expect(saved).toContain('selectedLauncherIdentifier = "Xcode.IDEFoundation.Launcher.PosixSpawn"');
+	expect(fields(open(saved)).debugExecutable.value).toBe(false);
+	const compact = open(original.replace(launch, '<LaunchAction buildConfiguration="Debug"/>'));
+	expect(fields(compact).executable).toBeUndefined();
+	fields(compact).enableZombieObjects.value = true;
+	await compact.save(compact.actions);
+	expect(saved).toContain('enableZombieObjects = "YES"/>');
+	expect(saved.replace(/<LaunchAction[^>]+>/, '')).toBe(original.replace(launch, ''));
 });
 
 function destinations(showDestinations?: string) {

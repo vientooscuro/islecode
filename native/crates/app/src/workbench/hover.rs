@@ -820,7 +820,7 @@ impl Workbench {
         let target = Bounds { origin: point(f32::from(target.origin.x), f32::from(target.origin.y)), size: Size { width: f32::from(target.size.width), height: f32::from(target.size.height) } };
         let mouse_x = hover.target.mouse_x.filter(|_| hover.target.options.follows_mouse);
         let layout = layout_hover(Size { width: f32::from(viewport.width), height: f32::from(viewport.height) }, target, size, &hover.target.options, mouse_x);
-        let radius = if layout.pointer.is_some() { POINTER_RADIUS } else { RADIUS };
+        let radius = if layout.pointer.is_some() { POINTER_RADIUS } else { self.ui_radius(RADIUS) };
         let foreground = self.color("editorHoverWidget.foreground");
         let border = self.color("editorHoverWidget.border");
         let high_contrast = self.theme.kind.is_high_contrast();
@@ -1265,11 +1265,13 @@ impl Workbench {
     /// A native `title` tooltip (`nativeHoverDelegate`): GPUI's tooltip, so it also shows over a workbench hover.
     pub(super) fn title_tooltip(&self, text: String) -> impl Fn(&mut Window, &mut App) -> AnyView + 'static {
         let colors = (self.color("editorHoverWidget.background"), self.color("editorHoverWidget.border"), self.color("editorHoverWidget.foreground"));
-        move |_, cx| cx.new(|_| TitleTooltip { text: text.clone(), colors }).into()
+        let radius = self.ui_radius(8.);
+        move |_, cx| cx.new(|_| TitleTooltip { text: text.clone(), colors, radius }).into()
     }
 }
 
 struct TitleTooltip {
+    radius: f32,
     text: String,
     /// `editorHoverWidget` background, border and foreground.
     colors: (Rgba, Rgba, Rgba),
@@ -1286,7 +1288,7 @@ impl Render for TitleTooltip {
             .bg(background)
             .border_1()
             .border_color(border)
-            .rounded(px(8.))
+            .rounded(px(self.radius))
             .text_size(px(12.))
             .line_height(px(19.))
             .text_color(foreground)

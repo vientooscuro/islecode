@@ -145,7 +145,7 @@ impl Workbench {
             })
             .border_1()
             .border_color(self.color("editorHoverWidget.border"))
-            .rounded(px(RADIUS))
+            .rounded(px(self.ui_radius(RADIUS)))
             .text_color(self.foreground_or("editorHoverWidget.foreground"))
             .font_family(UI_FONT)
             .text_size(px(font.size))
@@ -156,7 +156,7 @@ impl Workbench {
             .when(high_contrast, |widget| widget.bg(self.color("editorHoverWidget.background")))
             .when(!high_contrast, |widget| {
                 // --vscode-shadow-lg under frostedGlass.css's `.monaco-resizable-hover`.
-                widget.child(self.frosted_glass("editorHoverWidget.background", RADIUS)).shadow(vec![BoxShadow {
+                widget.child(self.frosted_glass("editorHoverWidget.background", self.ui_radius(RADIUS))).shadow(vec![BoxShadow {
                     color: rgba(0x00000024).into(),
                     offset: point(px(0.), px(0.)),
                     blur_radius: px(12.),
@@ -184,7 +184,7 @@ impl Workbench {
             .child(measure)
             .child(self.content_hover_rows(shown, editor, user_size.map_or(max_width, |(width, _)| width), max_height, user_size.map(|(_, height)| height - 2.), window, cx))
             // workbench.css `[tabindex="0"]:focus`: a 1px focusBorder outline inside the focused widget.
-            .when(focused, |widget| widget.child(div().absolute().inset_0().rounded(px(RADIUS - 1.)).border_1().border_color(self.color("focusBorder"))))
+            .when(focused, |widget| widget.child(div().absolute().inset_0().rounded(px(self.ui_radius(RADIUS - 1.))).border_1().border_color(self.color("focusBorder"))))
             .when_some(user_size.map(|(width, height)| Size { width, height }).or(measured), |widget, drawn| widget.children(self.content_hover_sashes(drawn, above, limits, cx)));
         let widget = widget.with_animation(("content-hover-fade-in", self.content_hover.shows), Animation::new(Duration::from_millis(100)), |widget, delta| widget.opacity(delta));
         Some(deferred(widget).with_priority(1).into_any_element())
@@ -528,7 +528,7 @@ impl Workbench {
             .right(px(4.))
             .px(px(4.))
             .py(px(2.))
-            .rounded(px(3.))
+            .rounded(px(self.ui_radius(3.)))
             .opacity(0.)
             // hover.css: `.hover-row-with-copy:hover` and `:focus-within` show the button.
             .when(focused, |button| button.opacity(1.))
@@ -536,7 +536,7 @@ impl Workbench {
             .hover(move |style| style.bg(toolbar_hover).cursor_pointer())
             .child(self.icon("copy", 16., 16., self.foreground_or("foreground")))
             // hover.css `.hover-copy-button:focus`.
-            .when(button_focused, |button| button.child(self.focus_outline().rounded(px(3.))))
+            .when(button_focused, |button| button.child(self.focus_outline().rounded(px(self.ui_radius(3.)))))
             .on_click(cx.listener(move |workbench, _: &ClickEvent, _, cx| {
                 cx.stop_propagation();
                 workbench.copy_hover_part(text.clone(), cx);

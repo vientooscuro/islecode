@@ -13,6 +13,7 @@ use crate::menus::MenuAction;
 const SETTING: &str = "rscode.runWidget.enabled";
 const BAR: &str = "islands-run-widget";
 const SELECT_COMMAND: &str = "rscode.runWidget.select";
+pub(super) const EDIT_SCHEME: &str = "rscode.runWidget.editScheme";
 const CONFIGURE_COMMAND: &str = "workbench.action.debug.configure";
 
 /// The language whose file icon stands for a debug type.
@@ -54,7 +55,7 @@ impl Workbench {
             .px(px(6.))
             .flex()
             .items_center()
-            .rounded(px(6.))
+            .rounded(px(super::islands::CELL_RADIUS))
             .cursor_pointer()
             .hover(move |button| button.bg(hover))
             .text_size(px(13.))
@@ -64,7 +65,7 @@ impl Workbench {
             .when(configured, |button| button.child(self.icon("chevron-down", 16., 14., foreground)))
             .on_click(cx.listener(move |workbench, _: &ClickEvent, window, cx| match configured {
                 true => workbench.show_run_configurations(window, cx),
-                false => drop(workbench.execute_command(CONFIGURE_COMMAND, Vec::new(), window, cx)),
+                false => drop(workbench.execute_command(EDIT_SCHEME, Vec::new(), window, cx)),
             }));
         let mut items = vec![self.action_bar_item(BAR, "configuration", configuration, cx)];
         let buttons = match self.debug.state() {
@@ -92,7 +93,7 @@ impl Workbench {
     }
 
     /// The configurations of every folder and the recent dynamic ones, as Select and Start Debugging lists them; a
-    /// pick only selects. Then Edit Configurations.
+    /// pick only selects. The editor and the raw configuration remain separate commands.
     pub(super) fn run_configuration_menu(&mut self) -> Vec<MenuAction> {
         let (folder, selected) = self.selected_launch();
         let dynamic = self.selected_dynamic().map(|(_, name, debug_type)| (name, debug_type));
@@ -115,6 +116,7 @@ impl Workbench {
         if !actions.is_empty() {
             actions.push(MenuAction::Separator);
         }
+        actions.push(MenuAction::Command { id: EDIT_SCHEME.into(), title: "Edit Scheme…".into(), enabled: true, checked: false, alt: None });
         actions.push(MenuAction::Command { id: CONFIGURE_COMMAND.into(), title: "Edit Configurations...".into(), enabled: true, checked: false, alt: None });
         actions
     }

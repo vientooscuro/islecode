@@ -992,7 +992,7 @@ impl Workbench {
                 .bg(self.color("editorWidget.background"))
                 .border_1()
                 .border_color(self.color("widget.border"))
-                .rounded(px(8.))
+                .rounded(px(self.ui_radius(8.)))
                 .shadow(vec![BoxShadow { color: gpui::rgba(0x00000024).into(), offset: point(px(0.), px(0.)), blur_radius: px(SHADOW_BLUR), spread_radius: px(0.), inset: false }])
                 // A mouse down no focusable child took (no default prevented) leaves the focus on the document body;
                 // wordHighlighter.ts `onDidBlurEditorWidget` stops the highlights without a focused code editor.
@@ -1059,7 +1059,7 @@ impl Workbench {
             .bg(self.color("input.background"))
             .border_1()
             .border_color(border)
-            .rounded(px(4.))
+            .rounded(px(self.ui_radius(4.)))
             .child(div().flex_1().h_full().ml(px(6.)).mr(px(controls_width)).flex().child(self.input_text(id, InputLook { password: false, placeholder: Some(placeholder), focused }, cx)))
     }
 
@@ -1073,7 +1073,7 @@ impl Workbench {
             .id(icon)
             .child(self.find_control_hover(icon))
             .ml(px(2.))
-            .rounded(px(3.))
+            .rounded(px(self.ui_radius(3.)))
             .border_1()
             .border_color(if checked { self.color("inputOption.activeBorder") } else { gpui::transparent_black().into() })
             .cursor_pointer()
@@ -1108,7 +1108,7 @@ impl Workbench {
         self.icon("list-selection", 22., 16., color)
             .id("find-selection")
             .ml(px(2.))
-            .rounded(px(5.))
+            .rounded(px(self.ui_radius(5.)))
             .border_1()
             .border_color(if checked { self.color("inputOption.activeBorder") } else { gpui::transparent_black().into() })
             .when(checked, |toggle| toggle.bg(self.color("inputOption.activeBackground")))
@@ -1140,7 +1140,7 @@ impl Workbench {
             .icon(icon, 22., 16., if enabled { foreground } else { disabled })
             .id(id)
             .ml(px(3.))
-            .rounded(px(5.))
+            .rounded(px(self.ui_radius(5.)))
             .border_1()
             .border_color(gpui::transparent_black())
             .when(enabled, |button| button.cursor_pointer().hover(|button| button.bg(self.color("toolbar.hoverBackground"))));
@@ -1204,7 +1204,7 @@ impl Workbench {
             .left(px(5.))
             .top(px(4.))
             .h(px(height - 10.))
-            .rounded(px(4.))
+            .rounded(px(self.ui_radius(4.)))
             .border_1()
             .border_color(gpui::transparent_black())
             .cursor_pointer()

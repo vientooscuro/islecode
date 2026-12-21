@@ -260,6 +260,13 @@ impl Workbench {
             cx.notify();
             Outcome::done()
         });
+        self.commands.register(super::run_widget::EDIT_SCHEME, |workbench, _, window, cx| {
+            if workbench.selected_dynamic().is_some_and(|(_, _, kind)| kind == "rscode-xcode") {
+                return workbench.execute_command("rscode.xcode.editScheme", Vec::new(), window, cx);
+            }
+            let (folder, name) = workbench.selected_launch();
+            workbench.execute_command("rscode.schemes.edit", vec![serde_json::json!({ "folder": folder, "name": name })], window, cx)
+        });
         // debugCommands.ts CONFIGURE / ADD_CONFIGURATION: launch.json of the selected folder, created when missing.
         self.commands.register("workbench.action.debug.configure", |workbench, _, window, cx| workbench.open_launch_json(window, cx));
         self.commands.register("debug.addConfiguration", |workbench, _, window, cx| workbench.open_launch_json(window, cx));

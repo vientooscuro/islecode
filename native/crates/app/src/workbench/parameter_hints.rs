@@ -424,7 +424,7 @@ impl Workbench {
             .when(multiple, |widget| widget.min_h(px(3.3 * font.size)))
             .border(px(if high_contrast { 2. } else { 1. }))
             .border_color(border)
-            .rounded(px(RADIUS))
+            .rounded(px(self.ui_radius(RADIUS)))
             .bg(self.color("editorHoverWidget.background"))
             .text_color(self.foreground_or("editorHoverWidget.foreground"))
             .font_family(UI_FONT)

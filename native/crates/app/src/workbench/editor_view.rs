@@ -1037,7 +1037,7 @@ impl Workbench {
     fn pill_tab_fill(&self, active: bool, colors: crate::theme::EditorTabColors, strokes: crate::theme::EditorTabStrokes, last_pinned_border: Option<Rgba>, (top, height): (f32, f32), tab_group: gpui::SharedString) -> Div {
         let island = height > 24.;
         let glass = island && self.islecode_glass_theme();
-        let radius = if glass { super::islands::GLASS_TAB_RADIUS } else if island { 6. } else { 4. };
+        let radius = if glass { super::islands::GLASS_TAB_RADIUS } else if island { super::islands::CELL_RADIUS } else { 4. };
         let fill = div().absolute().left(px(2.)).right(px(2.)).top(px(top)).h(px(height)).rounded(px(radius)).children(last_pinned_border.map(last_pinned_line));
         if self.theme.kind.is_high_contrast() {
             let contrast = self.color("contrastActiveBorder");
@@ -1073,7 +1073,9 @@ impl Workbench {
         let (rest, hover) = tab_action_overlay(active, strokes);
         let fade = |color: Rgba| gpui::linear_gradient(90., gpui::linear_color_stop(Rgba { a: 0., ..color }, 0.), gpui::linear_color_stop(color, 1.));
         let piece = || div().absolute().top(px(top + 1.)).h(px(height - 2.)).invisible().group_hover(tab_group.clone(), |piece| piece.visible()).when(focused, |piece| piece.visible());
-        let radius = if height > 24. && self.islecode_glass_theme() { super::islands::GLASS_TAB_RADIUS - 1. } else { 3. };
+        let radius = if height > 24. {
+            if self.islecode_glass_theme() { super::islands::GLASS_TAB_RADIUS - 1. } else { super::islands::CELL_RADIUS - 1. }
+        } else { 3. };
         let column = piece().right(px(3.)).w(px(23.)).rounded_r(px(radius)).bg(if focused { rest } else { hover }).group_hover(tab_group.clone(), move |column| column.bg(hover));
         let fades = clean && !self.theme.kind.is_high_contrast();
         div().absolute().inset_0().child(column).when(fades, |overlay| overlay.child(piece().right(px(26.)).w(px(16.)).bg(fade(if focused { rest } else { hover })).group_hover(tab_group.clone(), move |piece| piece.bg(fade(hover)))))

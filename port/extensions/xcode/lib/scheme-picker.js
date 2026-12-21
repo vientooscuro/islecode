@@ -23,9 +23,9 @@ async function localProjects(env, current, containers = env.containers) {
 	} });
 }
 
-function launchConfiguration(text) {
+function launchConfiguration(text, action = 'LaunchAction') {
 	const xml = text?.replace(/<!--[\s\S]*?-->/g, '');
-	const value = /<LaunchAction\b[^>]*?\bbuildConfiguration\s*=\s*"([^"]+)"/.exec(xml)?.[1];
+	const value = new RegExp(`<${action}\\b[^>]*?\\bbuildConfiguration\\s*=\\s*"([^"]+)"`).exec(xml)?.[1];
 	return value?.replace(/&quot;/g, '"').replace(/&lt;/g, '<').replace(/&gt;/g, '>').replace(/&amp;/g, '&');
 }
 
@@ -40,8 +40,9 @@ function primaryTarget(text) {
 
 // Read each scheme once, including workspace-level schemes with custom names.
 // A BlueprintIdentifier belongs to its project, not to the workspace.
-async function products(env, schemes, current) {
+async function sourcesFor(env, schemes, current, metadataOnly = false) {
 	const { container } = env;
+	if (!container || !current()) return;
 	const { schemeFiles } = require('../targets');
 	const projects = await localProjects(env, current, [container]);
 	const roots = folders();
@@ -58,15 +59,23 @@ async function products(env, schemes, current) {
 			// A user scheme supersedes a shared one in the same project. An
 			// ambiguous name across projects must not inherit the last one's icon.
 			files.set(name, prior && prior.owner !== owner ? { ambiguous: true }
-				: { id: primaryTarget(file.text), configuration: launchConfiguration(file.text), owner });
+				: metadataOnly ? { id: primaryTarget(file.text), configuration: launchConfiguration(file.text), owner } : { file, owner });
 		}
 	}
+	return { files, projects };
+}
+
+async function products(env, schemes, current) {
+	const source = await sourcesFor(env, schemes, current, true);
+	if (!source) return;
+	const { files, projects } = source;
 	const result = new Map();
 	const icons = new Map();
 	for (const name of schemes) {
 		const ref = files.get(name);
+		const id = ref?.id;
 		const owners = ref?.ambiguous ? [] : ref?.owner?.targets ? [ref.owner] : projects;
-		const matches = owners.flatMap(project => project.targets.filter(t => ref?.id ? t.id === ref.id : t.name === name).map(target => ({ project, target })));
+		const matches = owners.flatMap(project => project.targets.filter(t => id ? t.id === id : t.name === name).map(target => ({ project, target })));
 		const { project, target } = matches.length === 1 ? matches[0] : {};
 		const icon = productIcon(target?.productType);
 		const description = target && productTypeLabel(target.productType);
@@ -74,7 +83,7 @@ async function products(env, schemes, current) {
 			const { appIcon } = require('./app-icon-picker');
 			icons.set(target, await appIcon(project, target, current).catch(() => undefined));
 		}
-		result.set(name, { icon, appIcon: icons.get(target), description, configuration: ref?.configuration, editable: !!ref?.owner?.targets });
+		result.set(name, { icon, appIcon: icons.get(target), description, configuration: ref?.configuration, editable: !!ref?.owner });
 	}
 	return result;
 }
@@ -88,17 +97,17 @@ async function choose(env, schemes, active, signal, commands = false) {
 	const items = schemes.map(name => ({ ...productsByName.get(name), label: name, active: name === active, scheme: name }));
 	if (commands) {
 		if (items.length) items.push({ label: '', separator: true });
-		if (productsByName.get(active)?.editable) items.push({ label: 'Edit Scheme…', icon: 'edit', command: 'manageSchemes' });
+		if (productsByName.get(active)?.editable) items.push({ label: 'Edit Scheme…', icon: 'edit', command: 'editScheme' });
 		items.push({ label: 'New Scheme…', icon: 'new', command: 'newScheme' }, { label: 'Manage Schemes…', icon: 'manage', command: 'manageSchemes' });
 	}
 	const choice = await pick('scheme', 'Choose Scheme', items, signal);
 	if (!choice || !current()) return;
 	if (choice.command) {
-		const args = choice.icon === 'edit' ? [{ scheme: active }] : [];
+		const args = choice.command === 'editScheme' ? [{ scheme: active }] : [];
 		await vscode.commands.executeCommand('rscode.xcode.' + choice.command, ...args);
 		return;
 	}
 	return choice.scheme;
 }
 
-module.exports = { choose, products, localProjects, launchConfiguration };
+module.exports = { choose, products, sourcesFor, localProjects, launchConfiguration };

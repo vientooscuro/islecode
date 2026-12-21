@@ -196,7 +196,7 @@ impl Workbench {
             .debug_selector(|| "structure-hide".into())
             .role(gpui::Role::Button)
             .aria_label("Hide")
-            .rounded(px(4.))
+            .rounded(px(self.ui_radius(4.)))
             .cursor_pointer()
             .hover(move |action| action.bg(hover))
             .child(self.action_hover("Hide", STRUCTURE_COMMAND, HoverOptions::instant()))

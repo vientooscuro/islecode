@@ -818,7 +818,7 @@ impl Workbench {
                         .gap(px(8.))
                         .px(px(16.))
                         .py(px(9.))
-                        .rounded(px(10.))
+                        .rounded(px(self.ui_radius(10.)))
                         .border_1()
                         .border_color(self.color("contrastBorder"))
                         .bg(self.color(background))
@@ -871,7 +871,7 @@ impl Workbench {
                     .relative()
                     .flex()
                     .items_center()
-                    .rounded(px(10.))
+                    .rounded(px(self.ui_radius(10.)))
                     .bg(self.color("welcomePage.tileBackground"))
                     .hover(move |row| row.bg(hover))
                     .child(
@@ -904,7 +904,7 @@ impl Workbench {
                             .aria_label(crate::nls::localize_args("vs/workbench/contrib/welcomeGettingStarted/browser/gettingStarted#welcomePage.removeRecentAriaLabel", "Remove {0} from Recently Opened", &[&name]))
                             .absolute()
                             .right(px(4.))
-                            .rounded(px(5.))
+                            .rounded(px(self.ui_radius(5.)))
                             .cursor_pointer()
                             .invisible()
                             .group_hover(group, |button| button.visible())
@@ -984,7 +984,7 @@ impl Workbench {
             .child(self.walkthrough_icon(&walkthrough.icon, featured))
             .child(div().min_w_0().font_weight(FontWeight::SEMIBOLD).child(walkthrough.title.clone()));
         if (new_entry || new_items) && !featured {
-            main = main.child(div().mx(px(6.)).px(px(6.)).rounded(px(6.)).text_size(px(11.)).whitespace_nowrap().bg(badge_background).text_color(badge_foreground).child(if new_entry { crate::nls::localize_key(Some("vs/workbench/contrib/welcomeGettingStarted/browser/gettingStarted#new"), "New").into_owned() } else { crate::nls::localize_key(Some("vs/workbench/contrib/welcomeGettingStarted/browser/gettingStarted#newItems"), "Updated").into_owned() }));
+            main = main.child(div().mx(px(6.)).px(px(6.)).rounded(px(self.ui_radius(6.))).text_size(px(11.)).whitespace_nowrap().bg(badge_background).text_color(badge_foreground).child(if new_entry { crate::nls::localize_key(Some("vs/workbench/contrib/welcomeGettingStarted/browser/gettingStarted#new"), "New").into_owned() } else { crate::nls::localize_key(Some("vs/workbench/contrib/welcomeGettingStarted/browser/gettingStarted#newItems"), "Updated").into_owned() }));
         }
         main = main.child(
             self.icon("close", 22., 16., self.foreground_or("icon.foreground"))
@@ -992,7 +992,7 @@ impl Workbench {
                 .role(Role::Button)
                 .aria_label(crate::nls::localize_key(Some("vs/workbench/contrib/welcomeGettingStarted/browser/gettingStarted#closeAriaLabel"), "Hide").into_owned())
                 .ml_auto()
-                .rounded(px(5.))
+                .rounded(px(self.ui_radius(5.)))
                 .cursor_pointer()
                 .invisible()
                 .group_hover(group.clone(), |button| button.visible())
@@ -1029,7 +1029,7 @@ impl Workbench {
             .overflow_hidden()
             .cursor_pointer()
             .line_height(px(18.))
-            .rounded(px(10.))
+            .rounded(px(self.ui_radius(10.)))
             .border_1()
             .border_color(self.color("contrastBorder"))
             .bg(self.color("welcomePage.tileBackground"))
@@ -1070,7 +1070,7 @@ impl Workbench {
                 div()
                     .size(px(18.))
                     .mr(px(9.))
-                    .rounded(px(3.))
+                    .rounded(px(self.ui_radius(3.)))
                     .border_1()
                     .border_color(self.color("checkbox.border"))
                     .bg(self.color("checkbox.background"))
@@ -1193,7 +1193,7 @@ impl Workbench {
                 .w_full()
                 .my(px(1.))
                 .p(px(16.))
-                .rounded(px(6.))
+                .rounded(px(self.ui_radius(6.)))
                 .overflow_hidden()
                 .child(checkbox)
                 .child(body);

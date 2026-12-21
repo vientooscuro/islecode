@@ -440,7 +440,7 @@ impl Workbench {
             .overflow_hidden()
             .border(px(if high_contrast { 2. } else { 1. }))
             .border_color(self.color("editorSuggestWidget.border"))
-            .rounded(px(RADIUS))
+            .rounded(px(self.ui_radius(RADIUS)))
             .bg(self.color("editorSuggestWidget.background"))
             .text_color(self.foreground_or("editorSuggestWidget.foreground"))
             .font_family(font.family)
@@ -631,7 +631,7 @@ impl Workbench {
             .overflow_hidden()
             .border(px(border))
             .border_color(self.color("editorSuggestWidget.border"))
-            .rounded(px(RADIUS))
+            .rounded(px(self.ui_radius(RADIUS)))
             .bg(self.color("editorSuggestWidget.background"))
             .text_color(self.foreground_or("editorSuggestWidget.foreground"))
             .font_family(".SystemUIFont")
@@ -842,7 +842,7 @@ impl Workbench {
             let row = self.suggest_row(font, &item, index, focused == Some(index), frozen, cx);
             // roundedCorners.css: rows are 4px; suggestWidget.css clips the list to the widget's 8px inner corners, which
             // GPUI cannot, so the first and last rows take them; the last row keeps 4px above the status bar.
-            list = list.child(row.rounded(px(4.)).when(offset == 0, |row| row.rounded_t(px(RADIUS))).when(offset + 1 == shown && !with_status_bar, |row| row.rounded_b(px(RADIUS))));
+            list = list.child(row.rounded(px(self.ui_radius(4.))).when(offset == 0, |row| row.rounded_t(px(self.ui_radius(RADIUS)))).when(offset + 1 == shown && !with_status_bar, |row| row.rounded_b(px(self.ui_radius(RADIUS)))));
         }
         list.child(self.list_scroll_layer(super::list_scroll::ListId::Suggest, cx))
     }

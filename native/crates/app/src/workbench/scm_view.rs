@@ -1096,7 +1096,7 @@ impl Workbench {
             .pr(px(8.))
             .flex()
             .items_center()
-            .rounded(px(4.))
+            .rounded(px(self.ui_radius(4.)))
             .cursor_pointer()
             .when(selected, |row| row.bg(self.color("list.inactiveSelectionBackground")))
             .hover(|row| row.bg(self.color("list.hoverBackground")))
@@ -1175,7 +1175,7 @@ impl Workbench {
                     .h(px(20.))
                     .flex()
                     .items_center()
-                    .rounded(px(4.))
+                    .rounded(px(self.ui_radius(4.)))
                     // actionbar.css `.action-label`: 11px.
                     .text_size(px(11.))
                     .whitespace_nowrap()
@@ -1198,7 +1198,7 @@ impl Workbench {
             let args = vec![Self::provider_arg(provider)];
             let more = more.id(gpui::SharedString::from(format!("scm-repository-more-{menu:?}-{handle}"))).debug_selector(move || format!("scm-repository-more-{menu:?}-{handle}"));
             toolbar = toolbar.child(
-                more.rounded(px(4.))
+                more.rounded(px(self.ui_radius(4.)))
                     .cursor_pointer()
                     .hover(|icon| icon.bg(self.color("toolbar.hoverBackground")))
                     .on_mouse_down(
@@ -1494,7 +1494,7 @@ impl Workbench {
             .pr(px(4.))
             .flex()
             .items_center()
-            .rounded(px(4.))
+            .rounded(px(self.ui_radius(4.)))
             .cursor_pointer()
             .when(selected, |row| row.bg(self.color("list.inactiveSelectionBackground")))
             .hover(|row| row.bg(self.color("list.hoverBackground")))
@@ -1558,7 +1558,7 @@ impl Workbench {
             .pr(px(8.))
             .flex()
             .items_center()
-            .rounded(px(4.))
+            .rounded(px(self.ui_radius(4.)))
             .cursor_pointer()
             .when(resource.faded, |row| row.opacity(0.7))
             .when(selected, |row| row.bg(self.color("list.inactiveSelectionBackground")))
@@ -1642,7 +1642,7 @@ impl Workbench {
         self.command_icon(icon, &title, foreground)
             .id(gpui::SharedString::from(format!("submenu-button-{key}")))
             .debug_selector(move || format!("submenu-button-{submenu:?}"))
-            .rounded(px(4.))
+            .rounded(px(self.ui_radius(4.)))
             .cursor_pointer()
             .hover(|icon| icon.bg(self.color("toolbar.hoverBackground")))
             .on_mouse_down(MouseButton::Left, stop_action_mouse_down)
@@ -1664,7 +1664,7 @@ impl Workbench {
         let icon = self.command_icon(icon, &title, foreground);
         let command = id.to_string();
         icon.id(gpui::SharedString::from(format!("command-button-{id}-{}", args.first().map(Value::to_string).unwrap_or_default())))
-            .rounded(px(4.))
+            .rounded(px(self.ui_radius(4.)))
             .cursor_pointer()
             .hover(|icon| icon.bg(self.color("toolbar.hoverBackground")))
             .on_mouse_down(MouseButton::Left, stop_action_mouse_down)
@@ -1706,7 +1706,7 @@ impl Workbench {
             .h(px(22.))
             .absolute()
             .right_0()
-            .rounded(px(5.))
+            .rounded(px(self.ui_radius(5.)))
             .when(open, |icon| icon.bg(self.color("toolbar.activeBackground")))
             .id(gpui::SharedString::from(format!("split-button-dropdown-{submenu:?}")))
             .debug_selector(move || format!("split-button-dropdown-{submenu:?}"))
@@ -1727,7 +1727,7 @@ impl Workbench {
             }))
             .child(gpui::canvas(move |element_bounds, _, _| measured.set(element_bounds), |_, _, _, _| {}).absolute().size_full())
             .child(self.hover_target(gpui::SharedString::from(format!("split-button-hover-{submenu:?}")), HoverContent::Text(submenu_title), HoverOptions::action_item()));
-        let button = div().id(gpui::SharedString::from(format!("split-button-{submenu:?}"))).debug_selector(move || format!("split-button-{submenu:?}")).relative().flex().flex_none().pr(px(13.)).rounded(px(5.));
+        let button = div().id(gpui::SharedString::from(format!("split-button-{submenu:?}"))).debug_selector(move || format!("split-button-{submenu:?}")).relative().flex().flex_none().pr(px(13.)).rounded(px(self.ui_radius(5.)));
         Some(button.when_some(toggled, |button, toggled| button.bg(toggled)).hover(move |button| button.bg(hover)).child(primary).child(dropdown))
     }
 

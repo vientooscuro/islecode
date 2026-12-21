@@ -529,9 +529,9 @@ impl Workbench {
                     .w(px(WIDTH + 2.))
                     .border_1()
                     .border_color(self.color("notificationToast.border"))
-                    .rounded(px(8.))
+                    .rounded(px(self.ui_radius(8.)))
                     .relative()
-                    .child(self.frosted_glass("notifications.background", 8.))
+                    .child(self.frosted_glass("notifications.background", self.ui_radius(8.)))
                     .shadow(vec![shadow()])
                     .overflow_hidden()
                     .on_hover(cx.listener(move |workbench, hovered: &bool, _, cx| {
@@ -601,8 +601,8 @@ impl Workbench {
             .items_center()
             .bg(self.color("notificationCenterHeader.background"))
             // The center clips its content to its 7px inner corners (overflow hidden); GPUI clips to rectangles only.
-            .rounded_t(px(CENTER_INNER_RADIUS))
-            .when(items.is_empty(), |header| header.rounded_b(px(CENTER_INNER_RADIUS)))
+            .rounded_t(px(self.ui_radius(CENTER_INNER_RADIUS)))
+            .when(items.is_empty(), |header| header.rounded_b(px(self.ui_radius(CENTER_INNER_RADIUS))))
             .when_some(self.theme.color("notificationCenterHeader.foreground"), |header, color| header.text_color(color))
             .child(div().flex_1().text_size(px(12.)).font_weight(FontWeight::SEMIBOLD).child(title.into_owned()))
             .child(self.notification_toolbar_button(
@@ -640,18 +640,18 @@ impl Workbench {
         let rows = items.iter().enumerate().map(|(index, item)| {
             let row = self.notification_row(item, true, focused == Some(item.key), window, cx);
             row.when(index + 1 < items.len(), |row| row.border_b_1().border_color(self.color("notifications.border")))
-                .when(index + 1 == items.len(), |row| row.rounded_b(px(CENTER_INNER_RADIUS)))
+                .when(index + 1 == items.len(), |row| row.rounded_b(px(self.ui_radius(CENTER_INNER_RADIUS))))
         }).collect::<Vec<_>>();
         div()
             .id("notifications-center")
             .w(px(WIDTH + 2.))
             .border_1()
             .border_color(self.color("notificationCenter.border"))
-            .rounded(px(8.))
+            .rounded(px(self.ui_radius(8.)))
             .overflow_hidden()
             .shadow(vec![shadow()])
             .relative()
-            .child(self.frosted_glass("notifications.background", 8.))
+            .child(self.frosted_glass("notifications.background", self.ui_radius(8.)))
             .text_color(self.color("notifications.foreground"))
             .occlude()
             .role(gpui::Role::List)
@@ -721,7 +721,7 @@ impl Workbench {
             .py(px(6.))
             .flex()
             .flex_col()
-            .rounded(px(4.))
+            .rounded(px(self.ui_radius(4.)))
             .on_mouse_down(MouseButton::Left, cx.listener(move |workbench, _: &MouseDownEvent, window, cx| {
                 workbench.notifications.focused = Some(key);
                 window.focus(&workbench.notifications.focus, cx);
@@ -761,7 +761,7 @@ impl Workbench {
             .children(details)
             .children(self.notification_progress(item))
             // list.css draws the focus as an outline, which takes no room from the row.
-            .when(focused, |row| row.child(div().absolute().inset_0().rounded(px(4.)).border_1().border_color(focus_border)))
+            .when(focused, |row| row.child(div().absolute().inset_0().rounded(px(self.ui_radius(4.))).border_1().border_color(focus_border)))
     }
 
     /// notificationsViewer.ts `renderProgress`: a 2px bar at the row's bottom, infinite or worked of total.
@@ -869,7 +869,7 @@ impl Workbench {
         self.icon(icon, 22., 16., self.color("icon.foreground"))
             .id(id.clone())
             .mr(px(4.))
-            .rounded(px(4.))
+            .rounded(px(self.ui_radius(4.)))
             .cursor_pointer()
             .hover(|button| button.bg(self.color("toolbar.hoverBackground")))
             .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
@@ -895,7 +895,7 @@ impl Workbench {
             .mr(px(4.))
             .flex()
             .items_center()
-            .rounded(px(4.))
+            .rounded(px(self.ui_radius(4.)))
             .text_size(px(12.))
             .line_height(px(16.))
             .cursor_pointer()
