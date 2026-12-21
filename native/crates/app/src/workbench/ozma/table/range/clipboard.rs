@@ -1,11 +1,12 @@
 //! Table.vue copySelectedCells, pasteManyCellsToSelectedCell and clearSelectedCells.
 //! Stage the entire rectangle, including repeated join bindings, before editing.
 use super::{Grid, Model, Pos, Selection, View, Workbench};
-use crate::workbench::ozma::delimited;
+use crate::workbench::ozma::{delimited, model};
 use gpui::{ClipboardEntry, ClipboardItem, Context, Window};
 use serde_json::{Value, json};
 use std::collections::{BTreeMap, btree_map::Entry};
 
+const REDACTED: &str = "isle.ozma.range.redacted";
 const MAX_CELLS: usize = 10_000;
 const MAX_BYTES: usize = 4 * 1024 * 1024;
 const MAX_REFERENCE_BYTES: usize = 256 * 1024;
@@ -49,6 +50,22 @@ fn reference_target(model: &Model, row: usize, col: usize, home: &str) -> Option
     serde_json::to_string(&(schema, name, options)).ok().map(String::into_boxed_str)
 }
 
+fn clipboard_text(model: &Model, row: usize, col: usize) -> Option<String> {
+    let kind = &model.rows[row][col].kind;
+    let raw = model.value(row, col);
+    // The inspector omits inline controls. Preserve the exact public value for
+    // a round trip, including seconds and offsets hidden by the calendar format.
+    match kind["type"].as_str() {
+        Some("bool") if model.public_field(row, col) => raw.as_bool().map(|b| b.to_string()),
+        Some("date" | "datetime" | "localdatetime") if model.public_field(row, col) => {
+            let text = raw.as_str()?;
+            model::parse_value(kind, text).ok()?;
+            Some(text.to_owned())
+        }
+        _ => model.inspection_text(row, col),
+    }
+}
+
 impl Selection {
     fn copy(&self, grid: &Grid, model: &Model, home: &str, cut: bool) -> Result<Copied, String> {
         let rows = &grid.rows[self.rows()];
@@ -57,6 +74,7 @@ impl Selection {
             return Err(TOO_LARGE.into());
         }
         let mut text = String::new();
+        let mut redacted = false;
         let mut entries = BTreeMap::new();
         let mut bytes = 0;
         for (r, &row) in rows.iter().enumerate() {
@@ -69,9 +87,12 @@ impl Selection {
                 if cell.display.len() > MAX_BYTES && model.inspectable(row, col) {
                     return Err(TOO_LARGE.into());
                 }
-                let Some(value) = model.inspection_text(row, col) else {
-                    if cut && !raw.is_null() && raw != "" {
-                        return Err("Only cells with readable text can be cut.".into());
+                let Some(value) = clipboard_text(model, row, col) else {
+                    if !model.public_field(row, col) || !raw.is_null() && raw != "" {
+                        if cut {
+                            return Err("Only cells with readable text can be cut.".into());
+                        }
+                        redacted = true;
                     }
                     continue;
                 };
@@ -111,6 +132,11 @@ impl Selection {
         if text.len() > MAX_BYTES {
             return Err(TOO_LARGE.into());
         }
+        if redacted {
+            // Keep the public rectangle for other applications. Empty placeholders
+            // for inaccessible values must never become a request to clear fields.
+            return Ok(Copied { item: ClipboardItem::new_string_with_json_metadata(text, REDACTED), refs: None });
+        }
         if entries.is_empty() {
             return Ok(Copied { item: ClipboardItem::new_string(text), refs: None });
         }
@@ -134,6 +160,9 @@ impl Selection {
             let [ClipboardEntry::String(entry)] = item.entries() else {
                 return Err("Paste text or a tab-separated table.".into());
             };
+            if item.metadata().filter(|m| m.len() == REDACTED.len() + 2).and_then(|m| serde_json::from_str::<&str>(m).ok()) == Some(REDACTED) {
+                return Err("Copy only readable cells before pasting.".into());
+            }
             let text = entry.text();
             if text.len() > MAX_BYTES {
                 return Err(TOO_LARGE.into());
@@ -160,13 +189,17 @@ impl Selection {
         if count > MAX_CELLS || fill && input[0][0].len().saturating_mul(count) > MAX_BYTES {
             return Err(TOO_LARGE.into());
         }
+        let home = view.home_at(self.scope);
         let mut edits = BTreeMap::<_, (usize, usize, Value, Option<String>)>::new();
         for (r, &row) in rows.iter().enumerate() {
             for (c, &col) in cols.iter().enumerate() {
                 let pos = if fill { (0, 0) } else { (r, c) };
                 let text = &input[pos.0][pos.1];
                 let reference = references.and_then(|refs| refs.entries.get(&pos));
-                let (value, label) = cell_value(model, row, col, &view.schema, text, reference)
+                if paste.is_some() && text.is_empty() && model.rows[row][col].kind["type"] == "reference" {
+                    return Err("Use Delete to clear a reference.".into());
+                }
+                let (value, label) = cell_value(model, row, col, home, text, reference)
                     .map_err(|message| format!("Row {}, column {}. {message}", r + 1, c + 1))?;
                 let field = model.rows[row][col].binding().ok_or("Missing field binding.")?;
                 match edits.entry(field) {
@@ -272,7 +305,7 @@ impl Workbench {
         };
         let Some((view, range)) = self.focused_range(window) else { return false };
         let copied = if matches!(op, Operation::Copy | Operation::Cut) {
-            match range.copy(view.grid_at(range.scope), view.model_at(range.scope).unwrap(), &view.schema, op == Operation::Cut) {
+            match range.copy(view.grid_at(range.scope), view.model_at(range.scope).unwrap(), view.home_at(range.scope), op == Operation::Cut) {
                 Ok(item) => Some(item),
                 Err(message) => {
                     self.ozma_error(message, cx);

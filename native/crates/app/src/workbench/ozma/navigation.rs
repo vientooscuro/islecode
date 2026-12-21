@@ -295,8 +295,11 @@ impl Workbench {
         let resolve = Rc::new(resolve);
         let click = resolve.clone();
         control
-            .on_click(self.ozma_listener(cx, move |wb, _: &ClickEvent, window, cx| {
+            .on_click(self.ozma_listener(cx, move |wb, event: &ClickEvent, window, cx| {
                 cx.stop_propagation();
+                if field.is_some() && wb.ozma.as_ref().is_some_and(|v| v.extending_range(scope, event)) {
+                    return;
+                }
                 if let Some(link) = wb.ozma.as_ref().and_then(|v| click(v)) {
                     wb.ozma_link_at(scope, link, field, window, cx);
                 }

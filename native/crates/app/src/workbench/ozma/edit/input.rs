@@ -365,11 +365,12 @@ impl Workbench {
             && !key.modifiers.control
             && !key.modifiers.platform
             && !key.modifiers.alt
-            && let Some(view) = self.ozma.as_mut().filter(|v| v.idle())
-            && (self.editor_focus.is_focused(window) || view.range_focus().is_some_and(|focus| focus.is_focused(window))
-                || view.expanded_scope().is_some() && !view.input.focus.is_focused(window))
+            && let Some(view) = self.ozma.as_mut().filter(|v| v.idle() && v.input.view.marked.is_none())
+            && !view.input.focus.is_focused(window)
+            && let Some(scope) = view.focused_range_scope(window)
+                .or_else(|| view.expanded_scope())
+                .or_else(|| self.editor_focus.is_focused(window).then_some(0))
         {
-            let scope = view.expanded_scope().unwrap_or(0);
             if view.detail_at(scope).is_some() || view.layout_at(scope) != Layout::Table || view.model_at(scope).is_none() {
                 return false;
             }

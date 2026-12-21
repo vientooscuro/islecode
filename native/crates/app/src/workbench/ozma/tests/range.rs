@@ -126,3 +126,53 @@ fn child_range_excludes_inaccessible_cells_and_yields_to_search(cx: &mut gpui::T
     cx.simulate_keystrokes("cmd-a cmd-c");
     assert_eq!(clipboard(cx), "Query");
 }
+
+#[gpui::test]
+fn moving_between_editors_restores_the_last_cell_on_escape(cx: &mut gpui::TestAppContext) {
+    let (wb, cx) = fixture(cx);
+    let _pending = open(&wb, cx, page(2));
+    select_first(cx);
+    cx.simulate_keystrokes("f2");
+    click(cx, "ozma-value-1-0");
+    cx.simulate_keystrokes("escape cmd-c");
+    assert_eq!(clipboard(cx), "Deal 1\n");
+    cx.update(|_, cx| cx.write_to_clipboard(gpui::ClipboardItem::new_string("Changed".into())));
+    cx.simulate_keystrokes("cmd-v");
+    wb.update(cx, |wb, _| {
+        let model = wb.ozma.as_ref().unwrap().model.as_ref().unwrap();
+        assert_eq!((model.value(0, 0), model.value(1, 0)), (&json!("Deal 0"), &json!("Changed")));
+    });
+}
+
+#[gpui::test]
+fn extending_to_a_link_selects_without_navigation(cx: &mut gpui::TestAppContext) {
+    let (wb, cx) = fixture(cx);
+    let mut data = page(2);
+    data["result"]["columnAttributes"][2] = json!({"link":{"ref":{"name":"destination"}}});
+    let mut request = open(&wb, cx, data);
+    select_first(cx);
+    let link = cx.debug_bounds("ozma-value-1-2").unwrap().center();
+    cx.simulate_click(link, Modifiers { shift:true, ..Default::default() });
+    assert!(request.try_recv().unwrap().is_none());
+    cx.simulate_keystrokes("cmd-c");
+    assert_eq!(clipboard(cx), "Deal 0\tTag 0\nDeal 1\tTag 1\n");
+    click(cx, "ozma-value-1-2");
+    assert_eq!(sent(&mut request)["target"]["name"], "destination");
+}
+
+#[gpui::test]
+fn slash_from_a_child_range_uses_that_table_search(cx: &mut gpui::TestAppContext) {
+    let (wb, cx) = fixture(cx);
+    let mut child = open(&wb, cx, project(9, "Parent", json!({"ref":{"name":"tasks"}})));
+    let target = sent(&mut child)["target"].clone();
+    let mut request = load(&wb, cx, page(2));
+    let p = edge(cx, "ozma-child-1-column-0", "ozma-child-1-table-row-0");
+    cx.simulate_click(p, Modifiers::none());
+    cx.simulate_keystrokes("/");
+    wb.update_in(cx, |wb, window, _| assert!(wb.ozma.as_ref().unwrap().input.focus.is_focused(window)));
+    cx.simulate_input("open/tasks");
+    cx.simulate_keystrokes("enter");
+    let search = sent(&mut request);
+    assert_eq!(search["target"], target);
+    assert_eq!(search["search"], "open/tasks");
+}

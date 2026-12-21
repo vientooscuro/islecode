@@ -237,3 +237,88 @@ fn reference_metadata_cannot_cross_constraints_or_an_access_change(cx: &mut gpui
         assert!(view.copied_refs.is_none() && view.range_focus().is_none());
     });
 }
+
+#[gpui::test]
+fn nested_reference_constraints_resolve_against_the_child_schema(cx: &mut gpui::TestAppContext) {
+    let (wb, cx) = fixture(cx);
+    let mut child = open(&wb, cx, project(9, "Parent", json!({"ref":{"schema":"sales","name":"tasks"}})));
+    sent(&mut child);
+    let mut data = page(3);
+    field(&mut data, json!({"type":"reference","entity":{"schema":"crm","name":"people"}}), true);
+    for (row, target) in [json!({"name":"active"}), json!({"name":"active","schema":"crm"}), json!({"name":"active","schema":"sales"})].into_iter().enumerate() {
+        data["result"]["rows"][row]["values"][0] = json!({
+            "value":40+row,"pun":format!("Person {row}"),"attributes":{"options_view":{"ref":target}}
+        });
+    }
+    let _pending = load(&wb, cx, data);
+    let p = edge(cx, "ozma-child-1-column-0", "ozma-child-1-table-row-0");
+    cx.simulate_click(p, Modifiers::none());
+    cx.simulate_keystrokes("cmd-c down cmd-v");
+    rejected(&wb, cx);
+    cx.simulate_keystrokes("down cmd-v");
+    wb.update(cx, |wb, _| {
+        let child = wb.ozma.as_ref().unwrap().model_at(1).unwrap();
+        assert_eq!(child.value(1, 0), 41);
+        assert_eq!(child.value(2, 0), 40);
+    });
+}
+
+#[gpui::test]
+fn public_boolean_and_calendar_cells_round_trip_without_precision_loss(cx: &mut gpui::TestAppContext) {
+    for (kind, from, to) in [
+        ("bool", json!(true), json!(false)),
+        ("date", json!("2026-02-11"), json!("2026-04-28")),
+        ("datetime", json!("2026-02-11T15:19:38.123+03:00"), json!("2026-04-28T01:05:00Z")),
+        ("localdatetime", json!("2026-02-11T15:19:38.123"), json!("2026-04-28T01:05:00")),
+    ] {
+        let (wb, cx) = fixture(cx);
+        let mut data = page(3);
+        field(&mut data, json!({"type":kind}), true);
+        data["result"]["rows"][2]["values"][0] = json!({"value":from,"attributes":{"sensitive":true}});
+        data["result"]["rows"][0]["values"][0]["value"] = from.clone();
+        data["result"]["rows"][1]["values"][0]["value"] = to;
+        let _pending = open(&wb, cx, data);
+        select_first(cx);
+        cx.simulate_keystrokes("cmd-c down cmd-v");
+        assert_eq!(clipboard(cx), format!("{}\n", model::display(&from)));
+        wb.update(cx, |wb, _| assert_eq!(wb.ozma.as_ref().unwrap().model.as_ref().unwrap().value(1, 0), &from));
+        cx.simulate_keystrokes("down cmd-c");
+        assert_eq!(clipboard(cx), "\n");
+    }
+}
+
+#[gpui::test]
+fn an_unresolved_reference_cannot_erase_a_valid_reference(cx: &mut gpui::TestAppContext) {
+    let (wb, cx) = fixture(cx);
+    let mut data = page(2);
+    field(&mut data, json!({"type":"reference","entity":{"schema":"crm","name":"people"}}), true);
+    data["result"]["rows"][0]["values"][0] = json!({"value":40});
+    data["result"]["rows"][1]["values"][0] = json!({"value":41,"pun":"Person"});
+    let _pending = open(&wb, cx, data);
+    select_first(cx);
+    cx.simulate_keystrokes("cmd-c down cmd-v");
+    assert_eq!(clipboard(cx), "\n");
+    rejected(&wb, cx);
+    // An external clipboard manager can strip the marker.
+    put(cx, "\n");
+    cx.simulate_keystrokes("cmd-v");
+    rejected(&wb, cx);
+    wb.update(cx, |wb, _| assert_eq!(wb.ozma.as_ref().unwrap().model.as_ref().unwrap().value(1, 0), 41));
+}
+
+#[gpui::test]
+fn masked_matrix_rejects_cut_and_paste_instead_of_clearing_visible_data(cx: &mut gpui::TestAppContext) {
+    let (wb, cx) = fixture(cx);
+    let mut data = page(4);
+    field(&mut data, json!({"type":"string"}), true);
+    data["result"]["rows"][1]["values"][0]["attributes"] = json!({"visible":false});
+    let _pending = open(&wb, cx, data);
+    select_first(cx);
+    put(cx, "Previous");
+    cx.simulate_keystrokes("shift-down cmd-x");
+    rejected(&wb, cx);
+    assert_eq!(clipboard(cx), "Previous");
+    cx.simulate_keystrokes("cmd-c down cmd-v");
+    assert_eq!(clipboard(cx), "Deal 0\n\n");
+    rejected(&wb, cx);
+}

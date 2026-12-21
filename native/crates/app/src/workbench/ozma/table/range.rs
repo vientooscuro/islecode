@@ -71,6 +71,32 @@ impl View {
         self.current_range().map(|range| &range.focus)
     }
 
+    pub(in crate::workbench::ozma) fn focused_range_scope(&self, window: &Window) -> Option<usize> {
+        let range = self.current_range()?;
+        range.focus.is_focused(window).then_some(range.scope)
+    }
+
+    // While a text editor owns focus, mouse-down cannot move the cursor.
+    // Once its draft is accepted, follow the newly clicked field in the new projection.
+    pub(in crate::workbench::ozma) fn follow_edited_cell(&mut self, scope: usize, row: Option<usize>, col: usize, cx: &Context<Workbench>) {
+        self.range = row.and_then(|row| {
+            let model = self.model_at(scope)?;
+            model.rows.get(row)?.get(col)?;
+            let grid = self.range_grid(scope)?;
+            // Grid's stable sort (including appends) keeps equal keys in response order.
+            let row = grid.rows.binary_search_by(|&other| {
+                grid.order.map_or(std::cmp::Ordering::Equal, |order| super::compare(model, order, other, row))
+                    .then(other.cmp(&row))
+            }).ok()?;
+            let col = grid.cols.iter().position(|&index| index == col)?;
+            let pos = Pos { row, col };
+            Some(Box::new(Selection {
+                ticket: self.ticket(), scope, epoch: grid.epoch, anchor: pos, cursor: pos,
+                focus: cx.focus_handle(), down: None, extending: false,
+            }))
+        });
+    }
+
     pub(in crate::workbench::ozma) fn extending_range(&self, scope: usize, click: &ClickEvent) -> bool {
         matches!(click, ClickEvent::Mouse(_)) && self.table_range(scope).is_some_and(|range| range.extending)
     }

@@ -274,6 +274,7 @@ impl Workbench {
                 cx.notify();
                 return;
             }
+            view.follow_edited_cell(scope, row, col, cx);
             window.focus(&self.editor_focus, cx);
             cx.notify();
         }
