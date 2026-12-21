@@ -252,3 +252,20 @@ fn keyboard_inspection_from_clear_keeps_the_original_focus_handle(cx: &mut gpui:
     wb.update(cx, |wb, _| assert!(!wb.ozma.as_ref().unwrap().dirty()));
     assert!(request.try_recv().unwrap().is_none());
 }
+
+#[gpui::test]
+fn static_text_without_a_caption_keeps_internal_names_out_of_the_viewer(cx: &mut gpui::TestAppContext) {
+    let (wb, cx) = fixture(cx);
+    cx.simulate_accessibility_activation();
+    let mut request = show(&wb, cx, json!({
+        "info":{"columns":[{"name":"internal_static","valueType":{"type":"string"}},{"name":"captioned","valueType":{"type":"string"}}]},
+        "result":{"attributes":{"type":"form","read_only":true},
+            "columnAttributes":[{"control":"static_text"},{"control":"static_text","caption":"Details"}],
+            "rows":[{"values":[{"value":"Visible content"},{"value":"Other content"}]}]}
+    }));
+    click(cx, "ozma-inspect-0-0");
+    let tree = cx.update(|window, _| window.debug_a11y_tree_json()).unwrap();
+    assert!(!tree.contains("internal_static"));
+    assert!(tree.contains("Value: Visible content") && tree.contains("Details: Other content"));
+    assert!(request.try_recv().unwrap().is_none());
+}

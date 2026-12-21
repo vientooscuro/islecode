@@ -166,9 +166,14 @@ impl Model {
         if caption == false || attr("show_caption") == false {
             return "Value";
         }
-        self.user_label(caption).filter(|s| !s.trim().is_empty())
-            .or_else(|| self.column_info[col]["name"].as_str().filter(|s| !s.trim().is_empty()))
-            .unwrap_or("Value")
+        if let Some(label) = self.user_label(caption).filter(|s| !s.trim().is_empty()) {
+            return label;
+        }
+        // Field::input_label never uses a static text column's internal name.
+        if row.is_some_and(|row| self.control(row, col) == "static_text") {
+            return "Value";
+        }
+        self.column_info[col]["name"].as_str().filter(|s| !s.trim().is_empty()).unwrap_or("Value")
     }
 
     fn projected_label(&self, row: usize, col: usize) -> Option<&str> {
