@@ -147,7 +147,17 @@ impl<'a> Button<'a> {
         // links.ts::attrToLink chooses one destination. A bare name is also a
         // native shorthand for a local view, but an action or group can use its
         // name as a caption, and malformed links must not become queries.
-        let kind = if raw["ref"]["name"].is_string() || named(raw) {
+        let interactive = super::links::interactive(raw);
+        if let Some(kind) = raw.get("type") {
+            let expects_interaction = matches!(kind.as_str(), Some("toast" | "question" | "popup"));
+            if interactive != expects_interaction {
+                return None;
+            }
+        }
+        let allow_query = raw.get("type").is_none_or(|kind| kind == "query");
+        let kind = if interactive {
+            Kind::Interactive
+        } else if allow_query && (raw["ref"]["name"].is_string() || named(raw)) {
             Kind::Query
         } else if raw["href"].is_string() || raw.is_string() {
             Kind::Href
@@ -158,11 +168,9 @@ impl<'a> Button<'a> {
                 return None;
             }
             Kind::Document
-        } else if super::links::interactive(raw) {
-            Kind::Interactive
         } else if children(raw, legacy).is_array() {
             Kind::Group
-        } else if (source == Source::CreateLink || !legacy && model::label(&raw["caption"]).is_some())
+        } else if allow_query && (source == Source::CreateLink || !legacy && model::label(&raw["caption"]).is_some())
             && raw["name"].as_str().is_some_and(|name| !name.is_empty())
             && ["ref", "action", "href", "schema", "buttons", "actions"].iter().all(|key| raw.get(*key).is_none())
         {
@@ -196,8 +204,16 @@ impl<'a> Button<'a> {
         self.raw["enabled"] != false && self.raw["disabled"] != true && self.raw["soft_disabled"] != true
     }
 
+    fn visible(self, selecting: bool) -> bool {
+        selecting || self.display != Display::Selection
+    }
+
+    fn available_for(self, selecting: bool) -> bool {
+        self.visible(selecting) && (self.kind != Kind::Group || self.children().any(|child| child.available_for(selecting)))
+    }
+
     pub(super) fn available(self) -> bool {
-        self.kind != Kind::Group || self.children().any(Self::available)
+        self.available_for(true)
     }
 
     fn key(self) -> Key {
@@ -210,6 +226,7 @@ pub(super) struct Panel {
     desktop: Vec<Key>,
     more: Vec<Key>,
     selection: Vec<Key>,
+    selection_groups: Vec<Key>,
     creation: Vec<Key>,
     create_link: Option<Key>,
 }
@@ -222,9 +239,12 @@ impl Panel {
         }
         for button in model.buttons_from(Source::Extra).chain(model.attr_buttons()).filter(|b| b.available()) {
             match button.display {
+                Display::Selection => panel.selection.push(button.key()),
+                // Keep an ordinary group in More when all of its commands
+                // require a selection, without reserving an empty toolbar slot.
+                _ if !button.available_for(false) => panel.selection_groups.push(button.key()),
                 Display::Desktop => panel.desktop.push(button.key()),
                 Display::Menu => panel.more.push(button.key()),
-                Display::Selection => panel.selection.push(button.key()),
             }
         }
         panel.creation = model.creation_buttons().filter(|b| b.available()).map(Button::key).collect();
@@ -385,6 +405,10 @@ impl View {
         ButtonTicket { view: self.ticket(), generation: self.cache.generation, expanded: self.expanded_scope() }
     }
 
+    fn button_selection(&self, scope: usize) -> bool {
+        self.layout_at(scope) == super::Layout::Table && self.detail_at(scope).is_none() && !self.grid_at(scope).selected.is_empty()
+    }
+
     fn resolve_button(&self, scope: usize, key: Key, path: &[usize]) -> Option<Value> {
         if !self.visible() || !self.idle() || self.live.inflight.is_some() || !self.allows_actions_at(scope) {
             return None;
@@ -407,22 +431,19 @@ impl View {
             Source::Panel | Source::Extra | Source::Create | Source::CreateLink if !self.can_edit_at(scope) || detail.is_some() => return None,
             _ => {}
         }
-        let mut button = key.get(model)?;
-        let selected = &self.grid_at(scope).selected;
-        let selecting = table && !selected.is_empty();
-        if button.display == Display::Selection && !selecting {
-            return None;
-        }
+        let selecting = self.button_selection(scope);
+        let allowed = |button: &Button<'_>| button.visible(selecting) && button.enabled();
+        let mut button = key.get(model).filter(allowed)?;
         for &index in path {
-            if !button.enabled() || button.kind != Kind::Group {
+            if button.kind != Kind::Group {
                 return None;
             }
             let child = children(button.raw, button.legacy).get(index)?;
-            button = Button::parse(child, button.source, index, button.legacy)?;
+            button = Button::parse(child, button.source, index, button.legacy).filter(allowed)?;
         }
-        if !button.available() || button.kind == Kind::Action && (!self.can_edit_at(scope) || self.parent.is_some()) {
+        if button.kind == Kind::Action && (!self.can_edit_at(scope) || self.parent.is_some()) {
             return None;
         }
-        model.button_link(button, selected)
+        model.button_link(button, &self.grid_at(scope).selected)
     }
 }
