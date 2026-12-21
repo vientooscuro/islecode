@@ -45,7 +45,7 @@ enum Control {
 impl BuildProgress {
     fn new(tool: Tool) -> Self {
         let phase = match tool {
-            Tool::Java | Tool::Kotlin | Tool::CSharp | Tool::Cpp | Tool::TypeScript => "Compiling",
+            Tool::Rust | Tool::Java | Tool::Kotlin | Tool::CSharp | Tool::Cpp | Tool::TypeScript => "Compiling",
             _ => "Building",
         };
         Self {

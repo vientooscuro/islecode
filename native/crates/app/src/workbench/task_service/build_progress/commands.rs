@@ -19,6 +19,7 @@ pub(super) enum Tool {
     TypeScript,
     Make,
     Cpp,
+    Rust,
     Java,
     Kotlin,
     CSharp,
@@ -42,6 +43,7 @@ impl Tool {
             Self::TypeScript => "TypeScript",
             Self::Make => "Make",
             Self::Cpp => "C/C++",
+            Self::Rust => "Rust",
             Self::Java => "Java",
             Self::Kotlin => "Kotlin",
             Self::CSharp => "C#",
@@ -236,6 +238,13 @@ fn classify(tool: &str, args: &[&str]) -> Option<Tool> {
                 matches!(file.rsplit_once('.'), Some((_, "c" | "C" | "cc" | "cpp" | "cxx" | "cppm" | "m" | "mm" | "o" | "obj" | "s" | "S")))
             }).then_some(Tool::Cpp)
         }
+        "rustc" => {
+            if args.iter().any(|arg| matches!(arg.split('=').next(), Some("--print" | "--explain" | "--pretty" | "-Zunpretty"))) {
+                return None;
+            }
+            let options = &["-o", "-L", "-l", "-C", "--out-dir", "--crate-name", "--crate-type", "--target", "--extern", "--sysroot", "--emit", "--cfg"];
+            has_input(options, |file| file.ends_with(".rs")).then_some(Tool::Rust)
+        }
         "javac" => {
             let options = &["-h", "-d", "-s", "-cp", "-classpath", "--class-path", "-sourcepath", "--source-path", "-processorpath", "--module-path"];
             has_input(options, |file| file.ends_with(".java")).then_some(Tool::Java)
@@ -354,6 +363,8 @@ mod tests {
     #[test]
     fn build_progress_compilers_require_source_inputs() {
         for (line, expected) in [
+            ("rustc +stable --edition 2024 src/main.rs -o sample", Tool::Rust),
+            ("rustc @build.args", Tool::Rust),
             ("javac -h headers Foo.java", Tool::Java),
             ("javac -d build @sources.txt", Tool::Java),
             ("kotlinc -classpath lib.jar 'source dir' -d app.jar", Tool::Kotlin),
@@ -365,6 +376,7 @@ mod tests {
             assert_eq!(shell(line), Some(expected), "{line}");
         }
         for line in [
+            "rustc --print sysroot", "rustc --print=crate-name src/main.rs", "rustc --explain E0425", "rustc -o target.rs", "rustc --version",
             "javac -h headers", "javac -d out", "javac -cp core.jar", "javac -version", "javac -h Generated.java",
             "kotlinc -e 'println(1)'", "kotlinc -expression 'println(1)'", "kotlinc -script run.kts", "kotlinc -classpath lib.jar",
             "kotlinc -cp lib.jar -d app.jar", "kotlinc -jvm-target 17", "kotlinc -version", "kotlinc-jvm -d build",
