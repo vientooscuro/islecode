@@ -247,7 +247,7 @@ impl Grid {
         let mut rows = BTreeSet::new();
         let mut widths: BTreeMap<usize, (u16, bool)> = BTreeMap::new();
         let mut sort_changed = false;
-        for (row, col, before) in changes.cells {
+        for &(row, col, before) in &changes.cells {
             rows.insert(row);
             sort_changed |= self.order.is_some_and(|(sort, _)| sort == col);
             if model.fits_content(col) && !model.deleted(row) {
@@ -277,8 +277,12 @@ impl Grid {
         self.timeline.remeasure_labels(model, &rows);
         let filter = if self.local_filter { self.filter.trim().to_lowercase() } else { String::new() };
         if sort_changed || !filter.is_empty() {
-            self.merge_label_rows(model, rows, &filter, resized);
-        } else if !resized {
+            self.merge_label_rows(model, std::mem::take(&mut rows), &filter, resized);
+        }
+        resized |= self.widen_fitted_labels(model, &changes.cells);
+        if resized {
+            self.list.remeasure();
+        } else if !rows.is_empty() {
             // A stable order lets us find just the changed slots, without a row scan.
             remeasure_rows(&self.list, rows.into_iter().filter_map(|row| {
                 if let Some(order) = self.order {
@@ -288,7 +292,6 @@ impl Grid {
                 }
             }));
         }
-        if resized { self.list.remeasure(); }
     }
 
     // A single ID can label thousands of rows. Sort only the changed subset,
@@ -611,7 +614,7 @@ struct Projection {
 impl Projection {
     fn new(view: &View, model: &Model) -> Self {
         let grid = view.grid_at(model.scope);
-        let scroll = f32::from(grid.scroll.offset().x);
+        let mut scroll = f32::from(grid.scroll.offset().x);
         let viewport = f32::from(grid.scroll.bounds().size.width);
         let selection = model.attrs["disable_selection_column"] != true;
         let links = model.has_row_links && view.parent.is_none() && view.allows_actions_at(model.scope);
@@ -623,13 +626,14 @@ impl Projection {
         } else {
             36.
         };
+        let in_view = |left: f32, width: f32, fixed: f32| viewport <= 1. || (left < viewport + 100. && left + width > fixed - 100.);
         let mut columns = Vec::with_capacity(grid.cols.len());
         let mut offset = 0.;
         for &index in &grid.cols {
             let width = width(view, model, index);
             let pinned = offset == 0. && model.fixed(index) && (viewport <= 1. || fixed + width + tools + 12. < viewport);
             let left = fixed + offset + scroll;
-            let visible = pinned || viewport <= 1. || (left < viewport + 100. && left + width > fixed - 100.);
+            let visible = pinned || in_view(left, width, fixed);
             columns.push(Column { index, width, align: model.column_align(index), pinned, visible });
             if pinned {
                 fixed += width;
@@ -638,6 +642,17 @@ impl Projection {
             }
         }
         let width = fixed + offset + tools + super::buttons::row_width(grid.action_count);
+        // A narrower table can invalidate the previous offset. GPUI clamps it in
+        // prepaint, after projection, so match that position for sticky cells and hit tests now.
+        let end = (viewport - width).min(0.);
+        if viewport > 1. && scroll < end {
+            scroll = end;
+            let mut left = fixed + scroll;
+            for column in columns.iter_mut().filter(|c| !c.pinned) {
+                column.visible = in_view(left, column.width, fixed);
+                left += column.width;
+            }
+        }
         // The list mutably borrows its state while rendering a row. Read the previous
         // viewport's measurements here so clipping a column cannot shrink existing rows.
         // Editing, resizing or replacing the page already invalidates the list measurements.

@@ -934,13 +934,19 @@ fn deferred_labels_sample_scrolled_rows_and_preserve_the_anchor_while_fitting_te
     }
     let next = || messages.try_iter().find(|m| m.args.first().and_then(Value::as_str) == Some("_isle.ozma.labels")).unwrap();
     let before = next();
+    let offscreen = before.args[2]["ids"][0].as_i64().unwrap();
+    assert!((501..=750).contains(&offscreen));
+    super::grid::double_click_separator(cx, "ozma-resize-2", true);
+    let fitted = cx.debug_bounds("ozma-column-2").unwrap().size.width;
     wb.update(cx, |wb, cx| {
         wb.ozma.as_ref().unwrap().grid.list.scroll_to_reveal_item(249);
         cx.notify();
     });
     cx.run_until_parked();
-    before.reply.unwrap().send(Ok(json!({"generation":0, "options":[]}))).unwrap();
+    before.reply.unwrap().send(Ok(json!({"generation":0, "options":[{"id":offscreen,"label":"Outside the current sample"}]}))).unwrap();
     cx.run_until_parked();
+    assert_eq!(cx.debug_bounds("ozma-column-2").unwrap().size.width, fitted);
+    super::grid::double_click_separator(cx, "ozma-resize-2", false);
     let visible = next();
     assert!(visible.args[2]["ids"].as_array().unwrap().contains(&json!(1250)));
     let top = wb.read_with(cx, |wb, _| wb.ozma.as_ref().unwrap().grid.list.logical_scroll_top());
@@ -1136,4 +1142,77 @@ fn failed_startup_label_request_releases_the_transaction_before_retry(cx: &mut g
     label_read(&messages, 9).send(Ok(json!({"generation":0,"options":[{"id":9,"label":"Owner"}]}))).unwrap();
     cx.run_until_parked();
     wb.read_with(cx, |wb, _| assert_eq!(wb.ozma.as_ref().unwrap().model_at(0).unwrap().rows[0][2].display, "Owner"));
+}
+
+#[gpui::test]
+fn deferred_labels_extend_a_requested_fit_but_leave_a_dragged_width_alone(cx: &mut gpui::TestAppContext) {
+    use gpui::{Modifiers, MouseButton, point, px};
+    let (wb, cx) = fixture(cx);
+    let (mut pending, messages) = pending_labels(&wb, cx);
+    let width = |cx: &mut VisualTestContext| cx.debug_bounds("ozma-column-2").unwrap().size.width;
+    let third = label_read(&messages, 3);
+    click(cx, "ozma-columns");
+    click(cx, "ozma-columns-fit");
+    let initial = width(cx);
+    third.send(Ok(json!({"generation":0,"options":[{"id":3,"label":"Customer support and operations"}]}))).unwrap();
+    cx.run_until_parked();
+    let fitted = width(cx);
+    assert!(fitted > initial + px(100.), "{initial:?} -> {fitted:?}");
+    let fourth = label_read(&messages, 4);
+    let grip = cx.debug_bounds("ozma-resize-2").unwrap().center();
+    cx.simulate_mouse_down(grip, MouseButton::Left, Modifiers::none());
+    for dx in [12., 70.] {
+        cx.simulate_mouse_move(grip - point(px(dx), px(0.)), MouseButton::Left, Modifiers::none());
+        cx.run_until_parked();
+    }
+    cx.simulate_mouse_up(grip - point(px(70.), px(0.)), MouseButton::Left, Modifiers::none());
+    cx.run_until_parked();
+    let dragged = width(cx);
+    assert!(dragged < fitted - px(50.));
+    fourth.send(Ok(json!({"generation":0,"options":[{"id":4,"label":"A much longer name for the operations department"}]}))).unwrap();
+    cx.run_until_parked();
+    assert_eq!(width(cx), dragged);
+    assert!(pending.try_recv().unwrap().is_none());
+}
+
+#[gpui::test]
+fn deferred_labels_extend_a_pinned_separator_fit_after_append_and_respect_resets(cx: &mut gpui::TestAppContext) {
+    use super::grid::double_click_separator;
+    let (wb, cx) = fixture(cx);
+    let (sender, messages) = std::sync::mpsc::channel();
+    wb.update(cx, |wb, _| wb.host = crate::host_sync::HostSync::new(sender));
+    open(&wb, cx, "one");
+    let page = |ids: &[i64]| {
+        let mut page = label_page(ids);
+        page["result"]["columnAttributes"][2] = json!({"fixed":true,"column_width":170,"caption":"A"});
+        page
+    };
+    let mut first = reply(&wb, cx, json!({"session":"one","view":page(&[1]),"pageToken":FIRST,"pageSize":50,"more":true,"boundary":"tail"}));
+    assert_eq!(sent(&mut first)["ids"], json!([1]));
+    let mut more = reply(&wb, cx, json!({"session":"one","options":[]}));
+    click(cx, "ozma-load-more");
+    assert_eq!(sent(&mut more)["append"], true);
+    let mut pending = reply(&wb, cx, json!({"session":"one","view":page(&[2,3,4]),"pageToken":SECOND,"pageSize":50,"offset":1,"append":true,"more":false}));
+    let header = |cx: &mut VisualTestContext| cx.debug_bounds("ozma-column-2").unwrap();
+    let original = header(cx);
+    let second = label_read(&messages, 2);
+    double_click_separator(cx, "ozma-resize-2", true);
+    assert!(header(cx).size.width < original.size.width);
+    second.send(Ok(json!({"generation":0,"options":[{"id":2,"label":"An appended directory caption"}]}))).unwrap();
+    cx.run_until_parked();
+    assert!(header(cx).size.width > original.size.width);
+    assert_eq!(header(cx).left(), original.left());
+    let third = label_read(&messages, 3);
+    double_click_separator(cx, "ozma-resize-2", false);
+    third.send(Ok(json!({"generation":0,"options":[{"id":3,"label":"A much longer caption after separator reset"}]}))).unwrap();
+    cx.run_until_parked();
+    assert_eq!(header(cx), original);
+    let fourth = label_read(&messages, 4);
+    click(cx, "ozma-columns");
+    click(cx, "ozma-columns-fit");
+    click(cx, "ozma-columns-reset");
+    fourth.send(Ok(json!({"generation":0,"options":[{"id":4,"label":"A longer caption after a reset of all table columns"}]}))).unwrap();
+    cx.run_until_parked();
+    assert_eq!(header(cx).size.width, original.size.width);
+    assert!(pending.try_recv().unwrap().is_none());
 }

@@ -528,3 +528,213 @@ fn detail_scroll_follows_only_the_same_record_and_join_on_restore() {
         assert_eq!(restored.detail_scroll.offset(), if expected.is_some() { offset } else { Default::default() });
     }
 }
+
+pub(super) fn double_click_separator(cx: &mut VisualTestContext, selector: &'static str, shift: bool) {
+    let position = cx.debug_bounds(selector).unwrap().center();
+    let modifiers = gpui::Modifiers { shift, ..Default::default() };
+    let button = gpui::MouseButton::Left;
+    cx.simulate_event(gpui::MouseDownEvent { position, button, modifiers, click_count: 2, first_mouse: false });
+    cx.simulate_event(gpui::MouseUpEvent { position, button, modifiers, click_count: 2 });
+    cx.run_until_parked();
+}
+
+#[gpui::test]
+fn manual_fit_uses_visible_task_columns_and_keeps_the_projection(cx: &mut gpui::TestAppContext) {
+    let (wb, cx) = fixture(cx);
+    cx.simulate_resize(gpui::size(px(1260.), px(800.)));
+    let mut page = table();
+    page["result"]["columnAttributes"] = json!([
+        {"caption":"Проект","column_width":150,"fixed":true,"link":{"ref":{"name":"card"}}},
+        {"caption":"Участник","column_width":500},
+        {"caption":"Статус","column_width":75,"text_align":"center"}
+    ]);
+    page["info"]["columns"][2]["valueType"] = json!({"type":"string"});
+    page["result"]["rows"] = json!([
+        {"mainId":7,"domainId":1,"entityIds":{"1":{"id":7}},"values":[{"value":"Летняя программа"},{"value":"Максим"},{"value":"Обсуждение"}]},
+        {"mainId":8,"domainId":1,"entityIds":{"1":{"id":8}},"values":[{"value":"Запуск серии"},{"value":"София"},{"value":"Подготовка"}]}
+    ]);
+    let mut pending = load(&wb, cx, page);
+    let widths = |cx: &mut VisualTestContext| {
+        ["ozma-column-0", "ozma-column-1", "ozma-column-2"].map(|id| cx.debug_bounds(id).unwrap().size.width)
+    };
+    assert_eq!(widths(cx), [px(150.), px(500.), px(75.)]);
+    click(cx, "ozma-column-0");
+    click(cx, "ozma-check-0");
+    click(cx, "ozma-columns");
+    click(cx, "ozma-columns-fit");
+    let [project, participant, status] = widths(cx);
+    assert!(project >= px(180.) && project < px(300.), "{project:?}");
+    assert!(participant >= px(100.) && participant < px(210.), "{participant:?}");
+    assert!(status >= px(116.) && status < px(210.), "{status:?}");
+    assert!(cx.debug_bounds("ozma-link-0-0").unwrap().right() <= cx.debug_bounds("ozma-inspect-0-0").unwrap().left());
+    wb.update(cx, |wb, _| {
+        let view = wb.ozma.as_ref().unwrap();
+        assert_eq!(view.grid.rows, [1, 0]);
+        assert!(view.grid.selected.contains(&0));
+        assert_eq!(view.model.as_ref().unwrap().column_align(2), gpui::TextAlign::Center);
+    });
+    double_click_separator(cx, "ozma-resize-1", false);
+    click(cx, "ozma-visible-1");
+    click(cx, "ozma-columns-fit");
+    assert!(cx.debug_bounds("ozma-column-1").is_none());
+    click(cx, "ozma-visible-1");
+    assert_eq!(widths(cx), [project, px(500.), status]);
+    click(cx, "ozma-columns-reset");
+    assert_eq!(widths(cx), [px(150.), px(500.), px(75.)]);
+    assert!(pending.try_recv().unwrap().is_none());
+}
+
+#[gpui::test]
+fn manual_fit_separator_is_local_to_one_nested_column_and_double_click_resets_it(cx: &mut gpui::TestAppContext) {
+    let (wb, cx) = fixture(cx);
+    let mut parent = table();
+    parent["result"]["attributes"]["type"] = json!("form");
+    parent["result"]["columnAttributes"][2] = json!({"control":"user_view"});
+    parent["result"]["rows"][0]["values"][2]["value"] = json!({"ref":{"name":"related"}});
+    let mut open = load(&wb, cx, parent);
+    assert_eq!(open.try_recv().unwrap().unwrap().unwrap()["target"]["name"], "related");
+    let mut page = table();
+    page["result"]["columnAttributes"][0] = json!({"column_width":75,"caption":"Project Milestone Deadline"});
+    let mut pending = load(&wb, cx, page);
+    let widths = |cx: &mut VisualTestContext| ["ozma-child-1-column-0", "ozma-child-1-column-2"].map(|id| cx.debug_bounds(id).unwrap().size.width);
+    assert_eq!(widths(cx), [px(75.), px(200.)]);
+    double_click_separator(cx, "ozma-resize-0", true);
+    let [first, second] = widths(cx);
+    assert!(first >= px(194.) && first < px(310.), "{first:?}");
+    assert_eq!(second, px(200.));
+    double_click_separator(cx, "ozma-resize-0", false);
+    assert_eq!(widths(cx), [px(75.), px(200.)]);
+    assert!(pending.try_recv().unwrap().is_none());
+}
+
+#[gpui::test]
+fn manual_fit_and_cached_fit_ignore_denied_values_and_measure_their_public_labels(cx: &mut gpui::TestAppContext) {
+    let (wb, cx) = fixture(cx);
+    let mut page = table();
+    page["result"]["attributes"] = json!({"type":"table","column_width":64,"column_fit_content":true});
+    page["result"]["columnAttributes"] = json!([{"caption":"A"},{"caption":"B"},{"caption":"C","number_format":"en"}]);
+    for column in page["info"]["columns"].as_array_mut().unwrap() {
+        column["access"] = json!({"select":false});
+    }
+    page["info"]["columns"][2]["valueType"] = json!({"type":"decimal"});
+    page["result"]["rows"][0]["values"] = json!([
+        {"value":"W".repeat(5000)},{"value":null,"pun":"Publicly available description"},{"value":99_999_999_999_999_i64,"pun":"Paid"}
+    ]);
+    let _pending = load(&wb, cx, page);
+    let check = |cx: &mut VisualTestContext| {
+        let hidden = cx.debug_bounds("ozma-column-0").unwrap().size.width;
+        assert!(hidden > px(100.) && hidden < px(200.), "{hidden:?}");
+        let [public, paid] = ["ozma-column-1", "ozma-column-2"].map(|id| cx.debug_bounds(id).unwrap().size.width);
+        assert!(public > px(200.) && public < px(320.), "{public:?}");
+        assert!(paid < px(110.), "{paid:?}");
+    };
+    check(cx);
+    click(cx, "ozma-columns");
+    click(cx, "ozma-columns-fit");
+    check(cx);
+}
+
+#[gpui::test]
+fn manual_fit_samples_the_viewport_and_both_ends_without_moving_the_list(cx: &mut gpui::TestAppContext) {
+    let (wb, cx) = fixture(cx);
+    cx.simulate_resize(gpui::size(px(1260.), px(800.)));
+    let mut page = table();
+    page["result"]["attributes"]["lazy_load"] = json!({"pagination":{"per_page":256}});
+    page["result"]["columnAttributes"] = json!([{"column_width":1900,"fixed":true},{"status_dot":true},{"control":"buttons"}]);
+    let rows = &mut page["result"]["rows"];
+    *rows = Value::Array((0..256).map(|i| json!({"values":[{"value":"A"},{"value":"new"},{"value":[]}],"mainId":i})).collect());
+    rows[0]["values"][0]["value"] = json!("W".repeat(9000));
+    rows[130]["values"][1]["pun"] = json!("Waiting for review");
+    rows[255]["values"][2]["value"] = json!([
+        {"caption":"Open in New Window","icon":"arrow_forward","ref":{"name":"card"}},
+        {"visible":false,"caption":"W".repeat(9000)}
+    ]);
+    let _pending = load(&wb, cx, page);
+    click(cx, "ozma-columns");
+    let fixed = cx.debug_bounds("ozma-check-all").unwrap().right();
+    let offset = gpui::ListOffset { item_ix: 128, offset_in_item: px(0.) };
+    wb.update(cx, |wb, cx| {
+        let grid = &wb.ozma.as_ref().unwrap().grid;
+        assert_eq!(grid.rows.len(), 256);
+        grid.scroll.set_offset(gpui::point(px(-1000.), px(0.)));
+        grid.list.scroll_to(offset);
+        cx.notify();
+    });
+    cx.run_until_parked();
+    assert!(cx.debug_bounds("ozma-column-0").unwrap().left() < px(0.));
+    click(cx, "ozma-columns-fit");
+    let first = cx.debug_bounds("ozma-column-0").unwrap();
+    assert_eq!(first.left(), fixed);
+    assert_eq!(cx.debug_bounds("ozma-column-1").unwrap().left(), first.right());
+    let [long, badge, action] = ["ozma-column-0", "ozma-column-1", "ozma-column-2"].map(|id| cx.debug_bounds(id).unwrap().size.width);
+    assert!(long > px(390.) && long <= px(640.), "{long:?}");
+    assert!(badge > px(170.) && badge < px(260.), "{badge:?}");
+    assert!(action > px(177.) && action < px(285.), "{action:?}");
+    wb.update(cx, |wb, _| assert_eq!(wb.ozma.as_ref().unwrap().grid.list.logical_scroll_top(), offset));
+}
+
+fn reference_tag_column(name: &str) -> Value {
+    json!({
+        "name":name,"valueType":{"type":"array","subtype":{"type":"reference","entity":{"schema":"crm","name":"people"}}},
+        "cellAttributeTypes":{"text":{"mapping":{"default":"X"}}}
+    })
+}
+
+#[gpui::test]
+fn manual_fit_does_not_save_the_previous_page_during_label_lookup(cx: &mut gpui::TestAppContext) {
+    let (wb, cx) = fixture(cx);
+    let mut page = table();
+    page["result"]["attributes"]["lazy_load"] = json!({"pagination":{"per_page":1}});
+    page["info"]["columns"][2] = reference_tag_column("computed");
+    page["result"]["rows"][0]["values"][2] = json!({"value":[]});
+    let mut first = page.clone();
+    first["result"]["rows"].as_array_mut().unwrap().push(page["result"]["rows"][0].clone());
+    let mut next = load(&wb, cx, first);
+    double_click_separator(cx, "ozma-resize-0", true);
+    assert!(cx.debug_bounds("ozma-column-0").unwrap().size.width < px(200.));
+    click(cx, "ozma-next");
+    assert_eq!(next.try_recv().unwrap().unwrap().unwrap()["offset"], 1);
+    page["result"]["rows"][0]["values"][2] = json!({"value":[7]});
+    let mut lookup = load(&wb, cx, page);
+    assert_eq!(lookup.try_recv().unwrap().unwrap().unwrap()["ids"], json!([7]));
+    wb.update(cx, |wb, _| assert!(matches!(wb.ozma.as_ref().unwrap().phase, Phase::Labels(_))));
+    double_click_separator(cx, "ozma-resize-2", true);
+    assert_eq!(cx.debug_bounds("ozma-column-2").unwrap().size.width, px(200.));
+    double_click_separator(cx, "ozma-resize-0", false);
+    assert_eq!(cx.debug_bounds("ozma-column-0").unwrap().size.width, px(200.));
+}
+
+#[gpui::test]
+fn manual_fit_and_cached_fit_use_resolved_tag_labels_despite_a_column_mapping(cx: &mut gpui::TestAppContext) {
+    let (wb, cx) = fixture(cx);
+    let mut hidden = reference_tag_column("hidden");
+    hidden["access"] = json!({"select":false});
+    let mut lookup = load(&wb, cx, json!({
+        "info":{"columns":[reference_tag_column("cached"),reference_tag_column("manual"),hidden]},
+        "result":{"attributes":{"type":"table","column_width":64,"caption":"A"},
+            "columnAttributes":[{"column_fit_content":true},{},{"column_fit_content":true}],
+            "rows":[{"values":[{"value":[7]},{"value":[7]},{"value":[7],"pun":"Short"}]}]}
+    }));
+    assert_eq!(lookup.try_recv().unwrap().unwrap().unwrap()["ids"], json!([7]));
+    let label = "A long resolved directory label";
+    let Outcome::Pending(_pending) = wb.update_in(cx, |wb, window, cx| {
+        wb.execute_command("_isle.ozma.userView", vec![json!({"session":"grid","options":[{"id":7,"label":label}]})], window, cx)
+    }) else { panic!() };
+    cx.run_until_parked();
+    wb.update(cx, |wb, _| {
+        let model = wb.ozma.as_ref().unwrap().model.as_ref().unwrap();
+        assert_eq!(model.rows[0][0].display, "X");
+        assert_eq!(model.array_label(0, 0, &json!(7)), label);
+    });
+    let widths = |cx: &mut VisualTestContext| ["ozma-column-0", "ozma-column-1", "ozma-column-2"].map(|id| cx.debug_bounds(id).unwrap().size.width);
+    let [cached, default_width, denied] = widths(cx);
+    assert_eq!(default_width, px(64.));
+    assert!(denied < px(110.));
+    click(cx, "ozma-columns");
+    click(cx, "ozma-columns-fit");
+    let [refitted, manual, denied] = widths(cx);
+    for width in [cached, refitted, manual] {
+        assert!(width > px(240.) && width < px(390.), "{cached:?} {refitted:?} {manual:?}");
+    }
+    assert!(denied < px(110.));
+}
