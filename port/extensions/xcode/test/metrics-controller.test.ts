@@ -279,6 +279,53 @@ const sessionMetrics = require('../lib/metric-sessions');
 const iphone = require('../lib/iphone-metrics');
 const device = '00000000-0000000000000000';
 
+test('memory graphs bind to the selected launch, verify the installed simulator copy and reject PID reuse', async () => {
+	const session = await launch();
+	const pane = attach();
+	const captured: any[] = [];
+	replace(vscode.commands, 'executeCommand', async (name: string, ...args: any[]) => {
+		if (name === 'rscode.memoryGraph.fromProcess') captured.push(args);
+	});
+	pane.send({ type: 'memoryGraph', id: 1, pid: 41 });
+	pane.send({ type: 'memoryGraph', id: 41 });
+	pane.show(false);
+	pane.send({ type: 'memoryGraph', id: 1 });
+	pane.show(true);
+	pane.send({ type: 'memoryGraph', id: 1 });
+	expect(captured).toEqual([[1]]);
+	const target = env.metrics.graphTarget(session, 1);
+	expect(target.pid).toBe(41);
+	const lookup = mock(async () => ({ code: 0, stdout: '/simulator/Example.app\n' }));
+	replace(ui, 'runner', () => ({ capture: lookup }));
+	const identify = mock(async () => '100');
+	replace(metrics, 'identify', identify);
+	const signal = new AbortController().signal;
+	expect(await target.verify(signal)).toBe(true);
+	expect(lookup).toHaveBeenCalledWith('xcrun', ['simctl', 'get_app_container', 'U', 'dev.example.App', 'app'], { signal });
+	expect(identify).toHaveBeenCalledWith({ pid: 41, program: '/simulator/Example.app/Example' }, signal);
+	identify.mockResolvedValueOnce('101');
+	expect(await target.verify(signal)).toBe(false);
+	end.emit(session);
+	expect(target.current()).toBe(false);
+	expect(env.metrics.graphTarget(session, 1)).toBeUndefined();
+});
+
+test('memory graphs never expose a phone PID and drop an in-flight selection after switching apps', async () => {
+	const controller = sessionMetrics.controller(env);
+	const pending = Promise.withResolvers<string>();
+	replace(metrics, 'identify', () => pending.promise);
+	controller.monitor({ platform: 'macOS', pid: 48, program: '/App' });
+	const mac = controller.graphTarget(undefined, 1);
+	const work = mac.verify(new AbortController().signal);
+	controller.monitor({ platform: 'iPhone', device, pid: 48, program: '/App' });
+	pending.resolve('100');
+	expect(await work).toBe(false);
+	const phone = controller.graphTarget(undefined, 2);
+	expect(phone.phone).toBe(true);
+	expect(phone.pid).toBeUndefined();
+	expect(phone.verify).toBeUndefined();
+});
+
 test('a prepared Mac launch consumes only its own local DAP process event and handles a restart', async () => {
 	replace(metrics, 'identify', async () => '888');
 	const tracker = trackers();
@@ -547,4 +594,18 @@ test('energy search accepts only the visible selected report and uses fixed sear
 	panel.send({ type: 'findTimers', id });
 	panel.send({ type: 'findPolling', id });
 	expect(searches).toEqual([metrics.energySearch('findTimers'), metrics.energySearch('findPolling')]);
+});
+
+test('memory graph availability follows the active debugger independently of the Process view', async () => {
+	const session = await launch();
+	const available = () => state.contextKeys.get('rscode.xcode.activeGraphProcess');
+	active.emit(session);
+	expect(available()).toBe(true);
+	active.emit({ id: 'other' });
+	expect(available()).toBe(false);
+	expect(state.contextKeys.get('rscode.xcode.processDebug')).toBe(true);
+	active.emit(session);
+	expect(available()).toBe(true);
+	end.emit(session);
+	expect(available()).toBe(false);
 });

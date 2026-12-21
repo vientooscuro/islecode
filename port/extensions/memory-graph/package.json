@@ -1,0 +1,45 @@
+{
+	"name": "memory-graph",
+	"displayName": "Memory Graph",
+	"description": "Explore object references, cycles and paths from roots in debug frames and heap snapshots.",
+	"version": "1.0.0",
+	"publisher": "rscode",
+	"license": "LicenseRef-IsleCode-1.0",
+	"engines": { "vscode": "^1.148.0" },
+	"categories": ["Debuggers"],
+	"main": "./extension.js",
+	"activationEvents": [
+		"onDebug",
+		"onCommand:rscode.memoryGraph.capture",
+		"onCommand:rscode.memoryGraph.fromProcess",
+		"onCommand:rscode.memoryGraph.frame",
+		"onCommand:rscode.memoryGraph.open",
+		"onCommand:rscode.xcodePreviews.openMemoryGraph"
+	],
+	"capabilities": {
+		"untrustedWorkspaces": { "supported": false },
+		"virtualWorkspaces": { "supported": false }
+	},
+	"contributes": {
+		"commands": [
+			{ "command": "rscode.memoryGraph.capture", "title": "Capture Memory Graph", "category": "Debug", "icon": "$(type-hierarchy)" },
+			{ "command": "rscode.memoryGraph.frame", "title": "Show Frame Memory Graph", "category": "Debug" },
+			{ "command": "rscode.memoryGraph.open", "title": "Open Heap Snapshot...", "category": "Debug" },
+			{ "command": "rscode.xcodePreviews.openMemoryGraph", "title": "Open Memory Graph...", "category": "Xcode" }
+		],
+		"menus": {
+			"commandPalette": [
+				{ "command": "rscode.memoryGraph.capture", "when": "!remoteName && (debugState == stopped || rscode.xcode.activeGraphProcess)" },
+				{ "command": "rscode.memoryGraph.frame", "when": "!remoteName && debugState == stopped" },
+				{ "command": "rscode.memoryGraph.open", "when": "!remoteName" },
+				{ "command": "rscode.xcodePreviews.openMemoryGraph", "when": "isMac && !remoteName" }
+			],
+			"debug/toolBar": [
+				{ "command": "rscode.memoryGraph.capture", "when": "!remoteName && isWorkspaceTrusted && !focusedSessionIsNoDebug && (debugState == stopped || inDebugMode && rscode.xcode.activeGraphProcess)", "group": "navigation@55" }
+			],
+			"debug/variables/context": [
+				{ "command": "rscode.memoryGraph.frame", "when": "!remoteName && isWorkspaceTrusted && debugState == stopped", "group": "4_memory@2" }
+			]
+		}
+	}
+}

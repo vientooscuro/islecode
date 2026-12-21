@@ -146,6 +146,18 @@ In the Islands design, View Memory uses the installed Hex Editor if available. O
 
 Open Breakpoints and select + for Swift Error, Exception, Symbolic, Runtime Issue, Constraint Error or Test Failure. For a symbolic breakpoint, specify the symbol and optionally restrict it to a module, add a condition or ignore the first hits. Add actions to log a message, run an LLDB command, evaluate an expression, play a sound, pause, run AppleScript or run a shell script. Alt+Up and Alt+Down move an action. Debugger commands and expressions run in the stopped context and can have side effects. Script actions ask for confirmation each time. Automatic continuation requires an unambiguous stop and successful actions. Editing the breakpoint or moving to another stop cancels remaining actions.
 
+### Explore a memory graph
+
+In a trusted local window choose "Debug: Capture Memory Graph" on the debug toolbar. For a Mac, Mac Catalyst or iOS Simulator process tracked by the built-in Xcode extension, the command reads the running process with macOS leaks. You can also use the graph button in Process or the Memory Report. The selected process must still match its executable and launch time when capture finishes.
+
+For other debug adapters, pause and select a stack frame. "Debug: Show Frame Memory Graph" also works from the context menu of an expandable variable. This uses standard DAP scopes and variables across languages, including on a paired iPhone. The view is a snapshot of the selected stop. The reader skips expensive scopes, registers, lazy values and variables marked as having side effects. It follows up to six levels and limits the number of requests, objects and references. An adapter may give the same object different handles. Treat the result as a view of exposed variables, without inferring ownership or a full heap.
+
+For a physical iPhone heap, export a memory graph from Xcode and choose "Xcode: Open Memory Graph..." on a Mac. "Debug: Open Heap Snapshot..." accepts Apple `.memgraph` files on macOS, V8 and JavaScriptCore `.heapsnapshot` or `.json` files, JVM and Android `.hprof` dumps, and Ruby ObjectSpace `.jsonl` or `.json` dumps. Files must be local, regular files. The limits are 256 MiB for Apple and HPROF files and 64 MiB for JSON. The reader bounds the graph at 400,000 nodes and 1,200,000 references. Partial means some information was omitted. On versions of leaks that only provide a reference tree the view shows one parent per allocation.
+
+Search for a type, an address or a field with /. Press Enter to open a single match, or expand a type and choose an instance. Follow a node, use Alt+Left and Alt+Right to revisit selections, or open References for all incoming and outgoing fields. Root Path follows a shortest available path. Cycle traces a loop through the selected object. A cycle by itself does not establish a leak. Dashed lines show weak, unowned or shortcut references. Dotted lines indicate conservative pointers.
+
+Drag or scroll to pan. Pinch or hold Ctrl or Command while scrolling to zoom about the pointer. When the graph extends beyond the viewport, drag the overview in the lower right to jump across it. Use + and - to zoom, 1 for actual size, F to center the selection and 0 or a double-click on the background to fit the graph. Press ? for the controls and legend. Switching tabs preserves the selection, zoom and pan while the snapshot is open.
+
 ### Read a crash report
 
 Open a macOS or iOS `.ips` crash report to see the exception, termination reason and process details. The faulting thread opens automatically. Expand another thread to compare stacks, or open Binary Images to check the architecture and UUID. Symbolicate looks for matching dSYMs. Use Choose dSYM... to select a dSYM, an archive or a build folder. Select a linked file and line to open the local source beside the report. Open as Text shows the original JSON, including when the report cannot be read.
@@ -185,6 +197,8 @@ iPhone monitoring requires a paired developer device with Developer Mode, CoreDe
 - An `extensionHost` session needs a V8 inspector, so the host it debugs runs on Node, not Bun (`port/notes.md`, "Extension host debugging").
 
 ## Check a change
+
+- `bun test port/extensions/memory-graph/test` checks frame capture, snapshot readers, navigation and the headless graph page. The page check needs Chrome. Use `bun test port/extensions/xcode/test/metrics-controller.test.ts port/extensions/xcode/test/metrics-page.test.ts -t 'memory graph|compact view links'` for the Process and Memory Report entry points.
 
 - `port/tools/checks/cargo-test -p app debug::` runs the model, storage, session and path tests (upstream's breakpoints.test.ts and debugUtils.test.ts cases).
 - `port/tools/checks/cargo-test -p app debug_service` and `port/tools/checks/cargo-test -p app debug_view` run the service and view tests, most of them in a test window.
