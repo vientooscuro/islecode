@@ -3,7 +3,9 @@
 use super::{Layout, Model, Outcome, PageRequest, Phase, View, Workbench, pages::PageMove, realtime::{self, Patch}};
 use gpui::Context;
 use serde_json::Value;
-use std::collections::VecDeque;
+// Board groups and applied arguments precede the first rows. No continuation
+// borrows the transaction channel after these initial reads.
+const STARTUP_BATCHES: usize = 2;
 
 pub(super) struct Labels {
     model: Model,
@@ -13,7 +15,8 @@ pub(super) struct Labels {
     restricted: bool,
     author: bool,
     markup: Vec<super::markup::Markup>,
-    pending: VecDeque<super::model::references::Batch>,
+    pending: Option<super::model::references::Batch>,
+    remaining: usize,
 }
 enum Page {
     Main(Box<Labels>),
@@ -27,7 +30,7 @@ enum Page {
 
 impl Labels {
     fn prepared(mut self: Box<Self>) -> Page {
-        if !self.author && self.markup.is_empty() && self.pending.is_empty() {
+        if !self.author && self.markup.is_empty() && self.pending.is_none() {
             match Layout::from_attrs(&self.model.attrs) {
                 Layout::Board => {
                     let _ = super::board::Board::get(&self.model);
@@ -69,6 +72,7 @@ impl View {
         });
         let allow_arguments = scope.is_some_and(|scope| self.allows_arguments(scope));
         let selection_args = self.selection.as_ref().map_or(Value::Null, |s| s.args().clone());
+        let realtime = baseline.is_some();
         let parse = cx.background_executor().spawn(async move {
             if let Phase::Labels(mut page) = phase {
                 page.model.cache_bytes = page.model.cache_bytes.saturating_add(super::cache::response_bytes(&data));
@@ -77,8 +81,12 @@ impl View {
                     page.model.username = data["username"].as_str().map(str::to_owned);
                 } else if let Some(markup) = page.markup.pop() {
                     markup.apply(&mut page.model, &data);
-                } else if let Some(batch) = page.pending.pop_front() {
+                } else if let Some(batch) = page.pending.take() {
                     batch.apply(&mut page.model, &data);
+                    if page.remaining > 0 && data["options"].is_array() {
+                        page.remaining -= 1;
+                        page.pending = page.model.next_labels(&[]);
+                    }
                 }
                 return page.prepared();
             }
@@ -149,17 +157,16 @@ impl View {
                         model.page_token = realtime::token(&data["pageToken"]);
                         model.cache_bytes = super::cache::page_bytes(&data, &model);
                         // Deltas retain the applied query and its labels in Model::merge_metadata.
-                        let pending = if patch.is_some() || request.movement == PageMove::Append {
-                            model.row_label_batches(&home)
-                        } else {
-                            model.label_batches(&home)
-                        };
+                        let full = patch.is_none() && request.movement != PageMove::Append;
+                        model.index_labels(&home, full);
+                        let pending = if full && !realtime { model.next_labels(&[]) } else { None };
                         Box::new(Labels {
                             patch,
                             events: None,
                             author: super::special::needs_author(&model),
                             markup: super::markup::Markup::pending(&mut model),
-                            pending: pending.into(),
+                            pending,
+                            remaining: STARTUP_BATCHES - 1,
                             model,
                             request,
                             restricted: data["restricted"] == true,
@@ -299,6 +306,7 @@ impl View {
                     && let Some(model) = self.model_at(page.request.scope)
                 {
                     page.markup.retain(|item| !item.resolved(model));
+                    if page.markup.is_empty() { page.model.reuse_labels(model); }
                 }
                 page
             }
@@ -308,7 +316,7 @@ impl View {
             self.send(serde_json::json!({"type":"author"}));
             return;
         }
-        if let Some(request) = page.markup.last().map(|m| m.request()).or_else(|| page.pending.front().map(|b| b.request())) {
+        if let Some(request) = page.markup.last().map(|m| m.request()).or_else(|| page.pending.as_ref().map(|b| b.request())) {
             self.phase = Phase::Labels(page);
             self.send(request);
             return;

@@ -379,6 +379,7 @@ impl Model {
         self.row_actions.push(Vec::new());
         self.records.push(Some(record));
         for col in 0..self.columns.len() {
+            self.reindex_cell(row, col);
             self.format_cell(row, col);
         }
         if let Err(error) = self.patch(values.into_iter().map(|(col, v)| (row, col, v)).collect()) {
@@ -396,6 +397,13 @@ impl Model {
                 self.aliases.remove(&field);
                 self.changes.remove(&field);
                 self.labels.remove(&field);
+            }
+        }
+        if let Some(index) = &mut self.directory {
+            if row == self.rows.len() {
+                index.discard(row);
+            } else {
+                index.remap(|r| (r != row).then(|| if r > row { r - 1 } else { r }));
             }
         }
         // Discard pops drafts from the end. No surviving alias needs to move.

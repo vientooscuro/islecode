@@ -105,6 +105,20 @@ fn compare(model: &Model, (col, desc): (usize, bool), a: usize, b: usize) -> std
     if desc { cmp.reverse() } else { cmp }
 }
 
+// Mark a contiguous batch in one GPUI tree update. A sorted grid can also
+// supply non-contiguous positions, each of which keeps its own scroll anchor.
+fn remeasure_rows(list: &ListState, indices: impl Iterator<Item = usize>) {
+    let mut span = 0..0;
+    for i in indices {
+        if i != span.end {
+            if !span.is_empty() { list.remeasure_items(span); }
+            span = i..i;
+        }
+        span.end += 1;
+    }
+    if !span.is_empty() { list.remeasure_items(span); }
+}
+
 impl Default for Grid {
     fn default() -> Self {
         Self {
@@ -179,6 +193,18 @@ impl Grid {
         self.can_delete_selected = false;
     }
 
+    fn refresh_totals(&mut self, model: &Model) {
+        self.totals = (0..model.columns.len()).map(|_| None).collect();
+        for &col in &self.cols {
+            if crate::contextkey::truthy(model.column_attr(col, "footer_sum")) {
+                self.totals[col] = Some(Total::Sum(0.));
+            } else if crate::contextkey::truthy(model.column_attr(col, "footer_count")) {
+                self.totals[col] = Some(Total::Count(0));
+            }
+        }
+        Total::add(&mut self.totals, model, self.rows.iter().copied());
+    }
+
     pub fn refresh(&mut self, model: &Model) {
         self.epoch += 1;
         if self.fields.len() != model.rows.len() {
@@ -201,15 +227,7 @@ impl Grid {
             self.rows.sort_by(|&a, &b| compare(model, order, a, b));
         }
         self.update_selection(model);
-        self.totals = (0..model.columns.len()).map(|_| None).collect();
-        for &col in &self.cols {
-            if crate::contextkey::truthy(model.column_attr(col, "footer_sum")) {
-                self.totals[col] = Some(Total::Sum(0.));
-            } else if crate::contextkey::truthy(model.column_attr(col, "footer_count")) {
-                self.totals[col] = Some(Total::Count(0));
-            }
-        }
-        Total::add(&mut self.totals, model, self.rows.iter().copied());
+        self.refresh_totals(model);
         self.fitted.clear();
         self.fitted.resize(model.columns.len(), 0);
         self.fit_page(model, 0);
@@ -220,6 +238,108 @@ impl Grid {
                 state.remeasure();
             }
         }
+    }
+
+    // Directory reads change display strings only. Filter the affected source rows
+    // against the *current* predicate and merge them into the existing stable order.
+    pub(super) fn labels_changed(&mut self, model: &Model, changes: super::model::references::Updates) {
+        let mut rows = BTreeSet::new();
+        let mut widths: BTreeMap<usize, (u16, bool)> = BTreeMap::new();
+        let mut sort_changed = false;
+        for (row, col, before) in changes.cells {
+            rows.insert(row);
+            sort_changed |= self.order.is_some_and(|(sort, _)| sort == col);
+            if model.fits_content(col) && !model.deleted(row) {
+                let (largest, lost_maximum) = widths.entry(col).or_default();
+                *largest = (*largest).max(model.rows[row][col].fitted_width);
+                *lost_maximum |= before == self.fitted[col];
+            }
+        }
+        if rows.is_empty() {
+            return;
+        }
+        let mut resized = false;
+        for (col, (width, lost_maximum)) in widths {
+            let old = self.fitted[col];
+            let width = if width < old && lost_maximum {
+                model.rows.iter().enumerate().filter(|(r, _)| !model.deleted(*r)).map(|(_, row)| row[col].fitted_width).max().unwrap_or(0)
+            } else { width.max(old) };
+            if old != width {
+                self.fitted[col] = width;
+                resized |= self.columns.width(col).is_none();
+            }
+        }
+        for &row in &rows {
+            if let Some(fields) = self.fields.get_mut(row) { fields.take(); }
+        }
+        remeasure_rows(&self.forms, rows.iter().copied());
+        self.timeline.remeasure_labels(model, &rows);
+        let filter = if self.local_filter { self.filter.trim().to_lowercase() } else { String::new() };
+        if sort_changed || !filter.is_empty() {
+            self.merge_label_rows(model, rows, &filter, resized);
+        } else if !resized {
+            // A stable order lets us find just the changed slots, without a row scan.
+            remeasure_rows(&self.list, rows.into_iter().filter_map(|row| {
+                if let Some(order) = self.order {
+                    self.rows.binary_search_by(|&other| compare(model, order, other, row).then(other.cmp(&row))).ok()
+                } else {
+                    Some(row)
+                }
+            }));
+        }
+        if resized { self.list.remeasure(); }
+    }
+
+    // A single ID can label thousands of rows. Sort only the changed subset,
+    // merge once, and invalidate a selection only when its coordinates moved.
+    fn merge_label_rows(&mut self, model: &Model, rows: BTreeSet<usize>, filter: &str, resized: bool) {
+        let mut eligible = rows.iter().copied().filter(|&row| {
+            filter.is_empty() || model.is_new(row)
+                || self.cols.iter().any(|&col| model.rows[row][col].display.to_lowercase().contains(filter))
+        }).collect::<Vec<_>>();
+        let changed = rows.into_iter().collect::<std::collections::HashSet<_>>();
+        if !filter.is_empty() {
+            self.selected.retain(|row| !changed.contains(row) || eligible.binary_search(row).is_ok());
+        }
+        let by_order = |a: usize, b: usize| {
+            self.order.map_or(std::cmp::Ordering::Equal, |order| compare(model, order, a, b)).then(a.cmp(&b))
+        };
+        if self.order.is_some() {
+            eligible.sort_unstable_by(|&a, &b| by_order(a, b));
+        }
+        let mut kept = self.rows.iter().copied().filter(|r| !changed.contains(r)).peekable();
+        let mut next = Vec::with_capacity(self.rows.len().max(eligible.len()));
+        // Reuse the allocation for positions needing a new height measurement.
+        for row in &mut eligible {
+            while let Some(other) = kept.next_if(|&other| by_order(other, *row).is_lt()) {
+                next.push(other);
+            }
+            let pos = next.len();
+            next.push(*row);
+            *row = pos;
+        }
+        next.extend(kept);
+
+        if self.rows != next {
+            let mut anchor = self.list.logical_scroll_top();
+            let top = self.rows.get(anchor.item_ix).copied();
+            let start = self.rows.iter().zip(&next).take_while(|(a, b)| a == b).count();
+            let tail = self.rows[start..].iter().rev().zip(next[start..].iter().rev()).take_while(|(a, b)| a == b).count();
+            let end = next.len() - tail;
+            self.list.splice(start..self.rows.len() - tail, end - start);
+            self.rows = next;
+            eligible.retain(|&pos| pos < start || pos >= end);
+            if let Some(pos) = top.and_then(|row| self.rows.iter().position(|&r| row == r)) {
+                anchor.item_ix = pos;
+                self.list.scroll_to(anchor);
+            }
+            self.epoch += 1;
+            if !filter.is_empty() {
+                self.update_selection(model);
+                self.refresh_totals(model);
+            }
+        }
+        if !resized { remeasure_rows(&self.list, eligible.into_iter()); }
     }
 
     // Splice retains measured heights and moves the viewport anchor with the same row,
@@ -907,4 +1027,30 @@ impl Workbench {
             .child(self.ozma_empty(view, true).absolute().left_0().right_0().top(header).bottom(if totals { header } else { px(0.) }))
             .into_any_element()
     }
+}
+
+#[cfg(test)]
+#[test]
+fn label_fix_mass_sort_keeps_the_anchor_and_only_changes_the_epoch_for_actual_moves() {
+    let mut page = super::model::records::tests::writable();
+    page["info"]["columns"][2]["valueType"] = serde_json::json!({"type":"array","subtype":{"type":"reference","entity":{"schema":"crm","name":"teams"}}});
+    page["result"]["rows"] = Value::Array((0..6000).map(|index| {
+        let id = if index < 3000 { 1 } else { 2 };
+        serde_json::json!({"values":[{},{},{"value":[id],"attributes":{"options_view":{"ref":{"name":"teams"},"args":{"team":id}}}}]})
+    }).collect());
+    let mut model = Model::parse(&page).unwrap();
+    let mut grid = Grid::default();
+    grid.reset(&model);
+    grid.sort(&model, 2);
+    grid.list.scroll_to(gpui::ListOffset { item_ix: 3200, offset_in_item: px(3.) });
+    let before = grid.epoch;
+    let first = model.first_labels("crm").unwrap().apply(&mut model, &serde_json::json!({"options":[{"id":1,"label":"10"}]}));
+    grid.labels_changed(&model, first);
+    assert_eq!(grid.epoch, before);
+    assert_eq!(grid.list.logical_scroll_top().item_ix, 3200);
+    let second = model.next_labels(&[]).unwrap().apply(&mut model, &serde_json::json!({"options":[{"id":2,"label":"0"}]}));
+    grid.labels_changed(&model, second);
+    assert_eq!(grid.epoch, before + 1);
+    assert_eq!(grid.rows, (3000..6000).chain(0..3000).collect::<Vec<_>>());
+    assert_eq!(grid.list.logical_scroll_top(), gpui::ListOffset { item_ix: 200, offset_in_item: px(3.) });
 }

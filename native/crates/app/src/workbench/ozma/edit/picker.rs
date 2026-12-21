@@ -13,6 +13,8 @@ use serde_json::{Value, json};
 struct Choice {
     value: Value,
     label: String,
+    // Selected IDs can be placeholders. Only a received option can supply a new name.
+    fetched: bool,
 }
 
 pub(in crate::workbench::ozma) struct Picker {
@@ -73,6 +75,7 @@ impl Picker {
                 if multiple {
                     for item in &selected {
                         choices.push(Choice {
+                            fetched: false,
                             value: item.clone(),
                             label: label(item),
                         });
@@ -81,10 +84,12 @@ impl Picker {
             }
             Some("bool") => {
                 choices.push(Choice {
+                    fetched: false,
                     value: true.into(),
                     label: "Yes".into(),
                 });
                 choices.push(Choice {
+                    fetched: false,
                     value: false.into(),
                     label: "No".into(),
                 });
@@ -92,6 +97,7 @@ impl Picker {
             Some("enum") => {
                 for value in kind["values"].as_array().into_iter().flatten() {
                     choices.push(Choice {
+                        fetched: false,
                         value: value.clone(),
                         label: label(value),
                     });
@@ -101,6 +107,7 @@ impl Picker {
         }
         if nullable && !multiple {
             choices.push(Choice {
+                fetched: false,
                 value: Value::Null,
                 label: "Not Set".into(),
             });
@@ -185,11 +192,12 @@ impl Picker {
                 self.current_matches.insert(id);
             }
             self.loaded += 1;
-            let label = item["label"].as_str().unwrap_or("").to_owned();
+            let Some(label) = item["label"].as_str().map(str::to_owned) else { continue };
             if let Some(choice) = self.choices.iter_mut().find(|c| c.value == value) {
                 choice.label = label;
+                choice.fetched = true;
             } else {
-                self.choices.push(Choice { value, label });
+                self.choices.push(Choice { value, label, fetched: true });
             }
         }
     }
@@ -386,7 +394,7 @@ impl Workbench {
             return;
         }
         if picker.multiple && picker.source.is_some() {
-            let names = picker.choices.iter().filter(|c| picker.selected.contains(&c.value)).filter_map(|c| Some((c.value.as_i64()?, c.label.clone())));
+            let names = picker.choices.iter().filter(|c| c.fetched && picker.selected.contains(&c.value)).filter_map(|c| Some((c.value.as_i64()?, c.label.clone())));
             match &picker.target {
                 Control::Field(edit) if view.matches(&edit.ticket) => {
                     if let Some(row) = edit.row && let Some(model) = view.model_at_mut(edit.scope) {

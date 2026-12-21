@@ -71,22 +71,22 @@ fn array_puns_are_searchable_as_text_while_ids_stay_structured() {
     page["info"]["columns"][2]["valueType"] = json!({"type":"array","subtype":{"type":"reference","entity":{"schema":"crm","name":"people"}}});
     page["result"]["columnAttributes"][2] = json!({"column_fit_content":true});
     page["result"]["rows"][0]["values"][2] = json!({"value":[2,3],"pun":["One","Two"]});
-    let model = Model::parse(&page).unwrap();
+    let mut model = Model::parse(&page).unwrap();
     assert_eq!(model.rows[0][2].display, "One,Two");
     assert_eq!(model.value(0, 2), &json!([2,3]));
     assert_eq!(model.array_label(0, 2, &json!(2)), "One");
     assert_eq!(model.array_label(0, 2, &json!(3)), "Two");
-    assert!(model.label_batches("crm").is_empty());
+    assert!(model.first_labels("crm").is_none());
 
     let mut second = page["result"]["rows"][0].clone();
     second["values"][2] = json!({"value":[3,4,5],"pun":[null,"West, Area"]});
     page["result"]["rows"].as_array_mut().unwrap().push(second);
     let mut model = Model::parse(&page).unwrap();
-    let batches = model.label_batches("crm");
-    assert_eq!(batches.len(), 1);
-    assert_eq!(batches[0].request()["ids"], json!([3,5]));
+    let batch = model.first_labels("crm").unwrap();
+    assert_eq!(batch.request()["ids"], json!([3,5]));
     let before = model.rows[0][2].fitted_width;
-    batches[0].apply(&mut model, &json!({"options":[{"id":3,"label":"Three"}]}));
+    batch.apply(&mut model, &json!({"options":[{"id":3,"label":"Three"}]}));
+    assert!(!model.labels_pending());
     assert_eq!(model.array_label(0, 2, &model.value(0, 2)[1]), "Three");
     assert_eq!(model.array_label(1, 2, &json!(3)), "Three");
     assert_eq!(model.array_label(1, 2, &json!(4)), "West, Area");
@@ -114,7 +114,9 @@ fn hidden_table_controls_do_not_queue_background_requests() {
     page["result"]["rows"][0]["values"][2] = json!({"value":[7],"attributes":{"visible":true}});
     let mut model = Model::parse(&page).unwrap();
     assert!(markup::Markup::pending(&mut model).is_empty());
-    assert!(model.label_batches("crm").is_empty());
+    assert!(model.first_labels("crm").is_none());
+    page["result"]["columnAttributes"][2] = json!({"control":"iframe","iframe_markup_name":"preview"});
+    assert!(Model::parse(&page).unwrap().first_labels("crm").is_none());
 }
 
 #[gpui::test]
@@ -449,18 +451,18 @@ fn table_array_labels_follow_column_visibility_and_explicit_select_denials() {
     page["info"]["domains"]["1"]["caption"]["field"]["fieldType"] = kind.clone();
     page["permissions"]["crm.deals"]["columnFields"]["title"]["fieldType"] = kind;
     page["result"]["rows"][0]["values"][0] = json!({"value":[2,7],"attributes":{"visible":false}});
-    let model = Model::parse(&page).unwrap();
-    assert_eq!(model.label_batches("crm")[0].request()["ids"], json!([2,7]));
+    let mut model = Model::parse(&page).unwrap();
+    assert_eq!(model.first_labels("crm").unwrap().request()["ids"], json!([2,7]));
     page["permissions"]["crm.people"] = json!({"access":{"select":false}});
-    let denied = Model::parse(&page).unwrap();
-    assert!(denied.label_batches("crm").is_empty());
+    let mut denied = Model::parse(&page).unwrap();
+    assert!(denied.first_labels("crm").is_none());
     assert!(!denied.rows[0][0].select_allowed);
     page["permissions"]["crm.people"]["access"]["select"] = true.into();
     page["permissions"]["crm.deals"]["columnFields"]["title"]["access"]["select"] = false.into();
-    assert!(Model::parse(&page).unwrap().label_batches("crm").is_empty());
+    assert!(Model::parse(&page).unwrap().first_labels("crm").is_none());
     page["permissions"]["crm.deals"]["columnFields"]["title"]["access"]["select"] = true.into();
     page["info"]["domains"]["1"]["caption"]["field"]["access"]["select"] = false.into();
-    assert!(Model::parse(&page).unwrap().label_batches("crm").is_empty());
+    assert!(Model::parse(&page).unwrap().first_labels("crm").is_none());
 }
 
 #[test]
@@ -470,16 +472,16 @@ fn computed_reference_select_checks_the_target_without_a_bound_field() {
     page["info"]["columns"][2]["valueType"] = json!({"type":"array","subtype":reference});
     page["result"]["rows"][0]["values"][2]["value"] = json!([2,7]);
     page["permissions"]["crm.people"] = json!({"access":{"select":false}});
-    let denied = Model::parse(&page).unwrap();
-    assert!(denied.label_batches("crm").is_empty());
+    let mut denied = Model::parse(&page).unwrap();
+    assert!(denied.first_labels("crm").is_none());
     assert!(!denied.rows[0][2].select_allowed);
     page["info"]["columns"][2]["valueType"] = reference;
     page["result"]["rows"][0]["values"][2]["value"] = json!(7);
     assert!(!Model::parse(&page).unwrap().rows[0][2].select_allowed);
     page["permissions"]["crm.people"]["access"]["select"] = true.into();
-    let model = Model::parse(&page).unwrap();
+    let mut model = Model::parse(&page).unwrap();
     assert!(model.rows[0][2].select_allowed);
-    assert!(model.label_batches("crm").is_empty());
+    assert!(model.first_labels("crm").is_none());
 }
 
 #[test]

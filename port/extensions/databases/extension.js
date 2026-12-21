@@ -375,6 +375,12 @@ function activate(context, standalone = false) {
 			if (view.routingKey === routingKey) return view.watch(tokens);
 		}
 	});
+	if (ozma) register('_isle.ozma.labels', async (routingKey, request) => {
+		if (typeof routingKey !== 'string' || !await canDispatch() || active?.engine !== 'ozma') return;
+		for (const view of userViews) {
+			if (view.routingKey === routingKey) return view.labels(request);
+		}
+	});
 	// Activation itself can happen after a restart was vetoed.
 	if (vscode.commands.getCommands) void verifyTrust(true);
 	if (!standalone) register('rscode.databases.open', engine => open(engine === 'ozma' ? engine : undefined));

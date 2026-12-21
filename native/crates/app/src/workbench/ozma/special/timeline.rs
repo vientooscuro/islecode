@@ -199,6 +199,25 @@ impl Timeline {
         Some(Self { events: RefCell::new(Some(events)), list })
     }
 
+    pub(in crate::workbench::ozma) fn label_rows(&self) -> Vec<usize> {
+        let events = self.events.borrow();
+        let Some(events) = events.as_ref() else { return Vec::new() };
+        events.order.iter().skip(self.list.logical_scroll_top().item_ix).take(32).map(|&(row, _)| row).collect()
+    }
+
+    pub(in crate::workbench::ozma) fn remeasure_labels(&self, model: &Model, rows: &std::collections::BTreeSet<usize>) {
+        let events = self.events.borrow();
+        let Some(events) = events.as_ref() else { return };
+        // ordered_rows sorts by descending timestamp, then by source row. Labels
+        // cannot change the timestamp, so no sort or full remeasurement is needed.
+        for &row in rows {
+            let Some(date) = event_date(model, events.columns, row) else { continue };
+            if let Ok(i) = events.position(row, date) {
+                self.list.remeasure_items(i..i + 1);
+            }
+        }
+    }
+
     pub(in crate::workbench::ozma) fn invalidate(&mut self) {
         *self.events.get_mut() = None;
     }

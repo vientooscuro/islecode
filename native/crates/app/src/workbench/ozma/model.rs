@@ -101,6 +101,8 @@ pub struct Model {
     pub(super) username: Option<String>,
     pub(super) board_labels: BTreeMap<i64, String>,
     names: BTreeMap<(usize, usize), BTreeMap<i64, String>>,
+    directory: Option<Box<references::Directory>>,
+    denied_references: BTreeSet<usize>,
     template: Option<Vec<Cell>>,
     pub(super) csv_columns: Vec<usize>,
     csv_writable: Vec<bool>,
@@ -323,6 +325,8 @@ impl Model {
             main: info["mainEntity"]["entity"].clone(),
             original_rows: rows.len(),
             names: BTreeMap::new(),
+            directory: None,
+            denied_references: BTreeSet::new(),
             username: None,
             board_labels: BTreeMap::new(),
             next_key: 0,
@@ -364,6 +368,15 @@ impl Model {
         let table = super::Layout::from_attrs(attrs) == super::Layout::Table;
 
         let restrictions = select_restrictions(&payload["permissions"]);
+        // An empty board still has a domain for each configured lane. A delta
+        // must also prove it has the same rights as the labels it would inherit.
+        for (col, info) in model.column_info.iter().enumerate() {
+            let kind = info["mainField"]["field"].get("fieldType").unwrap_or(&info["valueType"]);
+            let target = if kind["type"] == "array" { &kind["subtype"] } else { kind };
+            if target["type"] == "reference" && !model.select_allowed(col, kind, &Value::Null, None, restrictions) {
+                model.denied_references.insert(col);
+            }
+        }
         model.prepare_records(payload, restrictions);
         for (row_index, row) in rows.iter().enumerate() {
             model.records.push(model.record_for(row));
@@ -484,6 +497,7 @@ impl Model {
             }
             && self.column_info == page.column_info
             && self.column_attrs == page.column_attrs
+            && self.denied_references == page.denied_references
             && self.delete_allowed == page.delete_allowed
             && self.can_insert() == page.can_insert()
             && self.csv_columns == page.csv_columns
@@ -495,6 +509,7 @@ impl Model {
     // so an edit through either side of a join reaches every occurrence of the same record.
     pub(super) fn append(&mut self, mut page: Self) {
         let start = self.rows.len();
+        self.merge_labels(&mut page, |row| row + start);
         self.merge_metadata(&mut page);
         self.original_rows += page.original_rows;
         self.rows.extend(page.rows);
@@ -701,6 +716,7 @@ impl Model {
         self.board.take();
         for (row, col) in self.aliases[field].clone() {
             self.rows[row][col].dirty = self.changes.contains_key(field);
+            self.reindex_cell(row, col);
             self.format_cell(row, col);
         }
     }
