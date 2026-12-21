@@ -162,6 +162,8 @@ impl PageMove {
 }
 
 pub(super) struct PageRequest {
+    // Redirect depth belongs to a single load chain, never to tab history.
+    pub redirects: u8,
     pub movement: PageMove,
     pub scope: usize,
     pub query: PageQuery,
@@ -223,7 +225,7 @@ impl View {
     }
 
     fn start_move(&mut self, scope: usize, query: PageQuery, movement: PageMove) -> Value {
-        self.start_read(scope, query, movement, self.args_at(scope).clone())
+        self.start_read(scope, query, movement, self.args_at(scope).clone(), 0)
     }
 
     pub(super) fn change_arguments(&mut self, scope: usize, args: Value, movement: PageMove) {
@@ -242,11 +244,11 @@ impl View {
             query.search.clone_from(&old.search);
         }
         self.status.clear();
-        let op = self.start_read(scope, query, movement, args);
+        let op = self.start_read(scope, query, movement, args, 0);
         self.send(op);
     }
 
-    pub(super) fn start_read(&mut self, scope: usize, query: PageQuery, movement: PageMove, args: Value) -> Value {
+    pub(super) fn start_read(&mut self, scope: usize, query: PageQuery, movement: PageMove, args: Value, redirects: u8) -> Value {
         self.search.timer = None;
         self.search.queued = false;
         let mode = match query.mode {
@@ -281,7 +283,7 @@ impl View {
             op["search"] = query.search.clone().into();
         }
         let previous_search = (query.mode == Mode::Initial && self.search.running == Some(scope)).then(|| self.grid_at(scope).filter.trim().to_owned());
-        self.phase = Phase::Loading(Box::new(PageRequest { scope, query, args, previous_search, movement }));
+        self.phase = Phase::Loading(Box::new(PageRequest { scope, query, args, previous_search, movement, redirects }));
         op
     }
 

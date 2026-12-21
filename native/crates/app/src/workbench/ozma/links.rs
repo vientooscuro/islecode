@@ -1,6 +1,7 @@
 //! UserView.vue::redirectOnInsert and links.ts::linkHandler. A returned link is data,
 //! never a click. Only a named UserView can be followed without a user gesture.
 use super::{Action, AfterSave, Confirmation, Model, Outcome, Phase, Route, View, Workbench, model, navigation, widgets};
+use super::pages::PageMove;
 use gpui::{Context, Window};
 use serde_json::{Value, json};
 
@@ -144,7 +145,12 @@ impl View {
             return None;
         }
         let follow = custom.filter(|_| !queued).map(|link| (Source::at(self, 0), link.clone(), id));
-        // A cancelled confirmation must read the saved record, never reseed a draft.
+        self.saved_record(id);
+        follow
+    }
+
+    // A cancelled confirmation must read the saved record, never reseed a draft.
+    fn saved_record(&mut self, id: i64) {
         let target = self.route.target.as_ref().expect("creation route");
         let args = json!({"id":id});
         self.route = Route {
@@ -152,7 +158,31 @@ impl View {
             args,
             ..Route::default()
         };
-        follow
+    }
+
+    pub(super) fn outdated_save(&mut self, committed: bool, id: Option<i64>, cx: &mut Context<Workbench>) -> Step {
+        let saved = if !committed {
+            "A trigger cancelled an insert. Other changes may have been saved.".into()
+        } else if let Some(id) = id {
+            format!("Record #{id} was saved.")
+        } else {
+            "Changes were saved.".into()
+        };
+        if self.parent.is_some() {
+            self.cancel_creation();
+            self.status = format!("{saved} Account or schema changed. Check the field options before linking the record.");
+        } else {
+            if self.route.metadata_only() {
+                if let Some(id) = id.filter(|_| committed) {
+                    self.saved_record(id);
+                } else {
+                    self.leave_creation();
+                }
+            }
+            self.clear_written_models();
+            self.require_reload(0, format!("{saved} Account or schema changed. Reload to continue. No operation will be repeated."), cx);
+        }
+        Step::Reply(self.wait_for_request())
     }
 
     pub(super) fn after_save(&mut self, state: Confirmation, created: Option<i64>, action: Option<AfterSave>) -> Step {
@@ -181,7 +211,10 @@ impl View {
         Step::request(self.load())
     }
 
-    pub(super) fn after_action(&mut self, source: Source, data: &Value) -> Step {
+    pub(super) fn after_action(&mut self, mut source: Source, mut data: Value) -> Step {
+        if let Some(labels) = data.get_mut("userStrings") {
+            model::merge_user_strings(&mut source.strings, labels.take());
+        }
         if self.model.is_some() {
             self.remember_reload();
         }
@@ -225,7 +258,7 @@ impl View {
             }
             if let Some(route) = query(link, &source.home, id) {
                 if link["target"] == "blank" {
-                    return Step::request(self.tab_request(&route));
+                    return Step::request(self.tab_request(&route, true));
                 }
                 let replace = id.is_some() || link["target"] != "top" && link["replace"] == true;
                 self.result_route(route, replace);
@@ -254,26 +287,21 @@ impl View {
         Step::request(self.load())
     }
 
-    pub(super) fn redirect_page(&mut self, model: &Model) -> bool {
-        let Some(link) = model.attrs["type"].get("link") else {
-            self.redirects = 0;
-            return false;
-        };
+    pub(super) fn redirect_page(&mut self, model: &Model, redirects: u8) -> bool {
+        let Some(link) = model.attrs["type"].get("link") else { return false };
         self.finish_page(0, None);
-        if self.redirects >= MAX_REDIRECTS {
+        if redirects >= MAX_REDIRECTS {
             self.note("Too many UserView redirects.");
         } else if !self.dirty() && model.attrs["disabled"] != true && model.attrs["soft_disabled"] != true
             && link["target"] != "blank" && let Some(route) = query(link, self.home_schema(), None)
         {
-            self.redirects += 1;
             self.result_route(route, true);
-            let request = self.load();
+            let request = self.start_read(0, self.route.query.clone(), PageMove::Reload, self.route.args.clone(), redirects + 1);
             self.send(request);
             return true;
         } else {
             self.note("Unsupported automatic UserView link.");
         }
-        self.redirects = 0;
         true
     }
 }

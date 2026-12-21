@@ -263,7 +263,7 @@ impl View {
                 if request.scope != 0 && request.movement.changes_arguments() {
                     query.search = request.query.search;
                 }
-                let op = self.start_read(request.scope, query, request.movement, request.args);
+                let op = self.start_read(request.scope, query, request.movement, request.args, request.redirects);
                 self.send(op);
                 return;
             }
@@ -293,7 +293,7 @@ impl View {
             }
             Page::Main(mut page) => {
                 if page.request.scope == 0 && page.request.movement == PageMove::Reload && self.live.inflight.is_none()
-                    && self.redirect_page(&page.model)
+                    && self.redirect_page(&page.model, page.request.redirects)
                 {
                     return;
                 }

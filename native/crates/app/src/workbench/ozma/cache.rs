@@ -31,6 +31,7 @@ pub(super) struct Cache {
     serial: u64,
     pages: VecDeque<Box<Snapshot>>,
     pub generation: u64,
+    context_generation: u64,
     pub stale: bool,
     pub(super) discard_reply: bool,
 }
@@ -63,6 +64,12 @@ pub(super) fn page_bytes(data: &Value, model: &Model) -> usize {
 }
 
 impl Cache {
+    // Every save and action advances generation as part of its own write.
+    // Only a schema or identity change retires its follow-up instructions.
+    pub(super) fn outdated_operation(&self, data: &Value) -> bool {
+        data["generation"].as_u64().is_some_and(|generation| generation < self.context_generation)
+    }
+
     fn tokens(&self) -> impl Iterator<Item = &String> {
         self.pages.iter().flat_map(|page| &page.tokens)
     }
@@ -157,6 +164,9 @@ impl View {
         let Some(generation) = event["generation"].as_u64().filter(|g| *g > self.cache.generation) else { return };
         let Some(reason @ ("access" | "auth" | "schema" | "write")) = event["reason"].as_str() else { return };
         self.cache.generation = generation;
+        if matches!(reason, "auth" | "schema") {
+            self.cache.context_generation = generation;
+        }
         self.drop_filters();
         self.cache.clear();
         self.cache.stale |= self.model.is_some();

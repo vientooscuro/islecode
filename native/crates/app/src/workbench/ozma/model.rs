@@ -117,6 +117,24 @@ pub struct Model {
     changes: BTreeMap<Field, Value>,
 }
 
+pub(super) fn merge_user_strings(target: &mut Value, incoming: Value) {
+    let Value::Object(groups) = incoming else { return };
+    if !target.is_object() {
+        *target = json!({});
+    }
+    for (schema, messages) in groups {
+        let Value::Object(messages) = messages else { continue };
+        if !target[&schema].is_object() {
+            target[&schema] = json!({});
+        }
+        for (key, text) in messages {
+            if text.is_string() {
+                target[&schema][&key] = text;
+            }
+        }
+    }
+}
+
 pub(super) fn user_label<'a>(strings: &'a Value, value: &'a Value) -> Option<&'a str> {
     if let (Some(schema), Some(message)) = (value["schema"].as_str(), value["message"].as_str())
         && let Some(text) = strings[schema][message].as_str()
@@ -556,15 +574,7 @@ impl Model {
         self.labels.append(&mut page.labels);
         self.removed.append(&mut page.removed);
         super::markup::merge(&mut self.frame_markup, std::mem::take(&mut page.frame_markup));
-        if let Value::Object(groups) = page.user_strings.take() {
-            for (schema, messages) in groups {
-                if let Value::Object(messages) = messages {
-                    for (key, value) in messages {
-                        self.user_strings[&schema][&key] = value;
-                    }
-                }
-            }
-        }
+        merge_user_strings(&mut self.user_strings, page.user_strings.take());
     }
 
     pub(super) fn field_disabled(&self, row: usize, col: usize) -> bool {

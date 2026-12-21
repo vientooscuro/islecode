@@ -825,7 +825,7 @@ impl Workbench {
             Phase::Labels(_) => "Loading reference labels…",
             Phase::Markup(_) => "Loading embedded control…",
             Phase::Confirming => "Waiting for confirmation…",
-            Phase::OpeningTab => "Opening tab…",
+            Phase::OpeningTab { .. } => "Opening tab…",
             Phase::Saving { .. } => "Saving…",
             Phase::Options if view.picker.is_none() => "Loading options…",
             Phase::Running(_) => "Running action…",

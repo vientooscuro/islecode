@@ -69,7 +69,7 @@ enum Phase {
     Preparing(Option<usize>),
     Idle,
     Confirming,
-    OpeningTab,
+    OpeningTab { ticket: Ticket, reload: bool },
     Saving {
         action: Option<AfterSave>,
         operations: Vec<Value>,
@@ -119,7 +119,6 @@ pub(super) struct View {
     layout: Layout,
     route: Route,
     history: Vec<navigation::Location>,
-    redirects: u8,
     cache: cache::Cache,
     return_to: Option<(Layout, Option<Box<table::SavedGrid>>)>,
     nested: nested::Nested,
@@ -171,7 +170,6 @@ impl View {
             layout: Layout::Table,
             route,
             history: Vec::new(),
-            redirects: 0,
             cache: Default::default(),
             return_to: None,
             nested: Default::default(),
@@ -328,7 +326,7 @@ impl View {
 
     // As in OzmaCRM state/actions.ts, commit pending edits before invoking an action. A failed
     // transaction retains the draft. Once committed, never replay it if the action or reload fails.
-    fn accept(&mut self, data: &Value) -> Step {
+    fn accept(&mut self, data: Value, cx: &mut Context<Workbench>) -> Step {
         let error = data["error"].as_str();
         if matches!(self.phase, Phase::Confirming) {
             return Step::Reply(Outcome::done());
@@ -339,7 +337,7 @@ impl View {
                 unreachable!("handled separately")
             }
             Phase::Saving { action, operations, created } => {
-                let confirmation = error.is_none().then(|| transaction::confirm(&operations, data));
+                let confirmation = error.is_none().then(|| transaction::confirm(&operations, &data));
                 let created_id = created.and_then(|i| data["results"][i]["id"].as_i64());
                 if let Some(result) = self.save_result.take() {
                     let _ = result.send(confirmation == Some(Confirmation::Committed));
@@ -356,6 +354,11 @@ impl View {
                         }
                     }
                     return Step::Reply(self.wait_for_request());
+                }
+                if self.cache.outdated_operation(&data) && let Some(state) = &confirmation
+                    && (*state == Confirmation::Committed || *state == Confirmation::Cancelled && self.parent.is_none())
+                {
+                    return self.outdated_save(*state == Confirmation::Committed, created_id, cx);
                 }
                 match confirmation {
                     None => self.status = error.unwrap_or("Save failed.").into(),
@@ -400,9 +403,14 @@ impl View {
                     // rights. Leave the reply idle for an explicit retry.
                     return Step::Reply(self.wait_for_request());
                 }
+                if self.cache.outdated_operation(&data) {
+                    let status = format!("{} Account or schema changed during the action. Reload to check its result. The action will not be repeated.", self.status);
+                    self.require_reload(0, status.trim_start().to_owned(), cx);
+                    return Step::Reply(self.wait_for_request());
+                }
                 return self.after_action(source, data);
             }
-            Phase::Idle | Phase::Closed | Phase::Confirming | Phase::OpeningTab => return Step::Reply(Outcome::done()),
+            Phase::Idle | Phase::Closed | Phase::Confirming | Phase::OpeningTab { .. } => return Step::Reply(Outcome::done()),
         }
         Step::Reply(self.wait_for_request())
     }
@@ -541,16 +549,19 @@ impl Workbench {
             cx.notify();
         }
         match view.phase {
-            Phase::OpeningTab => {
+            Phase::OpeningTab { ticket, reload } => {
                 if data["resume"] != true {
                     return Outcome::done();
                 }
                 view.phase = Phase::Idle;
                 view.sync_live(&self.host);
+                if ticket != view.ticket() {
+                    return view.wait_for_request();
+                }
                 if let Some(error) = data["error"].as_str() {
                     view.status = error.to_owned();
                 }
-                if view.model.is_none() && view.visible() {
+                if reload && view.visible() {
                     // A result opened a separate tab after committing a write.
                     return Outcome::Ready(Ok(view.load()));
                 }
@@ -569,7 +580,7 @@ impl Workbench {
             }
             Phase::Preparing(_) | Phase::Confirming | Phase::Idle | Phase::Closed => Outcome::done(),
             Phase::Exporting { .. } if !data["exported"].is_boolean() => Outcome::done(),
-            Phase::Saving { .. } | Phase::Running(_) | Phase::Exporting { .. } => match view.accept(&data) {
+            Phase::Saving { .. } | Phase::Running(_) | Phase::Exporting { .. } => match view.accept(data, cx) {
                 Step::Reply(reply) => reply,
                 Step::Confirm(prompt) => self.ozma_result_dialog(*prompt, window, cx),
             },

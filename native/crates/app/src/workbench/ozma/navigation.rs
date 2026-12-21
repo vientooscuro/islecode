@@ -180,13 +180,13 @@ impl View {
         Route::named(link, self.home_at(scope), None, defaults)
     }
 
-    pub(super) fn tab_request(&mut self, route: &Route) -> Value {
-        self.phase = Phase::OpeningTab;
+    pub(super) fn tab_request(&mut self, route: &Route, reload: bool) -> Value {
+        self.phase = Phase::OpeningTab { ticket: self.ticket(), reload };
         json!({"type":"openTab","target":route.target,"defaults":route.defaults})
     }
 
     fn open_tab(&mut self, route: &Route) {
-        let request = self.tab_request(route);
+        let request = self.tab_request(route, false);
         self.send(request);
     }
 

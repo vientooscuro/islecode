@@ -77,7 +77,7 @@ fn saved_nested_action_uses_its_home_and_translations_then_back_restores_the_par
     let mut first = open(&wb, cx, project(7, "Parent", json!({"ref":{"schema":"team","name":"tasks"}})));
     assert_eq!(sent(&mut first)["target"]["schema"], "team");
     let mut child = project(8, "Child", Value::Null);
-    child["userStrings"] = json!({"team":{"updated":"Published"}});
+    child["userStrings"] = json!({"team":{"updated":"Published","title":"Old"}});
     child["result"]["attributes"]["buttons"] = json!([{"display":"desktop","caption":"Send","action":{"schema":"crm","name":"send"}}]);
     let mut save = load(&wb, cx, child);
     type_in(cx, "ozma-child-1-value-0-0", "Change");
@@ -87,14 +87,14 @@ fn saved_nested_action_uses_its_home_and_translations_then_back_restores_the_par
     assert_eq!(sent(&mut save)["operations"][0]["id"], 8);
     let action = ready(reply(&wb, cx, json!({"session":"related","results":[{"type":"update","id":8}]})));
     assert_eq!(action["type"], "action");
-    let result = json!({"name":"ignored","toast":{"schema":"team","message":"updated"},
+    let result = json!({"name":"ignored","title":{"schema":"team","message":"title"},"toast":{"schema":"team","message":"updated"},
         "next":{"ref":{"name":"summary"},"args":{"id":8},"default_values":{"title":"Draft"}}});
-    let next = ready(reply(&wb, cx, json!({"session":"related","action":{"result":result}})));
+    let next = ready(reply(&wb, cx, json!({"session":"related","action":{"result":result},"userStrings":{"team":{"title":"Latest"}}})));
     assert_eq!(next["target"], json!({"schema":"team","name":"summary","args":{"id":8}}));
     let mut back = load(&wb, cx, project(8, "Summary", Value::Null));
     wb.read_with(cx, |wb, _| {
         let view = wb.ozma.as_ref().unwrap();
-        assert!(view.status.contains("Published") && !view.status.contains("ignored"), "{}", view.status);
+        assert!(view.status.contains("Latest: Published") && !view.status.contains("ignored"), "{}", view.status);
         assert_eq!(view.route.defaults, json!({"title":"Draft"}));
         assert!(!view.dirty());
     });
@@ -286,4 +286,153 @@ fn failed_queued_action_keeps_the_post_create_query_without_repeating_the_insert
     let read = ready(reply(&wb, cx, json!({"session":"related","error":"Unavailable"})));
     assert_eq!(read["target"], json!({"schema":"team","name":"saved","args":{"id":45,"mode":"full"}}));
     wb.read_with(cx, |wb, _| assert!(!wb.ozma.as_ref().unwrap().dirty()));
+}
+
+fn invalidate(wb: &Entity<Workbench>, cx: &mut VisualTestContext, reason: &str) {
+    for (generation, reason) in [(2, reason), (3, "write")] {
+        reply(wb, cx, json!({"session":"related","invalidate":{"reason":reason,"generation":generation}}));
+    }
+}
+
+fn run_action(wb: &Entity<Workbench>, cx: &mut VisualTestContext) {
+    wb.update(cx, |wb, _| {
+        let action = model::action(&json!({"action":{"schema":"crm","name":"send"}})).unwrap();
+        wb.ozma.as_mut().unwrap().submit(Some(AfterSave::Action(action)));
+    });
+}
+
+#[gpui::test]
+fn outdated_save_keeps_the_committed_id_and_drops_both_kinds_of_followup(cx: &mut gpui::TestAppContext) {
+    for (reason, queued) in [("auth", true), ("schema", false)] {
+        let (wb, cx) = fixture(cx);
+        let mut save = new_entry(&wb, cx, json!({"ref":{"name":"expired"}}));
+        if queued {
+            run_action(&wb, cx);
+        } else {
+            click(cx, "ozma-save");
+        }
+        assert_eq!(sent(&mut save)["operations"][0]["type"], "insert");
+        invalidate(&wb, cx, reason);
+        let data = json!({"session":"related","generation":1,"results":[{"type":"insert","id":45}]});
+        let Outcome::Pending(mut retry) = reply(&wb, cx, data) else { panic!("continued an outdated transaction") };
+        assert!(retry.try_recv().unwrap().is_none());
+        wb.read_with(cx, |wb, _| {
+            let view = wb.ozma.as_ref().unwrap();
+            assert!(!view.dirty() && view.status.contains("#45") && view.status.contains("saved"), "{}", view.status);
+            assert!(wb.dialog_texts().is_none());
+        });
+        click(cx, "ozma-retry");
+        let op = sent(&mut retry);
+        assert_eq!(op["type"], "load");
+        assert_eq!(op["target"], json!({"schema":"crm","name":"entry","args":{"id":45}}));
+    }
+}
+
+#[gpui::test]
+fn outdated_action_cannot_show_a_toast_confirm_or_redirect(cx: &mut gpui::TestAppContext) {
+    for (reason, next) in [("auth", json!({"action":{"schema":"crm","name":"review"}})), ("schema", json!({"ref":{"name":"expired"}}))] {
+        let (wb, cx) = fixture(cx);
+        let mut first = open(&wb, cx, project(7, "Parent", Value::Null));
+        run_action(&wb, cx);
+        assert_eq!(sent(&mut first)["type"], "action");
+        invalidate(&wb, cx, reason);
+        let data = json!({"session":"related","generation":1,"action":{"result":{"toast":"Expired","next":next}}});
+        let Outcome::Pending(mut retry) = reply(&wb, cx, data) else { panic!("continued an outdated action") };
+        wb.read_with(cx, |wb, _| {
+            let view = wb.ozma.as_ref().unwrap();
+            assert!(wb.dialog_texts().is_none() && !view.status.contains("Expired"), "{}", view.status);
+            assert!(!view.status.is_empty() && !view.dirty());
+        });
+        assert!(retry.try_recv().unwrap().is_none());
+        click(cx, "ozma-retry");
+        let read = sent(&mut retry);
+        assert_eq!(read["type"], "load");
+        assert!(read["target"].is_null());
+    }
+}
+
+#[gpui::test]
+fn operation_starting_after_authorization_survives_its_own_write_notification(cx: &mut gpui::TestAppContext) {
+    for (reason, epoch) in [("auth", Some(2)), ("write", Some(1)), ("schema", None)] {
+        let (wb, cx) = fixture(cx);
+        let mut save = new_entry(&wb, cx, Value::Null);
+        run_action(&wb, cx);
+        assert_eq!(sent(&mut save)["type"], "save");
+        invalidate(&wb, cx, reason);
+        let mut data = json!({"session":"related","results":[{"type":"insert","id":45}]});
+        let mut result = json!({"session":"related","action":{"result":{"ref":{"name":"report"}}}});
+        if let Some(epoch) = epoch {
+            data["generation"] = json!(epoch);
+            result["generation"] = json!(epoch);
+        }
+        assert_eq!(ready(reply(&wb, cx, data))["type"], "action");
+        assert_eq!(ready(reply(&wb, cx, result))["target"]["name"], "report");
+    }
+}
+
+#[gpui::test]
+fn outdated_linked_save_keeps_the_parent_draft_without_a_lookup(cx: &mut gpui::TestAppContext) {
+    let (wb, cx) = fixture(cx);
+    submit_linked_record(&wb, cx);
+    invalidate(&wb, cx, "schema");
+    let data = json!({"session":"related","generation":1,"results":[{"type":"insert","id":77}]});
+    let Outcome::Pending(mut pending) = reply(&wb, cx, data) else { panic!("lookup after schema change") };
+    assert!(pending.try_recv().unwrap().is_none());
+    wb.read_with(cx, |wb, _| {
+        let view = wb.ozma.as_ref().unwrap();
+        assert!(view.status.contains("#77") && view.status.contains("saved"), "{}", view.status);
+        assert_eq!(view.model_at(0).unwrap().value(0, 0), "Renewal");
+        assert!(view.parent.is_none() && view.dirty() && view.model_at(0).unwrap().value(0, 2).is_null());
+    });
+}
+
+#[gpui::test]
+fn opening_a_tab_does_not_reload_after_access_loss_even_for_a_blank_action_result(cx: &mut gpui::TestAppContext) {
+    for action in [false, true] {
+        let (wb, cx) = fixture(cx);
+        let mut first = open(&wb, cx, project(7, "Parent", Value::Null));
+        let link = json!({"ref":{"name":"report"},"target":"blank"});
+        let request = if action {
+            run_action(&wb, cx);
+            assert_eq!(sent(&mut first)["type"], "action");
+            ready(reply(&wb, cx, json!({"session":"related","action":{"result":link}})))
+        } else {
+            wb.update_in(cx, |wb, window, cx| wb.ozma_link(link, None, window, cx));
+            sent(&mut first)
+        };
+        assert_eq!(request["type"], "openTab");
+        invalidate(&wb, cx, "access");
+        let Outcome::Pending(mut retry) = reply(&wb, cx, json!({"session":"related","resume":true})) else { panic!("automatic read after access loss") };
+        assert!(retry.try_recv().unwrap().is_none());
+        wb.read_with(cx, |wb, _| assert!(wb.ozma.as_ref().unwrap().status.contains("Access")));
+        click(cx, "ozma-retry");
+        assert_eq!(sent(&mut retry)["type"], "load");
+    }
+}
+
+fn redirect(link: Value) -> Value {
+    let mut page = model::records::tests::writable();
+    page["result"]["attributes"]["type"] = json!({"link":link});
+    page
+}
+
+#[gpui::test]
+fn a_failed_redirect_chain_does_not_spend_the_next_cached_visits_budget(cx: &mut gpui::TestAppContext) {
+    let (wb, cx) = fixture(cx);
+    let mut pending = open(&wb, cx, project(7, "Parent", Value::Null));
+    for failed in [true, false] {
+        wb.update_in(cx, |wb, window, cx| wb.ozma_link(json!({"ref":{"name":"start"}}), None, window, cx));
+        assert_eq!(sent(&mut pending)["target"]["name"], "start");
+        for id in 1..=3 {
+            let mut next = load(&wb, cx, redirect(json!({"ref":{"name":"next"},"args":{"id":id}})));
+            assert_eq!(sent(&mut next)["target"]["args"]["id"], id);
+        }
+        if !failed {
+            break;
+        }
+        let Outcome::Pending(back) = reply(&wb, cx, json!({"session":"related","error":"offline"})) else { panic!() };
+        pending = back;
+        click(cx, "ozma-back");
+        assert!(pending.try_recv().unwrap().is_none());
+    }
 }
