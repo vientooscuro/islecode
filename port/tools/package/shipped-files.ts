@@ -5,9 +5,11 @@ import { cpSync, existsSync, readdirSync, readFileSync, realpathSync, statSync }
 import { dirname, join } from 'node:path';
 import { vscodeSrc } from '../lib/vscode-src.ts';
 
-// native/crates/exthost/src/scan.rs REMOVED_BUILTINS and TEST_BUILTINS, read from the source so they cannot drift.
+// Read the built-in exclusions from the scanner so development and packaged builds cannot drift.
+const rustList = (source: string, name: string) => [...source.match(new RegExp(`${name}: \\[&str; \\d+\\] = \\[([^\\]]*)\\]`))![1].matchAll(/"([^"]+)"/g)].map(match => match[1]);
 const scanSource = readFileSync(join(import.meta.dir, '../../../native/crates/exthost/src/scan.rs'), 'utf8');
-const skippedBuiltins = [...scanSource.matchAll(/(?:REMOVED|TEST)_BUILTINS: \[&str; \d+\] = \[([^\]]*)\]/g)].flatMap(match => [...match[1].matchAll(/"([^"]+)"/g)].map(name => name[1]));
+const skippedBuiltins = [...rustList(scanSource, 'REMOVED_BUILTINS'), ...rustList(scanSource, 'TEST_BUILTINS')];
+const macBuiltins = rustList(scanSource, 'MACOS_BUILTINS');
 
 // Served as inert modules by the extension host (extHostInertModules.ts, port/patches/src-extHostInertModules.patch): never loaded.
 const inertSource = readFileSync(join(import.meta.dir, '../../patches/src-extHostInertModules.patch'), 'utf8');
@@ -17,17 +19,17 @@ export const inertPackages = [...inertSource.matchAll(/^\+\t\['([^']+)', \{/gm)]
 // cannot drift: the languages of VS Code's tree-sitter grammars the app tokenizes with, and those the semantic highlighting
 // reads without a highlights query.
 const grammarsSource = readFileSync(join(import.meta.dir, '../../../native/crates/app/src/languages/grammars.rs'), 'utf8');
-const grammarList = (name: string) => [...grammarsSource.match(new RegExp(`${name}: \\[&str; \\d+\\] = \\[([^\\]]*)\\]`))![1].matchAll(/"([^"]+)"/g)].map(match => match[1]);
-export const treeSitterLanguages = grammarList('TREESITTER_ALLOWED_SUPPORT');
-export const treeSitterGrammars = [...new Set([...treeSitterLanguages, ...grammarList('RAINBOW_GRAMMARS')])];
+export const treeSitterLanguages = rustList(grammarsSource, 'TREESITTER_ALLOWED_SUPPORT');
+export const treeSitterGrammars = [...new Set([...treeSitterLanguages, ...rustList(grammarsSource, 'RAINBOW_GRAMMARS')])];
 
 // Not loaded at runtime: sources, maps, docs and tests.
 const skippedFile = /\.(ts|map|md|markdown)$|^(LICENSE|CHANGELOG|README)/i;
 const skippedFolder = new Set(['test', 'tests', '__tests__', 'node_modules', '.vscode', '.github']);
 
-export function shippedBuiltins(extensionsDir: string): string[] {
+export function shippedBuiltins(extensionsDir: string, target: string = process.platform): string[] {
+	const skipped = target.split('-')[0] === 'darwin' ? skippedBuiltins : [...skippedBuiltins, ...macBuiltins];
 	return readdirSync(extensionsDir)
-		.filter(name => existsSync(join(extensionsDir, name, 'package.json')) && !skippedBuiltins.includes(name))
+		.filter(name => !skipped.includes(name) && existsSync(join(extensionsDir, name, 'package.json')))
 		.map(name => join(extensionsDir, name))
 		.sort();
 }
@@ -60,6 +62,14 @@ export function copyFetchedBuiltin(extension: string, to: string, target: string
 	cpSync(extension, to, { recursive: true, verbatimSymlinks: true, filter: source => shipsFetchedFile(source, target) });
 }
 
+// The catalog, storyboard, Core Data and memory graph editors share these files with the macOS-only Xcode extension.
+export function copySharedEditorFiles(extensions: string, target: string) {
+	if (target.startsWith('darwin-')) return;
+	for (const file of ['xcode/lib/safe.js', 'xcode/webview/ui/islands.css']) {
+		cpSync(join(import.meta.dir, '../../extensions', file), join(extensions, file));
+	}
+}
+
 /**
  * The port's built-ins (port/notes.md "Built-in extensions"): its own in port/extensions, then `fetchedBuiltinNames`
  * fetched for `target` (VS Code's target platform name, darwin-arm64) into native/target.
@@ -73,7 +83,7 @@ export function portBuiltins(target: string): string[] {
 		throw new Error(`port/tools/build/fetch-builtin-extensions exited ${fetch.exitCode}`);
 	}
 	const names = fetchedBuiltinNames(join(vscodeSrc, 'product.json'), join(root, 'port/product.json'), target);
-	return [...shippedBuiltins(join(root, 'port/extensions')), ...names.map(name => join(fetched, name))];
+	return [...shippedBuiltins(join(root, 'port/extensions'), target), ...names.map(name => join(fetched, name))];
 }
 
 /** Package folders (real paths) each built-in extension and each of its packageDirs resolves through its dependencies, the inert ones left out. */

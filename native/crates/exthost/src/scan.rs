@@ -25,12 +25,17 @@ pub const REMOVED_BUILTINS: [&str; 5] = ["copilot", "github-authentication", "mi
 /// Upstream's product leaves these out too (build/lib/extensions.ts excludedExtensions); api-tests load theirs as development extensions.
 const TEST_BUILTINS: [&str; 4] = ["vscode-api-tests", "vscode-colorize-tests", "vscode-colorize-perf-tests", "vscode-test-resolver"];
 
-/// Scans every direct child folder of `dir` that holds a package.json, except `REMOVED_BUILTINS` and `TEST_BUILTINS`.
+/// Built-ins that depend on Xcode, Simulator or macOS frameworks. The packager reads the same list.
+const MACOS_BUILTINS: [&str; 8] = ["app-state", "ios-environment", "metal-sandbox", "render-compare", "sim-camera", "target-conditions", "xcode", "xcode-previews"];
+
+/// Scans the direct child folders with a package.json that ship on this platform.
 pub fn scan_builtin_extensions(dir: &Path) -> anyhow::Result<Vec<ScannedExtension>> {
+    let excluded = if cfg!(target_os = "macos") { &[][..] } else { MACOS_BUILTINS.as_slice() };
+    let skipped = REMOVED_BUILTINS.iter().chain(&TEST_BUILTINS).chain(excluded);
     let mut folders: Vec<PathBuf> = std::fs::read_dir(dir)?
         .filter_map(|entry| entry.ok().map(|entry| entry.path()))
+        .filter(|path| !path.file_name().is_some_and(|name| skipped.clone().any(|skipped| name == *skipped)))
         .filter(|path| path.join("package.json").is_file())
-        .filter(|path| !path.file_name().is_some_and(|name| REMOVED_BUILTINS.iter().chain(&TEST_BUILTINS).any(|skipped| name == *skipped)))
         .collect();
     folders.sort();
     folders.iter().map(|folder| scan_extension(folder, true)).collect()

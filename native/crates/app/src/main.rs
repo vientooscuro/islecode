@@ -1146,7 +1146,11 @@ pub(crate) fn scan_system_extensions(app_root: &Path) -> anyhow::Result<Vec<Scan
     let extensions_dir = std::env::var_os("VSCODE_GPUI_EXTENSIONS").map(PathBuf::from).unwrap_or_else(|| app_root.join("extensions"));
     let mut extensions = scan_builtin_extensions(&extensions_dir)?;
     let lists = ["builtInExtensions", "portBuiltInExtensions"].map(|key| product::get(key).as_array().into_iter().flatten());
-    let names = lists.into_iter().flatten().filter_map(|extension| extension["name"].as_str());
+    // A checkout may still contain fetched built-ins for another platform.
+    let platform = exthost::stores::CURRENT_TARGET_PLATFORM.split('-').next().unwrap();
+    let names = lists.into_iter().flatten()
+        .filter(|extension| extension["platforms"].as_array().is_none_or(|targets| targets.iter().any(|target| target == platform)))
+        .filter_map(|extension| extension["name"].as_str());
     extensions.extend(exthost::scan::scan_dev_system_extensions(app_root, names)?);
     if !product::is_bundled(app_root) {
         extensions.extend(scan_builtin_extensions(Path::new(concat!(env!("CARGO_MANIFEST_DIR"), "/../../../port/extensions")))?);
@@ -1157,7 +1161,12 @@ pub(crate) fn scan_system_extensions(app_root: &Path) -> anyhow::Result<Vec<Scan
 #[test]
 fn a_checkout_run_scans_the_port_extensions() {
     let ids: Vec<String> = scan_system_extensions(Path::new(env!("VSCODE_SRC"))).unwrap().into_iter().map(|extension| extension.id).collect();
-    assert!(ids.iter().any(|id| id == "rscode.apache") && ids.iter().any(|id| id == "rscode.dotenv-intellisense"), "{ids:?}");
+    for name in ["apache", "dotenv-intellisense", "islands", "idea-keymap", "databases", "ozma", "app-log", "frame-budget", "memory-graph", "xcode-catalogs", "xcode-storyboard", "xcode-coredata", "coreml-inspector"] {
+        assert!(ids.contains(&format!("rscode.{name}")), "{name}: {ids:?}");
+    }
+    for name in ["xcode", "xcode-previews", "sim-camera", "render-compare", "ios-environment", "app-state", "metal-sandbox", "target-conditions"] {
+        assert_eq!(ids.contains(&format!("rscode.{name}")), cfg!(target_os = "macos"), "{name}: {ids:?}");
+    }
 }
 
 /// `os.homedir()`: a Windows session started from Explorer has `USERPROFILE` but no `HOME`.

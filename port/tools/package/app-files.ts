@@ -6,7 +6,7 @@ import { cpSync, existsSync, mkdirSync, mkdtempDisposableSync, readdirSync, read
 import { isBuiltin } from 'node:module';
 import { tmpdir } from 'node:os';
 import { basename, dirname, join, relative, sep } from 'node:path';
-import { copyFetchedBuiltin, inertPackages, packageDirs, portBuiltins, shippedBuiltins, treeSitterGrammars, treeSitterLanguages } from './shipped-files.ts';
+import { copyFetchedBuiltin, copySharedEditorFiles, inertPackages, packageDirs, portBuiltins, shippedBuiltins, treeSitterGrammars, treeSitterLanguages } from './shipped-files.ts';
 import { copyTsrs } from '../tsrs/package.ts';
 import { portProduct } from '../lib/product.ts';
 import { vscodeSrc } from '../lib/vscode-src.ts';
@@ -124,7 +124,7 @@ export async function copyAppFiles(app: string, extensionsDir: string, platform:
 	};
 
 	const skipped = /(^|[/\\])(src|test|tests|node_modules|\.vscode)([/\\]|$)|\.(ts|map)$/;
-	for (const extension of shippedBuiltins(extensionsDir)) {
+	for (const extension of shippedBuiltins(extensionsDir, platform)) {
 		const target = join(app, 'extensions', basename(extension));
 		cpSync(extension, target, { recursive: true, filter: source => !skipped.test(relative(extension, source)) });
 		for (const dir of packageDirs(target)) {
@@ -140,6 +140,7 @@ export async function copyAppFiles(app: string, extensionsDir: string, platform:
 			cpSync(join(root, 'NOTICE.txt'), join(target, 'NOTICE.txt'));
 		}
 	}
+	copySharedEditorFiles(join(app, 'extensions'), `${platform}-${arch}`);
 	for (const patch of new Bun.Glob('port/patches/extensions-*.patch').scanSync(root)) {
 		await Bun.$`patch -s -p1 -d ${app} -i ${join(root, patch)}`;
 	}
