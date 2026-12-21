@@ -10,6 +10,7 @@ const MAX_BYTES: usize = 2 * 1024 * 1024;
 const MAX_RECORDS: usize = 500;
 const MAX_CELLS: usize = 16_384;
 const MAX_DRAFT_BYTES: usize = 32 * 1024 * 1024;
+const MAX_JSON_BYTES: usize = 64 * 1024;
 
 fn read_file(path: &Path) -> Result<Vec<u8>, String> {
     if !path.is_file() {
@@ -64,7 +65,104 @@ fn separator(text: &str) -> Result<char, String> {
 }
 
 fn scalar(kind: &Value) -> bool {
-    matches!(kind["type"].as_str(), Some("string" | "int" | "reference" | "bool" | "enum" | "decimal" | "date" | "datetime" | "localdatetime"))
+    matches!(kind["type"].as_str(), Some(
+        "string" | "int" | "reference" | "bool" | "enum" | "decimal" | "date" | "datetime" | "localdatetime" | "uuid" | "interval" | "json"
+    ))
+}
+
+// The driver transports JSON numbers through JavaScript. Compare the decimal
+// significand and scale so a rounded fraction cannot become a different ID.
+fn exact_number(input: &str) -> Option<String> {
+    fn parts(text: &str) -> Option<(u64, i32)> {
+        let text = text.strip_prefix(['+', '-']).unwrap_or(text);
+        let (mantissa, power) = text.split_once(['e', 'E']).unwrap_or((text, "0"));
+        let (whole, fraction) = mantissa.split_once('.').unwrap_or((mantissa, ""));
+        let digits = format!("{whole}{fraction}");
+        let significant = digits.trim_end_matches('0');
+        if significant.is_empty() {
+            return Some((0, 0));
+        }
+        let scale = power.parse::<i32>().ok()?.checked_sub(fraction.len() as i32)?
+            .checked_add((digits.len() - significant.len()) as i32)?;
+        Some((significant.trim_start_matches('0').parse().ok()?, scale))
+    }
+    let number = input.parse::<f64>().ok().filter(|n| n.is_finite())?;
+    let wire = number.to_string();
+    (parts(input)? == parts(&wire)?).then_some(wire)
+}
+
+// values.ts::serializeValue uses moment.duration().toISOString(). Milliseconds
+// stay in the time component, while ISO weeks and years are calendar units.
+fn interval(input: &str) -> Option<String> {
+    use std::fmt::Write;
+    static ISO: std::sync::LazyLock<regex::Regex> = std::sync::LazyLock::new(|| {
+        regex::Regex::new(concat!(
+            r"^-?P(?:([0-9]+)Y)?(?:([0-9]+)M)?(?:([0-9]+)W)?(?:([0-9]+)D)?",
+            r"(?:T(?:([0-9]+)H)?(?:([0-9]+)M)?(?:([0-9]+)(?:[.,]([0-9]{1,3}))?S)?)?$"
+        )).unwrap()
+    });
+    let (months, days, ms) = if let Some(number) = exact_number(input) {
+        (0, 0, number.parse::<i64>().ok()?.unsigned_abs())
+    } else {
+        let parts = ISO.captures(input)?;
+        if input.ends_with(['P', 'T']) {
+            return None;
+        }
+        let unit = |i: usize| parts.get(i).map_or("0", |part| part.as_str()).parse::<u64>().ok();
+        let months = unit(1)?.checked_mul(12)?.checked_add(unit(2)?)?;
+        let days = unit(3)?.checked_mul(7)?.checked_add(unit(4)?)?;
+        let fraction = parts.get(8).map_or("0", |part| part.as_str());
+        let seconds = unit(5)?.checked_mul(60)?.checked_add(unit(6)?)?.checked_mul(60)?.checked_add(unit(7)?)?;
+        let ms = seconds.checked_mul(1000)?.checked_add(format!("{fraction:0<3}").parse().ok()?)?;
+        (months, days, ms)
+    };
+    if months == 0 && days == 0 && ms == 0 {
+        return Some("P0D".into());
+    }
+    let mut out = String::from(if input.starts_with('-') { "-P" } else { "P" });
+    for (amount, unit) in [(months / 12, 'Y'), (months % 12, 'M'), (days, 'D')] {
+        if amount > 0 {
+            write!(out, "{amount}{unit}").ok()?;
+        }
+    }
+    if ms > 0 {
+        out.push('T');
+        for (amount, unit) in [(ms / 3_600_000, 'H'), (ms / 60_000 % 60, 'M')] {
+            if amount > 0 {
+                write!(out, "{amount}{unit}").ok()?;
+            }
+        }
+        if !ms.is_multiple_of(60_000) {
+            write!(out, "{}", ms / 1000 % 60).ok()?;
+            if !ms.is_multiple_of(1000) {
+                out.push_str(format!(".{:03}", ms % 1000).trim_end_matches('0'));
+            }
+            out.push('S');
+        }
+    }
+    Some(out)
+}
+
+fn valid_uuid(input: &str) -> bool {
+    matches!(input.len(), 32 | 36) && input.bytes().enumerate().all(|(pos, byte)| {
+        if input.len() == 36 && matches!(pos, 8 | 13 | 18 | 23) {
+            byte == b'-'
+        } else {
+            byte.is_ascii_hexdigit()
+        }
+    })
+}
+
+fn count_values(raw: &Value, depth: usize) -> Result<usize, String> {
+    if depth > 32 {
+        return Err("A JSON value is nested more than 32 levels deep.".into());
+    }
+    let count = |total, child| count_values(child, depth + 1).map(|n| total + n);
+    match raw {
+        Value::Object(fields) => fields.values().try_fold(1, count),
+        Value::Array(items) => items.iter().try_fold(1, count),
+        _ => Ok(1),
+    }
 }
 
 // values.ts::valueFromRaw trims strings and splits arrays before converting
@@ -75,6 +173,13 @@ fn value(kind: &Value, input: &str) -> Result<Value, String> {
         return Err("Empty array item.".into());
     }
     match kind["type"].as_str() {
+        Some("int" | "reference" | "decimal") => {
+            let wire = exact_number(input).ok_or("Invalid or imprecise number.")?;
+            model::parse_value(kind, &wire)
+        }
+        Some("uuid") => valid_uuid(input).then(|| Value::from(input)).ok_or_else(|| "Invalid UUID.".into()),
+        Some("interval") => interval(input).map(Value::from).ok_or_else(|| "Invalid duration.".into()),
+        Some("json") if input.len() > MAX_JSON_BYTES => Err("JSON values are limited to 64 KiB.".into()),
         Some("array") => {
             let mut values = Vec::new();
             for item in input.split(',') {
@@ -215,6 +320,7 @@ impl Model {
         // columns with large types or repeated defaults in the target view.
         let row_bytes = self.csv_row_bytes().saturating_add(cache::response_bytes(defaults));
         let mut atoms = 0usize;
+        let mut supplied = Vec::with_capacity(mappings.len());
         for (index, row) in rows.enumerate() {
             if row.len() == 1 && row[0].is_empty() || skip_empty && row.iter().all(String::is_empty) {
                 continue;
@@ -228,27 +334,39 @@ impl Model {
                 return Err(format!("Import fewer records. The limit is {MAX_RECORDS} records and {MAX_CELLS} cells per batch, or less for large defaults."));
             }
             let mut fields = defaults.as_object().cloned().unwrap_or_default();
+            supplied.clear();
             for &(i, col) in &mappings {
                 let input = row[i].trim();
-                if !input.is_empty() {
-                    let main = &self.column_info[col]["mainField"];
-                    let typed = value(&main["field"]["fieldType"], input)
-                        .map_err(|_| format!("Invalid value in CSV row {number}, column {}.", i + 1))?;
-                    atoms += typed.as_array().map_or(1, Vec::len);
-                    if atoms > MAX_CELLS {
-                        return Err(format!("Import at most {MAX_CELLS} values, including array items."));
+                let main = &self.column_info[col]["mainField"];
+                let field = &main["field"];
+                // UserViewCommon.vue validates explicit blanks before merging the
+                // empty row. Only a server default or nullability permits a blank.
+                if input.is_empty() {
+                    if field["isNullable"] != true && field.get("defaultValue").is_none() {
+                        return Err(format!("A value is required in CSV row {number}, column {}.", i + 1));
                     }
-                    fields.insert(main["name"].as_str().unwrap().to_owned(), typed);
+                    continue;
                 }
+                let typed = value(&field["fieldType"], input)
+                    .map_err(|_| format!("Invalid value in CSV row {number}, column {}.", i + 1))?;
+                if typed.is_null() {
+                    continue;
+                }
+                atoms += count_values(&typed, 0)?;
+                if atoms > MAX_CELLS {
+                    return Err(format!("Import at most {MAX_CELLS} values, including array items and JSON fields."));
+                }
+                fields.insert(main["name"].as_str().unwrap().to_owned(), typed);
+                supplied.push((i, col));
             }
             let fields = Value::Object(fields);
             let draft = self.insert(&fields, Vec::new())?;
             if self.incomplete(draft) {
                 return Err(format!("A required value is missing in CSV row {number}."));
             }
-            for &(i, col) in &mappings {
+            for &(i, col) in &supplied {
                 let name = self.column_info[col]["mainField"]["name"].as_str().unwrap();
-                if !row[i].trim().is_empty() && self.value(draft, col) != &fields[name] {
+                if self.value(draft, col) != &fields[name] {
                     return Err(format!("Incompatible value in CSV row {number}, column {}.", i + 1));
                 }
             }

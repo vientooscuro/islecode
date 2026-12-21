@@ -43,7 +43,7 @@ fn utf16_fields_follow_main_types_defaults_and_column_permissions() {
     page["permissions"]["crm.deals"]["columnFields"]["deny"]["access"]["insert"] = json!(false);
     let text = "\u{feff}Subject\tOld\tPriority\tcount\tprice\towner\tday\tstart\ttags\tstage\tskip\tprivate\tlocked\tdeny\r\n\
                 да\tignored\ttrue\t-3\t12.5\t9\t2026-02-03\t2026-02-03T11:00:00Z\ta, b\tdone\t1\t2\t3\t4\r\n\
-                нет\tignored\tfalse\t\t\t\t\t\t\t\t\t\t\t\r\n";
+                нет\tignored\tfalse\t\t\t\t\t\t\tnew\t\t\t\t\r\n";
     let bytes: Vec<u8> = text.encode_utf16().flat_map(u16::to_le_bytes).collect();
     let model = Model::parse(&page).unwrap();
     let defaults = json!({"owner":7,"locked":"blocked","private":"blocked","deny":"blocked"});
@@ -271,4 +271,95 @@ fn csv_follows_the_visible_writable_panel_and_inherits_its_creation_defaults(cx:
         assert_eq!(view.grid_at(1).rows.len(), 2);
     });
     assert!(request.try_recv().unwrap().is_none());
+}
+
+#[test]
+fn typed_csv_rejects_malformed_or_lossy_numbers_in_any_row() {
+    let mut page = page();
+    field(&mut page, "price", json!({"type":"decimal"}), json!({}));
+    field(&mut page, "owner", json!({"type":"reference"}), json!({}));
+    let model = Model::parse(&page).unwrap();
+    for (name, number) in [
+        ("price", "+-3"), ("price", "++1"), ("price", "2e+-1"), ("price", "1e999"),
+        ("price", "NaN"), ("price", "9007199254740993"), ("price", "1e-500"),
+        ("owner", "9.1"), ("owner", "9.0000000000000001"), ("owner", "2147483648.0"),
+    ] {
+        let file = format!("Subject;{name}\nValid;9\nInvalid;{number}");
+        assert!(model.csv_template().prepare_csv(file.as_bytes(), &Value::Null).is_err(), "{number}");
+        assert!(!model.dirty());
+    }
+}
+
+#[test]
+fn typed_csv_normalizes_exact_integers_in_scalars_and_arrays() {
+    let mut page = page();
+    field(&mut page, "price", json!({"type":"decimal"}), json!({}));
+    field(&mut page, "owner", json!({"type":"reference"}), json!({}));
+    field(&mut page, "qty", json!({"type":"int"}), json!({}));
+    field(&mut page, "ids", json!({"type":"array","subtype":{"type":"reference"}}), json!({}));
+    let model = Model::parse(&page).unwrap();
+    let file = b"Subject;owner;qty;ids;price\nFirst;9.0;+08.;1e1, 4.00;+.125\nSecond;9e0;100e-2;-1.00;-1.5e+1";
+    let batch = model.csv_template().prepare_csv(file, &Value::Null).unwrap();
+    let operations = batch.drafts.operations();
+    assert_eq!(operations[0]["fields"], json!({"title":"First","stage":"new","owner":9,"qty":8,"ids":[10,4],"price":0.125}));
+    assert_eq!(operations[1]["fields"], json!({"title":"Second","stage":"new","owner":9,"qty":1,"ids":[-1],"price":-15}));
+}
+
+#[test]
+fn typed_csv_empty_required_cell_differs_from_an_omitted_header() {
+    let mut page = page();
+    let model = Model::parse(&page).unwrap();
+    let omitted = model.csv_template().prepare_csv(b"Subject\nFirst", &Value::Null).unwrap();
+    assert_eq!(omitted.drafts.operations()[0]["fields"]["stage"], "new");
+    for file in ["Subject;stage\nFirst;", "Subject;stage\nFirst;done\nSecond;  "] {
+        assert!(model.csv_template().prepare_csv(file.as_bytes(), &json!({"stage":"done"})).is_err());
+    }
+    page["info"]["columns"][1]["mainField"]["field"]["defaultValue"] = "done".into();
+    page["result"]["columnAttributes"][1].as_object_mut().unwrap().remove("default_value");
+    let model = Model::parse(&page).unwrap();
+    let server = model.csv_template().prepare_csv(b"Subject;stage\nFirst;", &Value::Null).unwrap();
+    assert_eq!(server.drafts.operations()[0]["fields"], json!({"title":"First"}));
+}
+
+fn typed_page() -> Model {
+    let mut page = page();
+    field(&mut page, "meta", json!({"type":"json"}), json!({}));
+    field(&mut page, "identity", json!({"type":"uuid"}), json!({}));
+    field(&mut page, "elapsed", json!({"type":"interval"}), json!({}));
+    field(&mut page, "durations", json!({"type":"array","subtype":{"type":"interval"}}), json!({}));
+    Model::parse(&page).unwrap()
+}
+
+#[test]
+fn typed_csv_preserves_structured_json_uuids_and_iso_durations() {
+    let model = typed_page();
+    let file = b"Subject;meta;identity;elapsed;durations\nFirst;[1,2];123e4567-e89b-12d3-a456-426614174000;86400120;0, -60000\n\
+                 Second;\"{\"\"items\"\":[true,null]}\";;PT1M30S;\nThird;null;;-1500;";
+    let batch = model.csv_template().prepare_csv(file, &Value::Null).unwrap();
+    assert_eq!(batch.ignored, 0);
+    let operations = batch.drafts.operations();
+    assert_eq!(operations[0]["fields"], json!({
+        "title":"First","stage":"new","meta":[1,2],"identity":"123e4567-e89b-12d3-a456-426614174000",
+        "elapsed":"PT24H0.12S","durations":["P0D","-PT1M"]
+    }));
+    assert_eq!(operations[1]["fields"], json!({"title":"Second","stage":"new","meta":{"items":[true,null]},"elapsed":"PT1M30S"}));
+    assert_eq!(operations[2]["fields"], json!({"title":"Third","stage":"new","elapsed":"-PT1.5S"}));
+}
+
+#[test]
+fn typed_csv_invalid_or_oversized_structured_values_never_become_ignored_columns() {
+    let model = typed_page();
+    for (name, raw) in [
+        ("meta", "[1,".to_owned()),
+        ("meta", format!("[{}0]", "0,".repeat(16_384))),
+        ("meta", format!("{}1{}", "[".repeat(40), "]".repeat(40))),
+        ("meta", format!("\"\"\"{}\"\"\"", "x".repeat(65_537))),
+        ("identity", "not-a-uuid".to_owned()),
+        ("elapsed", "not-a-duration".to_owned()),
+        ("elapsed", "PT".to_owned()),
+    ] {
+        let file = format!("Subject;{name}\nFirst;\nSecond;{raw}");
+        assert!(model.csv_template().prepare_csv(file.as_bytes(), &Value::Null).is_err(), "{name}");
+        assert!(!model.dirty());
+    }
 }
