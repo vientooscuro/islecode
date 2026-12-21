@@ -1,9 +1,9 @@
 import { expect, test } from 'bun:test';
 import { existsSync, lstatSync, mkdirSync, mkdtempSync, readdirSync, readlinkSync, rmSync, statSync, symlinkSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
-import { join } from 'node:path';
+import { basename, join } from 'node:path';
 import { vscodeSrc } from '../lib/vscode-src.ts';
-import { copyFetchedBuiltin, fetchedBuiltinNames, shipsFetchedFile, treeSitterGrammars, treeSitterLanguages } from './shipped-files.ts';
+import { copyFetchedBuiltin, copySharedEditorFiles, fetchedBuiltinNames, shippedBuiltins, shipsFetchedFile, treeSitterGrammars, treeSitterLanguages } from './shipped-files.ts';
 
 test("a package ships upstream's built-in extensions and the port's", () => {
 	const tmp = mkdtempSync(join(tmpdir(), 'builtins-'));
@@ -13,6 +13,30 @@ test("a package ships upstream's built-in extensions and the port's", () => {
 	expect(fetchedBuiltinNames(upstream, port, 'linux-x64')).toEqual(['ms-vscode.js-debug', 'tombi-toml.tombi']);
 	expect(fetchedBuiltinNames(port, port, 'linux-x64')).toEqual(['tombi-toml.tombi']);
 	rmSync(tmp, { recursive: true, force: true });
+});
+
+test('portable packages keep shared editor files without installing macOS tools', () => {
+	const source = join(import.meta.dir, '../../extensions');
+	const mac = shippedBuiltins(source, 'darwin-arm64').map(dir => basename(dir));
+	const tools = ['app-state', 'ios-environment', 'metal-sandbox', 'render-compare', 'sim-camera', 'target-conditions', 'xcode', 'xcode-previews'];
+	expect(mac).toEqual(expect.arrayContaining(tools));
+	for (const target of ['linux-x64', 'win32-arm64']) {
+		const extensions = shippedBuiltins(source, target);
+		expect(extensions.map(dir => basename(dir))).toEqual(mac.filter(name => !tools.includes(name)));
+		const out = mkdtempSync(join(tmpdir(), 'editors-'));
+		try {
+			for (const extension of extensions) copyFetchedBuiltin(extension, join(out, basename(extension)), target);
+			copySharedEditorFiles(out, target);
+			expect(existsSync(join(out, 'xcode/package.json'))).toBe(false);
+			expect(existsSync(join(out, 'xcode/extension.js'))).toBe(false);
+			expect(require(join(out, 'memory-graph/../xcode-catalogs/html')).page).toBeFunction();
+			expect(require(join(out, 'xcode-catalogs/catalog-index')).indexCatalog).toBeFunction();
+			expect(require(join(out, 'xcode/lib/safe')).insideWorkspace).toBeFunction();
+			expect(existsSync(join(out, 'xcode/webview/ui/islands.css'))).toBe(true);
+		} finally {
+			rmSync(out, { recursive: true, force: true });
+		}
+	}
 });
 
 test("a package ships js-debug's Windows module of its own target only", () => {
