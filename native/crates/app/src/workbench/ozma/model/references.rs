@@ -90,6 +90,13 @@ impl Model {
         } else {
             self.reference_source(row, col).ok_or("Missing reference binding.")?
         };
+        if let Some(view) = self.reference_options(row, col, home)? {
+            source["view"] = view;
+        }
+        Ok(source)
+    }
+
+    pub(in crate::workbench::ozma) fn reference_options(&self, row: Option<usize>, col: usize, home: &str) -> Result<Option<Value>, &'static str> {
         for key in ["options_view", "entries_view", "constraint_view"] {
             let link = if let Some(r) = row {
                 self.attr(r, col, key)
@@ -97,11 +104,10 @@ impl Model {
                 self.column_attrs[col].get(key).unwrap_or(&self.attrs[key])
             };
             if !link.is_null() {
-                source["view"] = navigation::target(link, home, None).filter(|q| q["new"] != true).ok_or("Invalid options view.")?;
-                break;
+                return navigation::target(link, home, None).filter(|q| q["new"] != true).map(Some).ok_or("Invalid options view.");
             }
         }
-        Ok(source)
+        Ok(None)
     }
 
     pub fn array_label(&self, row: usize, col: usize, value: &Value) -> String {

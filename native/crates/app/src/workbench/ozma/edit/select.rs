@@ -173,6 +173,8 @@ impl View {
         child.live = std::mem::take(&mut self.live);
         child.cache = std::mem::take(&mut self.cache);
         self.frames.clear();
+        self.copied_refs = None;
+        self.range = None;
         let parent = std::mem::replace(self, child);
         self.parent = Some(Box::new(parent));
         Ok(())

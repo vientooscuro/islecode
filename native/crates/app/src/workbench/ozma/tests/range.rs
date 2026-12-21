@@ -1,4 +1,7 @@
 //! OzmaCRM Table.vue moveCursor, expandSelection and copySelectedCells.
+#[path = "range_patch.rs"]
+mod patch;
+
 use super::*;
 use gpui::{Modifiers, MouseButton, Pixels, Point, point, px};
 
@@ -111,6 +114,13 @@ fn child_range_excludes_inaccessible_cells_and_yields_to_search(cx: &mut gpui::T
     cx.simulate_click(p, Modifiers::none());
     cx.simulate_keystrokes("shift-right shift-down cmd-c");
     assert_eq!(clipboard(cx), "\t\n\tTag 1\n");
+    cx.simulate_click(p, Modifiers::none());
+    cx.update(|_, cx| cx.write_to_clipboard(gpui::ClipboardItem::new_string("Denied".into())));
+    cx.simulate_keystrokes("cmd-v");
+    wb.update(cx, |wb, _| {
+        let view = wb.ozma.as_ref().unwrap();
+        assert!(!view.dirty() && !view.status.is_empty());
+    });
     click(cx, "ozma-child-1-input");
     cx.simulate_input("Query");
     cx.simulate_keystrokes("cmd-a cmd-c");

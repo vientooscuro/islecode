@@ -50,6 +50,11 @@ pub struct Cell {
 }
 
 impl Cell {
+    // An update can be projected by many columns and many joined rows.
+    pub(super) fn binding(&self) -> Option<impl Ord + '_> {
+        self.field.as_ref()
+    }
+
     pub fn card_text(&self) -> &str {
         self.card_text.as_deref().unwrap_or(&self.display)
     }
@@ -650,6 +655,11 @@ impl Model {
     }
 
     pub fn edit(&mut self, row: usize, col: usize, input: Option<&str>) -> Result<(), String> {
+        let Some(value) = self.input_value(row, col, input)? else { return Ok(()) };
+        self.patch(vec![(row, col, value)])
+    }
+
+    pub(super) fn input_value(&self, row: usize, col: usize, input: Option<&str>) -> Result<Option<Value>, String> {
         let cell = self.editable(row, col)?;
         let value = match input {
             Some(input) if !input.trim().is_empty() => {
@@ -657,7 +667,7 @@ impl Model {
                     let input = input.trim();
                     // An unchanged localized minute can hide seconds or a DST offset.
                     if self.input(row, col) == input {
-                        return Ok(());
+                        return Ok(None);
                     }
                     parse_value(&cell.kind, input).or_else(|_| self.calendar_format(row, col, true).parse(kind, input, self.value(row, col).as_str()))?
                 } else if self.attr(row, col, "allow_signed_grouped_number") == true
@@ -671,7 +681,7 @@ impl Model {
             }
             _ => Value::Null,
         };
-        self.patch(vec![(row, col, value)])
+        Ok(Some(value))
     }
 
     pub(super) fn editable(&self, row: usize, col: usize) -> Result<&Cell, &'static str> {

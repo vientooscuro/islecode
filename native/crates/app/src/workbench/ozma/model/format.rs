@@ -193,15 +193,11 @@ impl Model {
             .or_else(|| (!cell.dirty).then_some(cell.pun.as_deref()).flatten())
     }
 
-    pub(in crate::workbench::ozma) fn inspectable(&self, row: usize, col: usize) -> bool {
+    pub(in crate::workbench::ozma) fn public_field(&self, row: usize, col: usize) -> bool {
         let cell = &self.rows[row][col];
         let info = &self.column_info[col];
-        let value = self.value(row, col);
         let visible = self.attr(row, col, "visible");
-        if value.is_null()
-            || value.as_str() == Some("")
-            || cell.display.is_empty()
-            || cell.media.is_some()
+        !(cell.media.is_some()
             || self.deleted(row)
             || !self.text_control(row, col)
             || !cell.dirty && cell.pun.is_some() && matches!(info["punType"]["type"].as_str(), Some("json" | "array"))
@@ -214,8 +210,14 @@ impl Model {
             || [&cell.attrs, &self.column_attrs[col], &self.row_attrs[row], &self.attrs].iter().any(|a| {
                 a["hidden"] == true || a["disabled"] == true || a["password"] == true || a["sensitive"] == true
                     || self.attrs["type"] != "form" && a["soft_disabled"] == true
-            })
-        {
+            }))
+    }
+
+    pub(in crate::workbench::ozma) fn inspectable(&self, row: usize, col: usize) -> bool {
+        let cell = &self.rows[row][col];
+        let info = &self.column_info[col];
+        let value = self.value(row, col);
+        if value.is_null() || value.as_str() == Some("") || cell.display.is_empty() || !self.public_field(row, col) {
             return false;
         }
         match cell.kind["type"].as_str() {

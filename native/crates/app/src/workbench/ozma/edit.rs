@@ -68,6 +68,25 @@ impl View {
         Ok(())
     }
 
+    pub(super) fn patch_at(
+        &mut self, scope: usize, changes: Vec<(usize, usize, Value)>, labels: Vec<(usize, usize, String)>, cx: &mut Context<Workbench>,
+    ) -> Result<(), String> {
+        if !self.idle() || !self.can_edit_at(scope) {
+            return Err("This view is read-only.".into());
+        }
+        for &(r, c, _) in &changes {
+            self.guard_related(scope, r, c)?;
+        }
+        let cells = changes.iter().map(|(r, c, _)| (*r, Some(*c))).collect::<Vec<_>>();
+        let model = self.model_at_mut(scope).ok_or("No view loaded.")?;
+        model.patch(changes)?;
+        for (row, col, label) in labels {
+            model.set_label(row, col, label);
+        }
+        self.changed_at(scope, cells, cx);
+        Ok(())
+    }
+
     fn remove_rows(&mut self, scope: usize, rows: &[usize], cx: &mut Context<Workbench>) -> Result<(), String> {
         if !self.can_edit_at(scope) || self.dirty_children(scope, rows) {
             return Err("Save or discard the related changes before removing this record.".into());
@@ -123,16 +142,8 @@ impl Workbench {
         if let Some(view) = self.ozma.as_mut().filter(|v| v.idle())
             && view.can_edit_at(scope)
         {
-            if let Err(message) = changes.iter().try_for_each(|(r, c, _)| view.guard_related(scope, *r, *c)) {
-                return self.ozma_error(message, cx);
-            }
-            let Some(model) = view.model_at_mut(scope) else {
-                return;
-            };
-            let cells = changes.iter().map(|(r, c, _)| (*r, Some(*c))).collect::<Vec<_>>();
-            match model.patch(changes) {
-                Ok(()) => view.changed_at(scope, cells, cx),
-                Err(message) => view.status = message,
+            if let Err(message) = view.patch_at(scope, changes, Vec::new(), cx) {
+                view.status = message;
             }
             cx.notify();
         }

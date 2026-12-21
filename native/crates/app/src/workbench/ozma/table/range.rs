@@ -1,15 +1,14 @@
 //! OzmaCRM Table.vue moveCursor, expandSelection and copySelectedCells.
 //! Coordinates are in the current Grid projection, never in response order.
+mod clipboard;
+pub(in crate::workbench::ozma) use clipboard::References;
 use super::super::{Layout, TabId, Ticket};
 use super::{Grid, Model, Projection, TECHNICAL, View, Workbench};
 use gpui::{
-    ClickEvent, ClipboardItem, Context, Div, FocusHandle, Keystroke, MouseButton, MouseDownEvent, MouseMoveEvent, MouseUpEvent,
+    ClickEvent, Context, Div, FocusHandle, Keystroke, MouseButton, MouseDownEvent, MouseMoveEvent, MouseUpEvent,
     Pixels, Point, Stateful, Window, point, prelude::*, px,
 };
 use std::{ops::RangeInclusive, rc::Rc};
-
-const MAX_CELLS: usize = 10_000;
-const MAX_BYTES: usize = 4 * 1024 * 1024;
 
 #[derive(Clone, Copy, PartialEq, Eq)]
 struct Pos {
@@ -17,6 +16,7 @@ struct Pos {
     col: usize,
 }
 
+#[derive(Clone)]
 pub(in crate::workbench::ozma) struct Selection {
     ticket: Ticket,
     scope: usize,
@@ -39,36 +39,6 @@ impl Selection {
 
     pub(super) fn highlight(&self, row: usize, col: usize) -> Option<bool> {
         (self.rows().contains(&row) && self.cols().contains(&col)).then_some(self.cursor == Pos { row, col })
-    }
-
-    fn copy(&self, grid: &Grid, model: &Model) -> Result<ClipboardItem, &'static str> {
-        let rows = &grid.rows[self.rows()];
-        let cols = &grid.cols[self.cols()];
-        if rows.len().saturating_mul(cols.len()) > MAX_CELLS {
-            return Err("Select fewer cells to copy.");
-        }
-        let mut text = String::new();
-        for &row in rows {
-            for (index, &col) in cols.iter().enumerate() {
-                if index != 0 {
-                    text.push('\t');
-                }
-                if let Some(value) = model.inspection_text(row, col) {
-                    if value.starts_with('"') || value.contains(['\t', '\r', '\n']) {
-                        text.push('"');
-                        text.push_str(&value.replace('"', "\"\""));
-                        text.push('"');
-                    } else {
-                        text.push_str(&value);
-                    }
-                }
-                if text.len() >= MAX_BYTES {
-                    return Err("The selected text exceeds 4 MiB.");
-                }
-            }
-            text.push('\n');
-        }
-        Ok(ClipboardItem::new_string(text))
     }
 }
 
@@ -114,9 +84,11 @@ impl Projection {
         if pos.y < viewport.top() || pos.y >= viewport.bottom() {
             return None;
         }
-        let x = f32::from(pos.x - grid.scroll.bounds().left());
+        // A newly loaded child can receive a click before the first post-layout redraw.
+        let bounds = grid.scroll.bounds();
+        let x = f32::from(pos.x - bounds.left());
         let mut left = TECHNICAL * (u8::from(self.selection) + u8::from(self.links)) as f32;
-        if x < left || x >= self.viewport - self.tools {
+        if x < left || x >= f32::from(bounds.size.width) - self.tools {
             return None;
         }
         let mut scroll = self.fixed + self.scroll;
@@ -208,25 +180,14 @@ impl Workbench {
 
     fn focused_range(&self, window: &Window) -> Option<(&View, &Selection)> {
         let view = self.ozma.as_ref()?;
-        if !self.workspace_trust.is_trusted() || self.quick_inputs.current().is_some() || self.ozma.draining()
+        let range = view.current_range()?;
+        if !range.focus.is_focused(window) || !self.workspace_trust.is_trusted() || self.quick_inputs.current().is_some() || self.ozma.draining()
+            || self.marked_text.is_some() || self.input_composing()
             || !self.ozma.selected(view.tab) || self.editors.active_tab().and_then(TabId::of) != Some(view.tab)
         {
             return None;
         }
-        let range = view.current_range()?;
-        range.focus.is_focused(window).then_some((view, range))
-    }
-
-    pub(in crate::workbench) fn ozma_range_clipboard(&mut self, command: &str, window: &Window, cx: &mut Context<Self>) -> bool {
-        if command != "editor.action.clipboardCopyAction" {
-            return false;
-        }
-        let Some((view, range)) = self.focused_range(window) else { return false };
-        match range.copy(view.grid_at(range.scope), view.model_at(range.scope).unwrap()) {
-            Ok(item) => cx.write_to_clipboard(item),
-            Err(message) => self.ozma_error(message, cx),
-        }
-        true
+        Some((view, range))
     }
 
     pub(in crate::workbench::ozma) fn ozma_range_key(&mut self, key: &Keystroke, window: &mut Window, cx: &mut Context<Self>) -> bool {
@@ -235,8 +196,16 @@ impl Workbench {
             return false;
         }
         if mods.platform || mods.control {
-            return key.key == "c" && !mods.shift && mods.platform != mods.control
-                && self.ozma_range_clipboard("editor.action.clipboardCopyAction", window, cx);
+            let command = match key.key.as_str() {
+                "c" => "editor.action.clipboardCopyAction",
+                "x" => "editor.action.clipboardCutAction",
+                "v" => "editor.action.clipboardPasteAction",
+                _ => return false,
+            };
+            return !mods.shift && mods.platform != mods.control && self.ozma_range_clipboard(command, window, cx);
+        }
+        if !mods.shift && matches!(key.key.as_str(), "backspace" | "delete") {
+            return self.ozma_range_clipboard("deleteRight", window, cx);
         }
         let Some((view, range)) = self.focused_range(window) else { return false };
         let scope = range.scope;
@@ -252,7 +221,7 @@ impl Workbench {
             "pagedown" => pos.row = (pos.row + 5).min(grid.rows.len() - 1),
             "enter" | "f2" if !mods.shift => {
                 let (row, col) = (grid.rows[pos.row], grid.cols[pos.col]);
-                if model.rows[row][col].select_allowed && !model.table_disabled(row, col) && model.attr(row, col, "visible") != false {
+                if model.public_field(row, col) && !model.table_disabled(row, col) {
                     self.ozma_edit_at(scope, row, col, window, cx);
                 }
                 return true;

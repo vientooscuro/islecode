@@ -249,6 +249,8 @@ impl View {
     fn navigate(&mut self) {
         self.frames.clear();
         self.search = Default::default();
+        self.copied_refs = None;
+        self.range = None;
         self.grid.filter.clone_from(&self.route.query.search);
         self.reset_input();
         if self.return_to.is_none() {

@@ -630,6 +630,7 @@ impl View {
         // intercept the next Retry while its model is unavailable.
         self.inspector = None;
         self.range = None;
+        self.copied_refs = None;
         if self.page_dirty(scope) || self.uncertain {
             // A denied reconciliation must neither expose the old rows nor make the
             // outstanding changes eligible for another transaction.
