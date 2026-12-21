@@ -996,6 +996,35 @@ fn native_special_menu_separates_nested_categories_and_keeps_four_columns(cx: &m
 }
 
 #[gpui::test]
+fn native_special_embedded_history_wraps_long_comments_under_a_compact_read_only_status(cx: &mut gpui::TestAppContext) {
+    let (wb, cx) = fixture(cx);
+    let window = cx.update(|window, _| window.window_handle());
+    cx.simulate_window_resize(window, gpui::size(gpui::px(510.), gpui::px(720.)));
+    let mut parent = project(7, "Parent", json!({"ref":{"name":"history"}}));
+    parent["result"]["columnAttributes"][2]["control_height"] = 210.into();
+    let mut request = open(&wb, cx, parent);
+    assert_eq!(sent(&mut request)["scope"], 1);
+    let _request = load(
+        &wb,
+        cx,
+        json!({
+            "info":{"columns":[{"name":"body","valueType":{"type":"string"}},{"name":"created","valueType":{"type":"datetime"}},{"name":"author"}]},
+            "result":{"attributes":{"type":"timeline"},
+                "columnAttributes":[{"timeline_message":true},{"timeline_datetime":true},{"timeline_username":true}],
+                "rows":[{"values":[{"value":"Long message with more than one line. ".repeat(10)},{"value":"2026-01-02T10:00:00Z"},{"value":"User"}]}]}
+        }),
+    );
+    let status = cx.debug_bounds("ozma-child-1-compose-readonly").unwrap();
+    let message = cx.debug_bounds("ozma-event-cell-1-0-0").unwrap();
+    assert!(status.size.height <= gpui::px(24.), "{status:?}");
+    assert!(message.size.height > gpui::px(60.), "{message:?}");
+    assert!(
+        message.right() <= status.right() && message.left() - status.left() <= gpui::px(40.),
+        "{status:?} {message:?}"
+    );
+}
+
+#[gpui::test]
 fn centered_menu_keeps_both_ends_reachable_and_centers_short_content(cx: &mut gpui::TestAppContext) {
     use gpui::{ScrollDelta, ScrollEvent, point, px};
     for count in [1, 11] {

@@ -1,8 +1,9 @@
 //! OzmaCRM views/Timeline.vue, views/timeline/Phenom.vue and Avatar.vue.
 use super::{Model, View, Workbench};
+use crate::theme::{color_mix, contrast_ratio, is_lighter};
 use crate::workbench::hover::{HoverContent, HoverOptions};
 use chrono::{DateTime, Datelike, Local, NaiveDateTime, TimeZone};
-use gpui::{AnyElement, ClickEvent, Context, Div, FontWeight, ListAlignment, ListState, Role, Window, div, hsla, list, prelude::*, px, white};
+use gpui::{AnyElement, ClickEvent, Context, Div, FontWeight, ListAlignment, ListState, Rgba, Role, Window, div, hsla, list, prelude::*, px, rgb};
 use serde_json::Value;
 use std::cell::RefCell;
 
@@ -162,39 +163,65 @@ impl Timeline {
     }
 }
 
-fn avatar(name: &str) -> Div {
+fn avatar(name: &str, surface: Option<Rgba>) -> Div {
     // Match JavaScript's UTF-16 units and signed 32-bit shift in Avatar.vue.
     let hash = name
         .encode_utf16()
         .fold(0_i32, |h, u| h.wrapping_shl(8u32.wrapping_sub(h as u32)).wrapping_add(i32::from(u)));
     let initials = name.split(' ').take(2).filter_map(|word| word.chars().next()).collect::<String>().to_uppercase();
+    let hue = hash.rem_euclid(360) as f32 / 360.;
+    let (bg, ink) = if let Some(surface) = surface {
+        let light = is_lighter(surface);
+        let tint = hsla(hue, 0.68, 0.52, 1.).into();
+        let bg = color_mix(tint, if light { 0.17 } else { 0.26 }, surface);
+        (bg, hsla(hue, 0.63, if light { 0.27 } else { 0.78 }, 1.).into())
+    } else {
+        (hsla(hue, 0.6, 0.6, 1.).into(), rgb(0xffffff))
+    };
+    let fg = if contrast_ratio(ink, bg) >= 4.5 {
+        ink
+    } else if contrast_ratio(rgb(0xffffff), bg) >= 4.5 {
+        rgb(0xffffff)
+    } else {
+        rgb(0x000000)
+    };
     div()
         .flex()
         .items_center()
         .justify_center()
-        .size(px(30.))
-        .rounded(px(4.))
-        .bg(hsla(hash.rem_euclid(360) as f32 / 360., 0.6, 0.6, 1.))
-        .text_size(px(15.))
+        .size(px(if surface.is_some() { 28. } else { 30. }))
+        .rounded(px(if surface.is_some() { 8. } else { 4. }))
+        .bg(bg)
+        .text_size(px(if surface.is_some() { 13. } else { 15. }))
         .font_weight(FontWeight::BOLD)
-        .text_color(white())
+        .text_color(fg)
         .child(initials)
 }
 
 impl Workbench {
     pub(in crate::workbench::ozma) fn ozma_timeline(&self, view: &View, model: &Model, window: &Window, cx: &mut Context<Self>) -> AnyElement {
         let p = self.ozma_palette();
+        let native = view.design.native();
+        let scope = model.scope;
         let mut body = div()
             .bg(p.surface)
-            .text_size(px(16.))
-            .line_height(px(24.))
+            .text_size(px(if native { 13. } else { 16. }))
+            .line_height(px(if native { 19. } else { 24. }))
+            .when(native && scope == 0, |el| {
+                el.rounded(px(crate::workbench::islands::CARD_RADIUS)).border_1().border_color(p.card_border)
+            })
             .flex()
             .flex_col()
             .min_w_0()
             .min_h_0()
             .flex_1()
-            .p(px(16.));
-        let scope = model.scope;
+            .p(px(if !native {
+                16.
+            } else if scope == 0 {
+                12.
+            } else {
+                8.
+            }));
         let cols = match view.grid_at(scope).timeline.prepare(model) {
             Ok(cols) => cols,
             Err(message) => return body.child(message).into_any_element(),
@@ -205,7 +232,7 @@ impl Workbench {
                     .flex_none()
                     .flex()
                     .flex_col()
-                    .mb(px(16.))
+                    .mb(px(if native { 8. } else { 16. }))
                     .gap(px(6.))
                     .child(self.ozma_input_field(view, window, cx))
                     .child(
@@ -240,22 +267,25 @@ impl Workbench {
                     .flex()
                     .items_center()
                     .gap(px(8.))
-                    .mb(px(16.))
-                    .h(px(if writable { 48. } else { 36. }))
-                    .px(px(12.))
-                    .rounded(px(8.))
-                    .border_1()
-                    .bg(crate::theme::color_mix(p.control, 0.16, p.page))
-                    .border_color(p.border)
+                    .mb(px(if native { 8. } else { 16. }))
+                    .when(native, |el| el.h(px(if writable { 36. } else { 20. })))
+                    .when(!native, |el| el.h(px(if writable { 48. } else { 36. })))
+                    .when(writable || !native, |el| {
+                        el.px(px(if native { 10. } else { 12. }))
+                            .rounded(px(if native { 6. } else { 8. }))
+                            .border_1()
+                            .bg(if native { p.header } else { color_mix(p.control, 0.16, p.page) })
+                            .border_color(p.border)
+                    })
                     .text_color(p.muted)
-                    .when(!writable, |el| el.text_size(px(13.)).child(self.icon("lock", 16., 14., p.muted)))
+                    .when(!writable, |el| el.text_size(px(if native { 12. } else { 13. })).child(self.icon("lock", 16., 14., p.muted)))
                     .child(div().flex_1().min_w_0().truncate().child(if writable { "Write a Comment…" } else { label }))
                     .when(enabled, |el| {
                         el.tab_index(0)
                             .cursor_pointer()
                             .hover(|el| el.border_color(p.focus))
                             .focus_visible(move |el| el.border_color(p.focus))
-                            .child(div().font_weight(FontWeight::BOLD).child("Send"))
+                            .child(div().font_weight(if native { FontWeight::SEMIBOLD } else { FontWeight::BOLD }).child("Send"))
                             .on_click(self.ozma_listener(cx, move |wb, _: &ClickEvent, window, cx| wb.ozma_add_field(scope, col, window, cx)))
                     }),
             );
@@ -275,8 +305,7 @@ impl Workbench {
                 .aria_label("Timeline")
                 .flex_1()
                 .min_h_0()
-                .px(px(8.))
-                .py(px(4.))
+                .when(!native, |el| el.px(px(8.)).py(px(4.)))
                 .child(events),
         )
         .into_any_element()
@@ -286,6 +315,7 @@ impl Workbench {
         let Some(view) = self.ozma.as_ref() else { return div().into_any_element() };
         let Some(model) = view.model_at(scope) else { return div().into_any_element() };
         let p = self.ozma_palette();
+        let native = view.design.native();
         let cache = view.grid_at(scope).timeline.events.borrow();
         let Some(events) = cache.as_ref() else {
             return div().into_any_element();
@@ -317,8 +347,9 @@ impl Workbench {
         let timestamp = div()
             .relative()
             .flex_none()
-            .text_size(px(12.8))
-            .text_color(self.color("descriptionForeground"))
+            .max_w_full()
+            .text_size(px(if native { 12. } else { 12.8 }))
+            .text_color(if native { p.muted } else { self.color("descriptionForeground") })
             .child(label)
             .child(self.hover_target(
                 ("ozma-time", row),
@@ -329,23 +360,37 @@ impl Workbench {
             .flex()
             .items_center()
             .flex_wrap()
+            .min_w_0()
             .gap(px(6.))
-            .when_some(username, |el, text| el.child(div().font_weight(FontWeight::BOLD).child(text.to_owned())));
-        let mut content = div().min_w_0().flex().when(event, |el| el.flex_wrap().gap(px(4.))).when(!event, |el| {
-            el.flex_col()
-                .mt(px(4.))
-                .p(px(4.))
-                .px(px(8.))
-                .border_1()
-                .border_color(p.border)
-                .rounded(px(4.))
-                .bg(p.surface)
-        });
+            .when(native, |el| el.gap_y(px(1.)))
+            .when_some(username, |el, text| {
+                el.child(
+                    div()
+                        .min_w_0()
+                        .max_w_full()
+                        .font_weight(if native { FontWeight::SEMIBOLD } else { FontWeight::BOLD })
+                        .child(text.to_owned()),
+                )
+            });
+        let mut content = div()
+            .min_w_0()
+            .max_w_full()
+            .flex()
+            .when(event, |el| el.flex_wrap().gap(px(4.)))
+            .when(!event, |el| el.flex_col().mt(px(if native { 2. } else { 4. })))
+            .when(!event && !native, |el| {
+                el.py(px(4.)).px(px(8.)).border_1().border_color(p.border).rounded(px(4.)).bg(p.surface)
+            });
         for (col, cell) in model.rows[row].iter().enumerate() {
             if !cols.visible(model, row, col) {
                 continue;
             }
-            let text = div().min_w_0().child(cell.card_text().to_owned());
+            let text = div()
+                .debug_selector(move || format!("ozma-event-cell-{scope}-{row}-{col}"))
+                .min_w_0()
+                .max_w_full()
+                .whitespace_normal()
+                .child(cell.card_text().to_owned());
             content = if cell.editable && view.idle() {
                 content.child(
                     text.id(("ozma-event-cell", row * model.columns.len() + col))
@@ -354,31 +399,42 @@ impl Workbench {
                         .tab_index(0)
                         .cursor_pointer()
                         .hover(|el| el.bg(self.color("toolbar.hoverBackground")))
+                        .focus_visible(move |el| el.bg(p.selected))
                         .on_click(self.ozma_listener(cx, move |wb, _: &ClickEvent, window, cx| wb.ozma_edit_at(scope, row, col, window, cx))),
                 )
             } else {
                 content.child(text)
             };
         }
-        let mut item = div().flex_1().min_w_0().flex().flex_col();
-        if event {
-            heading = heading.child(content);
-            item = item.child(heading).child(timestamp);
-        } else {
-            item = item.child(heading.child(timestamp)).child(content);
-        }
-        div()
+        let tools = self.ozma_row_tools_at(scope, row, cx);
+        let item = div().flex_1().min_w_0().flex().flex_col();
+        let row = div()
             .id(("ozma-event", row))
+            .group("ozma-row")
             .role(Role::ListItem)
             .flex()
             .items_start()
             .w_full()
-            .min_h(px(56.))
-            .pb(px(8.))
-            .child(div().w(px(40.)).flex_none().children(username.map(avatar)))
-            .child(item)
-            .child(self.ozma_row_tools_at(scope, row, cx))
-            .into_any_element()
+            .min_h(px(if native { 48. } else { 56. }))
+            .pb(px(if native { 10. } else { 8. }))
+            .when(username.is_some() || !native, |el| {
+                el.child(div().w(px(if native { 36. } else { 40. })).flex_none().children(username.map(|name| {
+                    avatar(name, native.then_some(p.surface)).when(self.theme.kind.is_high_contrast(), |el| {
+                        el.bg(p.surface).text_color(p.text).border_1().border_color(p.control)
+                    })
+                })))
+            });
+        if event {
+            heading = heading.child(content);
+            row.child(item.child(heading).child(timestamp)).child(tools)
+        } else if native {
+            // Row controls share the byline so the comment can use the full width of a narrow form panel.
+            let byline = div().flex().items_center().child(heading.flex_1().child(timestamp)).child(tools);
+            row.child(item.child(byline).child(content))
+        } else {
+            row.child(item.child(heading.child(timestamp)).child(content)).child(tools)
+        }
+        .into_any_element()
     }
 }
 
@@ -386,6 +442,18 @@ impl Workbench {
 mod tests {
     use super::*;
     use serde_json::json;
+
+    #[test]
+    fn native_special_avatar_initials_contrast_even_on_lime() {
+        for surface in [Some(rgb(0xffffff)), Some(rgb(0x191a1c)), None] {
+            for name in ["Ирина", "Марк", "Анна", "Максим"] {
+                let mut avatar = avatar(name, surface);
+                let style = avatar.style();
+                let bg = style.background.as_ref().unwrap().color().unwrap().as_solid().unwrap();
+                assert!(contrast_ratio(bg.into(), style.text.color.unwrap().into()) >= 4.5, "{surface:?} {name}");
+            }
+        }
+    }
 
     #[test]
     fn comment_prefills_skip_computed_and_noninsertable_metadata() {
