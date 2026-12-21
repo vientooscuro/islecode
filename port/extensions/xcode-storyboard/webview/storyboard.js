@@ -44,7 +44,7 @@
 	const title = toolbar.appendChild(h('span', { class: 'title', text: 'Loading…' }));
 	const tools = toolbar.appendChild(h('div', { class: 'tools' }));
 	toolbar.append(h('span', { class: 'spacer' }));
-	toolbar.append(h('button', { text: 'Validate', title: 'Compile with ibtool and list its errors and warnings', onclick: () => send({ type: 'validate' }) }));
+	if (document.body.dataset.mac === 'true') toolbar.append(h('button', { text: 'Validate', title: 'Compile with ibtool and list its errors and warnings', onclick: () => send({ type: 'validate' }) }));
 	toolbar.append(h('button', { class: 'secondary', text: 'Open as Text', title: 'Reopen this file in the text editor', onclick: () => send({ type: 'openText' }) }));
 
 	const layout = vscode.getState?.() ?? {};

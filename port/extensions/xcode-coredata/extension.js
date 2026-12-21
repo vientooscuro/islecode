@@ -17,6 +17,6 @@ exports.activate = context => {
 		vscode.commands.registerCommand('rscode.xcodeCoreData.setCurrentVersion', run('setCurrentVersion')),
 		vscode.commands.registerCommand('rscode.xcodeCoreData.compareVersions', run('compareVersions')),
 		vscode.commands.registerCommand('rscode.xcodeCoreData.generateSubclasses', run('generateSubclasses')),
-		vscode.commands.registerCommand('rscode.xcodeCoreData.validate', run('validate')),
 	);
+	if (process.platform === 'darwin') context.subscriptions.push(vscode.commands.registerCommand('rscode.xcodeCoreData.validate', run('validate')));
 };

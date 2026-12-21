@@ -31,7 +31,9 @@ activate({ subscriptions: [], extensionUri: { path: '/ext' } });
 
 test('registers the editor and the command', () => {
 	expect(Object.keys(registered)).toEqual(['rscode.storyboard']);
-	expect(Object.keys(commands).sort()).toEqual(['rscode.xcodeStoryboard.newStoryboard', 'rscode.xcodeStoryboard.newXib', 'rscode.xcodeStoryboard.reopenAsText', 'rscode.xcodeStoryboard.validate']);
+	const expected = ['rscode.xcodeStoryboard.newStoryboard', 'rscode.xcodeStoryboard.newXib', 'rscode.xcodeStoryboard.reopenAsText'];
+	if (process.platform === 'darwin') expected.push('rscode.xcodeStoryboard.validate');
+	expect(Object.keys(commands).sort()).toEqual(expected);
 });
 
 test('a document opens in a locked down webview and edits go through a WorkspaceEdit', async () => {

@@ -2,6 +2,7 @@
 const vscode = require('vscode');
 
 const VIEW_TYPE = 'rscode.storyboard';
+const mac = process.platform === 'darwin';
 
 exports.activate = context => {
 	const problems = require('./problems');
@@ -9,10 +10,10 @@ exports.activate = context => {
 		problems.register(context),
 		vscode.commands.registerCommand('rscode.xcodeStoryboard.newStoryboard', uri => require('./new-document').create(uri, 'storyboard')),
 		vscode.commands.registerCommand('rscode.xcodeStoryboard.newXib', uri => require('./new-document').create(uri, 'xib')),
-		vscode.commands.registerCommand('rscode.xcodeStoryboard.validate', uri => problems.validate(context, uri)),
 		vscode.window.registerCustomEditorProvider(VIEW_TYPE, { resolveCustomTextEditor: (document, panel) => resolve(context, document, panel) }, { supportsMultipleEditorsPerDocument: false }),
 		vscode.commands.registerCommand('rscode.xcodeStoryboard.reopenAsText', () => vscode.commands.executeCommand('workbench.action.reopenTextEditor')),
 	);
+	if (mac) context.subscriptions.push(vscode.commands.registerCommand('rscode.xcodeStoryboard.validate', uri => problems.validate(context, uri)));
 };
 
 function resolve(context, document, panel) {
@@ -47,8 +48,8 @@ function resolve(context, document, panel) {
 			}
 			return vscode.workspace.applyEdit(change);
 		},
-		render: options => renderOn(context, document, options),
-		validate: text => validateText(context, document, text),
+		render: mac ? options => renderOn(context, document, options) : undefined,
+		validate: mac ? text => validateText(context, document, text) : undefined,
 		inspectables: async (name, signal) => vscode.workspace.isTrusted ? require('./code').inspectables(name, document.uri, signal) : [],
 		classSource: className => require('./code').classSource(className),
 		gotoCode: (className, member) => require('./code').gotoCode(className, member),
