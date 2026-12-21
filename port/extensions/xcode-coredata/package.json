@@ -106,7 +106,7 @@
 				},
 				{
 					"command": "rscode.xcodeCoreData.newModel",
-					"when": "rscode.xcode.active"
+					"when": "(rscode.xcode.active || !isMac && !remoteName && workspaceFolderCount > 0)"
 				},
 				{
 					"command": "rscode.xcodeCoreData.reopenAsText",
@@ -145,7 +145,7 @@
 				},
 				{
 					"command": "rscode.xcodeCoreData.newModel",
-					"when": "explorerResourceIsFolder && rscode.xcode.active && !(resourcePath =~ /\\.xcdatamodeld?$/)",
+					"when": "explorerResourceIsFolder && (rscode.xcode.active || !isMac && !remoteName && workspaceFolderCount > 0) && !(resourcePath =~ /\\.xcdatamodeld?$/)",
 					"group": "2_workspace@11"
 				}
 			]

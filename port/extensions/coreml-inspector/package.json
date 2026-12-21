@@ -116,7 +116,7 @@
 				{
 					"id": "rscode.coremlInspector.models",
 					"name": "Core ML Models",
-					"when": "rscode.xcode.active",
+					"when": "(rscode.xcode.active || !isMac && !remoteName && workspaceFolderCount > 0)",
 					"visibility": "collapsed"
 				}
 			]

@@ -84,11 +84,11 @@
 				},
 				{
 					"command": "rscode.xcodeStoryboard.newStoryboard",
-					"when": "rscode.xcode.active"
+					"when": "(rscode.xcode.active || !isMac && !remoteName && workspaceFolderCount > 0)"
 				},
 				{
 					"command": "rscode.xcodeStoryboard.newXib",
-					"when": "rscode.xcode.active"
+					"when": "(rscode.xcode.active || !isMac && !remoteName && workspaceFolderCount > 0)"
 				},
 				{
 					"command": "rscode.xcodeStoryboard.validate",
@@ -98,12 +98,12 @@
 			"explorer/context": [
 				{
 					"command": "rscode.xcodeStoryboard.newStoryboard",
-					"when": "explorerResourceIsFolder && rscode.xcode.active",
+					"when": "explorerResourceIsFolder && (rscode.xcode.active || !isMac && !remoteName && workspaceFolderCount > 0)",
 					"group": "2_workspace@20"
 				},
 				{
 					"command": "rscode.xcodeStoryboard.newXib",
-					"when": "explorerResourceIsFolder && rscode.xcode.active",
+					"when": "explorerResourceIsFolder && (rscode.xcode.active || !isMac && !remoteName && workspaceFolderCount > 0)",
 					"group": "2_workspace@21"
 				}
 			]
