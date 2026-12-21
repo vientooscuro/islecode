@@ -72,7 +72,7 @@ impl Workbench {
                 match id {
                     "islecode.agents.team" => wb.confirm_agent_request(true, false, window, cx),
                     "islecode.agents.auto" => wb.confirm_agent_request(false, true, window, cx),
-                    "islecode.agents.sync" => wb.toggle_agent_sync(cx),
+                    "islecode.agents.sync" => wb.toggle_agent_sync(window, cx),
                     "islecode.agents.new" => wb.new_agent_chat(window, cx),
                     "islecode.agents.history" => wb.pick_agent_session(window, cx),
                     "islecode.agents.context" => wb.pick_agent_context(window, cx),
@@ -109,6 +109,30 @@ impl Workbench {
         }
     }
 
+    pub(super) fn agent_pick_input<T>(title: &str, choices: &[(String, String, T)]) -> QuickInput {
+        let mut input = QuickInput::new(0, Kind::QuickPick);
+        input.title = Some(title.to_owned());
+        input.placeholder = Some("Select an item".into());
+        input.match_on_description = true;
+        input.set_items(Self::agent_pick_entries(choices));
+        input
+    }
+
+    pub(super) fn agent_pick_entries<T>(choices: &[(String, String, T)]) -> Vec<Entry> {
+        choices
+            .iter()
+            .enumerate()
+            .map(|(i, (name, detail, _))| {
+                Entry::Item(Item {
+                    label: name.clone(),
+                    description: (!detail.is_empty()).then(|| detail.clone()),
+                    handle: i as i64,
+                    ..Default::default()
+                })
+            })
+            .collect()
+    }
+
     // Every picker is tied to its originating chat, including the time spent
     // waiting for a model catalog or an async confirmation.
     pub(super) fn agent_pick<T: 'static>(
@@ -120,24 +144,7 @@ impl Workbench {
         accept: impl FnOnce(&mut Self, T, &mut Window, &mut Context<Self>) + 'static,
     ) {
         let origin = self.agent_chat.active().generation.clone();
-        let mut input = QuickInput::new(0, Kind::QuickPick);
-        input.title = Some(title.to_owned());
-        input.placeholder = Some("Select an item".into());
-        input.match_on_description = true;
-        input.set_items(
-            choices
-                .iter()
-                .enumerate()
-                .map(|(i, (name, detail, _))| {
-                    Entry::Item(Item {
-                        label: name.clone(),
-                        description: (!detail.is_empty()).then(|| detail.clone()),
-                        handle: i as i64,
-                        ..Default::default()
-                    })
-                })
-                .collect(),
-        );
+        let input = Self::agent_pick_input(title, &choices);
         let picked = self.choose(input, window, cx);
         cx.spawn_in(window, async move |wb, cx| {
             let Some(i) = picked
@@ -230,37 +237,6 @@ impl Workbench {
         self.store_agent_sessions();
         self.focus_agent_chat(window, cx);
         cx.notify();
-    }
-
-    pub(super) fn pick_agent_session(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        self.sync_agent_history(cx);
-        let mut rows: Vec<(String, String, String)> = self
-            .agent_chat
-            .chats
-            .iter()
-            .map(|s| {
-                let state = match &s.job {
-                    Some(job) if job.permission.is_some() => "Approval Needed",
-                    Some(job) => job.label.as_str(),
-                    None if s.unread => "Unread",
-                    None if s.root.is_some() => "Worktree",
-                    None if s.shared.is_some() => "Shared",
-                    None if s.remote.is_some() => "Saved",
-                    _ => "Chat",
-                };
-                let label = if self.agent_chat.active().key == s.key {
-                    format!("$(check) {}", s.label())
-                } else {
-                    s.label()
-                };
-                (label, format!("{} · {state}", provider_name(s.provider)), s.key.clone())
-            })
-            .collect();
-        self.extend_agent_history_rows(&mut rows);
-        self.agent_pick("Switch Chat", rows, window, cx, |wb, key, window, cx| {
-            wb.select_agent_history(&key);
-            wb.selected_agent_changed(window, cx);
-        });
     }
 
     pub(super) fn pick_agent_model(&mut self, window: &mut Window, cx: &mut Context<Self>) {
@@ -408,7 +384,7 @@ impl Workbench {
                 );
             }
         }
-        if session.available() {
+        if session.available() && session.history_status().is_none() {
             add("Send to Both Agents...", "Draft, peer review and final response", Manage::Team(true, false));
             if cfg!(unix) && session.root.is_some() {
                 add("Run Autonomously...", "Allow shell commands for this request", Manage::Team(false, true));
@@ -452,7 +428,7 @@ impl Workbench {
             }
             if session.remote.is_some() {
                 add("Copy Session ID", "For the provider CLI", Manage::CopyId);
-                if session.shared.is_some() {
+                if session.shared.is_some() && session.history_status().is_none() && self.agent_sync_enabled() && self.agent_session_visible(session) {
                     add("Copy Resume Command", "Run in the same project folder", Manage::CopyResume);
                 }
                 if session.shared.is_none() {
@@ -628,7 +604,7 @@ impl Workbench {
     fn manage_agent_action(&mut self, action: Manage, window: &mut Window, cx: &mut Context<Self>) {
         match action {
             Manage::Team(team, auto) => self.confirm_agent_request(team, auto, window, cx),
-            Manage::Sync => self.toggle_agent_sync(cx),
+            Manage::Sync => self.toggle_agent_sync(window, cx),
             Manage::Shared(root) => {
                 let provider = self.agent_chat.active().provider;
                 if self.agent_sync_enabled() && self.agent_root_trusted(&root) && self.agent_chat.add(provider) {
@@ -696,7 +672,9 @@ impl Workbench {
             }
             Manage::CopyResume => {
                 let s = self.agent_chat.active();
-                if let Some(id) = s.remote.as_deref().filter(|id| agent_runtime::valid_id(id)) {
+                if self.agent_sync_enabled() && self.agent_session_visible(s) && s.history_status().is_none()
+                    && let Some(id) = s.remote.as_deref().filter(|id| agent_runtime::valid_id(id))
+                {
                     let command = match s.provider {
                         Provider::Codex => format!("codex resume {id}"),
                         Provider::Claude => format!("claude --resume {id}"),
@@ -748,9 +726,6 @@ impl Workbench {
                         wb.forget_agent_history(&session.key.clone());
                         if close {
                             wb.agent_chat.chats.remove(0);
-                            if wb.agent_chat.chats.is_empty() {
-                                wb.agent_chat.chats.push(Session::new(provider));
-                            }
                         } else {
                             let session = wb.agent_chat.active_mut();
                             if session.shared.is_none() {
@@ -768,7 +743,7 @@ impl Workbench {
                             session.notice = None;
                             session.title = None;
                         }
-                        wb.agent_chat.reset_view();
+                        wb.reset_agent_selection(provider);
                         wb.selected_agent_changed(window, cx);
                     },
                 );

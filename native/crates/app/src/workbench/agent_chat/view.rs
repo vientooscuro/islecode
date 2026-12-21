@@ -49,7 +49,7 @@ impl Workbench {
             let name = provider_name(provider);
             tabs = tabs.child(
                 self.debug_chip(id, name, selected, cx, move |wb, window, cx| {
-                    wb.agent_chat.select(provider);
+                    wb.select_agent_provider(provider);
                     wb.selected_agent_changed(window, cx);
                 })
                 .role(Role::Tab)
@@ -80,6 +80,11 @@ impl Workbench {
                 .on_click(cx.listener(|wb, _, window, cx| wb.pick_agent_model(window, cx))),
         );
         let current = chat.chats.iter().filter(|s| s.job.is_some() || s.unread).count();
+        let history_label = if session.turns.is_empty() && session.title.is_none() && session.root.is_none() && session.shared.is_none() {
+            "Chat History".to_owned()
+        } else {
+            session.label()
+        };
         let mut history = div()
             .id("agents-history")
             .debug_selector(|| "agents-history".into())
@@ -96,7 +101,7 @@ impl Workbench {
             .hover(move |v| v.bg(hover))
             .on_click(cx.listener(|wb, _, window, cx| wb.pick_agent_session(window, cx)))
             .child(self.icon("history", 22., 14., muted))
-            .child(div().flex_1().min_w_0().truncate().child(session.label()));
+            .child(div().flex_1().min_w_0().truncate().child(history_label));
         if current > 0 {
             history = history.child(
                 div()
@@ -127,6 +132,7 @@ impl Workbench {
             .child(top);
         if let Some(link) = &session.shared {
             let name = link.root.file_name().unwrap_or_default().to_string_lossy();
+            let state = if session.project_preview() { "Preview" } else { "Shared" };
             header = header.child(
                 div()
                     .px_2()
@@ -134,7 +140,7 @@ impl Workbench {
                     .truncate()
                     .text_size(px(12.))
                     .text_color(muted)
-                    .child(format!("Shared · {} · {name}", provider_name(session.provider))),
+                    .child(format!("{state} · {} · {name}", provider_name(session.provider))),
             );
         }
         if let Some(root) = &session.root {
@@ -359,7 +365,7 @@ impl Workbench {
             } else if chat.save {
                 "This project saves submitted messages locally and resumes CLI sessions."
             } else {
-                "Ask with the context you choose. History stays in this window."
+                "This new chat stays in this window. Open Chat History for earlier conversations."
             };
             let mut shortcuts =
                 div()
@@ -679,7 +685,7 @@ impl Workbench {
         let tools = tools.child(tool("agents-dictate", "mic", "Start Dictation", Self::dictate_agent_prompt));
         // Only the tools can wrap to a separate row in a narrow side bar.
         let mut message = div().flex().flex_1().flex_basis(px(180.)).min_w_0().items_end().gap(px(8.)).child(input);
-        if !session.loading && !session.reviewing() {
+        if !session.loading && !session.reviewing() && (busy || session.history_status().is_none()) {
             let enabled = if busy {
                 !session.stopped()
             } else {

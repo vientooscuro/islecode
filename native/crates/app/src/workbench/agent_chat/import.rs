@@ -1,44 +1,98 @@
 //! Provider logs are read-only. Only the provider CLI appends turns by UUID.
-use super::provider_log::read_chat;
+use super::provider_log::{LogState, chat_title, read_chat, read_summary};
 use super::*;
+use futures::future::{Either, select};
 #[cfg(test)]
 use serde_json::Value;
 use std::{
     collections::{HashMap, VecDeque},
     fs,
-    time::SystemTime,
+    time::{Duration, SystemTime},
 };
 
 const SYNC: &str = "islecode.agents.syncLocalHistory";
 
+const READING: &str = "Loading messages…";
+const BUSY: &str = "Waiting for the provider to finish this turn.";
+const PROJECT_ONLY: &str = "This chat used other folders. Only messages from this project are shown. Start a new chat to continue.";
+
 const RECENT: usize = 24;
 const MAX_FILES: usize = 4096;
+const POLL_INTERVAL: Duration = Duration::from_secs(2);
 
 #[derive(Default)]
 pub(super) struct Imports {
     watcher: Option<Arc<()>>,
-    loading: Option<Arc<()>>,
+    picker: Option<i64>,
+    generation: Arc<()>,
     items: Vec<Arc<Snapshot>>,
+    #[cfg(test)]
+    pub(super) directories: Option<(PathBuf, PathBuf)>,
 }
 
 struct Snapshot {
     id: String,
-    busy: bool,
+    state: LogState,
     path: PathBuf,
     root: PathBuf,
     modified: SystemTime,
     size: u64,
     provider: Provider,
-    key: String,
     turns: VecDeque<(String, String)>,
 }
 
-impl Workbench {
-    pub(super) fn agent_sync_enabled(&self) -> bool {
-        self.agent_chat.storage_ready && self.workspace_storage.lock().unwrap().get(SYNC) == Some("true")
+enum Choice {
+    Open(String),
+    Provider(Arc<Snapshot>),
+    Enable,
+}
+
+type HistoryRow = (String, String, Choice);
+
+impl Snapshot {
+    fn status(&self) -> Option<&'static str> {
+        match self.state {
+            LogState::Indexed(_) => Some(READING),
+            LogState::Busy => Some(BUSY),
+            LogState::ProjectOnly => Some(PROJECT_ONLY),
+            LogState::Ready => None,
+        }
     }
 
-    pub(super) fn toggle_agent_sync(&mut self, cx: &mut Context<Self>) {
+    fn title(&self) -> Option<String> {
+        match &self.state {
+            LogState::Indexed(title) => Some(title.clone()),
+            _ => self.turns.front().map(|(q, _)| chat_title(self.provider, q)),
+        }
+    }
+
+    fn row(self: &Arc<Self>) -> HistoryRow {
+        let label = self.title().unwrap_or_else(|| "Interrupted Chat".into());
+        let state = match self.state {
+            LogState::Indexed(_) => "Local",
+            LogState::Ready => "Shared",
+            LogState::ProjectOnly => "Preview",
+            LogState::Busy => "In Progress",
+        };
+        (label, format!("{} · {state}", provider_name(self.provider)), Choice::Provider(self.clone()))
+    }
+}
+
+impl Workbench {
+    pub(super) fn clear_agent_imports(&mut self) {
+        if let Some(input) = self.agent_chat.imports.picker.and_then(|id| self.quick_inputs.get_mut(id)) {
+            input.set_items(Vec::new());
+            input.busy = false;
+            input.placeholder = Some("Reopen Chat History to refresh project access".into());
+        }
+        self.agent_chat.imports = Imports::default();
+    }
+
+    pub(super) fn agent_sync_enabled(&self) -> bool {
+        self.agent_chat.storage_ready && matches!(self.workspace_storage.lock().unwrap().get(SYNC), None | Some("true"))
+    }
+
+    pub(super) fn toggle_agent_sync(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         if !self.agent_chat.storage_ready {
             self.agent_chat.active_mut().notice = Some("Project storage is unavailable.".into());
         } else if self.agent_sync_enabled() {
@@ -47,13 +101,13 @@ impl Workbench {
                 cx.notify();
                 return;
             }
-            self.workspace_storage.lock().unwrap().delete(SYNC);
-            self.agent_chat.imports = Imports::default();
+            self.workspace_storage.lock().unwrap().set(SYNC, "false".into());
+            self.clear_agent_imports();
             self.agent_chat.active_mut().notice = Some("Sync off. Shared chats are paused.".into());
         } else if self.workspace_folders().iter().any(|root| self.agent_root_trusted(root)) {
             self.workspace_storage.lock().unwrap().set(SYNC, "true".into());
-            self.agent_chat.active_mut().notice = Some("Reading recent local chats…".into());
-            self.sync_agent_history(cx);
+            self.agent_chat.active_mut().notice = None;
+            self.pick_agent_session(window, cx);
             self.watch_shared_chat(cx);
         } else {
             self.agent_chat.active_mut().notice = Some("Open a trusted local folder to sync chat history.".into());
@@ -61,89 +115,163 @@ impl Workbench {
         cx.notify();
     }
 
-    pub(super) fn sync_agent_history(&mut self, cx: &mut Context<Self>) {
-        if !self.agent_sync_enabled() || self.agent_chat.imports.loading.is_some() {
-            return;
-        }
+    pub(super) fn agent_session_visible(&self, session: &Session) -> bool {
+        session.shared.as_ref().is_none_or(|link| self.agent_root_trusted(&link.root))
+    }
+
+    fn open_agent_rows(&self) -> Vec<HistoryRow> {
+        self.agent_chat
+            .chats
+            .iter()
+            .filter(|s| self.agent_session_visible(s))
+            .map(|s| {
+                let state = match &s.job {
+                    Some(job) if job.permission.is_some() => "Approval Needed",
+                    Some(job) => job.label.as_str(),
+                    None if s.unread => "Unread",
+                    None if s.root.is_some() => "Worktree",
+                    None if s.project_preview() => "Preview",
+                    None if s.shared.is_some() => "Shared",
+                    None if s.remote.is_some() => "Saved",
+                    _ => "Chat",
+                };
+                let label = if self.agent_chat.active().key == s.key {
+                    format!("$(check) {}", s.label())
+                } else {
+                    s.label()
+                };
+                (label, format!("{} · {state}", provider_name(s.provider)), Choice::Open(s.key.clone()))
+            })
+            .collect()
+    }
+
+    // Like quickInputController.ts::pick, show the picker before the provider results arrive.
+    // Opening the panel or starting a private chat never scans the user's provider directories.
+    pub(super) fn pick_agent_session(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let mut rows = self.open_agent_rows();
+        let scope = Arc::new(());
         let roots: Vec<_> = self.workspace_folders().into_iter().filter(|root| self.agent_root_trusted(root)).collect();
-        if roots.is_empty() {
-            self.agent_chat.imports = Imports::default();
-            return;
-        }
-        let Some(home) = crate::home_dir().filter(|p| p.is_absolute()) else { return };
-        let stamp = Arc::new(());
-        self.agent_chat.imports.loading = Some(stamp.clone());
-        let old = self.agent_chat.imports.items.clone();
-        let read = cx.background_spawn(async move { scan(&home, &roots, old) });
-        cx.spawn(async move |wb, cx| {
-            let mut items = read.await;
-            let _ = wb.update(cx, |wb, cx| {
-                if !wb.agent_chat.imports.loading.as_ref().is_some_and(|token| Arc::ptr_eq(token, &stamp)) {
-                    return;
-                }
-                wb.agent_chat.imports.loading = None;
-                if !wb.agent_sync_enabled() {
-                    return;
-                }
-                items.retain(|entry| wb.agent_root_trusted(&entry.root));
-                let count = items.len();
-                wb.agent_chat.imports.items = items;
-                for s in &mut wb.agent_chat.chats {
-                    if s.notice.as_deref() == Some("Reading recent local chats…") {
-                        s.notice = Some(format!("Found {count} local chats. Use Switch Chat to continue a session."));
+        let mut placeholder = "Loading Codex and Claude Code chats…";
+        let scan = if !self.agent_chat.storage_ready {
+            placeholder = "Project storage is unavailable";
+            None
+        } else if roots.is_empty() {
+            placeholder = "Open a trusted folder to see provider history";
+            None
+        } else if !self.agent_sync_enabled() {
+            placeholder = "Search open chats";
+            rows.push(("Enable Provider History Sync".into(), "Show Codex and Claude Code chats in this project".into(), Choice::Enable));
+            None
+        } else {
+            let old = self.agent_chat.imports.items.clone();
+            let alive = Arc::downgrade(&scope);
+            let generation = Arc::downgrade(&self.agent_chat.imports.generation);
+            let directories = self.agent_chat.imports.directories();
+            if directories.is_none() {
+                placeholder = "Provider history is unavailable";
+            }
+            directories.map(|(codex, claude)| {
+                cx.background_spawn(async move {
+                    scan_dirs(&codex, &claude, &roots, old, || alive.strong_count() == 0 || generation.strong_count() == 0)
+                })
+            })
+        };
+
+        let mut input = Self::agent_pick_input("Switch Chat", &rows);
+        input.placeholder = Some(placeholder.into());
+        input.busy = scan.is_some();
+        let picked = self.choose(input, window, cx);
+        let Some(id) = self.quick_inputs.current().map(|p| p.id) else { return };
+        self.agent_chat.imports.picker = Some(id);
+        let origin = self.agent_chat.active().generation.clone();
+        let generation = Arc::downgrade(&self.agent_chat.imports.generation);
+        cx.spawn_in(window, async move |wb, cx| {
+            // Keep handles and keys in the same order. An immediate choice or Escape cancels
+            // the read without waiting for it or reopening the picker after it was replaced.
+            let result = if let Some(scan) = scan {
+                match select(picked, scan).await {
+                    Either::Left((result, _)) => result,
+                    Either::Right((items, picked)) => {
+                        let _ = wb.update_in(cx, |wb, window, cx| {
+                            if wb.quick_inputs.current().is_some_and(|p| p.id == id)
+                                && Arc::ptr_eq(&origin, &wb.agent_chat.active().generation)
+                                && generation.strong_count() > 0
+                                && wb.agent_sync_enabled()
+                            {
+                                wb.populate_agent_history(&mut rows, items, window, cx);
+                            }
+                        });
+                        picked.await
                     }
                 }
-                cx.notify();
+            } else {
+                picked.await
+            };
+            drop(scope);
+            let Some(i) = result.ok().and_then(Result::ok).and_then(|v| v.as_u64()) else { return };
+            let Some((_, _, choice)) = rows.get(i as usize) else { return };
+            let _ = wb.update_in(cx, |wb, window, cx| {
+                if !Self::owns_window_focus(window, cx) || !Arc::ptr_eq(&origin, &wb.agent_chat.active().generation) || generation.strong_count() == 0 {
+                    return;
+                }
+                match choice {
+                    Choice::Enable if !wb.agent_sync_enabled() => wb.toggle_agent_sync(window, cx),
+                    Choice::Open(key) if wb.agent_chat.find(key).is_some_and(|s| wb.agent_session_visible(s)) => {
+                        wb.agent_chat.select_key(key);
+                        wb.selected_agent_changed(window, cx);
+                    }
+                    Choice::Provider(item) if wb.agent_sync_enabled() && wb.agent_root_trusted(&item.root) => {
+                        wb.select_agent_history(item);
+                        wb.selected_agent_changed(window, cx);
+                    }
+                    _ => {}
+                }
             });
         })
         .detach();
     }
 
-    pub(super) fn extend_agent_history_rows(&self, rows: &mut Vec<(String, String, String)>) {
-        if !self.agent_sync_enabled() {
-            return;
+    fn populate_agent_history(&mut self, rows: &mut Vec<HistoryRow>, mut items: Vec<Arc<Snapshot>>, window: &mut Window, cx: &mut Context<Self>) {
+        items.retain(|entry| self.agent_root_trusted(&entry.root));
+        rows.extend(items.iter().filter(|entry| !self.agent_chat.chats.iter().any(|s| s.matches_log(entry))).map(Snapshot::row));
+        let placeholder = if items.is_empty() { "No provider chats found in this project" } else { "Search chats in this project" };
+        self.agent_chat.imports.items = items;
+
+        let Some(input) = self.quick_inputs.current_mut() else { return };
+        let active = input.active_handles();
+        input.set_items(Self::agent_pick_entries(rows));
+        if !active.is_empty() {
+            input.set_active_items(&active);
         }
-        for item in &self.agent_chat.imports.items {
-            if self.agent_root_trusted(&item.root) && !self.agent_chat.chats.iter().any(|s| s.matches_log(item)) {
-                let label: String = item
-                    .turns
-                    .front()
-                    .map_or("Interrupted Chat", |(q, _)| q.as_str())
-                    .split_whitespace()
-                    .collect::<Vec<_>>()
-                    .join(" ")
-                    .chars()
-                    .take(72)
-                    .collect();
-                rows.push((
-                    label,
-                    format!("{} · Shared · {} turns", provider_name(item.provider), item.turns.len()),
-                    item.key.clone(),
-                ));
-            }
-        }
+        input.busy = false;
+        input.placeholder = Some(placeholder.into());
+        self.flush_quick_input_events(window, cx);
     }
 
-    pub(super) fn select_agent_history(&mut self, key: &str) {
-        if !key.starts_with("local/") {
-            self.agent_chat.select_key(key);
-            return;
-        }
-        let Some(item) = self.agent_chat.imports.items.iter().find(|i| i.key == key).cloned() else {
-            self.agent_chat.active_mut().notice = Some("This chat changed. Reopen Switch Chat.".into());
-            return;
-        };
-        if !self.agent_sync_enabled() || !self.agent_root_trusted(&item.root) {
-            return;
-        }
-        if let Some(key) = self.agent_chat.chats.iter().find(|s| s.matches_log(&item)).map(|s| s.key.clone()) {
+    fn select_agent_history(&mut self, item: &Arc<Snapshot>) {
+        if let Some(key) = self.agent_chat.chats.iter().find(|s| s.matches_log(item)).map(|s| s.key.clone()) {
             self.agent_chat.select_key(&key);
         } else if self.agent_chat.add(item.provider) {
             let s = self.agent_chat.active_mut();
             s.share(item.root.clone());
             s.remote = Some(item.id.clone());
-            s.apply_log(item);
+            s.apply_log(item.clone());
             self.agent_chat.reset_view();
+        }
+    }
+}
+
+impl Imports {
+    fn directories(&self) -> Option<(PathBuf, PathBuf)> {
+        #[cfg(test)]
+        { self.directories.clone() }
+        #[cfg(not(test))]
+        {
+            let home = crate::home_dir().filter(|p| p.is_absolute())?;
+            Some((
+                history_dir(&home, "CODEX_HOME", ".codex").join("sessions"),
+                history_dir(&home, "CLAUDE_CONFIG_DIR", ".claude").join("projects"),
+            ))
         }
     }
 }
@@ -153,12 +281,6 @@ fn history_dir(home: &Path, env: &str, default: &str) -> PathBuf {
         .map(PathBuf::from)
         .filter(|p| p.is_absolute())
         .unwrap_or_else(|| home.join(default))
-}
-
-fn scan(home: &Path, roots: &[PathBuf], old: Vec<Arc<Snapshot>>) -> Vec<Arc<Snapshot>> {
-    let codex = history_dir(home, "CODEX_HOME", ".codex").join("sessions");
-    let claude = history_dir(home, "CLAUDE_CONFIG_DIR", ".claude").join("projects");
-    scan_dirs(&codex, &claude, roots, old)
 }
 
 // Codex uses yyyy/mm/dd, Claude uses one folder per project. Ignore nested
@@ -193,7 +315,7 @@ fn candidates(dir: &Path, depth: usize, budget: &mut usize, files: &mut Vec<(Sys
     }
 }
 
-fn scan_dirs(codex: &Path, claude: &Path, roots: &[PathBuf], old: Vec<Arc<Snapshot>>) -> Vec<Arc<Snapshot>> {
+fn scan_dirs(codex: &Path, claude: &Path, roots: &[PathBuf], old: Vec<Arc<Snapshot>>, cancelled: impl Fn() -> bool) -> Vec<Arc<Snapshot>> {
     let cache: HashMap<_, _> = old.into_iter().map(|s| (s.path.clone(), s)).collect();
     let mut out = Vec::new();
     for (provider, dir, depth) in [(Provider::Codex, codex, 3), (Provider::Claude, claude, 1)] {
@@ -202,19 +324,21 @@ fn scan_dirs(codex: &Path, claude: &Path, roots: &[PathBuf], old: Vec<Arc<Snapsh
         candidates(dir, depth, &mut budget, &mut files);
         files.sort_unstable_by(|a, b| b.cmp(a));
         let mut remaining = RECENT;
-        for (modified, path, size) in files.into_iter().take(256) {
+        for (modified, path, size) in files {
+            if cancelled() {
+                return Vec::new();
+            }
             if let Some(previous) = cache.get(&path).filter(|s| s.modified == modified && s.size == size && roots.contains(&s.root)) {
                 out.push(previous.clone());
-            } else if let Some((root, id, turns, busy)) = read_chat(provider, &path, roots, size) {
+            } else if let Some((root, id, turns, state)) = read_summary(provider, &path, roots, size) {
                 out.push(Arc::new(Snapshot {
                     root,
                     path,
                     provider,
                     modified,
                     size,
-                    key: format!("local/{provider:?}/{id}"),
                     id,
-                    busy,
+                    state,
                     turns,
                 }));
             } else {
@@ -284,6 +408,31 @@ mod tests {
     }
 
     #[test]
+    fn provider_history_skips_codex_subagents_before_limiting_project_results() {
+        let folder = Folder::new("agent-provider-scan");
+        let root = folder.0.canonicalize().unwrap();
+        let codex = root.join("sessions");
+        let day = codex.join("2026/12/12");
+        fs::create_dir_all(&day).unwrap();
+        let write = |index: usize, source: Value| {
+            let id = format!("12345678-1234-1234-1234-{index:012}");
+            let data = [
+                json!({"type":"session_meta","payload":{"id":id,"cwd":root,"source":source}}),
+                json!({"type":"event_msg","payload":{"type":"user_message","message":"question"}}),
+                json!({"type":"event_msg","payload":{"type":"agent_message","message":"answer"}}),
+            ];
+            fs::write(day.join(format!("rollout-{id}.jsonl")), data.iter().map(Value::to_string).collect::<Vec<_>>().join("\n")).unwrap();
+        };
+        write(0, json!("cli"));
+        for i in 1..=256 {
+            write(i, json!({"subagent":{"thread_spawn":{}}}));
+        }
+        let items = scan_dirs(&codex, &root.join("projects"), &[root.clone()], vec![], || false);
+        assert_eq!(items.len(), 1);
+        assert!(items[0].id.ends_with("000000000000"));
+    }
+
+    #[test]
     fn local_history_sync_limits_roles_and_workspace_and_tracks_updates() {
         let folder = Folder::new("local-agent-sync");
         let dir = folder.0.canonicalize().unwrap();
@@ -315,7 +464,7 @@ mod tests {
                 json!({"type":"assistant","message":{"content":[{"type":"thinking","thinking":"internal"},{"type":"text","text":"ok"}]}}),
             ],
         );
-        let items = scan_dirs(&codex, &claude, &roots, vec![]);
+        let items = scan_dirs(&codex, &claude, &roots, vec![], || false);
         assert_eq!(items.len(), 2);
         for s in &items {
             let (q, r) = s.turns.front().unwrap();
@@ -327,7 +476,7 @@ mod tests {
                 }
             );
         }
-        assert!(scan_dirs(&codex, &claude, &[dir.join("other")], items.clone()).is_empty());
+        assert!(scan_dirs(&codex, &claude, &[dir.join("other")], items.clone(), || false).is_empty());
         let old = items.iter().find(|s| s.provider == Provider::Codex).unwrap().clone();
         let mut session = Session::new(Provider::Codex);
         session.share(root.clone());
@@ -360,7 +509,7 @@ mod tests {
             &a,
             vec![json!({"cwd":root,"sessionId":"12345678-1234-1234-1234-123456789abc","type":"user","message":{"content":"in progress"}})],
         );
-        let refreshed = scan_dirs(&codex, &claude, &roots, items);
+        let refreshed = scan_dirs(&codex, &claude, &roots, items, || false);
         assert_eq!(refreshed.len(), 1);
         assert!(Arc::ptr_eq(&refreshed[0], &old));
         write(
@@ -372,9 +521,9 @@ mod tests {
                 json!({"type":"event_msg","payload":{"type":"agent_message","message":"reply"}}),
             ],
         );
-        assert!(scan_dirs(&codex, &claude, &roots, vec![]).is_empty());
+        assert!(scan_dirs(&codex, &claude, &roots, vec![], || false).is_empty());
         fs::remove_file(&c).unwrap();
-        assert!(scan_dirs(&codex, &claude, &roots, refreshed).is_empty());
+        assert!(scan_dirs(&codex, &claude, &roots, refreshed, || false).is_empty());
     }
 }
 
@@ -395,15 +544,15 @@ impl Shared {
         };
         let stale = "Shared history changed or is unavailable. Check the latest reply before restoring your prompt.";
         let log = self.last.as_ref().ok_or(stale)?;
-        if log.busy {
-            return Err("A provider turn is still in progress. Wait before restoring your prompt.".into());
+        if let Some(reason) = log.status() {
+            return Err(reason.into());
         }
         let meta = fs::symlink_metadata(&log.path).map_err(|_| stale)?;
         if log.id != id
             || meta.modified().ok() != Some(log.modified)
             || meta.len() != log.size
             || !matches!(super::provider_log::read_for_resume(log.provider, &log.path, &self.root, log.size),
-                Some((_, current, turns, false)) if current == id && turns == log.turns)
+                Some((_, current, turns, LogState::Ready)) if current == id && turns == log.turns)
         {
             return Err(stale.into());
         }
@@ -416,10 +565,17 @@ impl Shared {
             let meta = fs::symlink_metadata(&old.path).ok()?;
             let modified = meta.modified().ok()?;
             let size = meta.len();
-            if size == old.size && modified == old.modified {
-                return None;
+            if !matches!(old.state, LogState::Indexed(_)) {
+                if size == old.size && modified == old.modified {
+                    return None;
+                }
+                // An active CLI can append tool results many times per second.
+                // After the first preview, wait for a quiet poll before rereading a large log.
+                if size > 1024 * 1024 && old.status().is_some() && modified.elapsed().is_ok_and(|age| age < POLL_INTERVAL) {
+                    return None;
+                }
             }
-            let (root, current, turns, busy) = read_chat(provider, &old.path, roots, size)?;
+            let (root, current, turns, state) = read_chat(provider, &old.path, roots, size)?;
             return (id == current).then(|| {
                 Arc::new(Snapshot {
                     provider,
@@ -427,10 +583,9 @@ impl Shared {
                     path: old.path.clone(),
                     id: current,
                     turns,
-                    busy,
+                    state,
                     modified,
                     size,
-                    key: old.key.clone(),
                 })
             });
         }
@@ -446,18 +601,17 @@ impl Shared {
             if !path.file_stem()?.to_str()?.ends_with(id) {
                 return None;
             }
-            let (root, current, turns, busy) = read_chat(provider, &path, roots, size)?;
+            let (root, current, turns, state) = read_chat(provider, &path, roots, size)?;
             (current == id).then(|| {
                 Arc::new(Snapshot {
                     root,
                     id: current,
                     turns,
-                    busy,
+                    state,
                     modified,
                     path,
                     size,
                     provider,
-                    key: format!("local/{provider:?}/{id}"),
                 })
             })
         })
@@ -465,6 +619,14 @@ impl Shared {
 }
 
 impl Session {
+    pub(super) fn history_status(&self) -> Option<&'static str> {
+        self.shared.as_ref()?.last.as_ref()?.status()
+    }
+
+    pub(super) fn project_preview(&self) -> bool {
+        self.shared.as_ref().and_then(|link| link.last.as_ref()).is_some_and(|log| log.state == LogState::ProjectOnly)
+    }
+
     pub(super) fn share(&mut self, root: PathBuf) {
         self.context_roots.push(root.clone());
         self.shared = Some(Shared { root, last: None });
@@ -506,10 +668,12 @@ impl Session {
                 .collect();
             self.turns.extend(interrupted);
         }
-        const BUSY: &str = "Waiting for the provider to finish this turn.";
-        if item.busy {
-            self.notice = Some(BUSY.into());
-        } else if self.notice.as_deref() == Some(BUSY) {
+        if self.title.is_none() {
+            self.title = item.title();
+        }
+        if let Some(message) = item.status() {
+            self.notice = Some(message.into());
+        } else if matches!(self.notice.as_deref(), Some(READING | BUSY | PROJECT_ONLY)) {
             self.notice = None;
         }
         shared.last = Some(item);
@@ -542,7 +706,7 @@ impl Workbench {
                 }) else {
                     break;
                 };
-                let discovering = link.last.is_none();
+                let discovering = link.last.as_ref().is_none_or(|log| matches!(log.state, LogState::Indexed(_)));
                 let read = cx.background_executor().spawn(async move { link.refresh(provider, &id) });
                 if let Some(item) = read.await {
                     let _ = wb.update(cx, |wb, cx| {
@@ -574,7 +738,7 @@ impl Workbench {
                         break;
                     }
                 }
-                cx.background_executor().timer(std::time::Duration::from_secs(2)).await;
+                cx.background_executor().timer(POLL_INTERVAL).await;
             }
         })
         .detach();

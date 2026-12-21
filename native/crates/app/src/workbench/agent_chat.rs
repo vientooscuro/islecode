@@ -467,13 +467,6 @@ impl AgentChat {
         }
         self.models = Default::default();
     }
-    fn select(&mut self, provider: Provider) {
-        if let Some(key) = self.chats.iter().find(|s| s.provider == provider).map(|s| s.key.clone()) {
-            self.select_key(&key);
-        } else {
-            self.add(provider);
-        }
-    }
 }
 
 enum Message {
@@ -496,11 +489,33 @@ impl Workbench {
         self.register_agent_actions();
     }
 
+    fn select_agent_provider(&mut self, provider: Provider) {
+        let key = self
+            .agent_chat
+            .chats
+            .iter()
+            .find(|s| s.provider == provider && self.agent_session_visible(s))
+            .map(|s| s.key.clone());
+        if let Some(key) = key {
+            self.agent_chat.select_key(&key);
+        } else {
+            self.agent_chat.add(provider);
+        }
+    }
+
+    // Closing a chat or revoking trust must leave a visible session even during
+    // IME composition. Keep hidden drafts if every slot belongs to another root.
+    fn reset_agent_selection(&mut self, provider: Provider) {
+        if let Some(index) = self.agent_chat.chats.iter().position(|s| self.agent_session_visible(s)) {
+            self.agent_chat.chats[..=index].rotate_right(1);
+        } else {
+            self.agent_chat.chats.insert(0, Session::new(provider));
+        }
+        self.agent_chat.reset_view();
+    }
+
     fn open_agent_chat(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         self.load_agent_history();
-        if !self.panel_view_visible(PANEL) {
-            self.sync_agent_history(cx);
-        }
         self.open_panel_view(PANEL, cx);
         self.watch_shared_chat(cx);
         self.agent_chat.active_mut().unread = false;
@@ -528,13 +543,16 @@ impl Workbench {
     }
 
     pub(super) fn cancel_agent_jobs(&mut self) {
-        self.agent_chat.imports = Default::default();
+        self.clear_agent_imports();
         for session in &mut self.agent_chat.chats {
             if let Some(job) = &mut session.job {
                 job.stop();
             }
             session.detail = None;
             session.review = Default::default();
+        }
+        if !self.agent_session_visible(self.agent_chat.active()) {
+            self.reset_agent_selection(self.agent_chat.active().provider);
         }
     }
 
@@ -597,6 +615,8 @@ impl Workbench {
         }
         let error = if session.shared.is_some() && !self.agent_sync_enabled() {
             Some("Enable Provider History Sync to continue this shared chat.")
+        } else if let Some(reason) = session.history_status() {
+            Some(reason)
         } else if autonomous && (!cfg!(unix) || session.root.is_none() || !self.workspace_trust.is_trusted()) {
             Some("Choose a trusted worktree task first.")
         } else if chat.running() >= MAX_RUNNING {
@@ -663,6 +683,11 @@ impl Workbench {
                     return Err("Stopped".into());
                 }
                 let claimed = if let Some(team) = team {
+                    // Do not start consultations on a stale shared thread. Check again
+                    // before resuming because the provider may append during review.
+                    if let Some(link) = &shared {
+                        link.check(request.resume.as_deref())?;
+                    }
                     team.exchange(&mut request, &cancel, extension.as_ref(), |event| {
                         let _ = tx.unbounded_send(Message::Event(event));
                     })?

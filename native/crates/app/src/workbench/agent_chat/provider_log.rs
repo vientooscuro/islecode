@@ -3,22 +3,36 @@ use serde_json::Value;
 use std::{
     collections::VecDeque,
     fs,
-    io::{Read, Seek, SeekFrom},
+    io::{BufRead, BufReader, Read, Seek},
     path::{Path, PathBuf},
 };
 
-const TAIL: usize = 1024 * 1024;
-type ChatLog = (PathBuf, String, VecDeque<(String, String)>, bool);
+const MIB: usize = 1024 * 1024;
+const MAX_RECORD: u64 = 16 * MIB as u64;
+
+#[derive(Debug, PartialEq, Eq)]
+pub(super) enum LogState {
+    Indexed(String),
+    Ready,
+    Busy,
+    ProjectOnly,
+}
+
+type ChatLog = (PathBuf, String, VecDeque<(String, String)>, LogState);
+
+pub(super) fn read_summary(provider: Provider, path: &Path, roots: &[PathBuf], size: u64) -> Option<ChatLog> {
+    read_log(provider, path, roots, size, true)
+}
 
 pub(super) fn read_chat(provider: Provider, path: &Path, roots: &[PathBuf], size: u64) -> Option<ChatLog> {
     read_log(provider, path, roots, size, false)
 }
 
 pub(super) fn read_for_resume(provider: Provider, path: &Path, root: &Path, size: u64) -> Option<ChatLog> {
-    read_log(provider, path, std::slice::from_ref(&root.to_owned()), size, true)
+    read_chat(provider, path, std::slice::from_ref(&root.to_owned()), size).filter(|log| log.3 == LogState::Ready)
 }
 
-fn read_log(provider: Provider, path: &Path, roots: &[PathBuf], size: u64, verify: bool) -> Option<ChatLog> {
+fn read_log(provider: Provider, path: &Path, roots: &[PathBuf], size: u64, listing: bool) -> Option<ChatLog> {
     if path.canonicalize().ok()? != path {
         return None;
     }
@@ -35,26 +49,10 @@ fn read_log(provider: Provider, path: &Path, roots: &[PathBuf], size: u64, verif
     #[cfg(not(unix))]
     let mut file = fs::File::open(path).ok()?;
     let meta = file.metadata().ok()?;
-    if !meta.is_file() || meta.len() != size {
+    if !meta.is_file() || meta.len() < size {
         return None;
     }
-    let mut bytes = Vec::new();
-    (&mut file).take(128 * 1024).read_to_end(&mut bytes).ok()?;
-    let (root, id) = bytes
-        .split(|b| *b == b'\n')
-        .filter_map(|line| serde_json::from_slice::<Value>(line).ok())
-        .find_map(|record| {
-            let source = match provider {
-                Provider::Codex if record["type"] == "session_meta" => &record["payload"],
-                Provider::Claude => &record,
-                _ => return None,
-            };
-            let id = match provider {
-                Provider::Codex => source["id"].as_str()?,
-                Provider::Claude => source["sessionId"].as_str()?,
-            };
-            Some((PathBuf::from(source["cwd"].as_str()?), id.to_owned()))
-        })?;
+    let (root, id) = identity(&mut file, provider)?;
     let stem = path.file_stem()?.to_str()?;
     if !roots.contains(&root)
         || !agent_runtime::valid_id(&id)
@@ -62,26 +60,116 @@ fn read_log(provider: Provider, path: &Path, roots: &[PathBuf], size: u64, verif
     {
         return None;
     }
-    let start = size.saturating_sub(TAIL as u64);
-    if verify && start > 0 {
-        // Resume loads older context too. Check the prefix without retaining message bodies.
-        file.seek(SeekFrom::Start(0)).ok()?;
-        verify_prefix(&mut file, start, provider, &root, &id)?;
+    // Large sessions can have hundreds of MiB of tool output between the
+    // question and its answer. The picker needs only the first prompt. Opening
+    // a chat streams complete records so even a hidden cwd change is detected.
+    let title_only = listing && size > MIB as u64;
+    let limit = if title_only { size.min(4 * MIB as u64) } else { size };
+    file.rewind().ok()?;
+    let reader = BufReader::new((&mut file).take(limit));
+    let (turns, mut state) = messages(reader, provider, &root, &id, title_only)?;
+    // CLI logs are append-only. The captured prefix remains useful for display
+    // while the writer runs, but must never authorize resuming a newer log.
+    let current = file.metadata().ok()?.len();
+    if current < size {
+        return None;
     }
-    file.seek(SeekFrom::Start(start)).ok()?;
-    bytes.clear();
-    (&mut file).take(TAIL as u64).read_to_end(&mut bytes).ok()?;
+    if current != size && state == LogState::Ready {
+        state = LogState::Busy;
+    }
+    if listing && turns.is_empty() && state == LogState::Busy {
+        return None;
+    }
+    Some((root, id, turns, state))
+}
+
+pub(super) fn chat_title(provider: Provider, question: &str) -> String {
+    // Codex puts attachment paths before the prompt. Keep them in the
+    // transcript, but make the user's request searchable in the picker.
+    let question = if provider == Provider::Codex && question.trim_start().starts_with("# Files mentioned by the user:") {
+        question
+            .split_once("\n## My request:")
+            .map(|(_, body)| body.trim())
+            .filter(|body| !body.is_empty())
+            .unwrap_or(question)
+    } else {
+        question
+    };
+    question
+        .split_whitespace()
+        .flat_map(|word| std::iter::once(' ').chain(word.chars()))
+        .skip(1)
+        .take(72)
+        .collect()
+}
+
+// Most candidates belong to other projects. Stop at the identity record and
+// skip large fields such as base instructions without building a JSON tree.
+fn identity(file: &mut fs::File, provider: Provider) -> Option<(PathBuf, String)> {
+    #[derive(serde::Deserialize)]
+    struct Header {
+        #[serde(rename = "type")]
+        kind: Option<String>,
+        cwd: Option<PathBuf>,
+        #[serde(rename = "sessionId")]
+        session_id: Option<String>,
+        payload: Option<Meta>,
+    }
+    #[derive(serde::Deserialize)]
+    struct Meta {
+        cwd: PathBuf,
+        id: String,
+        source: Option<Value>,
+        thread_source: Option<String>,
+    }
+    for line in BufReader::new(file.take(128 * 1024)).split(b'\n') {
+        let Ok(row) = serde_json::from_slice::<Header>(&line.ok()?) else { continue };
+        match provider {
+            Provider::Codex if row.kind.as_deref() == Some("session_meta") => {
+                let meta = row.payload?;
+                if meta.thread_source.as_deref() == Some("subagent") || meta.source.is_some_and(|s| s.get("subagent").is_some()) {
+                    return None;
+                }
+                return Some((meta.cwd, meta.id));
+            }
+            Provider::Claude => {
+                if let (Some(root), Some(id)) = (row.cwd, row.session_id) {
+                    return Some((root, id));
+                }
+            }
+            _ => {}
+        }
+    }
+    None
+}
+
+fn messages(
+    mut reader: impl BufRead,
+    provider: Provider,
+    root: &Path,
+    id: &str,
+    title_only: bool,
+) -> Option<(VecDeque<(String, String)>, LogState)> {
     let mut turns = VecDeque::new();
     let mut pending = None;
-    // The first complete record after a tail seek may belong to another root.
-    let mut confirmed = start == 0;
+    let mut confirmed = false;
+    let mut project_only = false;
     let mut total = 0;
     let mut aborted = false;
     let mut running = false;
     let mut incomplete = false;
-    for line in bytes.split(|b| *b == b'\n').skip(usize::from(start != 0)) {
-        let Ok(row) = serde_json::from_slice::<Value>(line) else {
-            incomplete |= !line.is_empty();
+    let mut line = Vec::new();
+    loop {
+        line.clear();
+        let n = (&mut reader).take(MAX_RECORD).read_until(b'\n', &mut line).ok()?;
+        if n == 0 {
+            break;
+        }
+        if n as u64 == MAX_RECORD && !line.ends_with(b"\n") {
+            return None;
+        }
+        let Ok(row) = serde_json::from_slice::<Value>(&line) else {
+            incomplete |= !line.iter().all(u8::is_ascii_whitespace);
             continue;
         };
         match provider {
@@ -95,10 +183,16 @@ fn read_log(provider: Provider, path: &Path, roots: &[PathBuf], size: u64, verif
             row["cwd"].as_str()
         };
         if let Some(cwd) = cwd {
-            if Path::new(cwd) != root {
-                return None;
+            confirmed = Path::new(cwd) == root;
+            if !confirmed {
+                if provider == Provider::Codex {
+                    return None;
+                }
+                // Claude may change its shell directory during a session. Keep only
+                // pairs from the original project and never resume the mixed log.
+                project_only = true;
+                pending = None;
             }
-            confirmed = true;
         }
         if !confirmed {
             continue;
@@ -122,6 +216,9 @@ fn read_log(provider: Provider, path: &Path, roots: &[PathBuf], size: u64, verif
         }
         let Some((is_user, text)) = visible(provider, &row) else { continue };
         if is_user {
+            if title_only {
+                return Some((turns, LogState::Indexed(chat_title(provider, &text))));
+            }
             pending = Some(text);
         } else if let Some(question) = pending.take() {
             let mut question = question;
@@ -139,10 +236,14 @@ fn read_log(provider: Provider, path: &Path, roots: &[PathBuf], size: u64, verif
             }
         }
     }
-    if file.metadata().ok()?.len() != size {
-        return None;
-    }
-    (aborted || !turns.is_empty()).then_some((root, id, turns, running || pending.is_some() || incomplete))
+    let state = if project_only {
+        LogState::ProjectOnly
+    } else if running || pending.is_some() || incomplete {
+        LogState::Busy
+    } else {
+        LogState::Ready
+    };
+    (aborted || !turns.is_empty() || pending.is_some()).then_some((turns, state))
 }
 
 fn shorten(text: &mut String, max: usize) {
@@ -150,45 +251,6 @@ fn shorten(text: &mut String, max: usize) {
         text.truncate(text.floor_char_boundary(max - 3));
         text.push('…');
     }
-}
-
-fn verify_prefix(file: &mut fs::File, start: u64, provider: Provider, root: &Path, id: &str) -> Option<()> {
-    use std::io::{BufRead, BufReader};
-    #[derive(serde::Deserialize)]
-    struct Record {
-        cwd: Option<PathBuf>,
-        #[serde(rename = "sessionId")]
-        session_id: Option<String>,
-        #[serde(rename = "type")]
-        kind: Option<String>,
-        payload: Option<serde_json::Value>,
-    }
-    let mut reader = BufReader::new(file);
-    let mut line = Vec::new();
-    let mut offset = 0;
-    while offset <= start {
-        line.clear();
-        let n = (&mut reader).take(16 * 1024 * 1024).read_until(b'\n', &mut line).ok()?;
-        if n == 0 || !line.ends_with(b"\n") {
-            return None;
-        }
-        offset += n as u64;
-        let record: Record = serde_json::from_slice(&line).ok()?;
-        if record.cwd.as_deref().is_some_and(|cwd| cwd != root) {
-            return None;
-        }
-        match provider {
-            Provider::Codex if matches!(record.kind.as_deref(), Some("session_meta" | "turn_context")) => {
-                let p = record.payload?;
-                if Path::new(p["cwd"].as_str()?) != root || (record.kind.as_deref() == Some("session_meta") && p["id"] != id) {
-                    return None;
-                }
-            }
-            Provider::Claude if record.session_id.as_deref().is_some_and(|other| other != id) => return None,
-            _ => {}
-        }
-    }
-    Some(())
 }
 
 fn visible(provider: Provider, row: &Value) -> Option<(bool, String)> {
@@ -222,7 +284,7 @@ fn visible(provider: Provider, row: &Value) -> Option<(bool, String)> {
         Provider::Claude if row["isSidechain"] != true && row["isMeta"] != true && row["isCompactSummary"] != true => {
             let user = match row["type"].as_str()? {
                 "user" => true,
-                "assistant" => false,
+                "assistant" if row["message"]["stop_reason"] != "tool_use" => false,
                 _ => return None,
             };
             let content = &row["message"]["content"];
@@ -254,6 +316,96 @@ mod tests {
     use serde_json::json;
 
     #[test]
+    fn provider_history_displays_a_growing_log_but_only_resumes_the_current_version() {
+        let folder = Folder::new("agent-provider-append");
+        let root = folder.0.canonicalize().unwrap();
+        let id = "12345678-1234-1234-1234-123456789abc";
+        let path = root.join(format!("{id}.jsonl"));
+        let rows = [
+            json!({"type":"session_meta","payload":{"cwd":root,"id":id}}),
+            json!({"type":"event_msg","payload":{"type":"user_message","message":"one"}}),
+            json!({"type":"event_msg","payload":{"type":"agent_message","message":"first"}}),
+            json!({"type":"event_msg","payload":{"type":"user_message","message":"two"}}),
+            json!({"type":"event_msg","payload":{"type":"agent_message","message":"second"}}),
+        ];
+        let lines = rows.map(|row| row.to_string());
+        let captured = lines[..3].join("\n").len() as u64;
+        let data = lines.join("\n");
+        fs::write(&path, &data).unwrap();
+        let roots = std::slice::from_ref(&root);
+        let (_, _, turns, state) = read_chat(Provider::Codex, &path, roots, captured).unwrap();
+        assert_eq!(turns, [("one".into(), "first".into())]);
+        assert_eq!(state, LogState::Busy);
+        assert!(read_for_resume(Provider::Codex, &path, &root, captured).is_none());
+        let current = data.len() as u64;
+        assert_eq!(read_for_resume(Provider::Codex, &path, &root, current).unwrap().2.len(), 2);
+        assert!(read_chat(Provider::Codex, &path, roots, current + 1).is_none());
+    }
+
+    #[test]
+    fn provider_history_recovers_questions_before_large_tool_output() {
+        let folder = Folder::new("agent-provider-long");
+        let root = folder.0.canonicalize().unwrap();
+        let id = "12345678-1234-1234-1234-123456789abc";
+        let path = root.join(format!("{id}.jsonl"));
+        for provider in [Provider::Claude, Provider::Codex] {
+            let rows = match provider {
+                Provider::Claude => vec![
+                    json!({"type":"user","cwd":root,"sessionId":id,"message":{"content":"question"}}),
+                    json!({"type":"assistant","cwd":root,"sessionId":id,"message":{"stop_reason":"tool_use","content":[{"type":"text","text":"working"}]}}),
+                    json!({"type":"user","cwd":root,"sessionId":id,"message":{"content":[{"type":"tool_result","content":"x".repeat(MIB)}]}}),
+                    json!({"type":"assistant","cwd":root,"sessionId":id,"message":{"stop_reason":"end_turn","content":[{"type":"text","text":"answer"}]}}),
+                ],
+                Provider::Codex => vec![
+                    json!({"type":"session_meta","payload":{"cwd":root,"id":id}}),
+                    json!({"type":"event_msg","payload":{"type":"item_completed","item":{"type":"UserMessage","content":[{"type":"text","text":"question"}]}}}),
+                    json!({"type":"response_item","payload":{"type":"function_call_output","output":"x".repeat(MIB)}}),
+                    json!({"type":"event_msg","payload":{"type":"item_completed","item":{"type":"AgentMessage","phase":"final_answer","content":[{"type":"Text","text":"answer"}]}}}),
+                    json!({"type":"event_msg","payload":{"type":"task_complete"}}),
+                ],
+            };
+            let data = rows.iter().map(Value::to_string).collect::<Vec<_>>().join("\n");
+            fs::write(&path, &data).unwrap();
+            let size = data.len() as u64;
+            let summary = read_summary(provider, &path, std::slice::from_ref(&root), size).unwrap();
+            assert_eq!(summary.3, LogState::Indexed("question".into()));
+            assert!(summary.2.is_empty());
+            let preview = read_chat(provider, &path, std::slice::from_ref(&root), size).expect("completed turn");
+            assert_eq!(preview.2, [("question".into(), "answer".into())]);
+            assert_eq!(preview.3, LogState::Ready);
+            assert_eq!(read_for_resume(provider, &path, &root, size), Some(preview));
+        }
+    }
+
+    #[test]
+    fn provider_history_shows_only_project_pairs_after_claude_changes_directory() {
+        let folder = Folder::new("agent-provider-cwd");
+        let root = folder.0.canonicalize().unwrap();
+        let other = root.join("other");
+        let id = "12345678-1234-1234-1234-123456789abc";
+        let path = root.join(format!("{id}.jsonl"));
+        let rows = [
+            json!({"sessionId":id,"cwd":root,"type":"user","message":{"content":"question"}}),
+            json!({"sessionId":id,"cwd":root,"type":"assistant","message":{"content":"answer"}}),
+            json!({"sessionId":id,"cwd":root,"type":"user","message":{"content":"interrupted"}}),
+            json!({"sessionId":id,"cwd":other,"type":"assistant","message":{"content":"private"}}),
+            json!({"sessionId":id,"cwd":other,"type":"user","message":{"content":"foreign"}}),
+            json!({"sessionId":id,"type":"assistant","message":{"content":"private"}}),
+            json!({"sessionId":id,"cwd":root,"type":"assistant","message":{"content":"orphan"}}),
+            json!({"sessionId":id,"cwd":root,"type":"user","message":{"content":"back"}}),
+            json!({"sessionId":id,"cwd":root,"type":"assistant","message":{"content":"local"}}),
+        ];
+        let data = rows.iter().map(Value::to_string).collect::<Vec<_>>().join("\n");
+        fs::write(&path, &data).unwrap();
+        let size = data.len() as u64;
+        let preview = read_chat(Provider::Claude, &path, std::slice::from_ref(&root), size).expect("local preview");
+        assert_eq!(preview.2, [("question".into(), "answer".into()), ("back".into(), "local".into())]);
+        assert_eq!(preview.3, LogState::ProjectOnly);
+        assert!(read_for_resume(Provider::Claude, &path, &root, size).is_none());
+        assert!(read_chat(Provider::Claude, &path, &[other], size).is_none());
+    }
+
+    #[test]
     fn shared_log_checks_identity_and_tracks_unfinished_turns() {
         let folder = Folder::new("agent-provider-log");
         let root = folder.0.canonicalize().unwrap();
@@ -270,19 +422,19 @@ mod tests {
             json!({"type":"event_msg","payload":{"type":"agent_message","message":"a"}}),
             json!({"type":"event_msg","payload":{"type":"task_started"}}),
         ];
-        assert!(read(&rows).unwrap().3);
+        assert_eq!(read(&rows).unwrap().3, LogState::Busy);
         rows.push(json!({"type":"event_msg","payload":{"type":"turn_aborted"}}));
-        assert!(!read(&rows).unwrap().3);
+        assert_eq!(read(&rows).unwrap().3, LogState::Ready);
         let interrupted = read(&[rows[0].clone(), rows[1].clone(), rows[4].clone()]).unwrap();
-        assert!(interrupted.2.is_empty() && !interrupted.3);
+        assert!(interrupted.2.is_empty() && interrupted.3 == LogState::Ready);
         rows.extend([
             json!({"type":"event_msg","payload":{"type":"item_completed","item":{"type":"UserMessage","content":[{"type":"text","text":"next"}]}}}),
             json!({"type":"event_msg","payload":{"type":"item_completed","item":{"type":"AgentMessage","phase":"final_answer","content":[{"type":"Text","text":"done"}]}}}),
             json!({"type":"event_msg","payload":{"type":"agent_message","message":"done"}}),
             json!({"type":"event_msg","payload":{"type":"task_complete"}}),
         ]);
-        let (_, _, turns, busy) = read(&rows).unwrap();
-        assert!(!busy);
+        let (_, _, turns, state) = read(&rows).unwrap();
+        assert_eq!(state, LogState::Ready);
         assert_eq!(turns.len(), 2);
         assert_eq!(turns[1], ("next".into(), "done".into()));
         rows[0]["payload"]["id"] = json!("12345678-1234-1234-1234-123456789def");
@@ -299,7 +451,7 @@ mod tests {
             let rows = [
                 json!({"sessionId":id,"cwd":root,"type":"user","message":{"content":"first"}}),
                 json!({"sessionId":id,"cwd":cwd,"type":"assistant","message":{"content":"early"}}),
-                json!({"type":"progress","data":"x".repeat(TAIL)}),
+                json!({"type":"progress","data":"x".repeat(MIB)}),
                 json!({"sessionId":id,"cwd":root,"type":"user","message":{"content":"later"}}),
                 json!({"sessionId":id,"cwd":root,"type":"assistant","message":{"content":"中".repeat(LIMIT)}}),
             ];
@@ -308,6 +460,7 @@ mod tests {
             let size = data.len() as u64;
             let preview = read_chat(Provider::Claude, &path, std::slice::from_ref(&root), size).unwrap();
             assert!(preview.2[0].1.ends_with('…'));
+            assert_eq!(preview.3, if cwd == root { LogState::Ready } else { LogState::ProjectOnly });
             assert_eq!(read_for_resume(Provider::Claude, &path, &root, size).is_some(), cwd == root);
         }
     }
@@ -326,7 +479,7 @@ mod tests {
             fs::write(&path, &data).unwrap();
             read_chat(Provider::Claude, &path, std::slice::from_ref(&root), data.len() as u64)
         };
-        assert!(read(&next).unwrap().3);
+        assert_eq!(read(&next).unwrap().3, LogState::Busy);
         next["sessionId"] = json!("12345678-1234-1234-1234-123456789def");
         assert!(read(&next).is_none());
     }
