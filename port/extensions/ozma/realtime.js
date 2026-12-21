@@ -201,11 +201,8 @@ function createRealtime(base, ticket, invalidate, advance) {
 		return page.token;
 	}
 
-	function outdated(topics, current) {
-		for (const key in topics) {
-			if (current[key] === -1 || current[key] > topics[key]) return true;
-		}
-		return false;
+	function outdated(expected, current) {
+		return current === -1 || current > expected;
 	}
 
 	function connected(token) {
@@ -214,7 +211,18 @@ function createRealtime(base, ticket, invalidate, advance) {
 		// HTTP/Realtime.fs::stream can report newer revisions while the one
 		// outstanding patch still waits for acceptance. Don't reveal its tail.
 		const { schema, topics } = page.snapshot;
-		return sockets.every(slot => slot.online && slot.latest.schema === schema && !outdated(topics, slot.latest.topics));
+		if (!sockets.every(slot => slot.online && slot.latest.schema === schema)) return false;
+		for (const key in topics) {
+			let covered = false;
+			for (const slot of sockets) {
+				const revision = slot.latest.topics[key];
+				if (revision === undefined || !slot.group.topics.has(key)) continue;
+				if (outdated(topics[key], revision)) return false;
+				covered = true;
+			}
+			if (!covered) return false;
+		}
+		return true;
 	}
 
 	function status() {
@@ -289,7 +297,7 @@ function createRealtime(base, ticket, invalidate, advance) {
 					invalidate(undefined, undefined, true);
 				}
 				change(page, 'schema');
-			} else if (!cursor && outdated(topics, current.topics)) {
+			} else if (!cursor && Object.keys(topics).some(key => outdated(topics[key], current.topics[key]))) {
 				change(page, 'reload');
 			}
 		}
@@ -361,6 +369,10 @@ function createRealtime(base, ticket, invalidate, advance) {
 				sockets.push(fresh);
 				void connect(fresh);
 			} else {
+				// A status from before a subscription gap cannot confirm the readded topic.
+				if (slot.latest) {
+					for (const key of group.topics) if (!slot.group.topics.has(key)) delete slot.latest.topics[key];
+				}
 				slot.group = group;
 				if (slot.ws?.readyState === WebSocket.OPEN) {
 					try { send(slot); } catch { slot.fail(); }

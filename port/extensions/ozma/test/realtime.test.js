@@ -747,3 +747,67 @@ test('realtime rechecks a window evicted during an adjacent permissions request'
 	assert.deepEqual(adjacent.view.result.rows[0], row(10, 'current'));
 	assert.equal(f.reads.length, 4);
 });
+
+for (const returning of [false, true]) {
+	test('realtime waits for status coverage of a ' + (returning ? 'resubscribed' : 'new') + ' topic on an existing socket', async t => {
+		const f = await fixture(t);
+		const { ws } = await subscribed(f);
+		const other = id();
+		f.realtime = { schema: 1, topics: { [other]: 0 }, cursor: id() };
+		let page = await f.load({}, 'two');
+		f.watch([page.pageToken], 'two');
+		if (returning) {
+			ws.receive({ schema: 1, topics: { [f.topic]: 0, [other]: 0 } });
+			f.watch([], 'two');
+			f.realtime.cursor = id();
+			page = await f.load({}, 'two');
+			f.watch([page.pageToken], 'two');
+		}
+		f.row = n => row(n, 'current');
+		f.realtime = { schema: 1, topics: { [other]: 1 }, cursor: id() };
+		const adjacent = await f.load({ offset: 10, cursor: page.cursor }, 'two');
+		assert.deepEqual(adjacent.view.result.rows[2], row(12, 'current'));
+		assert.equal(f.reads.length, returning ? 4 : 3);
+	});
+}
+
+test('realtime accepts complete status coverage across shards without requiring unrelated topics', async t => {
+	const f = await fixture(t);
+	const { page } = await subscribed(f);
+	const topics = Object.fromEntries(Array.from({ length: 1800 }, () => [id(), 0]));
+	f.realtime = { schema: 1, topics, cursor: id() };
+	const other = await f.load({}, 'two');
+	f.watch([other.pageToken], 'two');
+	await tick();
+	const ws = f.sockets[1];
+	ws.open();
+	ws.receive({ schema: 1, topics });
+	await f.load({ offset: 10, cursor: page.cursor });
+	await f.load({ offset: 10, cursor: other.cursor }, 'two');
+	assert.equal(f.reads.length, 2);
+});
+
+test('realtime cannot restore a window evicted while the turn awaits authorization', async t => {
+	const f = await fixture(t);
+	f.row = n => row(n, n === 40 ? 'x'.repeat(6 * 1024 * 1024) : 'buffered');
+	const { page, ws } = await subscribed(f);
+	const second = id(), third = id();
+	const sibling = { schema: 1, topics: { [second]: 0 }, cursor: id() };
+	f.realtime = sibling;
+	f.watch([(await f.load({}, 'two')).pageToken], 'two');
+	f.row = n => row(n, n === 40 ? 'x'.repeat(3 * 1024 * 1024) : 'buffered');
+	f.realtime = { schema: 1, topics: { [third]: 0 }, cursor: id() };
+	f.watch([(await f.load({}, 'three')).pageToken], 'three');
+	ws.receive({ schema: 1, topics: { [f.topic]: 0, [second]: 0, [third]: 0 } });
+
+	f.row = n => row(n, 'current');
+	f.realtime = f.snapshot(1);
+	const turn = f.load({ offset: 10, cursor: page.cursor });
+	// The three baselines occupy 30 MiB. The pending 3 MiB update evicts the first.
+	ws.receive({ cursor: sibling.cursor, realtime: { schema: 1, topics: { [second]: 1 }, cursor: id() }, patch: {
+		...projection, length: 51, moves: [], rows: [{ index: 12, row: row(12, 'x'.repeat(1536 * 1024)) }],
+	} });
+	const adjacent = await turn;
+	assert.deepEqual(adjacent.view.result.rows[2], row(12, 'current'));
+	assert.equal(f.reads.length, 4);
+});

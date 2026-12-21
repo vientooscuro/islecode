@@ -743,10 +743,10 @@ async function connect({ host, user, database }, password = '') {
 			const adjacent = valid && usesCursor(mode) && offset % limit === 0 && previous.key === operation.cursor && Math.abs(previous.offset - offset) === limit;
 			const witnessed = append && valid && previous.key === receipt.key;
 			const owner = valid && previous.pageToken && live.find(previous.pageToken);
-			const hadWire = !!owner?.wire;
-			// Before the first revision frame and after a disconnect, cached rows
-			// beyond the visible boundary need a new, authorized HTTP read.
-			const buffered = valid && (!previous.pageToken || (owner && !owner.kind && live.connected(owner.token)));
+			// The window was taken out of the cache before authorization. Its
+			// wire data can be evicted during either asynchronous check.
+			const current = () => owner && !owner.kind && (!previous.requiresWire || owner.wire) && live.connected(owner.token);
+			const buffered = valid && (!previous.pageToken || current());
 			let origin;
 			const entities = new Map(witnessed ? previous.entities : []);
 			let pageSize = limit;
@@ -873,7 +873,7 @@ async function connect({ host, user, database }, password = '') {
 			const denied = restricted || Object.values(view.permissions).some(p => p.access.select === false);
 			if (denied || changed) invalidate();
 			if ((append || adjacent || prefix || source) && (changed || denied || epoch !== generation)) return reload();
-			if (origin && (owner.kind || (hadWire && !owner.wire) || !live.connected(origin))) {
+			if (origin && !current()) {
 				// A patch, eviction or disconnect during the permission check makes
 				// the buffered rows stale. Retry without the consumed window.
 				if (append) remember(receipts, slot, receipt, 128);
@@ -910,7 +910,10 @@ async function connect({ host, user, database }, password = '') {
 				// rows in the paging cache. The prefix receipt owns no rows.
 				if (!wire || live.retained(result.pageToken)) {
 					const revisions = snapshot && signature([snapshot.schema, snapshot.topics]);
-					remember(windows, slot, { ...window, key, pageToken: result.pageToken, revisions, epoch, identity: query, offset, entities, permissions: view.permissions }, 12);
+					remember(windows, slot, {
+						...window, key, pageToken: result.pageToken, requiresWire: !!wire, revisions, epoch,
+						identity: query, offset, entities, permissions: view.permissions,
+					}, 12);
 				}
 				if (!window.raw) remember(receipts, slot, { scope, key, identity: query, loaded, schema: window.schema }, 128);
 				if (!unchanged) result[window.raw ? 'cursor' : 'boundary'] = key;
