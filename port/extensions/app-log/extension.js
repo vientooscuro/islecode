@@ -5,7 +5,6 @@
 const vscode = require('vscode');
 const { AppLogModel } = require('./lib/model');
 const { AppLogView, VIEW } = require('./lib/view');
-const { LogStream } = require('./lib/log-stream');
 const { DEBUG_TYPES, createTracker } = require('./lib/sources');
 
 const STREAMING = 'rscode.appLog.streaming';
@@ -53,7 +52,7 @@ async function observeRuns(context, model) {
 	} catch {}
 }
 
-exports.activate = context => {
+exports.activate = (context, platform = process.platform) => {
 	let view;
 	const model = new AppLogModel({
 		maxLines: maxLines(),
@@ -63,30 +62,35 @@ exports.activate = context => {
 	});
 	view = new AppLogView({ vscode, context, model });
 	reportPatternErrors(model.errors);
+	const tracker = { createDebugAdapterTracker: () => createTracker((kind, text) => model.ingest('debug', kind, text)) };
+	context.subscriptions.push(
+		vscode.window.registerWebviewViewProvider(VIEW, view),
+		...(vscode.debug.registerDebugAdapterTrackerFactory ? DEBUG_TYPES.map(type => vscode.debug.registerDebugAdapterTrackerFactory(type, tracker)) : []),
+		vscode.commands.registerCommand('rscode.appLog.clear', () => model.clear()),
+		vscode.workspace.onDidChangeConfiguration(event => {
+			if (event.affectsConfiguration('rscode.appLog.eventPatterns')) reportPatternErrors(model.setPatterns(eventPatterns()));
+			if (event.affectsConfiguration('rscode.appLog.maxLines')) model.setMaxLines(maxLines());
+			if (platform === 'darwin' && event.affectsConfiguration('rscode.appLog.captureRun')) void vscode.commands.executeCommand('setContext', CAPTURING, captureRun());
+		}),
+		vscode.workspace.onDidGrantWorkspaceTrust?.(() => reportPatternErrors(model.setPatterns(eventPatterns()))) ?? { dispose() {} },
+		view, model,
+	);
+	if (platform !== 'darwin') return;
+	const { LogStream } = require('./lib/log-stream');
 	const stream = new LogStream({
 		vscode,
 		ingest: (source, kind, text) => model.ingest(source, kind, text),
 		setStreaming: on => void vscode.commands.executeCommand('setContext', STREAMING, on),
 	});
-	const tracker = { createDebugAdapterTracker: () => createTracker((kind, text) => model.ingest('debug', kind, text)) };
 	context.subscriptions.push(
-		vscode.window.registerWebviewViewProvider(VIEW, view),
-		...(vscode.debug.registerDebugAdapterTrackerFactory ? DEBUG_TYPES.map(type => vscode.debug.registerDebugAdapterTrackerFactory(type, tracker)) : []),
+		stream,
 		vscode.commands.registerCommand('rscode.appLog.attachSimulator', async () => {
 			await vscode.commands.executeCommand(`${VIEW}.focus`);
 			await stream.attach();
 		}),
 		vscode.commands.registerCommand('rscode.appLog.stopStream', () => stream.stop()),
-		vscode.commands.registerCommand('rscode.appLog.clear', () => model.clear()),
 		vscode.commands.registerCommand('rscode.appLog.captureRun', () => vscode.workspace.getConfiguration('rscode.appLog').update('captureRun', true, true)),
 		vscode.commands.registerCommand('rscode.appLog.stopCaptureRun', () => vscode.workspace.getConfiguration('rscode.appLog').update('captureRun', false, true)),
-		vscode.workspace.onDidChangeConfiguration(event => {
-			if (event.affectsConfiguration('rscode.appLog.eventPatterns')) reportPatternErrors(model.setPatterns(eventPatterns()));
-			if (event.affectsConfiguration('rscode.appLog.maxLines')) model.setMaxLines(maxLines());
-			if (event.affectsConfiguration('rscode.appLog.captureRun')) void vscode.commands.executeCommand('setContext', CAPTURING, captureRun());
-		}),
-		vscode.workspace.onDidGrantWorkspaceTrust?.(() => reportPatternErrors(model.setPatterns(eventPatterns()))) ?? { dispose() {} },
-		stream, view, model,
 	);
 	void vscode.commands.executeCommand('setContext', CAPTURING, captureRun());
 	void observeRuns(context, model);

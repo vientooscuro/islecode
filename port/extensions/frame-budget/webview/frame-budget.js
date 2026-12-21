@@ -4,6 +4,7 @@
 // in textContent.
 (function () {
 	const host = acquireVsCodeApi();
+	const mac = document.body.dataset.mac === 'true';
 	const PALETTE = [['--vscode-charts-blue', '#3794ff'], ['--vscode-charts-green', '#89d185'], ['--vscode-charts-purple', '#b180d7'], ['--vscode-charts-yellow', '#cca700'], ['--vscode-charts-orange', '#d18616']];
 
 	let capacity = 300;
@@ -43,7 +44,8 @@
 	const empty = element('div', 'empty');
 	const emptyText = element('p', undefined);
 	const emptyActions = element('div', 'empty-actions');
-	emptyActions.append(button('Attach to Simulator Signposts...', 'attachSimulator'), button('Launch on Device with Console...', 'launchOnDevice'), button('Record Device Signposts...', 'recordDevice'), button('Import Trace or Log...', 'importFile'), button('Open Settings', 'settings'));
+	if (mac) emptyActions.append(button('Attach to Simulator Signposts...', 'attachSimulator'), button('Launch on Device with Console...', 'launchOnDevice'), button('Record Device Signposts...', 'recordDevice'));
+	emptyActions.append(button('Import Trace or Log...', 'importFile'), button('Open Settings', 'settings'));
 	empty.append(emptyText, emptyActions);
 	const body = element('div', 'body');
 	const chartBox = element('div', 'chart');
@@ -259,7 +261,9 @@
 		const nothing = !frames.length;
 		empty.hidden = !nothing;
 		body.hidden = nothing;
-		emptyText.textContent = running ? `${running}: waiting for frame times...` : 'No frame times yet. Run the app with timing output that matches the patterns, attach to a simulator, launch on a device or import a trace.';
+		emptyText.textContent = running ? `${running}: waiting for frame times...` : mac
+			? 'No frame times yet. Run the app with timing output that matches the patterns, attach to a simulator, launch on a device or import a trace.'
+			: 'No frame times yet. Debug an app with timing output or import an exported trace table or log.';
 		renderSummary();
 		if (nothing) return;
 		renderLegend();

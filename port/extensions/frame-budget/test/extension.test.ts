@@ -18,7 +18,7 @@ async function until(check: () => boolean, ms = 5000) {
 }
 
 async function activate() {
-	extension.activate(context);
+	extension.activate(context, 'darwin');
 	await wait(0);
 	const view = fakeView();
 	state.providers.get('rscode.frameBudget.view').resolveWebviewView(view);
@@ -43,6 +43,17 @@ beforeEach(() => {
 });
 afterEach(() => {
 	for (const subscription of context.subscriptions) subscription.dispose();
+});
+
+test('without Xcode only portable frame-budget commands and debug output are active', async () => {
+	extension.activate(context, 'linux');
+	await wait(0);
+	expect([...state.commands.keys()].sort()).toEqual(['clear', 'clearComparison', 'compare', 'exportReport', 'importFile', 'saveBaseline'].map(name => `rscode.frameBudget.${name}`));
+	expect(state.trackers.has('lldb-dap')).toBe(true);
+	expect(runListener).toBeUndefined();
+	state.openTargets.push([{ fsPath: 'test.trace' }]);
+	await state.commands.get('rscode.frameBudget.importFile')!();
+	expect(state.messages.at(-1)).toContain('requires Xcode on macOS');
 });
 
 test('frames from a simulator Run and from other debug sessions reach the page in batches, as one model', async () => {
