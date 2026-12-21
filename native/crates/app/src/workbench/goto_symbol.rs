@@ -15,6 +15,8 @@ use crate::language_features::Candidate;
 use crate::references_model::{Location, ReferencesModel};
 use crate::workbench::editor_options::DEFINITION_LINK_OPENS_IN_PEEK;
 
+mod declarations;
+mod fallback;
 mod swift;
 
 /// A provider registry: its `$register*Support`, the host's `$provide*`, the model title and the messages.
@@ -148,7 +150,7 @@ pub(super) struct GotoSymbol {
     /// `_activeAlternativeCommands`: the actions running their alternative, which cannot run theirs.
     active_alternatives: Vec<&'static str>,
     _highlight_timer: Option<Task<()>>,
-    swift_navigation: Option<Task<()>>,
+    fallback_navigation: Option<Task<()>>,
 }
 
 impl Workbench {
@@ -297,13 +299,13 @@ impl Workbench {
     fn navigate_to_locations(&mut self, action: Action, task: Task<Vec<Location>>, generic: Option<GenericLocations>, anchor: Option<Range<Position>>, window: &mut Window, cx: &mut Context<Self>) {
         let Some(editor) = self.editors.active() else { return };
         let state = (editor.model_id, editor.text_model().version_id, editor.selection().head);
-        let swift = action.id == "editor.action.revealDefinition" && editor.document().language_id == "swift";
+        let fallback = action.id == "editor.action.revealDefinition" && fallback::enabled(self, &editor.document());
         let title = if generic.is_some() { crate::nls::localize_key(Some("vs/editor/contrib/gotoSymbol/browser/goToCommands#generic.title"), "Locations") } else { crate::nls::localize_key(Some(action.kind.title.0), action.kind.title.1) };
         let operation = self.start_cancellable_operation();
         let current = move |wb: &Self| {
             !super::editor_state::is_cancelled(&operation) && wb.editors.active().is_some_and(|editor| (editor.model_id, editor.text_model().version_id, editor.selection().head) == state)
         };
-        let task = if swift { swift::with_fallback(task, current.clone(), cx) } else { task };
+        let task = if fallback { fallback::with_fallback(task, current.clone(), cx) } else { task };
         let task = self.show_editor_progress_while(task, super::editor_progress::SHOW_WHILE_DELAY, cx);
         let navigation = cx.spawn_in(window, async move |workbench, cx| {
             let links = task.await;
@@ -313,8 +315,8 @@ impl Workbench {
                 }
             });
         });
-        if swift {
-            self.goto_symbol.swift_navigation = Some(navigation);
+        if fallback {
+            self.goto_symbol.fallback_navigation = Some(navigation);
         } else {
             navigation.detach();
         }

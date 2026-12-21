@@ -1,224 +1,18 @@
-//! SourceKit can return no definitions while indexing, or have no client at all outside a configured build.
-//! Only an explicit Go to Definition can fall back to a Swift declaration. Providers and hovers stay semantic.
+//! Swift declarations, including local scopes, parameters and string interpolation.
 
-use std::collections::HashMap;
-use std::io::Read;
-use std::path::{Path, PathBuf};
-use std::sync::{Arc, LazyLock};
-use std::time::Duration;
+use std::sync::LazyLock;
 
-use config::configuration::Overrides;
-use futures::future::{Either, select};
-use gpui::{AppContext, Context, Task};
 use regex::Regex;
-use search::ripgrep::Cancellation;
-use serde_json::{Value, json};
+use serde_json::Value;
 
-use super::{Location, Workbench};
-use crate::editor::TextDocument;
+use super::Location;
+use super::fallback::{MAX_RESULTS, Receiver, Symbol, comment_length, locations, previous_word};
 
-const MAX_BYTES: usize = 2 * 1024 * 1024;
-const MAX_RESULTS: usize = 64;
-
-struct CancelOnDrop(Arc<Cancellation>);
-
-impl Drop for CancelOnDrop {
-    fn drop(&mut self) {
-        self.0.cancel();
-    }
-}
-
-pub(super) fn with_fallback(task: Task<Vec<Location>>, current: impl Fn(&Workbench) -> bool + 'static, cx: &mut Context<Workbench>) -> Task<Vec<Location>> {
-    cx.spawn(async move |wb, cx| {
-        let links = task.await;
-        if !links.is_empty() {
-            return links;
-        }
-        let Ok(Some(source)) = wb.read_with(cx, |wb, _| current(wb).then(|| Source::at_cursor(wb)).flatten()) else { return links };
-        let Some((symbol, mut local)) = cx.background_spawn(async move { source.lookup() }).await else { return links };
-        // A member of a different receiver in this file is no better a match than one in another file.
-        if symbol.receiver != Receiver::Other && !local.is_empty() {
-            return local;
-        }
-        let Ok(Some(project)) = wb.read_with(cx, |wb, _| current(wb).then(|| Project::new(wb, &symbol.name)).flatten()) else { return local };
-        let root = project.query.folder_queries[0].folder.clone();
-        let valid = |wb: &Workbench| current(wb) && project_root(wb) == Some(&root);
-        let cancellation = Arc::new(Cancellation::default());
-        let _cancel = CancelOnDrop(cancellation.clone());
-        let mut search = cx.background_spawn(async move { project.search(&symbol, &cancellation) });
-        // Dropping a background task alone does not stop its ripgrep child.
-        for _ in 0..20 {
-            let timer = cx.background_executor().timer(Duration::from_millis(100));
-            match select(search, timer).await {
-                Either::Left((locations, _)) => {
-                    if wb.read_with(cx, |wb, _| valid(wb)).unwrap_or(false) {
-                        local.extend(locations.into_iter().take(MAX_RESULTS - local.len()));
-                    }
-                    return local;
-                }
-                Either::Right((_, pending)) => search = pending,
-            }
-            if !wb.read_with(cx, |wb, _| valid(wb)).unwrap_or(false) {
-                break;
-            }
-        }
-        links
-    })
-}
-
-fn snapshot(document: &TextDocument, budget: usize) -> Option<String> {
-    if document.lines.len() > 50_000 {
-        return None;
-    }
-    document.lines.iter().try_fold(budget, |left, line| left.checked_sub(line.len() + 1))?;
-    Some(document.lines.join("\n"))
-}
-
-struct Symbol {
-    name: String,
-    receiver: Receiver,
-}
-
-#[derive(PartialEq)]
-enum Receiver {
-    Implicit,
-    ExplicitSelf,
-    Other,
-}
-
-fn previous_word(text: &str) -> &str {
-    text.trim_end().rsplit(|c: char| c != '_' && !c.is_alphanumeric()).next().unwrap_or_default()
-}
-
-struct Source {
-    uri: Value,
-    text: String,
-    name: String,
-    offset: usize,
-}
-
-impl Source {
-    fn at_cursor(wb: &Workbench) -> Option<Self> {
-        let editor = wb.editors.active()?;
-        let doc = editor.document();
-        if !matches!(doc.scheme.as_str(), "file" | "untitled") || doc.language_id != "swift" {
-            return None;
-        }
-        let head = editor.selection().head;
-        let word = doc.word_at(&wb.languages, head.line, head.column)?;
-        let line = &doc.lines[head.line];
-        let name: String = line.chars().skip(word.start).take(word.len()).collect();
-        static IDENTIFIER: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"^[\p{L}_][\p{L}_\p{N}\p{M}]*$").unwrap());
-        if name.len() > 256 || !IDENTIFIER.is_match(&name) || name == "_" {
-            return None;
-        }
-        let text = snapshot(&doc, MAX_BYTES)?;
-        let start = doc.lines[..head.line].iter().map(|line| line.len() + 1).sum::<usize>();
-        let offset = start + line.char_indices().nth(word.start)?.0;
-        Some(Self { uri: doc.uri(), text, name, offset })
-    }
-
-    fn lookup(self) -> Option<(Symbol, Vec<Location>)> {
-        let prefix = self.text[..self.offset].trim_end_matches('`').trim_end();
-        let receiver = match prefix.strip_suffix('.') {
-            None => Receiver::Implicit,
-            Some(before) if matches!(previous_word(before), "self" | "Self") => Receiver::ExplicitSelf,
-            Some(_) => Receiver::Other,
-        };
-        let symbol = Symbol { name: self.name, receiver };
-        let locations = declarations(&self.text, &self.uri, &symbol, Some(self.offset))?;
-        Some((symbol, locations))
-    }
-}
-
-fn project_root(wb: &Workbench) -> Option<&Path> {
-    let source = wb.editors.active()?.document();
-    if source.scheme != "file" || !wb.workspace_trust.is_trusted() {
-        return None;
-    }
-    wb.workspace()?.folder_of_resource("file", &source.path)?.local_path()
-}
-
-struct Project {
-    query: search::query::Query,
-    rg: PathBuf,
-    buffers: HashMap<PathBuf, Option<String>>,
-}
-
-impl Project {
-    fn new(wb: &Workbench, name: &str) -> Option<Self> {
-        let source = wb.editors.active()?.document();
-        let root = project_root(wb)?;
-        let settings = wb.settings.lock().unwrap();
-        let query = search::query::text_query(
-            &json!({ "pattern": format!(r"\b{KEYWORDS}[ \t]+`?{}\b", regex::escape(name)), "isRegExp": true, "isCaseSensitive": true }),
-            &[root.to_path_buf()],
-            &json!({
-                "includePattern": "**/*.swift", "excludePattern": "**/{.build,DerivedData,Pods,Carthage,node_modules,.git}/**",
-                "ignoreSymlinks": true, "maxResults": MAX_RESULTS, "maxFileSize": MAX_BYTES,
-                "previewOptions": { "matchLines": 1, "charsPerLine": 256 }
-            }),
-            &|folder, key| settings.get_value(Some(key), &Overrides { resource: Some(folder), ..Overrides::default() }).unwrap_or(Value::Null),
-        );
-        drop(settings);
-        // Even a buffer too big to snapshot shadows the stale version on disk.
-        let mut buffers = HashMap::from([(source.path.clone(), None)]);
-        let mut budget = MAX_BYTES;
-        for editor in wb.editors.all_editors() {
-            let doc = editor.document();
-            if doc.scheme == "file" && doc.language_id == "swift" && doc.path.starts_with(root) && editor.is_dirty() && !buffers.contains_key(&doc.path) {
-                let text = snapshot(&doc, budget);
-                budget -= text.as_ref().map_or(0, String::len);
-                buffers.insert(doc.path.clone(), text);
-            }
-        }
-        Some(Self { query, rg: search::ripgrep::rg_path(&wb.app_root), buffers })
-    }
-
-    fn search(self, symbol: &Symbol, cancellation: &Cancellation) -> Vec<Location> {
-        let root = &self.query.folder_queries[0].folder;
-        if files::unc::check_unc_access(root).is_err() {
-            return Vec::new();
-        }
-        let Ok(root) = root.canonicalize() else { return Vec::new() };
-        let mut results = Vec::new();
-        for (path, text) in &self.buffers {
-            if let Some(text) = text && search::query::path_included_in_query(&self.query, path) {
-                results.extend(declarations(text, &exthost::scan::file_uri(path), symbol, None).unwrap_or_default());
-                if cancellation.is_cancelled() || results.len() >= MAX_RESULTS {
-                    results.truncate(MAX_RESULTS);
-                    return results;
-                }
-            }
-        }
-        // Ripgrep narrows the files. Check the full source so examples in block comments and multiline strings do not become definitions.
-        let _ = search::text_search::search(&self.query, &self.rg, cancellation, &mut |path, _| {
-            if !self.buffers.contains_key(path) && results.len() < MAX_RESULTS && !cancellation.is_cancelled()
-                && let Some(text) = read_source(&root, path)
-            {
-                results.extend(declarations(&text, &exthost::scan::file_uri(path), symbol, None).unwrap_or_default());
-            }
-        });
-        results.truncate(MAX_RESULTS);
-        results
-    }
-}
-
-fn read_source(root: &Path, path: &Path) -> Option<String> {
-    let path = path.canonicalize().ok()?;
-    if !path.starts_with(root) || !path.is_file() {
-        return None;
-    }
-    let mut text = String::new();
-    std::fs::File::open(path).ok()?.take(MAX_BYTES as u64 + 1).read_to_string(&mut text).ok()?;
-    (text.len() <= MAX_BYTES).then_some(text)
-}
-
-const KEYWORDS: &str = "(?:class|struct|enum|actor|protocol|typealias|associatedtype|func|macro|let|var|case)";
+pub(super) const KEYWORDS: &str = "(?:class|struct|enum|actor|protocol|typealias|associatedtype|func|macro|let|var|case)";
 
 /// A declaration inside a function or closure is visible only inside that block. Prefer the innermost enclosing
 /// scope, keeping overloads for the usual multiple-definition picker. This does not infer receiver types.
-fn declarations(text: &str, uri: &Value, symbol: &Symbol, cursor: Option<usize>) -> Option<Vec<Location>> {
+pub(super) fn declarations(text: &str, uri: &Value, symbol: &Symbol, cursor: Option<usize>) -> Option<Vec<Location>> {
     static TOKEN: LazyLock<Regex> = LazyLock::new(|| Regex::new(&format!(r##"//|/\*|#*(?:"""|")|[{{}}]|\b(?:extension|init|subscript|{KEYWORDS})\b"##)).unwrap());
     static NAME: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"^[ \t]+`?([\p{L}_][\p{L}_\p{N}\p{M}]*)").unwrap());
     let mut blocks = Vec::new();
@@ -307,18 +101,7 @@ fn declarations(text: &str, uri: &Value, symbol: &Symbol, cursor: Option<usize>)
     let range = nearest.unwrap_or(0..offsets.len());
     let hits = &mut offsets[range];
     hits.sort_unstable();
-    let mut line = 1;
-    let mut previous = 0;
-    let width = symbol.name.encode_utf16().count();
-    Some(hits.iter().filter_map(|&offset| {
-        let before = &text[..offset];
-        line += before[previous..].bytes().filter(|b| *b == b'\n').count();
-        previous = offset;
-        let column = before.rsplit('\n').next()?.encode_utf16().count() + 1;
-        Location::from_dto(&json!({ "uri": uri, "range": {
-            "startLineNumber": line, "startColumn": column, "endLineNumber": line, "endColumn": column + width
-        }}))
-    }).collect())
+    Some(locations(text, uri, &symbol.name, hits))
 }
 
 /// As in swift.tmLanguage.json's declarations-parameter-list, the last name before the colon is the internal name.
@@ -340,25 +123,6 @@ fn parameter(signature: &str, name: &str) -> Option<usize> {
         }
     }
     None
-}
-
-fn comment_length(rest: &str, single_line: bool) -> usize {
-    if single_line {
-        return rest.find('\n').unwrap_or(rest.len());
-    }
-    static COMMENT: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"/\*|\*/").unwrap());
-    let mut depth = 1;
-    for delimiter in COMMENT.find_iter(rest) {
-        if delimiter.as_str() == "/*" {
-            depth += 1;
-        } else {
-            depth -= 1;
-            if depth == 0 {
-                return delimiter.end();
-            }
-        }
-    }
-    rest.len()
 }
 
 /// A Swift expression inside \(...), or \#(...) in a raw string, can be the source of a jump.
@@ -395,11 +159,13 @@ fn string_length(rest: &str, marker: &str, cursor: Option<usize>) -> Option<usiz
 #[cfg(test)]
 mod tests {
     use super::*;
+    use serde_json::json;
 
     fn find(text: &str, name: &str) -> (usize, usize) {
         let offset = text.find('|').unwrap();
-        let source = Source { uri: json!({ "scheme": "file", "path": "/Item.swift" }), text: text.replace('|', ""), name: name.into(), offset };
-        let (_, locations) = source.lookup().unwrap();
+        let text = text.replace('|', "");
+        let symbol = Symbol::new(&text, name.into(), offset, None).unwrap();
+        let locations = declarations(&text, &json!({ "scheme": "file", "path": "/Item.swift" }), &symbol, Some(offset)).unwrap();
         assert_eq!(locations.len(), 1);
         locations[0].range.start
     }
