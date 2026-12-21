@@ -264,7 +264,7 @@ impl Workbench {
                     .text_size(px(if inline { 13. } else { 12. }))
                     .when(!inline, |d| d.font_weight(FontWeight::MEDIUM))
                     .when(inline, |d| d.max_w(relative(0.48)).min_w_0())
-                    .child(div().truncate().child(caption.to_owned()));
+                    .child(div().min_w_0().child(caption.to_owned()));
                 if cell.required || (!cell.nullable && view.writable_form_field(model, row, col, field.disabled)) {
                     label = label.child(div().text_color(self.color("errorForeground")).child("*"));
                 }

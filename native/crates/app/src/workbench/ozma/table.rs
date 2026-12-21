@@ -111,6 +111,10 @@ impl Default for Grid {
 }
 
 impl Grid {
+    pub(super) fn shows_cell(&self, row: usize, col: usize) -> bool {
+        self.cols.contains(&col) && self.rows.contains(&row)
+    }
+
     pub fn reset(&mut self, model: &Model) {
         self.replace(None, model, &PageQuery::default(), false, None);
     }

@@ -128,7 +128,87 @@ pub(in crate::workbench::ozma) fn markdown(preview: &str) -> Vec<crate::markdown
     })
 }
 
+// Keep only the public presentation of identity fields. Raw IDs, link payloads
+// and secrets must never become clipboard data through the value viewer.
+fn private_name(name: &str) -> bool {
+    name.split(['_', '-', '.']).any(|part| {
+        ["key", "apikey", "meta", "metadata", "password", "passwd", "secret", "token", "пароль"]
+            .iter()
+            .any(|keyword| part.eq_ignore_ascii_case(keyword))
+    })
+}
+
 impl Model {
+    pub(in crate::workbench::ozma) fn inspectable(&self, row: usize, col: usize) -> bool {
+        let cell = &self.rows[row][col];
+        let info = &self.column_info[col];
+        let value = self.value(row, col);
+        if value.is_null()
+            || value.as_str() == Some("")
+            || cell.media.is_some()
+            || self.deleted(row)
+            || !matches!(self.control(row, col), "" | "static_text" | "codeeditor" | "text" | "multiline" | "markdown" | "wysiwyg")
+            || !matches!(self.attr(row, col, "text_type").as_str(), None | Some("" | "text" | "multiline" | "codeeditor" | "markdown" | "wysiwyg"))
+            || info["mainField"]["field"]["access"]["select"] == false
+            || [info["name"].as_str(), info["mainField"]["name"].as_str(), cell.field.as_ref().map(|field| field.1.as_str())]
+                .into_iter().flatten().any(private_name)
+            || [&cell.attrs, &self.column_attrs[col], &self.row_attrs[row], &self.attrs].iter().any(|a| {
+                a["visible"] == false || a["visible"] == 0 || a["visible"] == "" || a["hidden"] == true
+                    || a["soft_disabled"] == true || a["disabled"] == true || a["password"] == true || a["sensitive"] == true
+            })
+        {
+            return false;
+        }
+        match cell.kind["type"].as_str() {
+            Some("json") => self.attr(row, col, "link").is_null()
+                && ["ref", "action", "href", "iframe", "password", "secret", "token", "key", "meta"].iter().all(|key| value.get(*key).is_none()),
+            Some("array") => value.as_array().is_some_and(|items| !items.is_empty())
+                && matches!(cell.kind["subtype"]["type"].as_str(), Some("string" | "enum" | "reference" | "int" | "bigint" | "decimal" | "bool" | "date" | "datetime" | "localdatetime")),
+            Some("reference") => !cell.display.is_empty() && ((!cell.dirty && cell.pun.is_some())
+                || cell.field.as_ref().is_some_and(|field| self.labels.contains_key(field))
+                || self.mapped(col, "text", value).and_then(label).is_some()),
+            Some("string" | "enum") => value.is_string(),
+            Some("int" | "bigint" | "decimal") => (value.is_number() || value.is_string()) && info["name"] != "id",
+            _ => false,
+        }
+    }
+
+    // Materialize only the requested field, never a row or the whole UserView.
+    pub(in crate::workbench::ozma) fn inspection_text(&self, row: usize, col: usize) -> Option<String> {
+        if !self.inspectable(row, col) {
+            return None;
+        }
+        let cell = &self.rows[row][col];
+        let value = self.value(row, col);
+        match cell.kind["type"].as_str()? {
+            "array" => {
+                let references = cell.kind["subtype"]["type"] == "reference";
+                let names = self.names.get(&(row, col));
+                let mut text = String::new();
+                for (index, item) in value.as_array()?.iter().enumerate() {
+                    if index != 0 {
+                        text.push('\n');
+                    }
+                    if item.is_object() || item.is_array() {
+                        return None;
+                    }
+                    if references && !item.as_i64().is_some_and(|id| names.is_some_and(|map| map.contains_key(&id)))
+                        && self.mapped(col, "text", item).and_then(label).is_none()
+                    {
+                        text.push_str("Unresolved Reference");
+                    } else {
+                        text.push_str(&self.array_label(row, col, item));
+                    }
+                }
+                Some(text)
+            }
+            "json" => serde_json::to_string_pretty(value).ok(),
+            "reference" | "enum" => Some(cell.display.clone()),
+            _ if !cell.dirty && cell.pun.is_some() || self.mapped(col, "text", value).and_then(label).is_some() => Some(cell.display.clone()),
+            _ => Some(display(value)),
+        }
+    }
+
     pub fn control(&self, row: usize, col: usize) -> &str {
         self.attr(row, col, "control")
             .as_str()

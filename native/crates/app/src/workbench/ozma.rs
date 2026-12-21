@@ -4,6 +4,7 @@ mod board;
 mod edit;
 mod form;
 mod frame;
+mod inspect;
 mod loading;
 mod markup;
 mod media;
@@ -111,6 +112,7 @@ pub(super) struct View {
     text_edit: Option<edit::input::TextEdit>,
     design: Design,
     compact: bool,
+    inspector: Option<inspect::Inspector>,
     calendar: Option<Calendar>,
     picker: Option<edit::Picker>,
     anchor: gpui::Point<gpui::Pixels>,
@@ -158,6 +160,7 @@ impl View {
             text_edit: None,
             design: Design::default(),
             compact: false,
+            inspector: None,
             calendar: None,
             picker: None,
             anchor: Default::default(),
@@ -187,6 +190,10 @@ impl View {
     }
 
     fn idle(&self) -> bool {
+        self.inspector.is_none() && self.idle_except_inspector()
+    }
+
+    fn idle_except_inspector(&self) -> bool {
         matches!(self.phase, Phase::Idle) && !self.uncertain && self.text_edit.is_none() && self.selection.is_none() && self.picker.is_none()
     }
 
@@ -203,6 +210,7 @@ impl View {
 
     fn changed(&mut self, cx: &mut Context<Workbench>) {
         self.revision += 1;
+        self.inspector = None;
         self.calendar = None;
         self.status.clear();
         if let Some(model) = &self.model {
@@ -237,6 +245,7 @@ impl View {
         self.frames.clear();
         self.search = Search::default();
         self.phase = Phase::Closed;
+        self.inspector = None;
         if self.selection.take().is_some() {
             self.reset_input();
         }

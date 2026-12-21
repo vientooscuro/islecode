@@ -186,6 +186,7 @@ impl View {
             self.send(request);
             return;
         }
+        self.inspector = None;
         self.finish_page(page.request.scope, None);
         if matches!(page.request.movement, PageMove::Append | PageMove::Prefix) {
             self.accept_more(*page.request, page.model, cx);

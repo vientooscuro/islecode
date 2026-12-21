@@ -69,7 +69,7 @@ fn save_prompt(view: &View) -> Option<CustomDialog> {
 impl View {
     // Keep the source field in place while a popover owns input. Mutations still check idle().
     fn show_controls(&self) -> bool {
-        self.idle() || self.picker.is_some()
+        self.idle_except_inspector() || self.picker.is_some()
     }
 }
 
@@ -918,7 +918,9 @@ impl Workbench {
             frame = frame.child(footer);
         }
         body = body.child(frame);
-        if let Some(select) = &view.selection {
+        if let Some(inspector) = &view.inspector {
+            body = body.child(self.ozma_inspector(inspector, cx));
+        } else if let Some(select) = &view.selection {
             body = body.child(self.ozma_overlay(self.ozma_selection(view, select, window, cx), cx));
         } else if let Some(picker) = &view.picker {
             body = body.child(self.ozma_popover(view, self.ozma_choices(view, picker, window, cx), cx));

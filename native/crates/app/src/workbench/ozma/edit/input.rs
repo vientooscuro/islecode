@@ -324,6 +324,9 @@ impl Workbench {
         if self.ozma.draining() || self.ozma_note_shortcut(key, window, cx) {
             return true;
         }
+        if self.ozma.as_ref().is_some_and(|v| v.inspector.is_some()) {
+            return self.ozma_inspector_key(key, window, cx);
+        }
         if self.ozma.as_ref().is_some_and(|v| v.picker.is_some()) {
             return self.ozma_option_key(key, window, cx);
         }

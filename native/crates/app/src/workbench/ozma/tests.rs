@@ -1,5 +1,6 @@
 use super::*;
 mod controls;
+mod inspect;
 mod related;
 mod tabs;
 

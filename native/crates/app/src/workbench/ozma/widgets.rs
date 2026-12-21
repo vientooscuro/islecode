@@ -87,6 +87,14 @@ impl Workbench {
     }
 
     pub(super) fn ozma_widget(&self, view: &View, model: &Model, row: usize, col: usize, form: bool, disabled: bool, window: &Window, cx: &mut Context<Self>) -> AnyElement {
+        let widget = self.ozma_value(view, model, row, col, form, disabled, window, cx);
+        if disabled {
+            return widget;
+        }
+        self.ozma_inspectable_widget(view, model, row, col, form, widget, cx)
+    }
+
+    fn ozma_value(&self, view: &View, model: &Model, row: usize, col: usize, form: bool, disabled: bool, window: &Window, cx: &mut Context<Self>) -> AnyElement {
         let p = self.ozma_palette();
         let cell = &model.rows[row][col];
         let value = model.value(row, col);
@@ -125,7 +133,8 @@ impl Workbench {
             None => "",
         };
         let placeholder = if empty { model.user_label(attr("placeholder")).unwrap_or_default() } else { "" };
-        let value_label = if empty { placeholder } else if form && kind == "bool" { bool_text } else { &cell.display };
+        let display = super::model::preview(&cell.display);
+        let value_label = if empty { placeholder } else if form && kind == "bool" { bool_text } else { display.as_ref() };
         let mut content = div()
             .id(id.clone())
             .debug_selector(move || selector.clone())
@@ -137,7 +146,7 @@ impl Workbench {
             .gap(px(6.))
             .items_center();
         if model.deleted(row) {
-            return content.line_through().child(div().truncate().child(cell.display.clone())).into_any_element();
+            return content.line_through().child(div().truncate().child(display.into_owned())).into_any_element();
         }
         if control == "buttons" {
             return if enabled {
@@ -403,7 +412,7 @@ impl Workbench {
                         .bg(back)
                         .text_color(color)
                         .when(view.design.cards(), |el| el.child(div().flex_none().size(px(6.)).rounded_full().bg(color)))
-                        .child(div().min_w_0().truncate().child(cell.display.clone())),
+                        .child(div().min_w_0().truncate().child(display.into_owned())),
                 );
             }
             "reference" if editorial && !has_avatar && attr("editorial_plain_cells") != true => {
@@ -418,7 +427,7 @@ impl Workbench {
                         .py(px(4.))
                         .font_weight(FontWeight::MEDIUM)
                         .when(linked, |d| d.text_color(p.link))
-                        .child(cell.display.clone()),
+                        .child(display.into_owned()),
                 );
             }
             _ => {
@@ -434,7 +443,7 @@ impl Workbench {
                             .collect::<String>()
                             .to_uppercase()
                     } else {
-                        cell.display.split_whitespace().filter_map(|w| w.chars().next()).take(2).collect::<String>().to_uppercase()
+                        display.split_whitespace().filter_map(|w| w.chars().next()).take(2).collect::<String>().to_uppercase()
                     };
                     let hash = cell.display.encode_utf16().take(96).fold(0usize, |acc, ch| (acc * 31 + ch as usize) % 97);
                     let tint = rgb([0x14b8a6, 0x6378c8, 0xa855f7, 0xe0a800, 0xec4899, 0x10b981, 0xd97757, 0x3b82f6][hash % 8]);
@@ -455,7 +464,7 @@ impl Workbench {
                 if kind == "reference" && linked {
                     text = text.text_color(p.link);
                 }
-                content = content.child(text.child(cell.display.clone()));
+                content = content.child(text.child(display.into_owned()));
             }
         }
         if form && !multi {
