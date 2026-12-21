@@ -348,7 +348,15 @@ impl Workbench {
                     None => crate::nls::localize_key(Some(action.kind.no_result.0), action.kind.no_result.1).into_owned(),
                 },
             };
-            return self.show_editor_message(vec![MessagePart::text(message)], cx);
+            let mut parts = vec![MessagePart::text(message)];
+            let doc = editor.document();
+            if action.id == "editor.action.revealDefinition" && fallback::enabled(self, &doc)
+                && self.language_features.ordered(DEFINITION.register, &Candidate { uri: &doc.uri(), language: &doc.language_id }).is_empty()
+            {
+                parts.push(self.missing_server_hint(&doc.language_id));
+            }
+            drop(doc);
+            return self.show_editor_message(parts, cx);
         }
         let at_result = model.reference_at(&editor.document().uri_string(), (head.line + 1, utf16_column(&line, head.column) + 1)).is_some();
         let alternative = match &generic {

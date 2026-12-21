@@ -1127,6 +1127,11 @@ impl EditorGroup {
         self.code_editor_of(self.active_tab()?)
     }
 
+    /// The code documents shown by open tabs, including the edited side of a diff or merge.
+    pub(crate) fn pane_editors(&self) -> impl Iterator<Item = &OpenEditor> {
+        self.all_tabs().filter_map(|tab| self.code_editor_of(tab))
+    }
+
     pub fn focused_zone_editor(&self) -> Option<u32> {
         self.zone_editor.filter(|(tab, _)| self.recent.first() == Some(tab)).map(|(_, id)| id)
     }

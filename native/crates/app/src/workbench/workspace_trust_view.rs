@@ -292,8 +292,12 @@ impl Workbench {
             let to_add: Vec<ScannedExtension> = self.extensions_to_run().into_iter().filter(|extension| !running.contains(&extension.id.to_lowercase())).collect();
             if !to_add.is_empty() {
                 drop(self.run_extension_jobs(vec![Job::Delta(to_add, Vec::new())], None, cx, |error| error));
+            } else {
+                self.refresh_language_servers(cx);
             }
         } else {
+            self.language_servers = Default::default();
+            self.cancel_definition_fallback();
             self.revoke_ozma_trust();
             self.close_selection_history(cx);
             self.revoke_commit_trust(cx);

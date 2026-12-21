@@ -181,10 +181,11 @@ impl Workbench {
         self.extensions_viewlet.gallery.retain(|_, gallery| stores.get(&gallery.store).is_some_and(|store| store.enabled));
         self.reload_extensions_panes(cx);
         self.refresh_extensions_views(cx);
+        self.refresh_language_servers(cx);
     }
 
     /// Where gallery downloads go (`<user data>/CachedExtensionVSIXs`) and whether their signatures are checked.
-    fn download_settings(&self) -> (PathBuf, bool) {
+    pub(super) fn download_settings(&self) -> (PathBuf, bool) {
         let settings = self.settings.lock().unwrap();
         let downloads = settings.user_home().parent().expect("the user home is <user data>/User").join("CachedExtensionVSIXs");
         let verify_signature = settings.get_value(Some("extensions.verifySignature"), &Overrides::default()) != Some(Value::Bool(false));
@@ -580,15 +581,23 @@ impl Workbench {
     /// Runs the jobs one after another on the host thread, then reads the contributions of the running extensions.
     /// The first failure is shown and rejects the command, as `onUnexpectedError` and the rethrow upstream do.
     pub(super) fn run_extension_jobs(&mut self, jobs: Vec<Job>, done: Option<std::borrow::Cow<'static, str>>, cx: &mut Context<Self>, error_text: impl Fn(String) -> String + 'static) -> Outcome {
-        let replies: Vec<_> = jobs.into_iter().map(|job| self.host.run_extensions(job)).collect();
+        let replies: Vec<_> = jobs.into_iter().map(|job| {
+            let removed = if let Job::Uninstall(id) = &job { Some(id.clone()) } else { None };
+            (removed, self.host.run_extensions(job))
+        }).collect();
         let (sender, receiver) = oneshot::channel();
         cx.spawn(async move |workbench, cx| {
             let mut result = Ok(Value::Null);
-            for reply in replies {
+            for (removed, reply) in replies {
                 let reply = reply.await.unwrap_or_else(|_| Err("The extension host is not running.".into()));
                 let updated = workbench.update(cx, |workbench, cx| {
                     match reply {
-                        Ok(running) => workbench.set_running_extensions(running, cx),
+                        Ok(running) => {
+                            if let Some(id) = removed {
+                                workbench.skip_removed_language_server(&id);
+                            }
+                            workbench.set_running_extensions(running, cx);
+                        }
                         Err(error) if result.is_ok() => {
                             let error = error_text(error);
                             workbench.notify_error(error.clone());
@@ -669,11 +678,15 @@ impl Workbench {
         let viewlet = &self.extensions_viewlet;
         let user_folder = viewlet.user.as_ref().expect("a scanned profile").folder.clone();
         let is_user = |extension: &ScannedExtension| extension.location.starts_with(&user_folder);
+        let untrusted = (!self.workspace_trust.is_trusted()).then(|| self.settings.lock().unwrap().get_value(Some("extensions.supportUntrustedWorkspaces"), &Overrides::default()).unwrap_or_default());
         let mut to_add = Vec::new();
         let mut to_remove = Vec::new();
         for extension in self.local_extensions() {
             let Some(local) = extension.local else { continue };
             if !extension.enablement.is_enabled() || viewlet.development.iter().any(|id| id.eq_ignore_ascii_case(&local.id)) {
+                continue;
+            }
+            if untrusted.as_ref().is_some_and(|configured| crate::workspace_trust::disabled_when_untrusted(&local, self.workspace(), configured)) {
                 continue;
             }
             let running = self.extensions.iter().find(|running| running.id.eq_ignore_ascii_case(&local.id));
@@ -701,7 +714,15 @@ impl Workbench {
 
     /// The extension points the workbench reads, after `_doHandleExtensionPoints` with the running extensions.
     pub(super) fn set_running_extensions(&mut self, running: Vec<ScannedExtension>, cx: &mut Context<Self>) {
-        self.languages = crate::languages::Languages::new(&running);
+        fn languages(extensions: &[ScannedExtension]) -> impl Iterator<Item = &Value> {
+            extensions.iter().filter_map(|extension| extension.description["contributes"].get("languages"))
+        }
+        let languages_changed = !languages(&self.extensions).eq(languages(&running));
+        let mut next = crate::languages::Languages::new(&running);
+        if self.host.started {
+            next.keep_host_configurations(&mut self.languages);
+        }
+        self.languages = next;
         self.menus = crate::menus::workbench_menus();
         self.menus.extend(crate::menus::extension_menus(&running));
         self.command_icons = crate::menus::command_icons(&running);
@@ -726,6 +747,11 @@ impl Workbench {
         self.host.set_running_extensions(&running);
         self.agent_chat.extensions_changed(&running);
         self.extensions = running;
+        if languages_changed {
+            self.host.send_language_ids(&self.languages);
+            self.files_associations_changed(cx);
+        }
+        self.ensure_open_language_servers(cx);
         // workbenchThemeService.ts: a theme registry change restores the themes the settings name, which an install may have brought.
         let previous_theme = self.theme.settings_id.clone();
         self.restore_color_theme(cx);

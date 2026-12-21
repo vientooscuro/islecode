@@ -258,6 +258,17 @@ impl Languages {
         Some(id)
     }
 
+    /// A live extension delta replaces the file contributions, but registrations belong to the running host.
+    pub(crate) fn keep_host_configurations(&mut self, previous: &mut Self) {
+        self.api_configurations = std::mem::take(&mut previous.api_configurations);
+        let ids: std::collections::HashSet<_> = self.api_configurations.iter().map(|(_, id, _)| id.clone()).collect();
+        for id in ids {
+            if self.is_registered(&id) {
+                self.combine_configurations(&id);
+            }
+        }
+    }
+
     /// `combineLanguageConfigurations`: key by key, the last entry that sets it.
     fn combine_configurations(&mut self, id: &str) {
         let mut combined = self.file_configurations.get(id).filter(|config| config.is_object()).cloned().unwrap_or_else(|| serde_json::json!({}));

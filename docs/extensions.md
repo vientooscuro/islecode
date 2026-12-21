@@ -62,6 +62,23 @@ An install from a VSIX file enters at step 3 with `Job::InstallVsix`; uninstall,
 
 The CLI is a second writer. `app/src/cli_process.rs` calls `UserExtensions` directly, in another process. A window sees it through the watcher (`start_extensions_watcher`): 100 ms after the last change of the profile's `extensions.json` it scans again and sends at most one `Job::Delta` (`apply_profile_extensions`). A read of a half-written file makes no delta; the next change brings the rest.
 
+## Automatic language servers
+
+Open a file in a trusted workspace to use its language extension. The editor waits for the installed extensions to handle `onLanguage:<id>` and `onLanguage`. If a matching definition provider is missing, `app/src/workbench/language_servers.rs::Workbench::server_download` looks up the language ID in [the built-in catalog](../port/language-servers.json). This also works when a plugin adds a language after the file opened. A manually selected language takes priority over a new filename association.
+
+The editor downloads compatible stable releases from the product Open VSX store. Each catalog entry pins the extension ID, extension UUID, publisher UUID and required dependencies. `Stores::download_verified` checks the VSIX signature even if signature verification for manual installs is disabled. The host receives the verified bytes directly and rechecks the window's permission before publishing and activating the extension. `exthost/src/extension_management.rs::UserExtensions::install_language_server` checks the manifest and installs a fresh copy in the current profile. Optional packs stay out of the install. No permanent trust grant for the publisher is added. A disabled store, restricted window, disabled extension, explicit removal or disallowing `extensions.allowed` rule stops installation.
+
+Two application settings control this behavior. A project cannot select a package or its source.
+
+- Set `rscode.languageServers.autoInstall` to `false` to disable automatic installation.
+- In `rscode.languageServers.associations`, map a language ID to a compatible catalog extension ID or `false`. For example, `{ "rust": false, "kotlin": "fwcd.kotlin" }` skips Rust and selects the Kotlin client. This selects a package without changing its document selectors. For a new filename extension using an existing language, use `"files.associations": { "*.myrs": "rust" }`.
+
+Some clients include the server binary. Others use the project's SDK, installed tools or the extension's own setup. Where a plugin contributes only syntax and no approved server exists, Go to Definition can still use document symbols and a bounded declaration search. If neither finds a target, Search Extensions opens the relevant catalog search.
+
+To add a server, review the publisher, supported language IDs, command entry point, platform variants and dependencies in Open VSX and the extension manifest. Add a row to `port/language-servers.json` using the lowercase extension ID as key, `languages` from the supported document selectors, `uuid` from the gallery's `extensionId` and `publisherId` from its publisher. List required dependencies in `dependencies`. A non-built-in dependency needs a reviewed row with an empty `languages` list. Never use a workspace recommendation as an approval.
+
+Run `port/tools/checks/cargo-test -p app language_servers::tests` and `port/tools/checks/cargo-test -p exthost install_language_server` for the selection and installation checks. To exercise a real Rust client, set `VSCODE_GPUI_APP_ROOT` to the app root containing `out-exthost/bootstrap-exthost.js` or build the host in the checkout. With Bun and Cargo available, `port/tools/checks/cargo-test -p app live_rust_install_on_first_open --ignored` downloads the signed Rust extension into an isolated profile and checks its semantic result and the IDEA navigation shortcuts.
+
 ## What is verified, and when
 
 A VSIX and a store response are untrusted input. A VSIX is a zip an attacker can shape; a store response decides file names, URLs and the public key. The checks, in the order an install meets them:

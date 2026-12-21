@@ -463,6 +463,7 @@ impl Workbench {
         let before = model.document().indentation;
         model.set_language(language_id, &self.languages, &self.settings.lock().unwrap());
         if !model.document().too_large_for_syncing {
+            self.host.request_rich_language_features(language_id);
             self.host.send("ExtHostDocuments", "$acceptModelLanguageChanged", vec![model.document().uri(), json!(language_id)]);
         }
         let active = self.editors.active().is_some_and(|editor| editor.document().scheme == scheme && editor.document().path == path);
@@ -474,6 +475,7 @@ impl Workbench {
         let uri = crate::editor::uri_string(scheme, path);
         self.semantic_tokens_language_changed(&uri, cx);
         self.rainbow_language_changed(&uri, cx);
+        self.ensure_language_for_model(scheme, path, cx);
         cx.notify();
     }
 

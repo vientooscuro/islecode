@@ -245,6 +245,7 @@ mod code_lens;
 mod color_detector;
 mod inline_completions;
 mod language_detection;
+mod language_servers;
 pub mod snippet_actions;
 mod emmet;
 mod tab_completion;
@@ -416,6 +417,7 @@ pub struct Workbench {
     /// Extension hosts started in this window: the exit of one that a restart replaced is not the window's.
     pub extension_host_starts: u32,
     extension_locks: extension_locks::ExtensionLocks,
+    language_servers: language_servers::LanguageServers,
     /// The start of the host `stop_extension_host` last stopped, whose exit is expected.
     pub(crate) extension_host_stopped: Option<u32>,
     /// The recent crashes of the window's extension hosts, which limit the automatic restarts.
@@ -929,6 +931,7 @@ impl Workbench {
             extension_host_debug: Default::default(),
             extension_host_starts: 0,
             extension_locks: Default::default(),
+            language_servers: Default::default(),
             extension_host_stopped: None,
             extension_host_crashes: Default::default(),
             host_launch: None,
@@ -1514,6 +1517,7 @@ impl Workbench {
         self.text_files_editors_changed();
         self.send_notebook_changes();
         self.send_host_changes();
+        self.ensure_language_server(cx);
         self.code_actions_model_changed(cx);
         self.code_lens_model_changed(cx);
         self.sync_comment_widgets();

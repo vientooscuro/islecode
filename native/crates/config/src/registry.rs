@@ -215,6 +215,24 @@ impl Registry {
             "restricted": false,
         });
         registry.insert("update.releaseChannel".into(), Property { scope: Scope::Application, restricted: false, default: Value::Null, default_default: Some(json!(channel)), source: None, schema: Arc::new(schema) });
+        for (key, mut schema) in [
+            ("rscode.languageServers.autoInstall", json!({
+                "type": "boolean",
+                "default": true,
+                "description": "Install a signed language server extension from the built-in catalog when a language first opens in a trusted window without a definition provider.",
+            })),
+            ("rscode.languageServers.associations", json!({
+                "type": "object",
+                "default": {},
+                "additionalProperties": { "oneOf": [{ "type": "string" }, { "enum": [false] }] },
+                "markdownDescription": "Map a language ID to a compatible extension ID from the built-in language server catalog. Set a language to `false` to skip automatic installation for it.",
+            })),
+        ] {
+            schema["scope"] = json!(1);
+            schema["tags"] = json!(["usesOnlineServices"]);
+            schema["section"] = json!({ "id": "rscode.languageServers", "title": "Language Servers" });
+            registry.insert(key.into(), Property { scope: Scope::Application, restricted: false, default: Value::Null, default_default: Some(schema["default"].clone()), source: None, schema: Arc::new(schema) });
+        }
         registry.register_defaults(
             &json!({
                 "[plaintext]": { "editor.unicodeHighlight.ambiguousCharacters": false, "editor.unicodeHighlight.invisibleCharacters": false },

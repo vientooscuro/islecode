@@ -178,6 +178,7 @@ impl Workbench {
                 }
                 workbench.host.started = true;
                 workbench.read_provider_folder_settings(cx);
+                workbench.refresh_language_servers(cx);
                 cx.notify();
             });
         })
@@ -358,6 +359,9 @@ impl Workbench {
         }
         if affects(change, "files.associations") {
             self.files_associations_changed(cx);
+        }
+        if affects(change, "rscode.languageServers") || affects(change, "extensions.allowed") {
+            self.refresh_language_servers(cx);
         }
         if ["http.proxy", "http.noProxy", "http.proxyAuthorization"].iter().any(|key| affects(change, key)) {
             self.apply_proxy_settings();

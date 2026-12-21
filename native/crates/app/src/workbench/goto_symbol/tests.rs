@@ -68,7 +68,16 @@ fn idea_editor<'a>(cx: &'a mut TestAppContext, name: &str, language: &str, file:
     let (workbench, cx, receiver, dir) = open(cx, name, "");
     let keymap = scan_extension(Path::new(concat!(env!("CARGO_MANIFEST_DIR"), "/../../../port/extensions/idea-keymap")), true).unwrap();
     let extension = if language == "typescript" { "typescript-basics" } else { language };
-    let grammar = scan_extension(&Path::new(env!("VSCODE_SRC")).join("extensions").join(extension), true).unwrap();
+    let grammar = if language == "test-cobalt" {
+        exthost::scan::ScannedExtension {
+            id: "test.cobalt".into(),
+            location: dir.join("extension"),
+            description: json!({ "contributes": { "languages": [{ "id": language, "extensions": [".cobalt"], "aliases": ["Cobalt"] }] } }).into(),
+        }
+    } else {
+        scan_extension(&Path::new(env!("VSCODE_SRC")).join("extensions").join(extension), true).unwrap()
+    };
+    std::fs::create_dir_all(dir.join(file).parent().unwrap()).unwrap();
     std::fs::write(dir.join(file), text).unwrap();
     workbench.update_in(cx, |wb, window, cx| {
         wb.languages = Languages::new(&[grammar]);
@@ -228,6 +237,117 @@ fn idea_bracket_history_a_new_provider_jump_discards_the_forward_branch(cx: &mut
     wb.read_with(cx, |wb, _| assert!(!wb.can_navigate(false)));
     step(cx, FORWARD_KEY, &barrel, 4);
     step(cx, BACK_KEY, &barrel, use_site);
+    std::fs::remove_dir_all(dir).unwrap();
+}
+
+#[gpui::test]
+fn definition_shortcut_without_provider_finds_gpui_window_method(cx: &mut TestAppContext) {
+    let root = Path::new(env!("CARGO_MANIFEST_DIR")).ancestors().nth(3).unwrap();
+    let view = "native/crates/app/src/workbench/selection_history/view.rs";
+    let window = "native/vendor/gpui-fast/crates/gpui/src/window.rs";
+    let source = std::fs::read_to_string(root.join(view)).unwrap();
+    let target = std::fs::read_to_string(root.join(window)).unwrap();
+    let name = "viewport_size";
+    let (line, call) = source.lines().enumerate().find(|(_, s)| s.contains("let size = window.viewport_size();")).unwrap();
+    let start = Position::new(line, call.find(name).unwrap());
+    let end = Position::new(line, start.column + name.len());
+    let (line, method) = target.lines().enumerate().find(|(_, s)| s.contains("pub fn viewport_size(&self)")).unwrap();
+    let to = Position::new(line, method.find(name).unwrap());
+    let (wb, cx, _host, dir) = idea_editor(cx, "rust-gpui", "rust", view, &source);
+    let view = dir.join(view);
+    let window = dir.join(window);
+    std::fs::create_dir_all(window.parent().unwrap()).unwrap();
+    std::fs::write(&window, target).unwrap();
+    wb.update(cx, |wb, _| {
+        let editor = wb.editors.active_mut().unwrap();
+        editor.move_to(start, false);
+        editor.move_to(end, true);
+    });
+    for (key, path, position) in [(DEFINITION_KEY, &window, to), (BACK_KEY, &view, end), (FORWARD_KEY, &window, to)] {
+        cx.simulate_keystrokes(key);
+        assert_history_position(&wb, cx, key, path, position);
+        if key == BACK_KEY {
+            wb.read_with(cx, |wb, _| assert_eq!(wb.editors.active().unwrap().selection().anchor, start));
+        }
+    }
+    std::fs::remove_dir_all(dir).unwrap();
+}
+
+#[gpui::test]
+fn definition_shortcut_without_provider_uses_an_extension_language(cx: &mut TestAppContext) {
+    let (wb, cx, _host, dir) = idea_editor(cx, "plugin-language", "test-cobalt", "main.cobalt", "compute()");
+    let target = dir.join("module.COBALT");
+    std::fs::write(&target, "function compute() {}").unwrap();
+    std::fs::write(dir.join("unrelated.rs"), "fn compute() {}").unwrap();
+    std::fs::write(dir.join("other.cobalt"), "function compute() {}").unwrap();
+    wb.update(cx, |wb, _| {
+        wb.settings.lock().unwrap().update_value("files.associations", Some(&json!({"other.cobalt":"plaintext"})), config::service::Target::User, None, &[]).unwrap();
+    });
+    cx.simulate_keystrokes(DEFINITION_KEY);
+    assert_history_position(&wb, cx, DEFINITION_KEY, &target, Position::new(0, 9));
+    std::fs::remove_dir_all(dir).unwrap();
+}
+
+#[gpui::test]
+fn definition_shortcut_without_provider_uses_the_plugins_word_pattern_and_outline(cx: &mut TestAppContext) {
+    let (wb, cx, host, dir) = idea_editor(cx, "plugin-outline", "test-cobalt", "main.cobalt", "draw-panel()\nform draw-panel {}");
+    wb.update(cx, |wb, _| {
+        wb.languages.configure("test-cobalt", &json!({"wordPattern": "[a-z-]+"}));
+        wb.language_features.register(crate::workbench::document_symbols::REGISTER, vec![json!(12), json!("test-cobalt"), json!("Outline")]);
+    });
+    cx.simulate_keystrokes(DEFINITION_KEY);
+    cx.run_until_parked();
+    let range = link(&dir, 2, 6, 16)["range"].clone();
+    answer(&host, "$provideDocumentSymbols", json!([{"name":"draw-panel", "kind":11, "range":range, "selectionRange":range, "children":[]}]), cx);
+    assert_history_position(&wb, cx, DEFINITION_KEY, &dir.join("main.cobalt"), Position::new(1, 5));
+    std::fs::remove_dir_all(dir).unwrap();
+}
+
+#[gpui::test]
+fn rust_definition_shortcut_finds_the_method_while_indexing(cx: &mut TestAppContext) {
+    let text = "let метод = 1;\n/* fn метод() {} */\nlet s = r#\"fn метод() {}\"#;\nwindow.метод();";
+    let (wb, cx, host, dir) = idea_editor(cx, "rust-indexing", "rust", "main.rs", text);
+    let target = dir.join("impl.rs");
+    std::fs::write(&target, "impl Window { pub fn метод(&self) {} }").unwrap();
+    wb.update(cx, |wb, _| {
+        wb.language_features.register(DEFINITION.register, vec![json!(11), json!("rust")]);
+        wb.editors.active_mut().unwrap().move_to(Position::new(3, 12), false);
+    });
+    cx.simulate_keystrokes(DEFINITION_KEY);
+    answer(&host, "$provideDefinition", json!([]), cx);
+    assert_history_position(&wb, cx, DEFINITION_KEY, &target, Position::new(0, 21));
+    std::fs::remove_dir_all(dir).unwrap();
+}
+
+#[gpui::test]
+fn definition_shortcut_before_registration_cannot_override_a_later_semantic_jump(cx: &mut TestAppContext) {
+    let text = "run()\ncustom run {}\nexact run {}";
+    let (wb, cx, host, dir) = idea_editor(cx, "late-provider", "test-cobalt", "main.cobalt", text);
+    wb.update(cx, |wb, _| wb.language_features.register(crate::workbench::document_symbols::REGISTER, vec![json!(12), json!("test-cobalt"), json!("Outline")]));
+    cx.simulate_keystrokes(DEFINITION_KEY);
+    cx.run_until_parked();
+    let outline = host.try_iter().find(|m| m.method == "$provideDocumentSymbols").unwrap().reply.unwrap();
+    wb.update(cx, |wb, _| wb.language_features.register(DEFINITION.register, vec![json!(11), json!("test-cobalt")]));
+    cx.simulate_keystrokes(DEFINITION_KEY);
+    let range = link(&dir, 2, 8, 11)["range"].clone();
+    let _ = outline.send(Ok(json!([{"name":"run", "kind":11, "range":range, "selectionRange":range, "children":[]}])));
+    cx.run_until_parked();
+    let source = dir.join("main.cobalt");
+    let mut location = link(&dir, 3, 7, 10);
+    location["uri"] = exthost::scan::file_uri(&source);
+    answer(&host, "$provideDefinition", json!([location]), cx);
+    assert_history_position(&wb, cx, DEFINITION_KEY, &source, Position::new(2, 6));
+    std::fs::remove_dir_all(dir).unwrap();
+}
+
+#[gpui::test]
+fn definition_shortcut_rejects_a_reply_after_language_change(cx: &mut TestAppContext) {
+    let (wb, cx, host, dir) = idea_editor(cx, "switched-language", "rust", "main.rs", "run()\nfn run() {}");
+    wb.update(cx, |wb, _| wb.language_features.register(DEFINITION.register, vec![json!(11), json!("rust")]));
+    cx.simulate_keystrokes(DEFINITION_KEY);
+    wb.update(cx, |wb, cx| wb.set_active_language("plaintext", cx));
+    answer(&host, "$provideDefinition", json!([link(&dir, 1, 1, 3)]), cx);
+    assert_history_position(&wb, cx, DEFINITION_KEY, &dir.join("main.rs"), Position::new(0, 0));
     std::fs::remove_dir_all(dir).unwrap();
 }
 

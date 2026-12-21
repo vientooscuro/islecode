@@ -138,6 +138,7 @@ impl Workbench {
     }
 
     pub(super) fn stop_extension_host(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.language_servers = Default::default();
         self.extension_locks.dispose(cx);
         self.host.stop_extension_host();
         if let Some(host) = &self.lifecycle.host_shutdown {
