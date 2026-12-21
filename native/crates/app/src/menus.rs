@@ -548,6 +548,7 @@ const WORKBENCH_MENUS: &[Row] = &[
     // clipboard.ts, editor.contribution.ts: the Copy As and Share submenus, shown once an extension fills them.
     (MenuId::MenubarEditMenu, Some(MenuId::MenubarCopy), "", "Copy As", "2_ccp", 3., None, None),
     (MenuId::MenubarFileMenu, Some(MenuId::MenubarShare), "", "Share", "45_share", 1., Some("!isSessionsWindow"), None),
+    (MenuId::EditorContext, None, "islecode.agents.selection", "Add Selection to Agent Chat", "1_modification", 2.2, Some("editorHasSelection"), None),
     (MenuId::EditorContext, Some(MenuId::EditorContextCopy), "", "Copy As", "9_cutcopypaste", 3., None, None),
     (MenuId::EditorContext, Some(MenuId::EditorContextShare), "", "Share", "11_share", -1., Some("resourceScheme != 'output' && editorTextFocus"), None),
     (MenuId::ExplorerContext, Some(MenuId::ExplorerContextShare), "", "Share", "11_share", -1., None, None),
@@ -702,6 +703,7 @@ const WORKBENCH_MENUS: &[Row] = &[
     (MenuId::TerminalEditorInstanceContext, None, "workbench.action.terminal.new", "New Terminal", "1_create", 0., None, None),
     (MenuId::TerminalEditorInstanceContext, None, "workbench.action.terminal.killEditor", "Kill Terminal", "7_kill", 0., None, None),
     (MenuId::TerminalEditorInstanceContext, None, "workbench.action.terminal.copySelection", "Copy", "3_edit", 1., None, None),
+    (MenuId::TerminalEditorInstanceContext, None, "islecode.agents.terminal", "Add Selection to Agent Chat", "3_edit", 2.5, Some("terminalTextSelected || terminalTextSelectedInFocused"), None),
     (MenuId::TerminalEditorInstanceContext, None, "workbench.action.terminal.copySelectionAsHtml", "Copy as HTML", "3_edit", 2., None, None),
     (MenuId::TerminalEditorInstanceContext, None, "workbench.action.terminal.paste", "Paste", "3_edit", 3., None, None),
     (MenuId::TerminalEditorInstanceContext, None, "workbench.action.terminal.clear", "Clear", "5_clear", 0., None, None),
@@ -710,6 +712,7 @@ const WORKBENCH_MENUS: &[Row] = &[
     // terminalMenus.ts: the TerminalInstanceContext items of the commands the port has, the menu of the panel's terminal.
     (MenuId::TerminalInstanceContext, None, "workbench.action.terminal.killViewOrEditor", "Kill Terminal", "7_kill", 0., None, None),
     (MenuId::TerminalInstanceContext, None, "workbench.action.terminal.copySelection", "Copy", "3_edit", 1., None, None),
+    (MenuId::TerminalInstanceContext, None, "islecode.agents.terminal", "Add Selection to Agent Chat", "3_edit", 2.5, Some("terminalTextSelected || terminalTextSelectedInFocused"), None),
     (MenuId::TerminalInstanceContext, None, "workbench.action.terminal.copySelectionAsHtml", "Copy as HTML", "3_edit", 2., None, None),
     (MenuId::TerminalInstanceContext, None, "workbench.action.terminal.paste", "Paste", "3_edit", 3., None, None),
     (MenuId::TerminalInstanceContext, None, "workbench.action.terminal.clear", "Clear", "5_clear", 0., None, None),

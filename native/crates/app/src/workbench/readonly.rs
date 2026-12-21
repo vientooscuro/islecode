@@ -117,6 +117,10 @@ impl Workbench {
 
     /// `readonly` without a content provider's model, which only its editor knows to be read-only.
     fn file_readonly(&self, scheme: &str, path: &Path) -> Option<Readonly> {
+        self.readonly_with_lock(scheme, path, || std::fs::metadata(path).is_ok_and(|stat| files::disk::write_locked(&stat)))
+    }
+
+    pub(super) fn readonly_with_lock(&self, scheme: &str, path: &Path, locked: impl FnOnce() -> bool) -> Option<Readonly> {
         if scheme == "untitled" {
             return None;
         }
@@ -143,7 +147,6 @@ impl Workbench {
         if self.resource_glob_matcher(&expression("files.readonlyInclude"))(path, None) {
             return (!self.resource_glob_matcher(&expression("files.readonlyExclude"))(path, None)).then_some(Readonly::Configured);
         }
-        let locked = || std::fs::metadata(path).is_ok_and(|stat| files::disk::write_locked(&stat));
         (scheme == "file" && self.setting("files.readonlyFromPermissions") == Value::Bool(true) && locked()).then_some(Readonly::Locked)
     }
 

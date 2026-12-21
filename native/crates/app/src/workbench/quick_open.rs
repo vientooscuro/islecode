@@ -62,6 +62,7 @@ impl Workbench {
         self.save_named_layout_on_shutdown();
         self.named_layouts = Default::default();
         self.workspace_storage = storage;
+        self.restore_agent_sessions();
         // `applyNamedLayoutSettingsAtStartup`: the settings of the active named layout before the workbench renders.
         let change = self.update_named_layout_settings();
         if !change.is_empty() {

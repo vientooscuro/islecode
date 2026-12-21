@@ -244,6 +244,7 @@ impl Workbench {
         let first_changed = tree.workspace.folders.first().map(uri) != workspace.folders.first().map(uri);
         tree.workspace = workspace.clone();
         tree.invalidate_rows();
+        self.cancel_agent_jobs();
         self.host.send_workspace_data(&workspace);
         self.configuration_changed(change, before, cx);
         // configuration.ts `onDidChangeWorkspaceFolders`: the added folders' settings migrate too.
@@ -402,8 +403,14 @@ impl Workbench {
         let target = user_data.join("User/workspaceStorage").join(&id);
         let switched = copy_storage(&self.workspace_storage.lock().unwrap(), &target);
         match switched {
-            Ok(storage) => *self.workspace_storage.lock().unwrap() = storage,
-            Err(error) => eprintln!("[workspaces] copying the workspace storage to {}: {error}", target.display()),
+            Ok(storage) => {
+                *self.workspace_storage.lock().unwrap() = storage;
+                self.restore_agent_sessions();
+            }
+            Err(error) => {
+                self.reset_agent_sessions();
+                eprintln!("[workspaces] copying the workspace storage to {}: {error}", target.display());
+            }
         }
 
         // explorerView.ts `setTreeInput`: a new input without view state, its first five roots expanded.
@@ -645,11 +652,12 @@ fn is_own_untitled_workspace(user_data: &Path, file: &Path) -> bool {
     is_untitled_workspace(file) && file.starts_with(user_data.join("Workspaces"))
 }
 
-/// `storageService.switch(workspace, preserveData)`: every item of this window's workspace storage in the new one.
+/// `storageService.switch(workspace, preserveData)`. Agent conversations and provider IDs belong only to the original workspace.
 fn copy_storage(from: &storage::Storage, folder: &Path) -> std::io::Result<storage::Storage> {
     std::fs::create_dir_all(folder)?;
     let mut target = storage::Storage::open(&folder.join("state.vscdb"));
     for (key, value) in from.items() {
+        if super::agent_chat::private_storage_key(key) { continue; }
         target.set(key, value.clone());
     }
     Ok(target)

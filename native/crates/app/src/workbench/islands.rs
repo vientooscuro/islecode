@@ -71,10 +71,11 @@ pub(super) struct StripeButton {
 }
 
 /// The stripe's bottom buttons: command, icon, title, panel container and the command whose keybinding shows.
-const PANEL_BUTTONS: [(&str, &str, &str, &str, &str); 4] = [
+const PANEL_BUTTONS: [(&str, &str, &str, &str, &str); 5] = [
     ("rscode.toolWindow.run", "run", "Run", super::debug_console::DEBUG_PANEL_ID, "workbench.debug.action.toggleRepl"),
     ("rscode.toolWindow.terminal", "terminal", "Terminal", super::terminal_view::TERMINAL_VIEW_ID, "workbench.action.terminal.toggleTerminal"),
     ("rscode.toolWindow.problems", "warning", "Problems", super::problems_view::MARKERS_CONTAINER_ID, "workbench.actions.view.problems"),
+    ("islecode.toolWindow.agents", "comment-discussion", "Agents", super::agent_chat::PANEL, "islecode.toolWindow.agents"),
     ("rscode.toolWindow.git", "git-branch", "Git", super::git_log_view::GIT_CONTAINER, "rscode.toolWindow.git"),
 ];
 

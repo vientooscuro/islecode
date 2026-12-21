@@ -269,6 +269,9 @@ impl Workbench {
     /// `workspace.isTrusted` is already `true` when their `activate()` runs; losing it restarts the host without them.
     fn workspace_trust_changed(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let trusted = self.workspace_trust.is_trusted();
+        if !trusted {
+            self.cancel_agent_jobs();
+        }
         let before = self.model_creation_options();
         let change = self.settings.lock().unwrap().update_workspace_trust(trusted);
         if trusted {
