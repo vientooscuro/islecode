@@ -1,6 +1,6 @@
 //! UserView.vue::redirectOnInsert and links.ts::linkHandler. A returned link is data,
 //! never a click. Only a named UserView can be followed without a user gesture.
-use super::{Action, AfterSave, Confirmation, Model, Outcome, Phase, Route, View, Workbench, model, navigation, widgets};
+use super::{Action, AfterSave, Confirmation, Model, Outcome, Phase, Route, View, Workbench, model, navigation, widgets::enabled_link as enabled};
 use super::pages::{PageMove, PageRequest, PendingRoute, Redirects};
 use gpui::{Context, Window};
 use serde_json::{Value, json};
@@ -13,6 +13,8 @@ pub(super) struct Source {
     home: String,
     strings: Value,
     depth: u8,
+    click: Option<usize>,
+    can_run: bool,
 }
 
 impl Source {
@@ -20,8 +22,18 @@ impl Source {
         Self {
             home: view.home_at(scope).to_owned(),
             depth: 0,
+            click: None,
+            can_run: view.parent.is_none() && view.can_edit_at(scope),
             strings: view.model_at(scope).map_or(Value::Null, |m| m.user_strings.clone()),
         }
+    }
+
+    pub(super) fn clicked(view: &View, scope: usize) -> Self {
+        Self { click: Some(scope), ..Self::at(view, scope) }
+    }
+
+    pub(super) fn available(&self, view: &View) -> bool {
+        self.click.is_none_or(|scope| view.scope_available(scope) && view.allows_actions_at(scope))
     }
 
     pub(super) fn label<'a>(&'a self, value: &'a Value) -> Option<&'a str> {
@@ -62,14 +74,10 @@ pub(super) struct Prompt {
 
 pub(super) enum Step {
     Reply(Outcome),
+    Request(Value),
+    Navigate { route: Box<Route>, blank: bool, replace: bool },
     Confirm(Box<Prompt>),
     Choose(Box<navigation::Choice>),
-}
-
-impl Step {
-    fn request(request: Value) -> Self {
-        Self::Reply(Outcome::Ready(Ok(request)))
-    }
 }
 
 // state/query.ts::attrObjectToQuery starts a fresh search and page. Never
@@ -120,8 +128,11 @@ fn named_query(link: &Value, home: &str, id: Option<i64>) -> Option<Route> {
     Route::named(&named, home, id, defaults)
 }
 
-pub(super) fn enabled(link: &Value) -> bool {
-    widgets::enabled_link(link) && link["enabled"] != false
+// The name of a legacy button may be its caption. Never reinterpret a
+// question or a popup as a bare query, including on an Open in New Tab click.
+pub(super) fn interactive(link: &Value) -> bool {
+    (link.get("question").is_some() || link.get("popup").is_some() || link.get("toast").is_some() || link["type"] == "toast")
+        && ["query", "ref", "href", "action", "qrcode", "document_template"].iter().all(|key| link.get(*key).is_none())
 }
 
 enum Destination<'a> {
@@ -147,8 +158,11 @@ impl Source {
         }
         let allows = |kind: &str| link.get("type").is_none_or(|t| t == kind);
         if link.get("action").is_some() {
-            return (allows("action") && navigation::valid_ref(&link["action"])
+            return (self.can_run && allows("action") && navigation::valid_ref(&link["action"])
                 && link.get("args").is_none_or(Value::is_object)).then_some(Destination::Action);
+        }
+        if link.get("qrcode").is_some() || link.get("document_template").is_some() {
+            return None;
         }
         if allows("toast") && let Some(message) = self.label(if link["type"] == "toast" && link.get("toast").is_none() {
             &link["message"]
@@ -157,12 +171,12 @@ impl Source {
         }) {
             return Some(Destination::Toast(message));
         }
-        if allows("question") && link["question"].is_object()
+        if allows("question") && link["question"].is_object() && enabled(&link["question"])
             && ["yes", "no"].iter().any(|key| self.destination(&link[*key], None, depth + 1).is_some())
         {
             return Some(Destination::Question);
         }
-        if allows("popup") && link["popup"].is_object() && self.popup_text(&link["popup"]["title"]).is_some() {
+        if allows("popup") && link["popup"].is_object() && enabled(&link["popup"]) && self.popup_text(&link["popup"]["title"]).is_some() {
             return Some(Destination::Popup);
         }
         None
@@ -263,12 +277,12 @@ impl View {
         }
         self.clear_written_models();
         if let Some(request) = queued {
-            return Step::request(request);
+            return Step::Request(request);
         }
         if let Some((source, link, id)) = post_create {
             return self.follow_result(source, &link, Some(id));
         }
-        Step::request(self.load())
+        Step::Request(self.load())
     }
 
     pub(super) fn after_action(&mut self, mut source: Source, mut data: Value) -> Step {
@@ -284,7 +298,7 @@ impl View {
         let result = &action["result"];
         if let Some(error) = data["error"].as_str() {
             self.note(&format!("Action failed: {error}"));
-            return Step::request(self.load());
+            return Step::Request(self.load());
         }
         if let Some(status) = info["status"].as_str() {
             let prefix = match status {
@@ -294,7 +308,7 @@ impl View {
             };
             self.note(&source.label(&info["message"]).map_or_else(|| prefix.to_owned(), |msg| format!("{prefix}: {msg}")));
             if status == "error" {
-                return Step::request(self.load());
+                return Step::Request(self.load());
             }
         } else if let Some(message) = source.label(&info["message"]) {
             self.note(message);
@@ -312,14 +326,24 @@ impl View {
     }
 
     pub(super) fn follow_result(&mut self, mut source: Source, mut link: &Value, mut id: Option<i64>) -> Step {
+        let click = source.click.is_some();
         while enabled(link) {
             let depth = source.depth;
             source.depth += 1;
             let Some(destination) = source.destination(link, id, depth) else { break };
+            if click && depth == 0 {
+                self.status.clear();
+            }
             match destination {
                 Destination::Query(route) => {
+                    if click {
+                        return Step::Navigate {
+                            route: Box::new(route), blank: link["target"] == "blank",
+                            replace: link["target"] == "root" && link["replace"] == true,
+                        };
+                    }
                     if link["target"] == "blank" {
-                        return Step::request(self.tab_request(&route, true));
+                        return Step::Request(self.tab_request(&route, true));
                     }
                     let replace = id.is_some() || link["target"] != "top" && link["replace"] == true;
                     self.result_route(route, replace);
@@ -346,7 +370,8 @@ impl View {
                 }
             }
         }
-        Step::request(self.load())
+        // A direct click still has its editable model and its waiting worker.
+        if click { Step::Reply(Outcome::done()) } else { Step::Request(self.load()) }
     }
 
     // NestedUserView.vue forwards goto to the containing root. A child may
@@ -390,11 +415,22 @@ impl Workbench {
     pub(super) fn ozma_result_step(&mut self, step: Step, window: &mut Window, cx: &mut Context<Self>) -> Outcome {
         let view = self.ozma.as_mut().expect("active reply");
         match step {
-            Step::Reply(Outcome::Ready(Ok(request))) if view.reply.is_some() => {
+            Step::Request(request) if view.reply.is_some() => {
                 view.send(request);
                 Outcome::done()
             }
+            Step::Request(request) => Outcome::Ready(Ok(request)),
             Step::Reply(reply) => reply,
+            Step::Navigate { route, blank, replace } => {
+                // Normal navigation clears the old status. Carry the toast from
+                // this interaction unless navigation reported a more urgent error.
+                let note = std::mem::take(&mut view.status);
+                self.ozma_open_route(*route, blank, replace, window, cx);
+                if let Some(view) = self.ozma.as_mut().filter(|v| v.status.is_empty()) {
+                    view.status = note;
+                }
+                Outcome::done()
+            }
             Step::Choose(choice) => {
                 if self.ozma.selected(choice.tab()) {
                     window.focus(&self.editor_focus, cx);
@@ -404,10 +440,16 @@ impl Workbench {
                 if view.reply.is_some() { Outcome::done() } else { view.wait_for_request() }
             }
             Step::Confirm(prompt) => {
+                if let Some(scope) = prompt.source.click {
+                    if view.scope_available(scope) && view.can_edit_at(scope) {
+                        self.ozma_action_dialog(prompt.action, &prompt.confirm, Origin::Click(scope), window, cx);
+                    }
+                    return Outcome::done();
+                }
                 let ticket = view.button_ticket();
                 if self.ozma_button_view(ticket).is_none() {
                     let request = self.ozma.as_mut().unwrap().load();
-                    return self.ozma_result_step(Step::request(request), window, cx);
+                    return self.ozma_result_step(Step::Request(request), window, cx);
                 }
                 let view = self.ozma.as_mut().unwrap();
                 let pending = if view.reply.is_some() { Outcome::done() } else { view.wait_for_request() };

@@ -1,6 +1,6 @@
 //! links.ts::attrToQuestionLink, popup.ts and PopupWindow.vue. The dialog belongs
 //! to its UserView tab. It does not occupy the workbench's global dialog queue.
-use super::super::{Phase, TabId, View, Workbench, buttons::ButtonTicket, links::{Source, enabled}, variant};
+use super::super::{Phase, TabId, View, Workbench, buttons::ButtonTicket, links::Source, variant, widgets::enabled_link as enabled};
 use gpui::{AnyElement, ClickEvent, Context, FontWeight, Keystroke, Role, ScrollHandle, Window, div, prelude::*, px};
 use serde_json::Value;
 use std::rc::Rc;
@@ -168,14 +168,20 @@ impl Workbench {
             self.ozma.as_mut().unwrap().phase = Phase::Choosing(choice);
             return;
         }
-        let link = index.or(choice.dismiss).map_or(Value::Null, |i| choice.items[i].link.take());
         window.focus(&self.editor_focus, cx);
-        let step = self.ozma.as_mut().unwrap().follow_result(choice.source, &link, None);
-        self.ozma_result_step(step, window, cx);
+        let view = self.ozma.as_mut().unwrap();
+        if choice.source.available(view) {
+            let link = index.or(choice.dismiss).map_or(Value::Null, |i| choice.items[i].link.take());
+            let step = view.follow_result(choice.source, &link, None);
+            self.ozma_result_step(step, window, cx);
+        }
         cx.notify();
     }
 
     pub(in crate::workbench::ozma) fn ozma_choice_key(&mut self, key: &Keystroke, window: &mut Window, cx: &mut Context<Self>) -> bool {
+        if key.modifiers.platform || key.modifiers.control || key.modifiers.alt {
+            return false;
+        }
         let Some(view) = self.ozma.as_mut() else { return false };
         let Phase::Choosing(choice) = &mut view.phase else { return false };
         match key.key.as_str() {

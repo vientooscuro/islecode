@@ -81,6 +81,7 @@ pub(super) fn with_id(link: &Value, id: Option<impl Into<Value>>) -> Value {
         && link.is_object()
         && link["new"] != true
         && link.get("href").is_none()
+        && !super::links::interactive(&link)
     {
         if link.get("args").is_none() {
             link["args"] = json!({});
@@ -162,7 +163,9 @@ impl View {
     }
 
     pub(super) fn link_route(&self, scope: usize, link: &Value, field: Option<(usize, usize)>) -> Option<Route> {
-        if !self.idle() || !self.visible() || !self.allows_actions_at(scope) || self.input.view.marked.is_some() || self.calendar.is_some() {
+        if !self.idle() || !self.visible() || !self.allows_actions_at(scope) || self.input.view.marked.is_some() || self.calendar.is_some()
+            || super::links::interactive(link) || link["enabled"] == false
+        {
             return None;
         }
         let model = self.model_at(scope)?;
@@ -410,13 +413,33 @@ impl Workbench {
             }
             return;
         }
+        if super::links::interactive(&link) {
+            if !super::widgets::enabled_link(&link) || !view.scope_available(scope) || view.input.view.marked.is_some()
+                || view.calendar.is_some() || view.live.inflight.is_some() || view.parent.is_some()
+                || field.is_some_and(|(row, col)| view.model_at(scope).is_none_or(|model| {
+                    model.rows.get(row).and_then(|r| r.get(col)).is_none() || model.deleted(row) || model.field_disabled(row, col)
+                }))
+            {
+                return;
+            }
+            let source = super::links::Source::clicked(view, scope);
+            let step = view.follow_result(source, &link, None);
+            self.ozma_result_step(step, window, cx);
+            cx.notify();
+            return;
+        }
         let Some(route) = view.link_route(scope, &link, field) else {
             self.ozma_error("Unsupported UserView link.", cx);
             return;
         };
+        self.ozma_open_route(route, link["target"] == "blank", link["target"] == "root" && link["replace"] == true, window, cx);
+    }
+
+    pub(super) fn ozma_open_route(&mut self, route: Route, blank: bool, replace: bool, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(view) = self.ozma.as_mut() else { return };
         let modifiers = window.modifiers();
         let new_tab = if cfg!(target_os = "macos") { modifiers.platform } else { modifiers.control };
-        if new_tab || link["target"] == "blank" {
+        if new_tab || blank {
             view.open_tab(&route);
             cx.notify();
             return;
@@ -425,7 +448,7 @@ impl Workbench {
             self.ozma_error("Save or discard changes before opening another view.", cx);
             return;
         }
-        if link["target"] == "root" && link["replace"] == true {
+        if replace {
             view.return_to = None;
             view.route = route;
             view.navigate();

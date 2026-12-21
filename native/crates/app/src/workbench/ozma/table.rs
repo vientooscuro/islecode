@@ -16,7 +16,8 @@ const TECHNICAL: f32 = 44.;
 pub(super) const NARROW_COLUMN: f32 = 64.;
 
 pub(super) fn row_link_enabled(link: &Value) -> bool {
-    (link.get("ref").unwrap_or(link)["name"].is_string() || link["action"].is_object() || link["href"].is_string() || link.is_string())
+    (link.get("ref").unwrap_or(link)["name"].is_string() || link["action"].is_object() || link["href"].is_string() || link.is_string()
+        || super::links::interactive(link))
         && super::widgets::enabled_link(link)
         && link["display"] != "mobile"
 }

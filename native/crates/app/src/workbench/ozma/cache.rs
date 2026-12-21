@@ -188,6 +188,9 @@ impl View {
         // dispatch either branch (including the question's "no" branch) on invalidation.
         if matches!(self.phase, Phase::Choosing(_)) {
             self.phase = Phase::Idle;
+            if reason == "write" && self.model.is_some() {
+                return;
+            }
             if reason != "access" {
                 self.require_reload(0, "The view changed. Reload to continue. No operation will be repeated.".into(), cx);
                 return;

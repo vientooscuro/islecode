@@ -45,6 +45,7 @@ pub(super) enum Kind {
     Action,
     Href,
     Document,
+    Interactive,
     Group,
 }
 
@@ -138,6 +139,8 @@ impl<'a> Button<'a> {
                 return None;
             }
             Kind::Document
+        } else if super::links::interactive(raw) {
+            Kind::Interactive
         } else if children(raw, legacy).is_array() {
             Kind::Group
         } else if (source == Source::CreateLink || !legacy && model::label(&raw["caption"]).is_some())
@@ -171,7 +174,7 @@ impl<'a> Button<'a> {
     }
 
     pub(super) fn enabled(self) -> bool {
-        self.raw["disabled"] != true && self.raw["soft_disabled"] != true
+        self.raw["enabled"] != false && self.raw["disabled"] != true && self.raw["soft_disabled"] != true
     }
 
     pub(super) fn available(self) -> bool {
@@ -293,6 +296,14 @@ impl Model {
         if let Some(fields) = link.as_object_mut() {
             for (key, kind) in [("ref", Kind::Query), ("href", Kind::Href), ("action", Kind::Action), ("document_template", Kind::Document)] {
                 if kind != button.kind {
+                    fields.remove(key);
+                }
+            }
+            if button.kind == Kind::Interactive {
+                // resolve_button has already checked the selection panel.
+                fields.remove("display");
+            } else {
+                for key in ["toast", "question", "popup", "yes", "no", "next"] {
                     fields.remove(key);
                 }
             }

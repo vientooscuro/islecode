@@ -58,6 +58,7 @@ fn tone(name: &str) -> Option<gpui::Rgba> {
 pub(super) fn enabled_link(link: &Value) -> bool {
     (link.is_object() || link.is_string())
         && link["visible"] != false
+        && link["enabled"] != false
         && link["disabled"] != true
         && link["soft_disabled"] != true
         && !matches!(link["display"].as_str(), Some("selection_panel" | "selectionPanel"))
