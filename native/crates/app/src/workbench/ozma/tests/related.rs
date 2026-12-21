@@ -953,6 +953,19 @@ fn ozma_cell_colors_keep_statuses_and_reference_links_readable(cx: &mut gpui::Te
 }
 
 #[gpui::test]
+fn native_special_board_centers_counts_without_changing_card_heights(cx: &mut gpui::TestAppContext) {
+    let (wb, cx) = fixture(cx);
+    let mut page = board::tests::data();
+    page["result"]["rows"][2]["values"][1]["attributes"] = json!({"visible":true});
+    let _request = open(&wb, cx, page);
+    let header = cx.debug_bounds("ozma-board-header-0").unwrap();
+    let count = cx.debug_bounds("ozma-board-count-0").unwrap();
+    assert!((header.center().y - count.center().y).abs() <= gpui::px(1.), "{header:?} {count:?}");
+    assert_eq!(cx.debug_bounds("ozma-board-card-0").unwrap().size.height, gpui::px(48.));
+    assert_eq!(cx.debug_bounds("ozma-board-card-2").unwrap().size.height, gpui::px(80.));
+}
+
+#[gpui::test]
 fn centered_menu_keeps_both_ends_reachable_and_centers_short_content(cx: &mut gpui::TestAppContext) {
     use gpui::{ScrollDelta, ScrollEvent, point, px};
     for count in [1, 11] {

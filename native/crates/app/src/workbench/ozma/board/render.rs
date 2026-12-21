@@ -1,7 +1,7 @@
 //! OzmaCRM kanban/{Board,Column,Card}.vue and views/board/RowCard.vue.
 use super::super::{View, Workbench, variant};
 use super::{Board, MIN_CARD_HEIGHT, Model, scroll};
-use crate::theme::{color_mix, is_lighter, make_opaque};
+use crate::theme::{color_mix, contrast_ratio, is_lighter, make_opaque};
 use crate::workbench::editor_view::parse_css_color;
 use gpui::{
     AnyElement, ClickEvent, Context, EntityId, FontWeight, KeyDownEvent, Render, Rgba, Role, SharedString, Window, div, list, prelude::*, px, rgb,
@@ -41,6 +41,11 @@ struct Colors {
 }
 
 impl Colors {
+    fn secondary(self) -> Rgba {
+        let muted = color_mix(self.fg, 0.73, self.bg);
+        if contrast_ratio(muted, self.bg) >= 4.5 { muted } else { self.fg }
+    }
+
     fn resolve(self, variant_attr: &Value, legacy: &Value, darker: bool) -> Self {
         let (bg, fg) = variant(variant_attr);
         let bg = bg.or_else(|| legacy.as_str().and_then(parse_css_color)).map_or(self.bg, |color| make_opaque(color, self.bg));
@@ -101,26 +106,54 @@ impl Workbench {
         let editable = view.idle() && view.can_edit_at(scope) && board.can_rank(view, scope) && model.attrs["soft_disabled"] != true;
         let create = &model.attrs["card_create_view"];
         let add = editable && (model.can_insert() || create.get("ref").unwrap_or(create)["name"].is_string());
-        let muted = color_mix(colors.fg, 0.5, colors.bg);
+        let native = view.design.native();
+        let hc = self.theme.kind.is_high_contrast();
+        let count_bg = if native && !hc { color_mix(colors.fg, 0.07, colors.bg) } else { colors.bg };
+        let muted = if hc {
+            colors.fg
+        } else if native {
+            Colors { bg: count_bg, ..colors }.secondary()
+        } else {
+            color_mix(colors.fg, 0.5, colors.bg)
+        };
         let focus = self.color("focusBorder");
         for (lane_index, lane) in board.lanes.iter().enumerate() {
             let title = SharedString::from(lane.title.clone());
             let mut header = div()
+                .debug_selector(move || format!("ozma-board-header-{lane_index}"))
                 .flex()
                 .flex_none()
                 .items_center()
                 .h(px(24.))
-                .px(px(8.))
-                .child(div().min_w_0().truncate().font_weight(FontWeight::BOLD).child(title.clone()));
+                .px(px(if native { 4. } else { 8. }))
+                .child(
+                    div()
+                        .min_w_0()
+                        .truncate()
+                        .font_weight(if native { FontWeight::SEMIBOLD } else { FontWeight::BOLD })
+                        .child(title.clone()),
+                );
             if !lane.cards.is_empty() {
                 header = header.child(
                     div()
-                        .relative()
-                        .bottom(px(4.))
+                        .debug_selector(move || format!("ozma-board-count-{lane_index}"))
                         .ml(px(8.))
                         .flex_none()
                         .text_color(muted)
                         .text_size(px(12.))
+                        .when(native, |el| {
+                            el.flex()
+                                .items_center()
+                                .justify_center()
+                                .min_w(px(20.))
+                                .h(px(20.))
+                                .px(px(6.))
+                                .rounded(px(10.))
+                                .line_height(px(16.))
+                                .font_weight(FontWeight::SEMIBOLD)
+                                .bg(count_bg)
+                        })
+                        .when(!native, |el| el.relative().bottom(px(4.)))
                         .child(lane.cards.len().to_string()),
                 );
             }
@@ -156,8 +189,8 @@ impl Workbench {
                 .flex()
                 .flex_col()
                 .flex_none()
-                .gap(px(12.))
-                .pt(px(if view.design.native() { 12. } else { 20. }))
+                .gap(px(if native { 8. } else { 12. }))
+                .pt(px(if native { 10. } else { 20. }))
                 .px(px(8.))
                 .pb(px(4.))
                 .w(px(board.width))
@@ -170,12 +203,34 @@ impl Workbench {
                 .child(header);
             if editable {
                 column = column
-                    .drag_over::<DraggedCard>(move |s, _, _, _| s.border_1().border_color(focus))
+                    .drag_over::<DraggedCard>(move |s, _, _, _| {
+                        let s = s.border_1().border_color(focus);
+                        if native && !hc { s.bg(color_mix(focus, 0.08, colors.bg)) } else { s }
+                    })
                     .on_drop(self.ozma_listener(cx, move |wb, card: &DraggedCard, _, cx| wb.drop_board_card(scope, card, lane_index, count, cx)));
             }
             if let Some(state) = scroll.list(lane_index) {
                 let cards = list(state, self.ozma_processor(cx, move |wb, pos, _, cx| wb.board_card(scope, lane_index, pos, colors, cx)));
                 column = column.child(div().h(px(lane.height.max(100.))).min_h_0().flex_shrink(1.).child(cards.size_full()));
+            } else if native {
+                column = column.child(
+                    div()
+                        .mb(px(8.))
+                        .h(px(80.))
+                        .flex()
+                        .items_center()
+                        .justify_center()
+                        .rounded(px(8.))
+                        .text_size(px(13.))
+                        .text_color(muted)
+                        .when(!hc, |d| d.bg(color_mix(colors.fg, 0.025, colors.bg)))
+                        .when(editable || hc, |d| {
+                            d.border_1()
+                                .border_dashed()
+                                .border_color(if hc { p.control } else { color_mix(colors.fg, 0.19, colors.bg) })
+                        })
+                        .child("Empty"),
+                );
             } else {
                 column = column.child(
                     div().h(px(100.)).child(
@@ -263,7 +318,13 @@ impl Workbench {
         let row = card.row;
         let attrs = |key: &str| model.row_attrs[row].get(key).unwrap_or(&model.attrs[key]);
         let hc = self.theme.kind.is_high_contrast();
+        let native = view.design.native();
         let colors = if hc { base } else { base.resolve(attrs("card_variant"), attrs("card_color"), true) };
+        let secondary = if native && !hc && card.lines.len() > 1 && attrs("card_variant").is_null() {
+            colors.secondary()
+        } else {
+            colors.fg
+        };
         let label: SharedString = card
             .lines
             .first()
@@ -330,11 +391,14 @@ impl Workbench {
                     wb.drop_board_card(scope, &keyboard, lane, gap, cx);
                 }));
         }
+        let inset = if native { 8. } else { 12. };
+        let tools_top = if native { 10. } else { 4. };
         let mut body = div()
             .id(("ozma-board-content", row))
             .min_h(px(MIN_CARD_HEIGHT))
-            .p(px(12.))
-            .pr(px(12. + if detail { 28. } else { 0. } + if overlay { 28. } else { 0. }))
+            .py(px(12.))
+            .pl(px(inset))
+            .pr(px(inset + if detail { 28. } else { 0. } + if overlay { 28. } else { 0. }))
             .flex()
             .flex_col()
             .gap(px(8.));
@@ -364,7 +428,7 @@ impl Workbench {
             let variant_attr = model.attr(row, col, "cell_variant");
             let color = model.attr(row, col, "cell_color");
             let line = if hc || (variant_attr.is_null() && color.is_null()) {
-                colors
+                if line_index > 0 { Colors { fg: secondary, ..colors } } else { colors }
             } else {
                 colors.resolve(variant_attr, color, true)
             };
@@ -378,7 +442,7 @@ impl Workbench {
                 .h(px(24.))
                 .rounded(px(8.))
                 .when(line_index == 0, |d| d.font_weight(FontWeight::SEMIBOLD))
-                .when(line_index > 0, |d| d.text_size(px(if view.design.native() { 13. } else { 14. })))
+                .when(line_index > 0, |d| d.text_size(px(if native { 13. } else { 14. })))
                 .text_color(line.fg)
                 .bg(line.bg);
             if let Some(icon) = model.attr(row, col, "icon").as_str() {
@@ -429,7 +493,7 @@ impl Workbench {
                 button
                     .absolute()
                     .right(px(4.))
-                    .top(px(4.))
+                    .top(px(tools_top))
                     .when(!hc && !card.lines.is_empty() && view.design.cards(), |d| d.opacity(0.).group_hover("ozma-card", |s| s.opacity(1.)))
                     .focus_visible(move |s| s.opacity(1.).border_1().border_color(focus)),
             );
@@ -439,7 +503,7 @@ impl Workbench {
                 div()
                     .id("ozma-board-tools")
                     .rounded(px(6.))
-                    .when(overlay, |el| el.absolute().right(px(if detail { 32. } else { 4. })).top(px(4.)))
+                    .when(overlay, |el| el.absolute().right(px(if detail { 32. } else { 4. })).top(px(tools_top)))
                     .when(!overlay, |el| el.mx(px(8.)).pb(px(8.)).overflow_x_scroll())
                     .child(self.ozma_row_tools_at(scope, row, cx)),
             );
