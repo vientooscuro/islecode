@@ -322,3 +322,54 @@ fn masked_matrix_rejects_cut_and_paste_instead_of_clearing_visible_data(cx: &mut
     assert_eq!(clipboard(cx), "Deal 0\n\n");
     rejected(&wb, cx);
 }
+
+#[gpui::test]
+fn cut_range_preserves_a_nullable_reference_only_in_its_trusted_domain(cx: &mut gpui::TestAppContext) {
+    let (wb, cx) = fixture(cx);
+    let mut data = page(4);
+    field(&mut data, json!({"type":"reference","entity":{"schema":"crm","name":"people"}}), true);
+    for (row, value) in [json!({"value":40,"pun":"Person"}), json!({"value":null}), json!({"value":41}), json!({"value":42})].into_iter().enumerate() {
+        data["result"]["rows"][row]["values"][0] = value;
+    }
+    let mut request = open(&wb, cx, data);
+    select_first(cx);
+    cx.simulate_keystrokes("shift-down cmd-x down");
+    assert_eq!(clipboard(cx), "Person\n\n");
+    wb.update(cx, |wb, _| {
+        let model = wb.ozma.as_mut().unwrap().model.as_mut().unwrap();
+        assert!(model.value(0, 0).is_null() && model.value(1, 0).is_null());
+        model.rows[3][0].kind["entity"]["schema"] = "other".into();
+    });
+    cx.simulate_keystrokes("cmd-v");
+    wb.update(cx, |wb, _| {
+        let model = wb.ozma.as_mut().unwrap().model.as_mut().unwrap();
+        assert_eq!((model.value(2, 0), model.value(3, 0)), (&json!(41), &json!(42)));
+        model.rows[3][0].kind["entity"]["schema"] = "crm".into();
+    });
+    cx.simulate_keystrokes("cmd-v");
+    wb.update(cx, |wb, _| {
+        let model = wb.ozma.as_ref().unwrap().model.as_ref().unwrap();
+        assert_eq!(model.value(2, 0), 40);
+        assert_eq!(model.inspection_text(2, 0).as_deref(), Some("Person"));
+        assert!(model.value(3, 0).is_null());
+    });
+    assert!(request.try_recv().unwrap().is_none());
+}
+
+#[gpui::test]
+fn cut_range_rejects_an_empty_string_that_would_become_null(cx: &mut gpui::TestAppContext) {
+    let (wb, cx) = fixture(cx);
+    let mut data = page(2);
+    field(&mut data, json!({"type":"string"}), true);
+    data["result"]["rows"][1]["values"][0]["value"] = json!("");
+    let _request = open(&wb, cx, data);
+    select_first(cx);
+    put(cx, "Previous");
+    cx.simulate_keystrokes("shift-down cmd-x");
+    rejected(&wb, cx);
+    assert_eq!(clipboard(cx), "Previous");
+    wb.update(cx, |wb, _| {
+        let model = wb.ozma.as_ref().unwrap().model.as_ref().unwrap();
+        assert_eq!((model.value(0, 0), model.value(1, 0)), (&json!("Deal 0"), &json!("")));
+    });
+}

@@ -14,7 +14,8 @@ const TOO_LARGE: &str = "Select at most 10,000 cells and 4 MiB of text.";
 const MISSING_REFERENCE: &str = "Copy a reference from the same UserView and target, or use the picker.";
 
 struct Reference {
-    id: i32,
+    // None belongs only to a public null cut from a nullable reference field.
+    id: Option<i32>,
     target: Box<str>,
 }
 
@@ -87,13 +88,15 @@ impl Selection {
                 if cell.display.len() > MAX_BYTES && model.inspectable(row, col) {
                     return Err(TOO_LARGE.into());
                 }
-                let Some(value) = clipboard_text(model, row, col) else {
-                    if !model.public_field(row, col) || !raw.is_null() && raw != "" {
-                        if cut {
-                            return Err("Only cells with readable text can be cut.".into());
-                        }
-                        redacted = true;
+                let cut_null = cut && raw.is_null() && cell.nullable && cell.kind["type"] == "reference" && model.public_field(row, col);
+                let Some(value) = clipboard_text(model, row, col).or_else(|| cut_null.then(String::new)) else {
+                    // An empty string and null produce the same TSV slot. Only
+                    // null survives a plain paste without changing its value.
+                    let public = model.public_field(row, col);
+                    if cut && (!public || !raw.is_null()) {
+                        return Err("Only cells with restorable values can be cut.".into());
                     }
+                    redacted |= !public || !raw.is_null() && raw != "";
                     continue;
                 };
                 if value.len() > MAX_BYTES.saturating_sub(text.len()) {
@@ -110,9 +113,9 @@ impl Selection {
                     return Err(TOO_LARGE.into());
                 }
                 if cell.kind["type"] == "reference" {
-                    if !value.trim().is_empty()
+                    let id = raw.as_i64().and_then(|id| i32::try_from(id).ok());
+                    if (cut_null || id.is_some() && !value.trim().is_empty())
                         && let Some(target) = reference_target(model, row, col, home)
-                        && let Some(id) = raw.as_i64().and_then(|id| i32::try_from(id).ok())
                     {
                         bytes += target.len() + std::mem::size_of::<((usize, usize), Reference)>();
                         if bytes > MAX_REFERENCE_BYTES || entries.len() >= 1024 {
@@ -122,7 +125,7 @@ impl Selection {
                     } else if cut {
                         return Err(MISSING_REFERENCE.into());
                     }
-                } else if cut && (cell.kind["type"] == "array" || cell_value(model, row, col, home, &value, None)?.0 != *raw) {
+                } else if cut && (cell.kind["type"] == "array" || cell_value(model, row, col, home, Some(&value), None)?.0 != *raw) {
                     // A caption, formatted value or list of labels may not round-trip through TSV.
                     return Err("This value can be copied but cannot be restored after cutting.".into());
                 }
@@ -196,10 +199,7 @@ impl Selection {
                 let pos = if fill { (0, 0) } else { (r, c) };
                 let text = &input[pos.0][pos.1];
                 let reference = references.and_then(|refs| refs.entries.get(&pos));
-                if paste.is_some() && text.is_empty() && model.rows[row][col].kind["type"] == "reference" {
-                    return Err("Use Delete to clear a reference.".into());
-                }
-                let (value, label) = cell_value(model, row, col, home, text, reference)
+                let (value, label) = cell_value(model, row, col, home, paste.map(|_| text.as_str()), reference)
                     .map_err(|message| format!("Row {}, column {}. {message}", r + 1, c + 1))?;
                 let field = model.rows[row][col].binding().ok_or("Missing field binding.")?;
                 match edits.entry(field) {
@@ -228,7 +228,7 @@ impl Selection {
     }
 }
 
-fn cell_value(model: &Model, row: usize, col: usize, home: &str, text: &str, reference: Option<&Reference>) -> Result<(Value, Option<String>), String> {
+fn cell_value(model: &Model, row: usize, col: usize, home: &str, input: Option<&str>, reference: Option<&Reference>) -> Result<(Value, Option<String>), String> {
     let cell = model.editable(row, col)?;
     if !model.public_field(row, col) || model.table_disabled(row, col) || model.column_info[col]["name"] == "id"
         || model.attr(row, col, "read_only") == true
@@ -237,18 +237,25 @@ fn cell_value(model: &Model, row: usize, col: usize, home: &str, text: &str, ref
         return Err("This cell is read-only.".into());
     }
     let kind = &cell.kind;
+    // An explicit clear has no input. Even a blank pasted reference must
+    // come from a matching entry in the original, unmodified clipboard.
+    if let Some(text) = input && kind["type"] == "reference" {
+        let reference = reference.ok_or(if text.is_empty() { "Use Delete to clear a reference." } else { MISSING_REFERENCE })?;
+        if reference_target(model, row, col, home).as_ref() != Some(&reference.target) || reference.id.is_none() != text.is_empty() {
+            return Err(MISSING_REFERENCE.into());
+        }
+        if let Some(id) = reference.id {
+            return Ok((id.into(), Some(text.into())));
+        }
+    } else if reference.is_some_and(|reference| reference.id.is_none()) {
+        return Err(MISSING_REFERENCE.into());
+    }
+    let text = input.unwrap_or_default();
     if text.is_empty() {
         if !cell.nullable {
             return Err("This field is required.".into());
         }
         return Ok((Value::Null, None));
-    }
-    if kind["type"] == "reference" {
-        let reference = reference.ok_or(MISSING_REFERENCE)?;
-        if reference_target(model, row, col, home).as_ref() != Some(&reference.target) {
-            return Err(MISSING_REFERENCE.into());
-        }
-        return Ok((reference.id.into(), Some(text.into())));
     }
     if kind["type"] == "array" && kind["subtype"]["type"] == "reference" {
         return Err("Choose references from the field's picker.".into());
