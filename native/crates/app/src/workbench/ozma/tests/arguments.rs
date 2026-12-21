@@ -731,6 +731,56 @@ fn input_manual_apply_uses_resumed_composition_without_sending_intermediate_text
 }
 
 #[gpui::test]
+fn input_apply_preserves_untouched_arrays(cx: &mut gpui::TestAppContext) {
+    let (wb, cx) = fixture(cx);
+    let view = page(
+        json!({"show_argument_button":true,"confirm_argument_changes":true}),
+        json!([
+            {"name":"ids","argType":{"type":"array","subtype":{"type":"int"}},"optional":true},
+            {"name":"names","argType":{"type":"array","subtype":{"type":"string"}},"optional":true},
+            {"name":"q","argType":{"type":"string"},"optional":true}
+        ]),
+    );
+    let mut request = open(&wb, cx, json!({"ids":[],"names":["a,b"]}), &view);
+    click(cx, "ozma-filters");
+    click(cx, "ozma-argument-ids");
+    click(cx, "ozma-arguments-apply");
+    assert!(request.try_recv().unwrap().is_none(), "focusing an empty array must not remove it");
+    update(&wb, cx, 0, "q", json!("new"));
+    click(cx, "ozma-argument-names");
+    cx.simulate_keystrokes("left");
+    click(cx, "ozma-arguments-apply");
+    assert_eq!(sent(&mut request)["args"], json!({"ids":[],"names":["a,b"],"q":"new"}));
+}
+
+#[gpui::test]
+fn input_child_form_mode_keeps_a_dismissed_parent_filter(cx: &mut gpui::TestAppContext) {
+    let (wb, cx) = fixture(cx);
+    let mut parent = parent_form();
+    parent["info"]["arguments"] = query_page()["info"]["arguments"].clone();
+    parent["result"]["attributes"]["show_argument_editor"] = true.into();
+    parent["result"]["attributes"]["confirm_argument_changes"] = true.into();
+    let child = page(
+        json!({"type":"form","form_mode_argument":"mode","form_modes":[{"value":"full","caption":"Full"},{"value":"brief","caption":"Brief"}]}),
+        json!([{"name":"mode","argType":{"type":"string"},"defaultValue":"full"}]),
+    );
+    let mut start = open(&wb, cx, json!({}), &parent);
+    sent(&mut start);
+    let mut change = reply(&wb, cx, json!({"view":child}));
+    click(cx, "ozma-filters");
+    click(cx, "ozma-argument-q");
+    cx.simulate_input("parent");
+    click(cx, "ozma-arguments-close");
+    click(cx, "ozma-child-1-form-mode-brief");
+    assert_eq!(sent(&mut change)["args"], json!({"q":"link","mode":"brief"}));
+    let mut apply = reply(&wb, cx, json!({"view":child}));
+    click(cx, "ozma-filters");
+    wb.read_with(cx, |wb, _| assert_eq!(wb.ozma.as_ref().unwrap().argument_value(0, 0), Some(&json!("parent"))));
+    click(cx, "ozma-arguments-apply");
+    assert_eq!(sent(&mut apply)["args"], json!({"q":"parent"}));
+}
+
+#[gpui::test]
 fn input_chips_can_remove_visible_filters_without_enabling_a_hidden_editor(cx: &mut gpui::TestAppContext) {
     let (wb, cx) = fixture(cx);
     let mut view = query_page();
@@ -745,6 +795,56 @@ fn input_chips_can_remove_visible_filters_without_enabling_a_hidden_editor(cx: &
     assert!(cx.debug_bounds("ozma-argument-chip-scope").is_none());
     click(cx, "ozma-argument-chip-q");
     assert_eq!(sent(&mut request)["args"], json!({"scope":8}));
+    let mut retry = reply(&wb, cx, json!({"error":"Unavailable"}));
+    assert!(cx.debug_bounds("ozma-argument-q").is_none());
+    wb.read_with(cx, |wb, _| {
+        let v = wb.ozma.as_ref().unwrap();
+        assert!(v.idle());
+        assert!(v.status.contains("Unavailable"));
+        assert_eq!(v.route.args, json!({"q":"A","scope":8}));
+    });
+    click(cx, "ozma-argument-chip-q");
+    assert_eq!(sent(&mut retry)["args"], json!({"scope":8}));
+}
+
+#[gpui::test]
+fn input_chips_validation_errors_do_not_open_a_hidden_editor(cx: &mut gpui::TestAppContext) {
+    let (wb, cx) = fixture(cx);
+    let view = page(
+        json!({"type":"table"}),
+        json!([{"name":"q","argType":{"type":"string"},"optional":true},{"name":"scope","argType":{"type":"int"}}]),
+    );
+    let mut request = open(&wb, cx, json!({"q":"A","scope":"invalid"}), &view);
+    click(cx, "ozma-argument-chip-q");
+    assert!(request.try_recv().unwrap().is_none());
+    assert!(cx.debug_bounds("ozma-argument-q").is_none());
+    wb.read_with(cx, |wb, _| {
+        let v = wb.ozma.as_ref().unwrap();
+        assert!(v.idle());
+        assert!(v.status.contains("integer"));
+    });
+}
+
+#[gpui::test]
+fn input_reset_restores_an_empty_default_and_clear_sends_null(cx: &mut gpui::TestAppContext) {
+    let (wb, cx) = fixture(cx);
+    let mut view = query_page();
+    view["info"]["arguments"][0]["defaultValue"] = "".into();
+    let mut change = open(&wb, cx, json!({}), &view);
+    click(cx, "ozma-filters");
+    click(cx, "ozma-argument-q");
+    cx.simulate_input("A");
+    advance(cx, 500);
+    assert_eq!(sent(&mut change)["args"], json!({"q":"A"}));
+    let mut reset = reply(&wb, cx, json!({"view":view}));
+    click(cx, "ozma-arguments-reset");
+    advance(cx, 500);
+    assert_eq!(sent(&mut reset)["args"], json!({}));
+    let mut clear = reply(&wb, cx, json!({"view":view}));
+    assert!(cx.debug_bounds("ozma-arguments-reset").is_none());
+    click(cx, "ozma-argument-clear-q");
+    advance(cx, 500);
+    assert_eq!(sent(&mut clear)["args"], json!({"q":null}));
 }
 
 #[gpui::test]

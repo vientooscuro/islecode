@@ -7,7 +7,7 @@ use crate::contextkey::truthy;
 use chrono::{DateTime, SecondsFormat};
 use gpui::{Context, Task, UniformListScrollHandle, Window};
 use serde_json::{Value, json};
-use std::{collections::BTreeMap, time::Duration};
+use std::{borrow::Cow, collections::BTreeMap, time::Duration};
 
 // values.ts::serializeValue uses moment.duration(milliseconds).toISOString().
 // Milliseconds are elapsed time, so whole days stay in the hours component.
@@ -102,6 +102,16 @@ impl Argument {
                 .text(self.kind()["type"].as_str().unwrap(), text)
                 .unwrap_or_else(|| text.clone()),
             _ => model::display(item),
+        }
+    }
+
+    fn input_text<'a>(&self, value: &'a Value) -> Cow<'a, str> {
+        match value {
+            Value::Null => "".into(),
+            Value::Array(items) => items.iter().map(model::display).collect::<Vec<_>>().join(", ").into(),
+            Value::String(_) if matches!(self.kind()["type"].as_str(), Some("date" | "datetime" | "localdatetime")) => self.label(value).into(),
+            Value::String(text) => text.as_str().into(),
+            _ => model::display(value).into(),
         }
     }
 
@@ -301,8 +311,14 @@ impl Arguments {
         let mut args = json!({});
         for (i, arg) in self.fields.iter().enumerate() {
             let raw = draft.get(&i).or(arg.value.as_ref());
+            // Reset restores a typed default. Parsing an empty string as input
+            // would turn it into the explicit null reserved for Clear.
+            let default = arg.default_value();
+            if raw.is_some_and(|v| !v.is_null()) && raw == default {
+                continue;
+            }
             let value = arg.serialized(raw).map_err(|message| (i, message))?;
-            if !arg.equal(Some(&value), arg.default_value()) {
+            if !arg.equal(Some(&value), default) {
                 args[&arg.name] = value;
             }
         }
@@ -516,7 +532,8 @@ impl View {
         }
         let Some(arg) = self.argument_input() else { return };
         let editor = self.filters.as_ref().unwrap();
-        if editor.value(arg, index).as_str() == Some(&self.input.input.value) {
+        // Focus and caret movement must not parse a lossy projection of an array.
+        if arg.input_text(editor.value(arg, index)) == self.input.input.value {
             self.resume_arguments(cx);
             return;
         }
@@ -653,11 +670,11 @@ impl View {
     }
 
     pub(super) fn accept_filter_editor(&mut self, model: &Model, movement: PageMove) {
+        let Some(editor) = self.filters.as_ref().filter(|e| e.scope == model.scope) else {
+            return;
+        };
         let keep = movement.filters()
-            && self
-                .filters
-                .as_ref()
-                .is_some_and(|e| e.scope == model.scope && (e.open || e.queued_text.is_some()))
+            && (editor.open || editor.queued_text.is_some())
             && model.arguments.as_ref().is_some_and(|args| args.show_button && !args.visible.is_empty());
         if keep
             && self
@@ -724,15 +741,7 @@ impl View {
             return;
         };
         let Some(value) = self.argument_value(scope, index) else { return };
-        let text = if value.is_null() {
-            String::new()
-        } else if let Some(items) = value.as_array() {
-            items.iter().map(model::display).collect::<Vec<_>>().join(", ")
-        } else if matches!(arg.kind()["type"].as_str(), Some("date" | "datetime" | "localdatetime")) {
-            arg.label(value)
-        } else {
-            model::display(value)
-        };
+        let text = arg.input_text(value).into_owned();
         self.filters.as_mut().unwrap().input = Some(index);
         self.input.input = crate::input_box::InputBox::new(text);
         self.input.input.select_all();
@@ -769,13 +778,24 @@ impl Workbench {
 
     fn ozma_remove_filter(&mut self, scope: usize, index: usize, cx: &mut Context<Self>) {
         let Some(view) = self.ozma.as_mut() else { return };
-        if !view.begin_filters(scope, cx) {
-            return;
-        }
         let Some(args) = view.arguments_at(scope).filter(|args| args.chips.contains(&index) && args.allows(index)) else {
             return;
         };
+        // A chips-only table has no panel to own a draft or show Retry.
+        if !args.show_button {
+            if view.idle() && view.can_filter(scope) {
+                match args.build(&BTreeMap::from([(index, Value::Null)])) {
+                    Ok(args) => view.change_arguments(scope, args, PageMove::Filters),
+                    Err((_, error)) => view.status = format!("Unable to apply filters: {error}"),
+                }
+                cx.notify();
+            }
+            return;
+        }
         let name = args.fields[index].name.clone();
+        if !view.begin_filters(scope, cx) {
+            return;
+        }
         view.filters = Some(Editor::new(scope));
         view.update_argument(scope, &name, Value::Null, cx);
         view.filters.as_mut().unwrap().open = false;
