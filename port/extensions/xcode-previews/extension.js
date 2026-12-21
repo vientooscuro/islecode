@@ -39,9 +39,8 @@ exports.activate = async context => {
 		hierarchy ??= require('./hierarchy-command');
 		return hierarchy;
 	};
-	let memoryGraph;
 	let closing;
-	shutdown = () => closing ??= Promise.all([preview?.stop(), hierarchy?.dispose(), memoryGraph?.dispose()]);
+	shutdown = () => closing ??= Promise.all([preview?.stop(), hierarchy?.dispose()]);
 	context.subscriptions.push(
 		vscode.commands.registerCommand('rscode.xcodePreviews.show', async (uri, line) => {
 			const document = uri instanceof vscode.Uri ? await vscode.workspace.openTextDocument(uri) : undefined;
@@ -52,12 +51,6 @@ exports.activate = async context => {
 		vscode.commands.registerCommand('rscode.xcodePreviews.refresh', () => panel().refresh()),
 		vscode.commands.registerCommand('rscode.xcodePreviews.stop', () => preview?.stop()),
 		vscode.commands.registerCommand('rscode.xcodePreviews.viewHierarchy', () => hierarchies().run(context, api)),
-		vscode.commands.registerCommand('rscode.xcodePreviews.openMemoryGraph', () => {
-			if (!closing) {
-				memoryGraph ??= require('./memory-graph-command');
-				return memoryGraph.run(context, api);
-			}
-		}),
 		vscode.languages.registerCodeLensProvider({ language: 'swift' }, new LensProvider()),
 		{ dispose: shutdown },
 	);

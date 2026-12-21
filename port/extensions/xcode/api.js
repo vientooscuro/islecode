@@ -4,6 +4,7 @@
 // the Xcode output channel). Methods are bound to one activation; nothing here runs on its own.
 exports.create = env => ({
 	version: 1,
+	memoryGraphTarget: (session, ordinal) => env.metrics?.graphTarget(session, ordinal),
 	/** SweetPad owns the test tree only while this window has no Xcode controller. */
 	observeTests(listener) {
 		const vscode = require('vscode');

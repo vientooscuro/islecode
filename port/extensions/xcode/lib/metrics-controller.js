@@ -5,11 +5,12 @@ const { openArgs } = require('./xcode-version');
 const path = require('node:path');
 const vscode = require('vscode');
 const { page, makeNonce } = require('./webview-page');
-const { isSimulatorDebugSession } = require('../debug-provider');
+const { isSimulatorDebugSession, simulatorAttach } = require('../debug-provider');
 const counters = require('./process-metrics');
 
 const VIEW = 'rscode.xcode.process';
 const CONTEXT = 'rscode.xcode.processDebug';
+const GRAPH = 'rscode.xcode.activeGraphProcess';
 const MANUAL = 'rscode.xcode.monitoringApp';
 const TITLES = new Map([['cpu', 'CPU'], ['memory', 'Memory'], ['energy', 'Energy'], ['disk', 'Disk'], ['network', 'Network']]);
 const FIELDS = [
@@ -31,7 +32,17 @@ function register(env) {
 	let sampler;
 	let disposed = false;
 	let opening = false;
+	let graphAvailable = false;
 	const valid = entry => sessions.get(entry.id) === entry && (!entry.simulator || isSimulatorDebugSession(env, entry.session));
+
+	function graphContext(session = vscode.debug.activeDebugSession) {
+		const entry = session ? sessions.get(session.id) : selected;
+		const available = !!entry && !disposed && local() && valid(entry) && (!session || entry.session === session);
+		if (available !== graphAvailable) {
+			graphAvailable = available;
+			void vscode.commands.executeCommand('setContext', GRAPH, available);
+		}
+	}
 
 	function send(screen, message) {
 		if (screen?.ready && screen.owner.visible) {
@@ -198,11 +209,46 @@ function register(env) {
 		const focused = sessions.get(vscode.debug.activeDebugSession?.id);
 		if (session && focused && focused !== entry && selected) update();
 		else select(entry);
+		graphContext();
 	}
 
 	function retry(entry) {
 		entry.status = 'waiting';
 		sync();
+	}
+
+	// Only the host can supply the target. The ordinal in a Process view is
+	// scoped to its current selection and a phone PID is never a Mac PID.
+	function graphTarget(session, ordinal) {
+		const entry = ordinal === undefined && session ? sessions.get(session.id) : selected;
+		if (!entry || (ordinal !== undefined && ordinal !== entry.info.id)) return;
+		const current = () => !disposed && local() && valid(entry) && (ordinal !== undefined
+			? entry === selected : session === vscode.debug.activeDebugSession && (session ? session === entry.session : entry === selected));
+		if (!current()) return;
+		const { target } = entry;
+		if (target.device) return { phone: true, session: entry.session, current };
+		return {
+			pid: target.pid, session: entry.session, current,
+			async verify(signal) {
+				if (!current()) return false;
+				// LLDB uses the build product for symbols. CoreSimulator runs a
+				// separate copy in the app container, with a different inode.
+				let program = target.program;
+				if (entry.simulator) {
+					const app = simulatorAttach(env, entry.session);
+					if (!app?.udid || !app.bundleId) return false;
+					const result = await require('../ui').runner(env, signal).capture('xcrun',
+						['simctl', 'get_app_container', app.udid, app.bundleId, 'app'], { signal });
+					const bundle = result.stdout?.trim();
+					if (!current() || signal.aborted || result.code !== 0 || !bundle || !path.isAbsolute(bundle) || !bundle.endsWith('.app')) return false;
+					program = path.join(bundle, path.basename(program));
+				}
+				const started = await counters.identify({ pid: target.pid, program }, signal);
+				if (!started || !current() || signal.aborted || (target.started && started !== target.started)) return false;
+				target.started = started;
+				return true;
+			},
+		};
 	}
 
 	function ended(sessionId) {
@@ -216,6 +262,7 @@ function register(env) {
 			void vscode.commands.executeCommand('setContext', CONTEXT, false);
 			screens.get('detail')?.owner.dispose();
 		}
+		graphContext();
 		sync();
 	}
 
@@ -246,6 +293,9 @@ function register(env) {
 			return;
 		}
 		if (message.id !== selected.info.id) return;
+		if (count === 2 && message.type === 'memoryGraph' && (view === 'summary' || metric === 'memory')) {
+			return vscode.commands.executeCommand('rscode.memoryGraph.fromProcess', selected.info.id);
+		}
 		if (count === 2 && message.type === 'retry' && selected.status === 'unavailable') return retry(selected);
 		if (message.type === 'instruments' && count === 2 && view === 'detail') {
 			return openInstruments();
@@ -289,11 +339,15 @@ function register(env) {
 	}
 
 	const provider = vscode.window.registerWebviewViewProvider(VIEW, { resolveWebviewView: owner => connect('summary', owner) });
-	const focus = vscode.debug.onDidChangeActiveDebugSession(session => select(sessions.get(session?.id)));
-	return { started, launched, monitor, ended, stopMonitoring() {
+	const focus = vscode.debug.onDidChangeActiveDebugSession(session => {
+		select(sessions.get(session?.id));
+		graphContext(session);
+	});
+	return { started, launched, monitor, ended, graphTarget, stopMonitoring() {
 		for (const entry of [...sessions.values()]) if (!entry.session) ended(entry.id);
 	}, dispose() {
 		disposed = true;
+		graphContext();
 		stop();
 		focus.dispose();
 		provider.dispose();

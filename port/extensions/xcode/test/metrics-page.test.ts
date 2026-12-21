@@ -38,6 +38,8 @@ test.skipIf(!existsSync(chrome))('the compact view links all five metrics, keeps
 		results.sparks = app.querySelectorAll('.spark path').length;
 		results.energy = text('[data-metric="energy"]');
 		results.platform = text('.platform');
+		app.querySelector('.graph').click();
+		results.capture = sent.at(-1);
 		results.inBounds = [...app.querySelectorAll('.spark')].every(svg => {
 			const bounds = svg.querySelector('.line').getBBox();
 			return bounds.y >= 0 && bounds.y + bounds.height <= svg.viewBox.baseVal.height + .01;
@@ -65,6 +67,7 @@ test.skipIf(!existsSync(chrome))('the compact view links all five metrics, keeps
 	expect(data.sparks).toBeGreaterThanOrEqual(5);
 	expect(data.energy).toMatch(/Energy Impact.*≈ Moderate/);
 	expect(data.platform).toBe('Mac Catalyst');
+	expect(data.capture).toEqual({ type: 'memoryGraph', id: 1 });
 	expect(data.inBounds).toBe(true);
 	expect(data.last).toEqual({ type: 'metric', id: 1, metric: 'disk' });
 	expect(data.safe && data.fit).toBe(true);
@@ -72,6 +75,19 @@ test.skipIf(!existsSync(chrome))('the compact view links all five metrics, keeps
 	expect(data.missing).toBe('N/A');
 	expect(data.switch).toEqual({ type: 'session', id: 7 });
 	expect(data.otherProcess).toBe('N/A');
+}, 25000);
+
+test.skipIf(!existsSync(chrome))('only the Memory report adds a memory graph button to the process header', () => {
+	const data = check(`
+		const visible = () => app.querySelector('.graph').offsetWidth > 0;
+		message({ ...initial, metric: 'memory' });
+		results.visible = visible();
+		app.querySelector('.graph').click();
+		results.capture = sent.at(-1);
+		message({ ...initial, metric: 'cpu' });
+		results.hidden = !visible();
+	`);
+	expect(data).toEqual({ visible: true, hidden: true, capture: { type: 'memoryGraph', id: 1 } });
 }, 25000);
 
 test.skipIf(!existsSync(chrome))('the compact energy row names the available counter as telemetry changes', () => {

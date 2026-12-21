@@ -1,7 +1,7 @@
 {
 	"name": "xcode-previews",
 	"displayName": "Xcode Previews",
-	"description": "SwiftUI and UIKit previews, a view hierarchy debugger for the iOS simulator, and offline Xcode memory graph inspection.",
+	"description": "SwiftUI and UIKit previews and a view hierarchy debugger for the iOS simulator.",
 	"version": "1.0.0",
 	"publisher": "rscode",
 	"license": "LicenseRef-IsleCode-1.0",
@@ -17,7 +17,6 @@
 		"rscode.xcode"
 	],
 	"activationEvents": [
-		"onCommand:rscode.xcodePreviews.openMemoryGraph",
 		"workspaceContains:Package.swift",
 		"workspaceContains:**/project.pbxproj",
 		"workspaceContains:**/contents.xcworkspacedata"
@@ -50,11 +49,6 @@
 				"command": "rscode.xcodePreviews.viewHierarchy",
 				"title": "Debug View Hierarchy",
 				"category": "Xcode"
-			},
-			{
-				"command": "rscode.xcodePreviews.openMemoryGraph",
-				"title": "Open Memory Graph...",
-				"category": "Xcode"
 			}
 		],
 		"menus": {
@@ -81,10 +75,6 @@
 				{
 					"command": "rscode.xcodePreviews.viewHierarchy",
 					"when": "rscode.xcodePreviews.active && rscode.xcode.active"
-				},
-				{
-					"command": "rscode.xcodePreviews.openMemoryGraph",
-					"when": "isMac && !remoteName"
 				}
 			]
 		},
