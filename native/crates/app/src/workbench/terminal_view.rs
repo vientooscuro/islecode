@@ -958,6 +958,7 @@ impl Workbench {
 
     /// terminalInstance.ts `reuseTerminal` of a task terminal: `launch` runs in it, after `initial_text`.
     pub(super) fn reuse_terminal(&mut self, id: u32, mut launch: ShellLaunchConfig, initial_text: &str, window: &mut Window, cx: &mut Context<Self>) {
+        self.tasks.clear_shell_build(id);
         self.terminal_view.cancel_smooth_scroll(id);
         self.clear_terminal_notifications(id, window, cx);
         self.prepare_terminal_launch(&mut launch);
@@ -1206,11 +1207,15 @@ impl Workbench {
             instance.answer_clipboard_loads(&text);
         }
         instance.bell = false;
+        let build_changed = self.tasks.shell_build_output(instance, &processed);
         self.task_output(id, &processed.text, cx);
         self.record_terminal_history(id, &processed.shell_events);
         let finished = processed.shell_events.iter().any(|event| matches!(event, crate::terminal::shell_integration::ShellEvent::CommandFinished(_)));
         // A running command's output (`ExecutionData`) goes to the host alone; a command's start or end decorates.
         let command_changed = processed.shell_events.iter().any(|event| !matches!(event, crate::terminal::shell_integration::ShellEvent::ExecutionData(_)));
+        if build_changed && !command_changed {
+            self.notify_parts(&[super::part_view::CachedPart::TitleBar], cx);
+        }
         self.terminal_output_to_host(id, processed);
         if finished {
             self.terminal_command_finished_quick_fixes(id, cx);
@@ -1261,6 +1266,7 @@ impl Workbench {
 
     /// terminalInstance.ts `_onProcessExit`: a non-zero exit shows its message, then the instance goes.
     pub(super) fn terminal_process_exited(&mut self, id: u32, code: Option<i32>, window: &mut Window, cx: &mut Context<Self>) {
+        self.tasks.clear_shell_build(id);
         let task_wait = self.task_process_exited(id, code, window, cx);
         if let Some(wait @ (WaitOnExit::Message { .. } | WaitOnExit::Wait)) = task_wait {
             let colors = TerminalColors::new(&self.theme);
@@ -1311,6 +1317,7 @@ impl Workbench {
         let Some(index) = view.instances.iter().position(|instance| instance.id == id) else { return };
         view.cancel_smooth_scroll(id);
         let instance = view.instances.remove(index);
+        self.tasks.clear_shell_build(id);
         view.pane_bounds.remove(&id);
         view.sync_output_timers.remove(&id);
         let in_editor = view.editor_instances.contains(&id);

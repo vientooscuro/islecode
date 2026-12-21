@@ -15,12 +15,32 @@ pub(super) fn update(tool: Tool, line: &str, complete: bool) -> Option<Update> {
         Tool::Maven => maven(line, complete),
         Tool::Gradle => gradle(line, complete),
         Tool::Python => python(line),
+        Tool::DotNet => dotnet(line),
         // A build group can invoke a wrapper. Only accept distinctive headings there.
         Tool::Task if line.starts_with("[INFO] ") => maven(line, complete),
         Tool::Task if line.starts_with("> Task :") || line.starts_with("> :") => gradle(line, complete),
         Tool::Task if line.starts_with("* Building ") || line == "running bdist_wheel" => python(line),
         _ => None,
     }
+}
+
+fn dotnet(line: &str) -> Option<Update> {
+    // The terminal logger prints a target and elapsed seconds, not a percentage.
+    let phase = if line.starts_with("Determining projects to restore") {
+        "Restoring Packages"
+    } else if line.starts_with("Restore complete") {
+        "Building"
+    } else {
+        line.split_ascii_whitespace().find_map(|word| match word {
+            "Restore" => Some("Restoring Packages"),
+            "ResolvePackageAssets" | "ResolveLockFileReferences" => Some("Resolving References"),
+            "CoreCompile" => Some("Compiling"),
+            "CopyFilesToOutputDirectory" => Some("Copying"),
+            "Publish" => Some("Publishing"),
+            _ => None,
+        })?
+    };
+    Some(Update::Phase(phase))
 }
 
 fn maven(line: &str, complete: bool) -> Option<Update> {
@@ -52,6 +72,9 @@ fn maven(line: &str, complete: bool) -> Option<Update> {
 }
 
 fn gradle(line: &str, complete: bool) -> Option<Update> {
+    if line.starts_with("BUILD SUCCESSFUL in ") || line.starts_with("BUILD FAILED in ") {
+        return Some(Update::Reset("Finishing"));
+    }
     // A plain heading can still gain an UP-TO-DATE suffix. Rich work items redraw in place.
     let task = match line.strip_prefix("> Task ") {
         Some(path) => complete.then_some(path)?,

@@ -31,6 +31,7 @@ struct Build<'a> {
     phase: &'a str,
     counts: Option<(u32, u32)>,
     percent: Option<f64>,
+    module: bool,
 }
 
 fn single_line(value: &str) -> Option<&str> {
@@ -66,6 +67,7 @@ impl<'a> Build<'a> {
                 .unwrap_or(""),
             counts: count("completed").zip(count("total")),
             percent: value.get("percent").and_then(Value::as_f64),
+            module: false,
         })
     }
 
@@ -84,6 +86,11 @@ impl<'a> Build<'a> {
             .counts
             .filter(|&(done, total)| total > 0 && done <= total);
         let percent = self.percent.filter(|p| (0.0..=100.0).contains(p));
+        // Maven announces the current module when it starts, including in parallel builds.
+        // The ordinal can reach the last module while the first is still compiling.
+        if self.module {
+            return (None, counts.map(|(index, total)| format!("Module {index} / {total}")));
+        }
         let fraction = percent
             .map(|p| p / 100.)
             .or_else(|| counts.map(|(done, total)| f64::from(done) / f64::from(total)));
@@ -121,6 +128,7 @@ impl Workbench {
             phase: task.phase,
             counts: task.counts,
             percent: task.percent.map(f64::from),
+            module: task.module,
         })
     }
 
@@ -171,7 +179,7 @@ impl Workbench {
                         window,
                         cx,
                     )),
-                    Destination::Terminal(terminal) => wb.reveal_build_task(terminal, cx),
+                    Destination::Terminal(terminal) => wb.reveal_build_task(terminal, window, cx),
                 }),
             )
             .flex()

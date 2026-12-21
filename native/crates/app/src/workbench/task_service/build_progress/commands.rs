@@ -216,6 +216,8 @@ fn classify(tool: &str, args: &[&str]) -> Option<Tool> {
         "go" => (goals(args, &["-C"]).next()? == "build").then_some(Tool::Go),
         "dotnet" => matches!(first, "build" | "publish" | "pack" | "msbuild").then_some(Tool::DotNet),
         "tsc" => (matches!(first, "-b" | "--build") && !args.contains(&"-w")).then_some(Tool::TypeScript),
+        "vite" => (first == "build").then_some(Tool::Node),
+        "webpack" | "webpack-cli" => (!matches!(first, "serve" | "server" | "s" | "watch" | "version" | "info" | "help") && !args.contains(&"-w")).then_some(Tool::Node),
         "npm" | "pnpm" | "yarn" | "bun" | "node" => {
             if exe == "node" && first != "--run" {
                 return None;

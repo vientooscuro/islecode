@@ -1,15 +1,25 @@
-//! The Islands title bar follows the progress the build tool actually reports. The number
+//! The title bar follows the progress the build tool actually reports. The number
 //! of steps can change as SwiftPM plans work, so keep the latest pair together.
 
 use super::{Task, TaskBuildProgress, Value};
-use crate::tasks::problem_collector::strip_ansi;
+use commands::Tool;
+use formats::Update;
 
-// Only the start of each status line can carry a counter. A compiler invocation or a
-// diagnostic can run for many packets without a newline.
+mod commands;
+mod formats;
+
+// Only a line's first few words can describe progress. Keep no compiler command
+// or diagnostic beyond this prefix, even if output arrives without a newline.
 const PREFIX_LIMIT: usize = 256;
 
 pub(super) struct BuildProgress {
+    tool: Tool,
     prefix: String,
+    truncated: bool,
+    control: Control,
+    // "9;4;1;100" plus a sentinel byte to reject longer payloads.
+    osc: [u8; 10],
+    osc_len: usize,
     phase: &'static str,
     measurement: Option<Measurement>,
 }
@@ -17,84 +27,162 @@ pub(super) struct BuildProgress {
 #[derive(Clone, Copy, Debug, PartialEq)]
 enum Measurement {
     Steps(u32, u32),
+    Module(u32, u32),
     Percent(u32),
+    TerminalPercent(u32),
+}
+
+#[derive(Clone, Copy, PartialEq)]
+enum Control {
+    Text,
+    Escape,
+    Csi,
+    Osc,
+    OscEscape,
 }
 
 impl BuildProgress {
+    fn new(tool: Tool) -> Self {
+        let phase = match tool {
+            Tool::Java | Tool::Kotlin | Tool::CSharp | Tool::Cpp | Tool::TypeScript => "Compiling",
+            _ => "Building",
+        };
+        Self { tool, prefix: String::new(), truncated: false, control: Control::Text, osc: [0; 10], osc_len: 0, phase, measurement: None }
+    }
+
     pub(super) fn for_task(task: &Task, execution: &Value) -> Option<Self> {
-        if task.is_background || !is_build(task, execution) {
-            return None;
-        }
-        Some(Self { prefix: String::new(), phase: "Building", measurement: None })
+        commands::task(task, execution).map(Self::new)
+    }
+
+    pub(super) fn for_shell(line: &str) -> Option<Self> {
+        commands::shell(line).map(Self::new)
+    }
+
+    pub(super) fn shell_snapshot(&self, terminal: u32) -> TaskBuildProgress<'static> {
+        self.snapshot(self.tool.label(), terminal)
     }
 
     pub(super) fn snapshot<'a>(&self, label: &'a str, terminal: u32) -> TaskBuildProgress<'a> {
         let (counts, percent) = match self.measurement {
-            Some(Measurement::Steps(current, total)) => (Some((current, total)), None),
-            Some(Measurement::Percent(percent)) => (None, Some(percent)),
+            Some(Measurement::Steps(current, total) | Measurement::Module(current, total)) => (Some((current, total)), None),
+            Some(Measurement::Percent(percent) | Measurement::TerminalPercent(percent)) => (None, Some(percent)),
             None => (None, None),
         };
-        TaskBuildProgress { label, terminal, phase: self.phase, counts, percent }
+        let module = matches!(self.measurement, Some(Measurement::Module(..)));
+        TaskBuildProgress { label, terminal, phase: self.phase, counts, percent, module }
     }
 
-    pub(super) fn feed(&mut self, text: &str) {
-        for chunk in text.split_inclusive(['\r', '\n']) {
-            let complete = chunk.ends_with(['\r', '\n']);
-            let available = PREFIX_LIMIT - self.prefix.len();
-            if available > 0 {
-                self.prefix.push_str(&chunk[..chunk.floor_char_boundary(available)]);
-                // Reassemble first, including split CSI/OSC sequences. SwiftPM redraws the
-                // current line in place without a terminating newline.
-                let plain;
-                let line = if self.prefix.contains('\x1b') {
-                    plain = strip_ansi(&self.prefix);
-                    &plain
-                } else {
-                    &self.prefix
-                };
-                let line = line.trim_start();
-                if let Some((phase, measurement)) = status(line, complete) {
-                    self.phase = phase;
-                    self.measurement = measurement;
-                } else if self.measurement.is_none() && let Some(phase) = phase(line) {
-                    self.phase = phase;
+    // Unlike a problem matcher, this needs cursor movement as well as plain
+    // text. Gradle rewrites a whole console block with CSI and no newlines.
+    pub(super) fn feed(&mut self, mut text: &str) {
+        use Control::*;
+        while !text.is_empty() {
+            if self.control == Text {
+                let end = text.find(['\r', '\n', '\x1b']).unwrap_or(text.len());
+                let (plain, rest) = text.split_at(end);
+                if !self.truncated {
+                    let take = plain.floor_char_boundary(PREFIX_LIMIT - self.prefix.len());
+                    self.prefix.push_str(&plain[..take]);
+                    self.truncated = take < plain.len();
+                }
+                if rest.is_empty() {
+                    break;
+                }
+                text = rest;
+            }
+            let c = text.chars().next().unwrap();
+            text = &text[c.len_utf8()..];
+            self.control = match (self.control, c) {
+                (_, '\r' | '\n') | (Csi, 'A'..='H' | 'K' | 'f') => {
+                    self.read_line(!self.truncated);
+                    self.prefix.clear();
+                    self.truncated = false;
+                    Text
+                }
+                (Osc | OscEscape, '\x07' | '\u{9c}') | (OscEscape, '\\') => {
+                    self.read_osc();
+                    Text
+                }
+                (Osc, '\x1b') => OscEscape,
+                (Osc | OscEscape, _) => {
+                    if let Some(byte) = self.osc.get_mut(self.osc_len) {
+                        *byte = if c.is_ascii_digit() || c == ';' { c as u8 } else { 0 };
+                        self.osc_len += 1;
+                    }
+                    Osc
+                }
+                (_, '\x1b') => Escape,
+                (Escape, '[') => Csi,
+                (Escape, ']') => {
+                    self.osc_len = 0;
+                    Osc
+                }
+                (Csi, '@'..='~') => Text,
+                (Csi, _) => Csi,
+                _ => Text,
+            };
+        }
+        self.read_line(false);
+    }
+
+    // OSC 9;4 is a fallback for a tool or wrapper that publishes its own
+    // percentage. A compiler's step count or phase percentage takes precedence.
+    fn read_osc(&mut self) {
+        if self.osc_len == self.osc.len() || !matches!(self.measurement, None | Some(Measurement::TerminalPercent(_))) {
+            return;
+        }
+        let Some(payload) = self.osc[..self.osc_len].strip_prefix(b"9;4;") else { return };
+        match payload {
+            [b'0' | b'3'] | [b'0' | b'3', b';', ..] => self.measurement = None,
+            [b'1' | b'2' | b'4', b';', value @ ..] if (1..=3).contains(&value.len()) => {
+                if let Some(percent) = std::str::from_utf8(value).ok().and_then(decimal).filter(|v| *v <= 100) {
+                    self.measurement = Some(Measurement::TerminalPercent(percent));
                 }
             }
-            if complete {
-                self.prefix.clear();
-            }
+            _ => {}
         }
     }
-}
 
-fn is_build(task: &Task, execution: &Value) -> bool {
-    if let Some(group) = &task.group {
-        return group["_id"] == "build";
-    }
-    // SwiftTaskProvider.ts createSwiftTask also supports custom executions without a group.
-    if task.definition["type"] == "swift" {
-        let args = &task.definition["args"];
-        return args[0] == "build" || (args.is_null() && (task.name == "Build All" || task.name.starts_with("Build All ")));
-    }
-    // Recognize direct build commands, never arbitrary task labels or shell fragments.
-    fn word(value: &Value) -> Option<&str> {
-        value.as_str().or_else(|| value["value"].as_str())
-    }
-    let (tool, subcommand) = if let Some(command) = execution["commandLine"].as_str() {
-        let mut words = command.split_ascii_whitespace();
-        (words.next(), words.next())
-    } else {
-        (execution["process"].as_str().or_else(|| word(&execution["command"])), word(&execution["args"][0]))
-    };
-    let Some(tool) = tool.and_then(|tool| tool.trim_matches(['\'', '"']).rsplit(['/', '\\']).next()) else { return false };
-    match tool.strip_suffix(".exe").unwrap_or(tool) {
-        "swift" | "cargo" | "bazel" | "bazelisk" => subcommand == Some("build"),
-        "gradle" | "gradlew" | "gradle.bat" | "gradlew.bat" => subcommand
-            .and_then(|name| name.rsplit(':').next())
-            .is_some_and(|name| name == "build" || name.starts_with("assemble")),
-        "cmake" => subcommand == Some("--build"),
-        "ninja" | "ninja-build" => !matches!(subcommand, Some("-t" | "-h" | "--help" | "--version")),
-        _ => false,
+    fn read_line(&mut self, complete: bool) {
+        let line = self.prefix.trim_start();
+        if line.is_empty() {
+            return;
+        }
+        let status = status(line, complete).or_else(|| match self.tool {
+            Tool::Node => node_progress(line),
+            _ => None,
+        });
+        if let Some((phase, measurement)) = status {
+            // A redraw of the same Gradle phase should not erase the more
+            // precise compiler name reported just below the progress bar.
+            let keep_detail = match phase {
+                "Executing" => matches!(self.phase, "Compiling Java" | "Compiling Kotlin" | "Packaging" | "Processing Resources" | "Testing"),
+                "Building" if self.tool == Tool::Cargo => matches!(self.phase, "Compiling Rust" | "Checking"),
+                _ => false,
+            };
+            if !keep_detail {
+                self.phase = phase;
+            }
+            self.measurement = measurement;
+        } else if let Some(update) = formats::update(self.tool, line, complete) {
+            match update {
+                Update::Phase(phase) => self.phase = phase,
+                Update::Reset(phase) => {
+                    self.phase = phase;
+                    self.measurement = None;
+                }
+                Update::Module(index, total) => {
+                    self.phase = "Building";
+                    self.measurement = (total > 1).then_some(Measurement::Module(index, total));
+                }
+            }
+        } else if self.tool == Tool::Cargo && line.starts_with("Compiling ") {
+            self.phase = "Compiling Rust";
+        } else if self.tool == Tool::Cargo && line.starts_with("Checking ") {
+            self.phase = "Checking";
+        } else if matches!(self.measurement, None | Some(Measurement::TerminalPercent(_))) && let Some(phase) = phase(line) {
+            self.phase = phase;
+        }
     }
 }
 
@@ -151,6 +239,33 @@ fn gradle_status(line: &str) -> Option<(&'static str, Option<Measurement>)> {
     Some((phase, percent))
 }
 
+fn node_progress(line: &str) -> Option<(&'static str, Option<Measurement>)> {
+    // ProgressPlugin writes a percentage followed by a webpack stage. Vite's
+    // transforming/rendering counts lack a total, so show just the phase.
+    let line = line.strip_prefix("<s> ").unwrap_or(line);
+    let line = line.strip_prefix("[webpack.Progress] ").unwrap_or(line);
+    if line.starts_with("transforming (") || line == "transforming..." {
+        return Some(("Transforming Modules", None));
+    }
+    if line.starts_with("rendering chunks") {
+        return Some(("Rendering Chunks", None));
+    }
+    if line.starts_with("computing gzip size") {
+        return Some(("Computing Gzip Size", None));
+    }
+    let (value, message) = line.split_once(' ')?;
+    let amount = percentage(value)?;
+    let phase = match message.split_ascii_whitespace().next()? {
+        "setup" | "initializing" => "Initializing",
+        "building" => "Bundling",
+        "sealing" => "Optimizing",
+        "emitting" | "emit" => "Writing Assets",
+        "done" => "Finishing",
+        _ => return None,
+    };
+    Some((phase, Some(amount)))
+}
+
 fn percentage(text: &str) -> Option<Measurement> {
     let percent = decimal(text.strip_suffix('%')?)?;
     (percent <= 100).then_some(Measurement::Percent(percent))
@@ -158,8 +273,10 @@ fn percentage(text: &str) -> Option<Measurement> {
 
 fn phase(action: &str) -> Option<&'static str> {
     Some(match action.split_ascii_whitespace().next()? {
+        "Cythonizing" => "Cythonizing",
         "Planning" => "Planning",
         "Compiling" | "Emitting" => "Compiling",
+        "Building" if action.trim_start().starts_with("Building CXX object ") => "Compiling C++",
         "Building" if action.contains(" object ") => "Compiling",
         "Building" => "Building",
         "Checking" => "Checking",
@@ -210,6 +327,44 @@ mod tests {
     use serde_json::json;
 
     #[test]
+    fn build_progress_reads_gradle_cursor_redraws_without_line_breaks() {
+        let mut build = BuildProgress::for_task(&Task::default(), &json!({ "commandLine": "gradle build" })).unwrap();
+        // Gradle's rich console redraws a block of several lines using only CSI.
+        build.feed("> Task :lib:compileKotlin");
+        build.feed(" UP-TO-DATE\r\n");
+        assert_eq!(build.phase, "Building");
+        let configuring = "\x1b[2A\x1b[1m<\x1b[0;1m-------------> 0% CONFIGURING [87ms]\x1b[m\x1b[37D\x1b[2B";
+        build.feed(&configuring.repeat(9));
+        build.feed("\x1b[2A\x1b[1m<\x1b[0;1m-------------> 7% EXECUTING [5s]\x1b[m\x1b[0K\x1b[33D\x1b[1B\x1b[1m> :compileKotlin\x1b[m\x1b[16D\x1b[1B");
+        build.feed("\x1b[2A\x1b[1m<\x1b[0;32;1m==\x1b[0;39;1m-----------> 21% EXECUTING [6s]\x1b[m\x1b[34D\x1b[2B");
+        assert_eq!((build.phase, build.measurement), ("Compiling Kotlin", Some(Measurement::Percent(21))));
+        build.feed("\x1b[1m> :compileJava\x1b[m\x1b[1");
+        build.feed("4D\x1b[1B\x1b[2A<============-> 94% EXECUTING [8s]");
+        assert_eq!((build.phase, build.measurement), ("Compiling Java", Some(Measurement::Percent(94))));
+        build.feed("\x1b[34D\x1b[1B> :app:lintDebug\x1b[16D");
+        assert_eq!((build.phase, build.measurement), ("Executing", Some(Measurement::Percent(94))));
+        build.feed("BUILD SUCCESSFUL in 8s\r\n");
+        assert_eq!((build.phase, build.measurement), ("Finishing", None));
+    }
+
+    #[test]
+    fn build_progress_drops_python_native_counts_between_distributions() {
+        let mut build = BuildProgress::for_task(&Task::default(), &json!({ "commandLine": "python -m build -n" })).unwrap();
+        build.feed("* Getting build dependencies for sdist...\r\n[2/3] Cythonizing atlas/rotate.pyx\r\n");
+        assert_eq!((build.phase, build.measurement), ("Cythonizing", Some(Measurement::Steps(2, 3))));
+        build.feed("running egg_info\r\n");
+        assert_eq!((build.phase, build.measurement), ("Preparing Metadata", None));
+        build.feed("* Building sdist...\r\nrunning sdist\r\n");
+        assert_eq!((build.phase, build.measurement), ("Source Distribution", None));
+        build.feed("* Building wheel from sdist\r\nrunning bdist_wheel\r\n");
+        assert_eq!((build.phase, build.measurement), ("Wheel", None));
+        build.feed("running build_ext\r\n[ 54%] Building CXX object atlas.cpp.o\r\n");
+        assert_eq!(build.measurement, Some(Measurement::Percent(54)));
+        build.feed("running install_lib\r\n");
+        assert_eq!((build.phase, build.measurement), ("Packaging", None));
+    }
+
+    #[test]
     fn build_progress_only_follows_foreground_build_commands() {
         let task = Task { label: "Build All".into(), ..Task::default() };
         for command in [
@@ -248,7 +403,7 @@ mod tests {
         assert_eq!((build.phase, build.measurement), ("Linking", Some(Measurement::Steps(5, 16))));
         build.feed("\n[  7%] Building CXX object Target.cc.o\n");
         let progress = build.snapshot("Target", 1);
-        assert_eq!((progress.phase, progress.counts, progress.percent), ("Compiling", None, Some(7)));
+        assert_eq!((progress.phase, progress.counts, progress.percent), ("Compiling C++", None, Some(7)));
         build.feed("    \x1b[1mBuilding\x1b[0m [==>       ] 2/3");
         assert_eq!(build.measurement, Some(Measurement::Percent(7)));
         build.feed("4: crate\x1b]9;4;1;5\x1b\\\r");
@@ -284,6 +439,54 @@ mod tests {
         assert_eq!((build.phase, build.measurement), ("Executing", Some(Measurement::Percent(33))));
         build.feed("│████████▌······│ 101% FINISHING [9s]");
         assert_eq!((build.phase, build.measurement), ("Finishing", None));
+    }
+
+    #[test]
+    fn build_progress_distinguishes_maven_module_numbers_from_completed_steps() {
+        let mut build = BuildProgress::for_shell("./mvnw -B clean package").unwrap();
+        build.feed("[INFO] Building parent 1.0 [1/1]\n");
+        assert_eq!(build.measurement, None);
+        build.feed("\x1b[36m[INFO]\x1b[0m Building core 1.0             [2/");
+        build.feed("3]\r\n[INFO] --- compiler:3.15.0:compile (default-compile) @ core ---\n");
+        assert_eq!((build.phase, build.measurement), ("Compiling Java", Some(Measurement::Module(2, 3))));
+        build.feed("[INFO] Building adjacent 1.0 [3/3] suffix\r\n");
+        let truncated = format!("[INFO] Building {:<234} [3/3] extra\r\n", "long");
+        build.feed(&truncated);
+        assert_eq!(build.measurement, Some(Measurement::Module(2, 3)));
+    }
+
+    #[test]
+    fn build_progress_prefers_cargo_steps_over_terminal_percentages() {
+        let mut cargo = BuildProgress::for_shell("cargo build --offline").unwrap();
+        cargo.feed("   Compiling station v1.0.0\r\n    Building [===>      ] 4/18: station");
+        cargo.feed("\x1b]9;4;1;67\x07\r");
+        assert_eq!((cargo.phase, cargo.measurement), ("Compiling Rust", Some(Measurement::Steps(4, 18))));
+        let mut go = BuildProgress::for_shell("go build ./...").unwrap();
+        go.feed("\x1b]9;4;1;3");
+        assert_eq!(go.measurement, None);
+        go.feed("3\x1b\\\x1b]9;4;1;101\x07\x1b]9;4;1;2x\x07\x1b]9;4;1;1000\x07");
+        assert_eq!(go.shell_snapshot(1).percent, Some(33));
+        go.feed("\x1b]9;4;3;\x07");
+        assert_eq!(go.measurement, None);
+        go.feed("\x1b]9;4;1;100\x07");
+        assert_eq!(go.shell_snapshot(1).percent, Some(100));
+        go.feed("\x1b]9;4;0\x07");
+        assert_eq!(go.measurement, None);
+    }
+
+    #[test]
+    fn build_progress_distinguishes_bundler_percentages_from_counts_without_totals() {
+        let mut webpack = BuildProgress::for_shell("webpack --progress").unwrap();
+        webpack.feed("<s> [webpack.Progress] 43% building 3/8 entries\r");
+        assert_eq!((webpack.phase, webpack.measurement), ("Bundling", Some(Measurement::Percent(43))));
+        let mut vite = BuildProgress::for_shell("npm run build").unwrap();
+        vite.feed("transforming (323) src/index.ts\r");
+        assert_eq!((vite.phase, vite.measurement), ("Transforming Modules", None));
+        vite.feed("rendering chunks (4)...\x1b[2K");
+        assert_eq!((vite.phase, vite.measurement), ("Rendering Chunks", None));
+        let mut dotnet = BuildProgress::for_shell("dotnet build -tl:on").unwrap();
+        dotnet.feed("Orbits net10.0 CoreCompile \x1b[120G\x1b[6D(0.1s)\r\n");
+        assert_eq!((dotnet.phase, dotnet.measurement), ("Compiling", None));
     }
 
     #[test]

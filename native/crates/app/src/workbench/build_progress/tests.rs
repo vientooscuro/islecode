@@ -38,6 +38,15 @@ fn build_progress_preserves_weighted_percent_and_exact_step_count() {
 }
 
 #[test]
+fn build_progress_last_maven_module_is_not_a_completed_build() {
+    let value = report();
+    let mut build = Build::report(&value).unwrap();
+    build.module = true;
+    build.counts = Some((3, 3));
+    assert_eq!(build.amount(), (None, Some("Module 3 / 3".into())));
+}
+
+#[test]
 fn build_progress_invalid_report_and_counts_never_invent_progress() {
     for (key, bad) in [
         ("id", json!(0)),

@@ -85,6 +85,8 @@ pub struct TaskService {
     /// Tasks the host referred to by id (`$executeTask` with a DTO), for `$getTaskExecution`.
     known: HashMap<String, Task>,
     pub(super) active: Vec<ActiveTask>,
+    /// Direct commands in ordinary terminals, in launch order. No command text is retained.
+    shell_builds: Vec<(u32, BuildProgress)>,
     /// The last task a user ran, for `reRunTask`.
     pub(super) last: Option<Task>,
     /// `registerSupportedExecutions`: the `customExecutionSupported`, `shellExecutionSupported` and
@@ -181,12 +183,14 @@ pub(super) struct ActiveTask {
     started: bool,
 }
 
+#[derive(Clone, Copy, Debug, PartialEq)]
 pub(super) struct TaskBuildProgress<'a> {
     pub(super) label: &'a str,
     pub(super) terminal: u32,
     pub(super) phase: &'static str,
     pub(super) counts: Option<(u32, u32)>,
     pub(super) percent: Option<u32>,
+    pub(super) module: bool,
 }
 
 /// What the debug task runner waits for (debugTaskRunner.ts `taskDonePromise`).
@@ -207,6 +211,52 @@ impl TaskService {
 
     pub(super) fn build_progress(&self) -> Option<TaskBuildProgress<'_>> {
         self.active.iter().rev().find_map(|active| active.build.as_ref().map(|build| build.snapshot(&active.task.label, active.terminal)))
+            .or_else(|| self.last_shell_build())
+    }
+
+    fn last_shell_build(&self) -> Option<TaskBuildProgress<'static>> {
+        self.shell_builds.last().map(|(id, build)| build.shell_snapshot(*id))
+    }
+
+    pub(super) fn clear_shell_build(&mut self, id: u32) -> bool {
+        let visible = self.shell_builds.last().is_some_and(|(terminal, _)| *terminal == id);
+        self.shell_builds.retain(|(terminal, _)| *terminal != id);
+        visible
+    }
+
+    /// OSC 633 E with the launch nonce identifies the command. Never infer
+    /// a build from terminal output or from a command read back off the screen.
+    pub(super) fn shell_build_output(&mut self, instance: &crate::terminal::TerminalInstance, output: &crate::terminal::Processed) -> bool {
+        use crate::terminal::shell_integration::ShellEvent;
+        if output.execution_start.is_none() && self.shell_builds.is_empty() {
+            return false;
+        }
+        let id = instance.id;
+        // D without a preceding B ends execution without a CommandFinished event.
+        if !instance.shell_integration.executing() {
+            return self.clear_shell_build(id);
+        }
+        let before = self.last_shell_build();
+        if let Some(start) = output.execution_start {
+            self.clear_shell_build(id);
+            let launch = &instance.launch;
+            if !launch.is_feature_terminal && !launch.extension_pty && !launch.hide_from_user && !instance.shell_integration.nonce.is_empty()
+                && let Some(command) = output.shell_events.iter().rev().find_map(|event| match event {
+                    ShellEvent::CommandExecuted(command) => Some(command),
+                    _ => None,
+                })
+                && command.is_trusted
+                && let Some(mut build) = BuildProgress::for_shell(&command.command_line)
+            {
+                build.feed(&output.text[start..]);
+                self.shell_builds.push((id, build));
+            }
+        } else if let Some((_, build)) = self.shell_builds.iter_mut().rev().find(|(terminal, _)| *terminal == id) {
+            // ExecutionData elides complete OSC sequences. The original stream
+            // retains both halves of an escape that straddles two packets.
+            build.feed(&output.text);
+        }
+        before != self.last_shell_build()
     }
 
     fn definition(&self, task_type: &str) -> Option<&TaskDefinition> {
@@ -1012,9 +1062,13 @@ impl Workbench {
         self.host.send("ExtHostTask", "$onDidEndTaskProcess", vec![event]);
     }
 
-    pub(super) fn reveal_build_task(&mut self, terminal: u32, cx: &mut Context<Self>) {
+    pub(super) fn reveal_build_task(&mut self, terminal: u32, window: &mut Window, cx: &mut Context<Self>) {
         if self.tasks.active.iter().any(|active| active.terminal == terminal && active.build.is_some()) {
             self.show_task_terminal_silently(terminal, cx);
+        } else if self.tasks.last_shell_build().is_some_and(|build| build.terminal == terminal)
+            && self.terminal_view.instance(terminal).is_some_and(|instance| !instance.launch.hide_from_user && instance.shell_integration.executing())
+        {
+            self.show_extension_terminal(terminal, true, window, cx);
         }
     }
 
@@ -1274,7 +1328,7 @@ mod tests {
             assert_ne!(terminal, other);
             workbench.terminal_data(other, b"[ 46%] Linking library", window, cx);
             assert_eq!(workbench.tasks.build_progress().unwrap().percent, Some(46));
-            workbench.reveal_build_task(other, cx);
+            workbench.reveal_build_task(other, window, cx);
             assert_eq!(workbench.terminal_view.active_instance_id(), Some(other));
 
             workbench.terminal_process_exited(other, Some(1), window, cx);
@@ -1283,8 +1337,8 @@ mod tests {
             workbench.launch_task(task("Other"), None, oneshot::channel().0, window, cx);
             assert_eq!(workbench.tasks.active.last().unwrap().terminal, other);
             workbench.terminal_data(other, b"[2/8] Some text", window, cx);
-            workbench.reveal_build_task(terminal, cx);
-            workbench.reveal_build_task(other, cx);
+            workbench.reveal_build_task(terminal, window, cx);
+            workbench.reveal_build_task(other, window, cx);
             assert_eq!(workbench.terminal_view.active_instance_id(), Some(terminal), "the old build click must ignore a reused terminal");
             assert_eq!(workbench.tasks.build_progress().unwrap().counts, Some((3, 12)));
 
