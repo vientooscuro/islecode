@@ -31,6 +31,12 @@
 				"label": "IsleCode Glass",
 				"uiTheme": "vs-dark",
 				"path": "./themes/islecode-glass-color-theme.json"
+			},
+			{
+				"id": "IsleCode Glass Light",
+				"label": "IsleCode Glass Light",
+				"uiTheme": "vs",
+				"path": "./themes/islecode-glass-light-color-theme.json"
 			}
 		],
 		"iconThemes": [
@@ -85,9 +91,10 @@
 			}
 		},
 		"configurationDefaults": {
-			"workbench.colorTheme": "Islands Dark",
-			"workbench.preferredDarkColorTheme": "Islands Dark",
-			"workbench.preferredLightColorTheme": "Islands Light",
+			"editor.semanticHighlighting.enabled": true,
+			"workbench.colorTheme": "IsleCode Glass",
+			"workbench.preferredDarkColorTheme": "IsleCode Glass",
+			"workbench.preferredLightColorTheme": "IsleCode Glass Light",
 			"workbench.iconTheme": "islands-icons",
 			"workbench.experimental.modernUIEditorTabStyle": "pill"
 		}
