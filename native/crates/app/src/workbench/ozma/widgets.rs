@@ -106,13 +106,12 @@ impl Workbench {
         let id = model.ui_id(format!("ozma-value-{row}-{col}"));
         let selector = id.clone();
         let preview = if form { super::model::preview } else { super::model::table_preview };
-        let pun = cell.current_pun();
         let caption_text = |slot: gpui::Div, caption: std::borrow::Cow<'_, str>| {
             slot.debug_selector(|| model.ui_id(format!("ozma-projected-{row}-{col}"))).child(caption.into_owned())
         };
         if !cell.select_allowed {
             // Avoid type-specific controls, media and links that would expose the underlying value.
-            let caption = pun.map(preview).unwrap_or_else(|| crate::nls::localize_key(None, "Restricted Value"));
+            let caption = preview(&cell.display);
             return div()
                 .id(id)
                 .debug_selector(move || selector.clone())
@@ -128,6 +127,7 @@ impl Workbench {
                 .when(form, |d| d.child(self.icon("lock", 16., 14., p.muted)))
                 .into_any_element();
         }
+        let pun = cell.current_pun();
         let value = model.value(row, col);
         let attr = |key: &str| model.attr(row, col, key);
         let control = model.control(row, col);

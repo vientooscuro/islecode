@@ -32,6 +32,13 @@ fn reference_link(raw: &Value, id: &Value) -> Option<Value> {
     Some(link)
 }
 
+fn selected_link(model: &Model, row: usize, col: usize) -> Option<Value> {
+    if !model.rows[row][col].select_allowed {
+        return None;
+    }
+    reference_link(model.attr(row, col, "row_link"), model.value(row, col))
+}
+
 impl Workbench {
     pub(in crate::workbench::ozma) fn ozma_multiselect(&self, view: &View, model: &Model, cx: &mut Context<Self>) -> AnyElement {
         let scope = model.scope;
@@ -78,7 +85,7 @@ impl Workbench {
                 .child(div().min_w_0().truncate().child(name.clone()));
             if view.idle()
                 && view.can_edit_at(scope)
-                && let Some(link) = reference_link(model.attr(row, col, "row_link"), model.value(row, col))
+                && let Some(link) = selected_link(model, row, col)
             {
                 let icon = self.icon("link-external", 16., 13., foreground.unwrap_or(muted))
                     .id(("ozma-reference-link", row))
@@ -105,7 +112,8 @@ impl Workbench {
         }
         let rows = (0..model.rows.len()).filter(|&r| !model.deleted(r)).collect::<Vec<_>>();
         let empty = rows.is_empty();
-        let add = view.idle() && view.can_edit_at(scope) && model.can_insert();
+        let add = view.idle() && view.can_edit_at(scope) && model.can_insert()
+            && model.field_cell(None, col).is_some_and(|cell| cell.editable && cell.select_allowed);
         if add && !empty {
             selected = selected.child(
                 div()
@@ -153,6 +161,22 @@ impl Workbench {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn denied_reference_keeps_the_public_chip_without_linking_the_target() {
+        let mut page = json!({
+            "info":{"columns":[{"name":"owner","mainField":{"field":{"fieldType":{"type":"reference","entity":{"schema":"crm","name":"people"}}}}}]},
+            "result":{"attributes":{"type":"multi_select"},"columnAttributes":[{"select":true,"row_link":{"ref":{"name":"person"}}}],
+                "rows":[{"values":[{"value":42,"pun":"Operator"}]}]}
+        });
+        let model = Model::parse(&page).unwrap();
+        let col = reference_column(&model).unwrap();
+        assert_eq!(selected_link(&model, 0, col).unwrap()["args"]["id"], 42);
+        page["permissions"] = json!({"crm.people":{"access":{"select":false}}});
+        let model = Model::parse(&page).unwrap();
+        assert_eq!(model.rows[0][col].display, "Operator");
+        assert!(selected_link(&model, 0, col).is_none());
+    }
 
     #[test]
     fn reference_links_default_to_the_selected_value_without_overriding_explicit_args() {

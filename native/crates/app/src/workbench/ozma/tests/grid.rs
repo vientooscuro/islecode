@@ -738,3 +738,88 @@ fn manual_fit_and_cached_fit_use_resolved_tag_labels_despite_a_column_mapping(cx
     }
     assert!(denied < px(110.));
 }
+
+#[test]
+fn denied_cells_expose_only_public_captions_to_search_cards_and_previews() {
+    let mut page = json!({
+        "info":{"columns":[
+            {"name":"code","valueType":{"type":"string"},"access":{"select":false}},
+            {"name":"total","valueType":{"type":"decimal"},"access":{"select":false}},
+            {"name":"note","valueType":{"type":"string"},"access":{"select":false},"cellAttributeTypes":{"text":{"mapping":{"default":"Private Mapping"}}}},
+            {"name":"owner","valueType":{"type":"reference","entity":{"schema":"crm","name":"people"}}},
+            {"name":"blank","valueType":{"type":"string"},"access":{"select":false}}
+        ]},
+        "permissions":{"crm.people":{"access":{"select":false}}},
+        "result":{"attributes":{"type":"table"},"columnAttributes":[
+            {"control":"barcode"},{"number_format":"en","editorial_amount_sign":"negative"},{"text_type":"markdown"},{},{}
+        ],"rows":[{"values":[
+            {"value":"SecretCode"},{"value":967432,"pun":"Withheld"},{"value":"Sensitive note","pun":"Public note"},
+            {"value":187,"pun":"Public owner"},{"value":null,"pun":"Unspecified"}
+        ]}]}
+    });
+    let restricted = crate::nls::localize_key(None, "Restricted Value");
+    for layout in ["table", "board", "timeline"] {
+        page["result"]["attributes"]["type"] = layout.into();
+        let model = Model::parse(&page).unwrap();
+        assert_eq!(model.value(0, 1), 967432);
+        assert_eq!(model.value(0, 3), 187);
+        for (col, expected) in [restricted.as_ref(), "Withheld", "Public note", "Public owner", "Unspecified"].into_iter().enumerate() {
+            let cell = &model.rows[0][col];
+            assert!(!cell.select_allowed);
+            assert_eq!(cell.display, expected);
+            assert_eq!(cell.card_text(), expected);
+            assert!(cell.amount.is_none() && cell.media.is_none() && cell.rich.is_none());
+            assert!(model.inspection_text(0, col).is_none());
+        }
+        if layout == "table" {
+            let mut grid = Grid::default();
+            grid.reset(&model);
+            grid.local_filter = true;
+            for (text, visible) in [("secretcode", false), ("967", false), ("private mapping", false), ("public owner", true), ("unspecified", true)] {
+                grid.filter = text.into();
+                grid.refresh(&model);
+                assert_eq!(!grid.rows.is_empty(), visible, "{text}");
+            }
+        }
+    }
+}
+
+#[test]
+fn denied_cells_keep_independent_write_access_without_reusing_the_previous_pun() {
+    let mut page = table();
+    page["permissions"]["crm.deals"]["columnFields"]["title"]["access"]["select"] = false.into();
+    page["result"]["rows"][0]["values"][0]["pun"] = "Public title".into();
+    let mut model = Model::parse(&page).unwrap();
+    assert_eq!(model.rows[0][0].display, "Public title");
+    model.edit(0, 0, Some("New title")).unwrap();
+    assert_eq!(model.operations()[0]["fields"]["title"], "New title");
+    assert_eq!(model.rows[0][0].display, crate::nls::localize_key(None, "Restricted Value"));
+}
+
+#[gpui::test]
+fn denied_cells_are_excluded_from_numeric_totals_and_sort_as_captions(cx: &mut gpui::TestAppContext) {
+    let (wb, cx) = fixture(cx);
+    let denied = json!({"field":{"access":{"select":false}}});
+    let page = json!({
+        "info":{"columns":[{"name":"amount","valueType":{"type":"decimal"}},{"name":"quantity","valueType":{"type":"int"}}],
+            "domains":{"1":{"amount":denied,"quantity":denied}}},
+        "result":{"attributes":{"type":"table"},"columnAttributes":[{"footer_sum":true},{"footer_count":true}],"rows":[
+            {"domainId":1,"values":[{"value":-500,"pun":"15"},{"value":42}]},
+            {"values":[{"value":10},{"value":10}]},
+            {"values":[{"value":2},{"value":2}]},
+            {"domainId":1,"values":[{"value":-600,"pun":"Approved"},{"value":1}]},
+            {"values":[{"value":null},{"value":null}]},
+            {"domainId":1,"values":[{"value":null,"pun":"Withheld"},{"value":null}]}
+        ]}
+    });
+    let _pending = load(&wb, cx, page);
+    for order in [[4, 2, 1, 0, 3, 5], [5, 3, 0, 1, 2, 4]] {
+        click(cx, "ozma-column-0");
+        wb.read_with(cx, |wb, _| {
+            let grid = &wb.ozma.as_ref().unwrap().grid;
+            assert_eq!(grid.footer_label(0), "Σ 12");
+            assert_eq!(grid.footer_label(1), "2");
+            assert_eq!(grid.rows, order);
+        });
+    }
+}

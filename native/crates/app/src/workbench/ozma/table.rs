@@ -89,7 +89,7 @@ impl Total {
     fn add(totals: &mut [Option<Self>], model: &Model, rows: impl Iterator<Item = usize> + Clone) {
         for (col, slot) in totals.iter_mut().enumerate() {
             let Some(total) = slot else { continue };
-            let values = rows.clone().filter(|&r| !model.deleted(r)).map(|r| model.value(r, col));
+            let values = rows.clone().filter(|&r| model.rows[r][col].select_allowed && !model.deleted(r)).map(|r| model.value(r, col));
             match total {
                 Self::Sum(sum) => *sum += values.filter_map(|v| v.as_f64()).sum::<f64>(),
                 Self::Count(count) => *count += values.filter(|v| !v.is_null()).count(),
@@ -99,9 +99,22 @@ impl Total {
 }
 
 fn compare(model: &Model, (col, desc): (usize, bool), a: usize, b: usize) -> std::cmp::Ordering {
-    let cmp = match (model.value(a, col).as_f64(), model.value(b, col).as_f64()) {
-        (Some(x), Some(y)) if model.rows[a][col].kind["type"] != "reference" => x.total_cmp(&y),
-        _ => model.rows[a][col].display.cmp(&model.rows[b][col].display),
+    use std::cmp::Ordering::{Greater, Less};
+    // Classify each cell independently. Mixing pairwise numeric and lexical
+    // comparisons would make 2, 10 and the public caption "15" form a cycle.
+    let number = |row: usize| {
+        let cell = &model.rows[row][col];
+        if cell.select_allowed && cell.kind["type"] != "reference" {
+            model.value(row, col).as_f64()
+        } else {
+            None
+        }
+    };
+    let cmp = match (number(a), number(b)) {
+        (Some(x), Some(y)) => x.total_cmp(&y),
+        (Some(_), None) => if model.rows[b][col].display.is_empty() { Greater } else { Less },
+        (None, Some(_)) => if model.rows[a][col].display.is_empty() { Less } else { Greater },
+        (None, None) => model.rows[a][col].display.cmp(&model.rows[b][col].display),
     };
     if desc { cmp.reverse() } else { cmp }
 }
@@ -192,6 +205,10 @@ impl Grid {
     pub fn clear_selection(&mut self) {
         self.selected.clear();
         self.can_delete_selected = false;
+    }
+
+    pub(super) fn footer_label(&self, col: usize) -> String {
+        self.totals[col].as_ref().map(Total::label).unwrap_or_default()
     }
 
     fn refresh_totals(&mut self, model: &Model) {
@@ -758,7 +775,7 @@ impl Workbench {
             .when(align == TextAlign::Right, |el| el.justify_end())
             .when(align == TextAlign::Center, |el| el.justify_center());
         if footer {
-            return base.child(view.grid_at(model.scope).totals[col].as_ref().map(Total::label).unwrap_or_default()).into_any_element();
+            return base.child(view.grid_at(model.scope).footer_label(col)).into_any_element();
         }
         if let Some(row) = row {
             let cell = &model.rows[row][col];

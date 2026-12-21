@@ -14,8 +14,13 @@ struct Entry<'a> {
 }
 
 enum Item<'a> {
+    Caption,
     Group(Vec<Entry<'a>>),
     Link { raw: &'a Value, badge: Option<&'a Value> },
+}
+
+fn caption(name: &str) -> Entry<'_> {
+    Entry { name, size: 12, icon: None, item: Item::Caption }
 }
 
 fn has_target(value: &Value) -> bool {
@@ -61,6 +66,11 @@ fn entries(model: &Model) -> Result<Vec<Entry<'_>>, &'static str> {
                 if model.deleted(row) {
                     continue;
                 }
+                let cell = &model.rows[row][0];
+                if !cell.select_allowed {
+                    result.extend(cell.current_pun().map(caption));
+                    continue;
+                }
                 let value = model.value(row, 0);
                 if let Some(items) = value.as_array() {
                     result.extend(items.iter().filter_map(|entry| menu_entry(model, entry)));
@@ -85,10 +95,13 @@ fn entries(model: &Model) -> Result<Vec<Entry<'_>>, &'static str> {
                     });
                     result.len() - 1
                 });
+                let Item::Group(content) = &mut result[index].item else { continue };
+                if !cells[1].select_allowed {
+                    content.extend(cells[1].current_pun().map(caption));
+                    continue;
+                }
                 let raw = model.attr(row, 1, "link");
-                if has_target(raw)
-                    && let Item::Group(content) = &mut result[index].item
-                {
+                if has_target(raw) {
                     content.push(Entry {
                         name: &cells[1].display,
                         size: 12,
@@ -192,6 +205,19 @@ impl Workbench {
             let id = *serial;
             *serial += 1;
             let item = match &entry.item {
+                Item::Caption => div()
+                    .id(("ozma-menu-caption", id))
+                    .role(Role::Group)
+                    .aria_label(entry.name.to_owned())
+                    .w_full()
+                    .min_w_0()
+                    .px(px(7.))
+                    .py(px(5.))
+                    .text_size(px(if style.editorial { 13. } else { 16. }))
+                    .text_color(p.muted)
+                    .truncate()
+                    .child(entry.name.to_owned())
+                    .into_any_element(),
                 Item::Group(items) => {
                     if depth == 1 && items.is_empty() {
                         continue;
@@ -201,7 +227,7 @@ impl Workbench {
                         continue;
                     }
                     let named = !entry.name.is_empty();
-                    let card = depth > 0 || items.iter().all(|child| matches!(child.item, Item::Link { .. }));
+                    let card = depth > 0 || items.iter().all(|child| !matches!(child.item, Item::Group(_)));
                     let accent = if style.native {
                         p.link
                     } else {
@@ -333,6 +359,42 @@ impl Workbench {
 mod tests {
     use super::*;
     use serde_json::json;
+
+    #[test]
+    fn denied_json_is_only_a_public_caption_and_never_a_menu_tree() {
+        let model = Model::parse(&json!({
+            "info":{"columns":[{"name":"menu","valueType":{"type":"json"}}],
+                "domains":{"1":{"menu":{"field":{"access":{"select":false}}}}}},
+            "result":{"attributes":{"type":"menu"},"rows":[
+                {"domainId":1,"values":[{"value":{"name":"Private","content":[{"name":"Run","action":{"name":"run"}}]},"pun":"Public"}]},
+                {"domainId":1,"values":[{"value":[{"name":"Private","ref":{"name":"hidden"}}]}]},
+                {"values":[{"value":{"name":"Allowed","ref":{"name":"open"}}}]}
+            ]}
+        })).unwrap();
+        let items = entries(&model).unwrap();
+        assert_eq!(items.iter().map(|entry| entry.name).collect::<Vec<_>>(), ["Public", "Allowed"]);
+        assert!(!matches!(items[0].item, Item::Link { .. }));
+        assert!(matches!(items[1].item, Item::Link { .. }));
+    }
+
+    #[test]
+    fn denied_link_caption_does_not_remove_a_readable_sibling_in_the_same_category() {
+        let model = Model::parse(&json!({
+            "info":{"columns":[{"name":"category","access":{"select":false}},{"name":"entry"}],
+                "domains":{"1":{"entry":{"field":{"access":{"select":false}}}}}},
+            "result":{"columnAttributes":[{},{"link":{"ref":{"name":"card"}}}],"rows":[
+                {"domainId":1,"values":[{"value":"A","pun":"Reports"},{"value":"Private","pun":"Summary"}]},
+                {"values":[{"value":"B","pun":"Reports"},{"value":"Available"}]}
+            ]}
+        })).unwrap();
+        let groups = entries(&model).unwrap();
+        assert_eq!(groups.len(), 1);
+        assert_eq!(groups[0].name, "Reports");
+        let Item::Group(items) = &groups[0].item else { panic!("missing category") };
+        assert_eq!(items[0].name, "Summary");
+        assert!(!matches!(items[0].item, Item::Link { .. }));
+        assert!(matches!(items[1].item, Item::Link { .. }));
+    }
 
     #[test]
     fn json_menu_keeps_nested_actions_badges_and_translations() {

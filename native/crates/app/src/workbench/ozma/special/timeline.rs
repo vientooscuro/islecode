@@ -31,6 +31,19 @@ impl Columns {
         })
     }
 
+    fn is_event(self, model: &Model, row: usize) -> bool {
+        self.kind.is_some_and(|col| model.rows[row][col].select_allowed && model.value(row, col) == "event")
+    }
+
+    fn author(self, model: &Model, row: usize) -> Option<&str> {
+        let col = self.username?;
+        let cell = &model.rows[row][col];
+        if !cell.select_allowed {
+            return cell.current_pun();
+        }
+        (!model.value(row, col).is_null() && !cell.card_text().is_empty()).then(|| cell.card_text())
+    }
+
     fn visible(self, model: &Model, row: usize, col: usize) -> bool {
         model
             .attr(row, col, "visible")
@@ -85,18 +98,29 @@ fn datetime(text: &str) -> Option<DateTime<Local>> {
     Local.from_local_datetime(&local).earliest()
 }
 
-fn event_date(model: &Model, cols: Columns, row: usize) -> Option<DateTime<Local>> {
+// A restricted timestamp reveals neither its value nor its absence. Keep the
+// readable event after dated entries in wire order, including on live replacements.
+#[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
+enum EventTime {
+    Restricted,
+    Known(DateTime<Local>),
+}
+
+fn event_date(model: &Model, cols: Columns, row: usize) -> Option<EventTime> {
     if model.deleted(row) {
         return None;
     }
-    datetime(model.value(row, cols.datetime).as_str()?)
+    if !model.rows[row][cols.datetime].select_allowed {
+        return Some(EventTime::Restricted);
+    }
+    datetime(model.value(row, cols.datetime).as_str()?).map(EventTime::Known)
 }
 
-fn event_key(&(row, date): &(usize, DateTime<Local>)) -> (std::cmp::Reverse<DateTime<Local>>, usize) {
+fn event_key(&(row, date): &(usize, EventTime)) -> (std::cmp::Reverse<EventTime>, usize) {
     (std::cmp::Reverse(date), row)
 }
 
-fn ordered_rows(model: &Model, cols: Columns) -> Vec<(usize, DateTime<Local>)> {
+fn ordered_rows(model: &Model, cols: Columns) -> Vec<(usize, EventTime)> {
     let mut rows: Vec<_> = (0..model.rows.len())
         .filter_map(|row| Some((row, event_date(model, cols, row)?)))
         .collect();
@@ -106,11 +130,11 @@ fn ordered_rows(model: &Model, cols: Columns) -> Vec<(usize, DateTime<Local>)> {
 
 pub(in crate::workbench::ozma) struct Events {
     columns: Columns,
-    order: Vec<(usize, DateTime<Local>)>,
+    order: Vec<(usize, EventTime)>,
 }
 
 impl Events {
-    fn position(&self, row: usize, date: DateTime<Local>) -> Result<usize, usize> {
+    fn position(&self, row: usize, date: EventTime) -> Result<usize, usize> {
         self.order.binary_search_by_key(&event_key(&(row, date)), event_key)
     }
 
@@ -402,23 +426,16 @@ impl Workbench {
         .into_any_element()
     }
 
-    fn ozma_event(&self, scope: usize, index: usize, cx: &mut Context<Self>) -> AnyElement {
-        let Some(view) = self.ozma.as_ref() else { return div().into_any_element() };
-        let Some(model) = view.model_at(scope) else { return div().into_any_element() };
-        let p = self.ozma_palette();
-        let native = view.design.native();
-        let cache = view.grid_at(scope).timeline.events.borrow();
-        let Some(events) = cache.as_ref() else {
-            return div().into_any_element();
+    fn ozma_event_time(&self, model: &Model, row: usize, col: usize, date: EventTime, native: Option<Rgba>) -> Div {
+        let timestamp = div()
+            .relative()
+            .flex_none()
+            .max_w_full()
+            .text_size(px(if native.is_some() { 12. } else { 12.8 }))
+            .text_color(native.unwrap_or_else(|| self.color("descriptionForeground")));
+        let EventTime::Known(date) = date else {
+            return timestamp.children(model.rows[row][col].current_pun().map(str::to_owned));
         };
-        let Some(&(row, date)) = events.order.get(index) else { return div().into_any_element() };
-        let cols = events.columns;
-        let event = cols.kind.is_some_and(|col| model.value(row, col) == "event");
-        let username = cols
-            .username
-            .filter(|&col| !model.value(row, col).is_null())
-            .map(|col| model.rows[row][col].card_text())
-            .filter(|s| !s.is_empty());
         let now = Local::now();
         let label = if date.date_naive() == now.date_naive() {
             crate::timeline::from_now_ago(date.timestamp_millis(), now.timestamp_millis())
@@ -435,18 +452,29 @@ impl Workbench {
         } else {
             crate::local_history::format_date(date.timestamp_millis())
         };
-        let timestamp = div()
-            .relative()
-            .flex_none()
-            .max_w_full()
-            .text_size(px(if native { 12. } else { 12.8 }))
-            .text_color(if native { p.muted } else { self.color("descriptionForeground") })
+        timestamp
             .child(label)
             .child(self.hover_target(
                 ("ozma-time", row),
                 HoverContent::Text(crate::local_history::format_date(date.timestamp_millis())),
                 HoverOptions::mouse(),
-            ));
+            ))
+    }
+
+    fn ozma_event(&self, scope: usize, index: usize, cx: &mut Context<Self>) -> AnyElement {
+        let Some(view) = self.ozma.as_ref() else { return div().into_any_element() };
+        let Some(model) = view.model_at(scope) else { return div().into_any_element() };
+        let p = self.ozma_palette();
+        let native = view.design.native();
+        let cache = view.grid_at(scope).timeline.events.borrow();
+        let Some(events) = cache.as_ref() else {
+            return div().into_any_element();
+        };
+        let Some(&(row, date)) = events.order.get(index) else { return div().into_any_element() };
+        let cols = events.columns;
+        let event = cols.is_event(model, row);
+        let username = cols.author(model, row);
+        let timestamp = self.ozma_event_time(model, row, cols.datetime, date, native.then_some(p.muted));
         let mut heading = div()
             .flex()
             .items_center()
@@ -482,7 +510,7 @@ impl Workbench {
                 .max_w_full()
                 .whitespace_normal()
                 .child(cell.card_text().to_owned());
-            content = if cell.editable && view.idle() {
+            content = if cell.select_allowed && cell.editable && view.idle() && view.can_edit_at(scope) {
                 content.child(
                     text.id(("ozma-event-cell", row * model.columns.len() + col))
                         .role(Role::Button)
@@ -545,6 +573,51 @@ mod tests {
                 assert!(contrast_ratio(bg.into(), style.text.color.unwrap().into()) >= 4.5, "{surface:?} {name}");
             }
         }
+    }
+
+    #[test]
+    fn denied_author_and_kind_use_only_the_public_caption() {
+        let model = Model::parse(&json!({
+            "info":{"columns":[{"name":"when","valueType":{"type":"datetime"}},{"name":"author","access":{"select":false}},
+                {"name":"kind","access":{"select":false}}]},
+            "result":{"attributes":{"type":"timeline"},"columnAttributes":[{"timeline_datetime":true},{"timeline_username":true},{"timeline_type":true}],"rows":[
+                {"values":[{"value":"2026-01-01T10:00:00Z"},{"value":null,"pun":"Operator"},{"value":"event"}]},
+                {"values":[{"value":"2026-01-01T11:00:00Z"},{"value":"Hidden"},{"value":"message"}]}
+            ]}
+        })).unwrap();
+        let cols = Columns::find(&model).unwrap();
+        assert!(!cols.is_event(&model, 0));
+        assert_eq!(cols.author(&model, 0), Some("Operator"));
+        assert_eq!(cols.author(&model, 1), None);
+    }
+
+    #[test]
+    fn denied_dates_preserve_public_rows_and_match_a_fresh_load_after_a_domain_change() {
+        let page = |entries: &[(i64, Option<&str>)]| {
+            let rows = entries.iter().map(|(domain, time)| json!({
+                "domainId":domain,"values":[{"value":time,"pun":"Published"},{"value":"Public message"}]
+            })).collect::<Vec<_>>();
+            Model::parse(&json!({
+                "info":{"columns":[{"name":"when","valueType":{"type":"datetime"}},{"name":"text"}],
+                    "domains":{"2":{"when":{"field":{"access":{"select":false}}}}}},
+                "result":{"attributes":{"type":"timeline"},"columnAttributes":[{"timeline_datetime":true},{}],"rows":rows}
+            })).unwrap()
+        };
+        let recent = Some("2026-09-01T11:00:00Z");
+        let old = Some("2025-01-01T10:00:00Z");
+        let original = page(&[(1, recent), (1, old), (2, None), (1, None)]);
+        let timeline = Timeline::default();
+        timeline.prepare(&original).unwrap();
+        let incoming = page(&[(2, recent)]);
+        let patch = Patch::parse(json!({"base":"a","length":4,"indices":[0],"moves":[]}), "a", 4, 4, 1).unwrap();
+        let patched = timeline.patched(&original, &incoming, &patch, None).unwrap();
+        let fresh = page(&[(2, recent), (1, old), (2, None), (1, None)]);
+        let expected = Events::build(&fresh).unwrap();
+        assert_eq!(expected.order.iter().map(|&(row, _)| row).collect::<Vec<_>>(), [1, 0, 2]);
+        assert!(patched.events.borrow().as_ref().unwrap().order == expected.order);
+        assert_eq!(fresh.rows[0][0].card_text(), "Published");
+        assert_eq!(fresh.rows[2][0].card_text(), "Published");
+        assert_eq!(fresh.rows[2][1].card_text(), "Public message");
     }
 
     #[test]
