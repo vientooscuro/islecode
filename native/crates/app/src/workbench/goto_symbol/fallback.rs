@@ -14,11 +14,11 @@ use regex::Regex;
 use search::ripgrep::Cancellation;
 use serde_json::{Value, json};
 
-use super::declarations::{Pattern, Syntax};
+use super::declarations::{Pattern, Syntax, accepts_kind, is_call};
 use super::{Candidate, DEFINITION, Location, Workbench, swift};
 use crate::editor::TextDocument;
 use crate::languages::{LanguageFiles, PLAINTEXT};
-use crate::outline_model::OutlineModel;
+use crate::outline_model::{OutlineModel, Range};
 
 const MAX_BYTES: usize = 2 * 1024 * 1024;
 pub(super) const MAX_RESULTS: usize = 64;
@@ -66,7 +66,11 @@ pub(super) fn with_fallback(task: Task<Vec<Location>>, current: impl Fn(&Workben
         } else {
             None
         };
-        let Some((symbol, mut local)) = cx.background_spawn(async move { source.lookup(outline) }).await else { return links };
+        if source.snapshot.is_none() && outline.is_none() {
+            return links;
+        }
+        let (symbol, mut local) = cx.background_spawn(async move { source.lookup(outline) }).await;
+        let Some(symbol) = symbol else { return local };
         // A member of a different receiver in this file is no better a match than one in another file.
         if cancellation.is_cancelled() || symbol.receiver != Receiver::Other && !local.is_empty() {
             return local;
@@ -149,9 +153,10 @@ pub(super) fn previous_word(text: &str) -> &str {
 
 struct Source {
     uri: Value,
-    text: String,
     name: String,
-    offset: usize,
+    word: Range,
+    call: bool,
+    snapshot: Option<(String, usize)>,
     syntax: Option<Syntax>,
 }
 
@@ -160,35 +165,40 @@ impl Source {
         let editor = wb.editors.active()?;
         let doc = editor.document();
         let head = editor.selection().head;
-        let word = doc.word_at(&wb.languages, head.line, head.column)?;
+        let word = doc.word_at(&wb.languages, head.line, head.column).filter(|word| !word.is_empty())?;
         let line = &doc.lines[head.line];
-        let name: String = line.chars().skip(word.start).take(word.len()).collect();
+        let start = line.char_indices().nth(word.start)?.0;
+        let name: String = line[start..].chars().take(word.len()).collect();
+        let column = line[..start].encode_utf16().count() + 1;
+        let word = Range::new(head.line + 1, column, head.line + 1, column + name.encode_utf16().count());
+        let call = is_call(line[start + name.len()..].trim_start());
+        // A provider may understand identifiers outside the lexical grammar or documents beyond the snapshot limit.
         static IDENTIFIER: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"^[\p{L}_][\p{L}_\p{N}\p{M}]*$").unwrap());
-        if name.len() > 256 || !IDENTIFIER.is_match(&name) || name == "_" {
+        let snapshot = if name.len() <= 256 && IDENTIFIER.is_match(&name) && name != "_" {
+            snapshot(&doc, MAX_BYTES).map(|text| (text, start + doc.lines[..head.line].iter().map(|line| line.len() + 1).sum::<usize>()))
+        } else {
+            None
+        };
+        if snapshot.is_none()
+            && (doc.language_id == "swift" || matches!(doc.tokens.stored_token_type_at(&doc.lines, head.line, start), textmate::StandardTokenType::String | textmate::StandardTokenType::Comment))
+        {
             return None;
         }
-        let text = snapshot(&doc, MAX_BYTES)?;
-        let start = doc.lines[..head.line].iter().map(|line| line.len() + 1).sum::<usize>();
-        let offset = start + line.char_indices().nth(word.start)?.0;
         let syntax = (doc.language_id != "swift").then(|| Syntax::new(wb.languages.comments(&doc.language_id)));
-        Some(Self { uri: doc.uri(), text, name, offset, syntax })
+        Some(Self { uri: doc.uri(), name, word, call, snapshot, syntax })
     }
 
-    fn lookup(self, outline: Option<OutlineModel>) -> Option<(Symbol, Vec<Location>)> {
-        let symbol = Symbol::new(&self.text, self.name, self.offset, self.syntax)?;
-        let local = symbol.declarations(&self.text, &self.uri, Some(self.offset))?;
-        if let (Some(outline), Some(pattern)) = (outline, &symbol.pattern) {
-            let before = &self.text[..self.offset];
-            let position = (before.bytes().filter(|b| *b == b'\n').count() + 1, before.rsplit('\n').next()?.encode_utf16().count() + 1);
-            let exact: Vec<_> = outline.as_list_of_document_symbols().into_iter()
-                .filter(|entry| entry.name == symbol.name && pattern.accepts_kind(entry.kind) && !entry.selection_range.contains(position))
-                .take(MAX_RESULTS)
-                .filter_map(|entry| location(&self.uri, entry.selection_range.start, entry.selection_range.end)).collect();
-            if !exact.is_empty() {
-                return Some((symbol, exact));
-            }
-        }
-        Some((symbol, local))
+    fn lookup(self, outline: Option<OutlineModel>) -> (Option<Symbol>, Vec<Location>) {
+        let exact: Vec<_> = outline.into_iter().flat_map(|model| model.as_list_of_document_symbols())
+            .filter(|entry| entry.name == self.name && accepts_kind(self.call, entry.kind))
+            .filter(|entry| !entry.selection_range.contains(self.word.start) && !self.word.contains(entry.selection_range.start))
+            .take(MAX_RESULTS)
+            .filter_map(|entry| location(&self.uri, entry.selection_range.start, entry.selection_range.end)).collect();
+        let Some((text, offset)) = self.snapshot else { return (None, exact) };
+        let Some(symbol) = Symbol::new(&text, self.name, offset, self.syntax) else { return (None, exact) };
+        // Reject the cursor in a literal, a comment or the declaration itself even if an outline has the same name.
+        let Some(local) = symbol.declarations(&text, &self.uri, Some(offset)) else { return (None, Vec::new()) };
+        (Some(symbol), if exact.is_empty() { local } else { exact })
     }
 }
 

@@ -24,25 +24,27 @@ pub(super) struct Pattern {
     pub(super) query: String,
     tokens: Regex,
     syntax: Syntax,
-    call: bool,
+}
+
+pub(super) fn is_call(suffix: &str) -> bool {
+    suffix.starts_with('(') || suffix.starts_with("::<") || suffix.starts_with("!(")
+}
+
+pub(super) fn accepts_kind(call: bool, kind: u64) -> bool {
+    // languages.ts SymbolKind: a field or binding with the same name is not the method being called.
+    !call || !matches!(kind, 6 | 7 | 12 | 13)
 }
 
 impl Pattern {
     pub(super) fn new(syntax: Syntax, name: &str, suffix: &str) -> Option<Self> {
-        let call = suffix.starts_with('(') || suffix.starts_with("::<") || suffix.starts_with("!(");
-        let bindings = if call { "" } else { r"|let(?:[ \t]+mut)?|val|var|const|static" };
+        let bindings = if is_call(suffix) { "" } else { r"|let(?:[ \t]+mut)?|val|var|const|static" };
         let functions = r"fn|fun|func(?:[ \t]+\([\w *.\t]+\))?|function[ \t]*\*?|def|sub|proc|procedure|macro_rules!";
         let types = "class|struct|enum|union|trait|interface|record|protocol|actor|object|type|typealias|module";
         let query = format!(r"\b(?:{functions}|{types}{bindings})[ \t]+(?:r#)?(?P<id>{})\b", regex::escape(name));
         let block = regex::escape(&syntax.open);
         let line = syntax.line.as_deref().map(regex::escape).unwrap_or_else(|| "(?://|#)".into());
         let tokens = Regex::new(&format!(r###"(?P<block>{block})|{line}[^\n]*|(?P<quote>\bb?r#+"|"""|'''|`|")|'(?:\\.|[^'\\\n])*'|{query}"###)).ok()?;
-        Some(Self { query, tokens, syntax, call })
-    }
-
-    pub(super) fn accepts_kind(&self, kind: u64) -> bool {
-        // languages.ts SymbolKind: a field or binding with the same name is not the method being called.
-        !self.call || !matches!(kind, 6 | 7 | 12 | 13)
+        Some(Self { query, tokens, syntax })
     }
 
     pub(super) fn offsets(&self, text: &str, cursor: Option<usize>) -> Option<Vec<usize>> {
