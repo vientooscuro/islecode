@@ -65,13 +65,13 @@ fn localized_dates_round_trip_the_visible_text_and_reject_invalid_input() {
 #[test]
 fn russian_local_dates_and_seconds_follow_the_display_format() {
     let ru = model::CalendarFormat::new("ru-RU", false);
-    assert_eq!(ru.parse("date", "20.06.2026").unwrap(), "2026-06-20");
-    assert_eq!(ru.parse("localdatetime", "20.06.2026 14:03").unwrap(), "2026-06-20T14:03:00");
+    assert_eq!(ru.parse("date", "20.06.2026", None).unwrap(), "2026-06-20");
+    assert_eq!(ru.parse("localdatetime", "20.06.2026 14:03", None).unwrap(), "2026-06-20T14:03:00");
     for (language, text) in [("ru", "20.06.2026 14:03:11"), ("en-US", "06/20/2026 2:03:11 PM")] {
         let format = model::CalendarFormat::new(language, true);
         let raw = "2026-06-20T14:03:11";
         assert_eq!(format.text("localdatetime", raw).as_deref(), Some(text));
-        assert_eq!(format.parse("localdatetime", text).unwrap(), raw);
+        assert_eq!(format.parse("localdatetime", text, None).unwrap(), raw);
     }
 }
 
@@ -294,4 +294,33 @@ fn a_deleted_join_target_loses_its_other_clear_button_until_undo(cx: &mut gpui::
     click(cx, "ozma-restore-0");
     assert!(cx.debug_bounds("ozma-clear-1-0").is_some());
     assert!(request.try_recv().unwrap().is_none());
+}
+
+#[gpui::test]
+fn typing_a_new_day_preserves_hidden_wall_time_precision(cx: &mut gpui::TestAppContext) {
+    let (wb, cx) = fixture(cx);
+    let mut save = open(&wb, cx, form("localdatetime", json!("2026-06-12T13:07:53.120"), false));
+    click(cx, "ozma-value-0-0");
+    click(cx, "cal-manual");
+    cx.simulate_input("06/20/2026 1:07 PM");
+    cx.simulate_keystrokes("enter");
+    click(cx, "ozma-save");
+    let op = save.try_recv().unwrap().unwrap().unwrap();
+    assert_eq!(op["operations"][0]["fields"]["score"], "2026-06-20T13:07:53.120");
+}
+
+#[test]
+fn typing_a_new_day_preserves_instant_precision_with_the_new_dates_offset() {
+    let initial = "2026-01-12T13:07:53.123456".parse::<NaiveDateTime>().unwrap().and_local_timezone(Local).single().unwrap();
+    let expected = "2026-06-20T13:07:53.123456".parse::<NaiveDateTime>().unwrap().and_local_timezone(Local).single().unwrap();
+    for (show_seconds, input) in [(false, "06/20/2026 1:07 PM"), (true, "06/20/2026 1:07:53 PM")] {
+        let mut page = form("datetime", json!(initial.to_rfc3339()), false);
+        page["result"]["columnAttributes"][0]["show_seconds"] = show_seconds.into();
+        let mut model = Model::parse(&page).unwrap();
+        model.edit(0, 0, Some(input)).unwrap();
+        assert_eq!(DateTime::parse_from_rfc3339(model.value(0, 0).as_str().unwrap()).unwrap(), expected);
+        let explicit = "2026-06-20T13:07:00+00:00";
+        model.edit(0, 0, Some(explicit)).unwrap();
+        assert_eq!(model.value(0, 0), explicit);
+    }
 }

@@ -1,12 +1,13 @@
 //! Format on load and edit, never from the row paint path. Keep raw values for transactions.
 use super::super::preview::Preview;
 use super::*;
-use chrono::{DateTime, Local, NaiveDate, NaiveDateTime, SecondsFormat, TimeZone};
+use chrono::{DateTime, Local, NaiveDate, NaiveDateTime, SecondsFormat, TimeZone, Timelike};
 
 // values.ts::valueToText and Calendar.vue use Moment's L and LT (LTS with show_seconds).
 pub(in crate::workbench::ozma) struct CalendarFormat {
     date: &'static str,
     time: &'static str,
+    seconds: bool,
 }
 
 impl CalendarFormat {
@@ -24,27 +25,41 @@ impl CalendarFormat {
             (_, false) => "%H:%M",
             (_, true) => "%H:%M:%S",
         };
-        Self { date, time }
+        Self { date, time, seconds }
+    }
+
+    fn local_time(kind: &str, raw: &str) -> Option<NaiveDateTime> {
+        match kind {
+            "datetime" => Some(DateTime::parse_from_rfc3339(raw).ok()?.with_timezone(&Local).naive_local()),
+            "localdatetime" => raw.parse().ok(),
+            _ => None,
+        }
     }
 
     pub(in crate::workbench::ozma) fn text(&self, kind: &str, raw: &str) -> Option<String> {
-        let local = match kind {
-            "date" => return Some(raw.parse::<NaiveDate>().ok()?.format(self.date).to_string()),
-            "datetime" => DateTime::parse_from_rfc3339(raw).ok()?.with_timezone(&Local).naive_local(),
-            "localdatetime" => raw.parse::<NaiveDateTime>().ok()?,
-            _ => return None,
-        };
+        if kind == "date" {
+            return Some(raw.parse::<NaiveDate>().ok()?.format(self.date).to_string());
+        }
+        let local = Self::local_time(kind, raw)?;
         Some(format!("{} {}", local.date().format(self.date), local.time().format(self.time)))
     }
 
-    pub(in crate::workbench::ozma) fn parse(&self, kind: &str, input: &str) -> Result<Value, String> {
+    pub(in crate::workbench::ozma) fn parse(&self, kind: &str, input: &str, previous: Option<&str>) -> Result<Value, String> {
         if kind == "date" {
             return NaiveDate::parse_from_str(input, self.date)
                 .map(|date| Value::from(date.to_string()))
                 .map_err(|_| "Enter a valid local date or YYYY-MM-DD.".into());
         }
-        let local = NaiveDateTime::parse_from_str(input, &format!("{} {}", self.date, self.time))
+        let mut local = NaiveDateTime::parse_from_str(input, &format!("{} {}", self.date, self.time))
             .map_err(|_| "Enter a valid local date and time or an ISO timestamp.")?;
+        // A day-only edit retains hidden precision. Resolve the offset on the new day.
+        if let Some(old) = previous.and_then(|raw| Self::local_time(kind, raw))
+            && old.hour() == local.hour()
+            && old.minute() == local.minute()
+            && (!self.seconds || old.second() == local.second())
+        {
+            local = local.date().and_time(old.time());
+        }
         calendar_value(local, kind == "localdatetime")
     }
 }

@@ -550,7 +550,7 @@ impl Model {
                     if self.input(row, col) == input {
                         return Ok(());
                     }
-                    parse_value(&cell.kind, input).or_else(|_| self.calendar_format(row, col, true).parse(kind, input))?
+                    parse_value(&cell.kind, input).or_else(|_| self.calendar_format(row, col, true).parse(kind, input, self.value(row, col).as_str()))?
                 } else if self.attr(row, col, "allow_signed_grouped_number") == true
                     && matches!(cell.kind["type"].as_str(), Some("int" | "decimal"))
                     && let Some(number) = ungroup(input)
