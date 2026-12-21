@@ -4,7 +4,7 @@
 
 use std::collections::BTreeSet;
 use std::path::{Path, PathBuf};
-use std::sync::Arc;
+use std::sync::{Arc, Mutex};
 use std::time::{SystemTime, UNIX_EPOCH};
 
 use anyhow::{Context, bail};
@@ -23,6 +23,9 @@ use crate::zip::Archive;
 
 /// `DELETED_FOLDER_POSTFIX`.
 const DELETED_FOLDER_POSTFIX: &str = ".vsctmp";
+
+// Windows have separate session threads but share extension profiles. Keep extraction outside the commit.
+static PROFILE_CHANGES: Mutex<()> = Mutex::new(());
 
 enum InstallSource<'a> {
     Local,
@@ -144,27 +147,32 @@ impl UserExtensions {
         }
         let location = self.folder.join(&key);
         let language_server = matches!(source, InstallSource::LanguageServer(_));
-        if language_server {
-            let removed = self.removed()?;
-            if location.try_exists()? || removed.contains_key(&key) || removed.contains_key(&format!("{id}-{version}")) {
-                bail!("Extension folder '{key}' already exists or is marked for removal.");
-            }
-            // Initialize an empty default profile before extraction can make this extension visible to the scanner.
-            std::fs::create_dir_all(&self.folder)?;
-        }
         // `installExtensions`: an application scoped extension installs into the default profile, so the one it
         // replaces is the default profile's application scoped entry before the profile's own.
         let default_file = self.default_profile_file();
-        let defaults = self.read_profile(&default_file)?;
-        let profile = self.profile()?;
+        let read_profiles = || -> anyhow::Result<_> {
+            if language_server {
+                let removed = self.removed()?;
+                if location.try_exists()? || removed.contains_key(&key) || removed.contains_key(&format!("{id}-{version}")) {
+                    bail!("Extension folder '{key}' already exists or is marked for removal.");
+                }
+            }
+            let defaults = self.read_profile(&default_file)?;
+            let profile = self.profile()?;
+            if language_server {
+                let shared = defaults.iter().filter(|entry| is_application_scoped(entry) || entry["metadata"]["isBuiltin"] == true);
+                if profile.iter().chain(shared).any(|entry| entry_id(entry).eq_ignore_ascii_case(&id)) {
+                    bail!("Extension '{id}' is already installed.");
+                }
+            }
+            Ok((defaults, profile))
+        };
+        let (defaults, profile) = {
+            let _guard = PROFILE_CHANGES.lock().unwrap();
+            read_profiles()?
+        };
         let same_id = |entry: &&Value| entry_id(entry).eq_ignore_ascii_case(&id);
-        let existing = defaults.iter()
-            .filter(|entry| is_application_scoped(entry) || (language_server && entry["metadata"]["isBuiltin"] == true))
-            .find(same_id)
-            .or_else(|| profile.iter().find(same_id));
-        if language_server && existing.is_some() {
-            bail!("Extension '{id}' is already installed.");
-        }
+        let existing = defaults.iter().filter(|entry| is_application_scoped(entry)).find(same_id).or_else(|| profile.iter().find(same_id));
         let application_scoped = is_language_pack(manifest) || existing.is_some_and(|existing| is_application_scoped(existing) || existing["metadata"]["isBuiltin"] == true);
 
         let mut metadata = Map::new();
@@ -185,7 +193,7 @@ impl UserExtensions {
                 if location.exists() {
                     delete_folder(&location).with_context(|| format!("Please restart {} before reinstalling {}.", crate::product_name(), display_name(manifest)))?;
                 }
-                self.extract(fill, &location, None)?;
+                self.extract(fill, None, |temp| Ok(std::fs::rename(temp, &location)?))?;
             }
             Some(gallery) => {
                 let has_pre_release = existing.is_some_and(|existing| existing["metadata"]["hasPreReleaseVersion"] == true);
@@ -203,17 +211,23 @@ impl UserExtensions {
                 metadata.insert("hasPreReleaseVersion".into(), json!(has_pre_release || gallery.is_pre_release_version));
                 metadata.insert("preRelease".into(), json!(gallery.is_pre_release_version || pre_release));
                 if language_server {
-                    self.extract(fill, &location, Some(manifest))?;
-                    let metadata = Value::Object(metadata);
-                    let installed = self.scan_valid(&location, &metadata)?;
-                    // Another window can install a different version while the VSIX is being extracted.
-                    let mut profile = self.profile()?;
-                    if profile.iter().any(|entry| entry_id(entry).eq_ignore_ascii_case(&id)) {
-                        bail!("Extension '{id}' is already installed.");
-                    }
-                    profile.push(profile_entry(&id, version, &location, metadata));
-                    self.write_profile(&self.extensions_file, &profile)?;
-                    return Ok(installed);
+                    return self.extract(fill, Some(manifest), |temp| {
+                        // An install in another window may have changed either profile during extraction.
+                        let _guard = PROFILE_CHANGES.lock().unwrap();
+                        let (_, mut profile) = read_profiles()?;
+                        let metadata = Value::Object(metadata);
+                        std::fs::rename(temp, &location)?;
+                        let installed = self.scan_valid(&location, &metadata).and_then(|installed| {
+                            profile.push(profile_entry(&id, version, &location, metadata));
+                            self.write_profile(&self.extensions_file, &profile)?;
+                            Ok(installed)
+                        });
+                        if installed.is_err() {
+                            // Return our folder to the extractor for cleanup before another install can claim its name.
+                            std::fs::rename(&location, temp)?;
+                        }
+                        installed
+                    });
                 }
                 // A version marked as removed comes back as it is (`unsetIfRemoved`); else it is extracted.
                 let was_removed = self.removed()?.contains_key(&key);
@@ -223,13 +237,16 @@ impl UserExtensions {
                     if location.exists() {
                         delete_folder(&location)?;
                     }
-                    self.extract(fill, &location, None)?;
+                    self.extract(fill, None, |temp| Ok(std::fs::rename(temp, &location)?))?;
                 }
             }
         }
         let file = if application_scoped { &default_file } else { &self.extensions_file };
         let metadata = Value::Object(metadata);
-        self.add_to_profile(file, &id, version, &location, metadata.clone())?;
+        {
+            let _guard = PROFILE_CHANGES.lock().unwrap();
+            self.add_to_profile(file, &id, version, &location, metadata.clone())?;
+        }
         self.scan_valid(&location, &metadata)
     }
 
@@ -237,6 +254,7 @@ impl UserExtensions {
     /// (ExtensionsWatcher `deleteExtensions`); the next start deletes it.
     /// An application scoped extension leaves the default profile, so every profile.
     pub fn uninstall(&self, id: &str) -> anyhow::Result<()> {
+        let _guard = PROFILE_CHANGES.lock().unwrap();
         let default_file = self.default_profile_file();
         let application_scoped = self.read_profile(&default_file)?.iter().any(|entry| is_application_scoped(entry) && entry_id(entry).eq_ignore_ascii_case(id));
         let file = if application_scoped { &default_file } else { &self.extensions_file };
@@ -252,6 +270,7 @@ impl UserExtensions {
     /// `toggleApplicationScope` from this profile: an application scoped extension stays in the default profile and
     /// this one only; another one joins the default profile as application scoped (`copyExtension`).
     pub fn toggle_application_scope(&self, id: &str) -> anyhow::Result<()> {
+        let _guard = PROFILE_CHANGES.lock().unwrap();
         let default_file = self.default_profile_file();
         let mut defaults = self.read_profile(&default_file)?;
         if let Some(entry) = defaults.iter_mut().find(|entry| is_application_scoped(entry) && entry_id(entry).eq_ignore_ascii_case(id)) {
@@ -420,8 +439,8 @@ impl UserExtensions {
         Ok(extension)
     }
 
-    /// `extractUserExtension`: into a `.<id>` folder first, `__metadata` written, then renamed into place.
-    fn extract(&self, fill: impl FnOnce(&Path) -> anyhow::Result<()>, location: &Path, expected: Option<&Value>) -> anyhow::Result<()> {
+    /// `extractUserExtension`: into a `.<id>` folder first, `__metadata` written, then published by the caller.
+    fn extract<T>(&self, fill: impl FnOnce(&Path) -> anyhow::Result<()>, expected: Option<&Value>, publish: impl FnOnce(&Path) -> anyhow::Result<T>) -> anyhow::Result<T> {
         let temp = self.folder.join(format!(".{}", unique_suffix()));
         std::fs::create_dir_all(&temp)?;
         let extracted = fill(&temp).and_then(|()| {
@@ -442,10 +461,7 @@ impl UserExtensions {
             let mut text = Vec::new();
             manifest.serialize(&mut serde_json::Serializer::with_formatter(&mut text, serde_json::ser::PrettyFormatter::with_indent(b"\t")))?;
             std::fs::write(&manifest_file, text)?;
-            if expected.is_some() && location.try_exists()? {
-                bail!("Extension folder '{}' already exists.", location.display());
-            }
-            Ok(std::fs::rename(&temp, location)?)
+            publish(&temp)
         });
         if extracted.is_err() {
             let _ = std::fs::remove_dir_all(&temp);
@@ -529,6 +545,18 @@ pub struct WindowExtensions {
 }
 
 impl WindowExtensions {
+    fn install_language_server(&self, vsix: &Path, gallery: &GalleryExtension) -> anyhow::Result<ScannedExtension> {
+        if self.running.iter().chain(&self.builtins).any(|extension| extension.id.eq_ignore_ascii_case(&gallery.id)) {
+            bail!("Extension '{}' is already present.", gallery.id);
+        }
+        for dependency in &gallery.dependencies {
+            if !self.running.iter().any(|extension| extension.id.eq_ignore_ascii_case(dependency)) {
+                bail!("Dependency '{dependency}' of '{}' is not running.", gallery.id);
+            }
+        }
+        self.user.install_language_server(vsix, gallery)
+    }
+
     /// Runs `job` on disk, then `_deltaExtensions`: the configuration extension point, then the host.
     /// Answers the running extensions afterwards; an extension that already activated stays until a restart.
     pub fn run(&mut self, session: &mut Session, job: Job) -> anyhow::Result<Vec<ScannedExtension>> {
@@ -543,13 +571,7 @@ impl WindowExtensions {
                 let id = installed.id.clone();
                 (vec![installed], vec![id])
             }
-            Job::InstallLanguageServer(vsix, gallery) => {
-                if self.running.iter().chain(&self.builtins).any(|extension| extension.id.eq_ignore_ascii_case(&gallery.id)) {
-                    bail!("Extension '{}' is already present.", gallery.id);
-                }
-                let installed = self.user.install_language_server(&vsix, &gallery)?;
-                (vec![installed], Vec::new())
-            }
+            Job::InstallLanguageServer(vsix, gallery) => (vec![self.install_language_server(&vsix, &gallery)?], Vec::new()),
             Job::InstallFolder(folder) => {
                 let installed = self.user.install_folder(&folder)?;
                 let id = installed.id.clone();
@@ -664,7 +686,10 @@ fn display_name(manifest: &Value) -> &str {
 fn delete_folder(location: &Path) -> anyhow::Result<()> {
     let name = location.file_name().context("extension folder has no name")?.to_string_lossy();
     let renamed = location.with_file_name(format!("{name}.{}{DELETED_FOLDER_POSTFIX}", unique_suffix()));
-    std::fs::rename(location, &renamed)?;
+    {
+        let _guard = PROFILE_CHANGES.lock().unwrap();
+        std::fs::rename(location, &renamed)?;
+    }
     Ok(std::fs::remove_dir_all(renamed)?)
 }
 
