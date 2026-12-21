@@ -753,14 +753,15 @@ async function connect({ host, user, database }, password = '') {
 			const next = source?.kind === 'patch' && source.projection.epoch === epoch && source.next;
 			const start = next && offset - next.start;
 			const countNeeded = (prefix ?? limit) + 1;
-			if (next && start >= 0 && (start + countNeeded <= next.limit || next.raw.result.rows.length < next.limit)) {
+			const complete = next && next.raw.result.rows.length < next.limit;
+			if (next && start >= 0 && (start + countNeeded <= next.limit || complete)) {
 				wire = next;
 				view = sliceView(wire.raw, start, countNeeded);
 				if (usesCursor(mode)) {
 					const width = pageWidth(scope, limit);
 					const base = offset - offset % width;
-					if (base >= wire.start && base - wire.start + width + 1 <= wire.limit) {
-						const raw = base === wire.start && width + 1 === wire.limit ? wire.raw : sliceView(wire.raw, base - wire.start, width + 1);
+					if (base >= wire.start && (base - wire.start + width + 1 <= wire.limit || complete)) {
+						const raw = base === wire.start && wire.raw.result.rows.length <= width + 1 ? wire.raw : sliceView(wire.raw, base - wire.start, width + 1);
 						window = { start: base, raw };
 					}
 				}

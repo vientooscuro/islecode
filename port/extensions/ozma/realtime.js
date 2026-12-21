@@ -200,8 +200,20 @@ function createRealtime(base, ticket, invalidate, advance) {
 		return page.token;
 	}
 
+	function outdated(topics, current) {
+		for (const key in topics) {
+			if (current[key] === -1 || current[key] > topics[key]) return true;
+		}
+		return false;
+	}
+
 	function connected(token) {
-		return active.has(token) && sockets.length > 0 && sockets.every(slot => slot.online);
+		const page = active.get(token);
+		if (!page || !sockets.length) return false;
+		// HTTP/Realtime.fs::stream can report newer revisions while the one
+		// outstanding patch still waits for acceptance. Don't reveal its tail.
+		const { schema, topics } = page.snapshot;
+		return sockets.every(slot => slot.online && slot.latest.schema === schema && !outdated(topics, slot.latest.topics));
 	}
 
 	function status() {
@@ -264,6 +276,7 @@ function createRealtime(base, ticket, invalidate, advance) {
 		const current = snapshot(frame, true);
 		if (!current) return;
 		slot.delay = 1000;
+		slot.latest = current;
 		slot.online = true;
 		clearTimeout(slot.handshake);
 		status();
@@ -275,7 +288,7 @@ function createRealtime(base, ticket, invalidate, advance) {
 					invalidate(undefined, undefined, true);
 				}
 				change(page, 'schema');
-			} else if (!cursor && Object.keys(topics).some(key => current.topics[key] === -1 || current.topics[key] > topics[key])) {
+			} else if (!cursor && outdated(topics, current.topics)) {
 				change(page, 'reload');
 			}
 		}
