@@ -15,7 +15,10 @@ permissions:
 
 jobs:
   build:
-    if: github.ref == 'refs/heads/main' || github.ref_type == 'tag'
+    # IsleCode tags already have locally signed and notarized packages.
+    if: >-
+      (github.event_name == 'workflow_dispatch' || github.repository != 'vientooscuro/islecode') &&
+      (github.ref == 'refs/heads/main' || github.ref_type == 'tag')
     runs-on: macos-26
     timeout-minutes: 180
     strategy:
