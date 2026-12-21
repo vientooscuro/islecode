@@ -368,6 +368,19 @@ impl Workbench {
             self.ozma_escape_panel(scope, window, cx);
             return true;
         }
+        if key.key == "escape"
+            && key.modifiers == gpui::Modifiers::none()
+            && let Some(view) = self.ozma.as_mut().filter(|v| !v.modals.is_empty() && v.idle()
+                && !v.input.focus.is_focused(window) && v.input.view.marked.is_none() && v.live.inflight.is_none())
+        {
+            if view.dismiss_modal_control() {
+                window.focus(&self.editor_focus, cx);
+                cx.notify();
+            } else {
+                self.ozma_close_modal(window, cx);
+            }
+            return true;
+        }
         if self.ozma.as_ref().is_some_and(|v| v.parent.is_some())
             && key.key == "s"
             && (if cfg!(target_os = "macos") {

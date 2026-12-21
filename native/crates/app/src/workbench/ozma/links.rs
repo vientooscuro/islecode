@@ -125,7 +125,9 @@ fn named_query(link: &Value, home: &str, id: Option<i64>) -> Option<Route> {
     } else if let Some(args) = args {
         named["args"] = args.clone();
     }
-    Route::named(&named, home, id, defaults)
+    let mut route = Route::named(&named, home, id, defaults)?;
+    route.window = navigation::WindowTarget::from_link(link);
+    Some(route)
 }
 
 // The name of a legacy button may be its caption. Never reinterpret a
@@ -200,7 +202,7 @@ impl View {
         self.detail = None;
     }
 
-    fn note(&mut self, message: &str) {
+    pub(super) fn note(&mut self, message: &str) {
         if !self.status.is_empty() {
             self.status.push(' ');
         }
@@ -215,7 +217,13 @@ impl View {
             .filter(|m| m.attrs["disabled"] != true && m.attrs["soft_disabled"] != true)
             .and_then(|m| m.attrs.get("post_create_link"));
         if let Some(route) = custom.filter(|link| link["target"] != "blank").and_then(|link| query(link, self.home_schema(), Some(id))) {
-            self.route = route;
+            if route.window == navigation::WindowTarget::Current {
+                self.route = route;
+            } else {
+                // A modal returns to the committed record, never to the insert form.
+                self.saved_record(id);
+                self.result_route(route, true);
+            }
             return None;
         }
         let follow = custom.filter(|_| !queued).map(|link| (Source::at(self, 0), link.clone(), id));
@@ -345,7 +353,9 @@ impl View {
                     if link["target"] == "blank" {
                         return Step::Request(self.tab_request(&route, true));
                     }
-                    let replace = id.is_some() || link["target"] != "top" && link["replace"] == true;
+                    // modal-auto inside a window honors replaceOnGoto (post-create)
+                    // but ignores the root-only link.replace flag.
+                    let replace = id.is_some() || route.window == navigation::WindowTarget::Current && link["replace"] == true;
                     self.result_route(route, replace);
                     break;
                 }
@@ -389,7 +399,10 @@ impl View {
         {
             return Err("Unsupported automatic UserView link.");
         }
-        let route = query(link, request.home(self), None).ok_or("Unsupported automatic UserView link.")?;
+        let mut route = query(link, request.home(self), None).ok_or("Unsupported automatic UserView link.")?;
+        if let Some(previous) = request.redirects.pending.as_ref() {
+            route.window.inherit(previous.route.window);
+        }
         if request.scope != 0 && route.target == self.route.target {
             return Err("The link would reopen the parent UserView.");
         }

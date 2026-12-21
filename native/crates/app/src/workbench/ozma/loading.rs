@@ -353,7 +353,7 @@ impl View {
             if original.scope == 0 && original.movement.filters() {
                 self.accept_arguments(original.args, original.movement);
             }
-            self.result_route(pending.route, true);
+            self.redirected_route(pending.route);
         }
         self.inspector = None;
         self.range = None;

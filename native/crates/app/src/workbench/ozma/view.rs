@@ -410,7 +410,7 @@ impl Workbench {
                 cx,
                 move |wb, w, cx| {
                     if let Some(view) = wb.ozma.as_mut().filter(|v| v.idle() && v.can_edit_at(scope)) {
-                        if view.expanded_scope() == Some(scope) {
+                        if view.expanded_scope() == Some(scope) || !view.modals.is_empty() {
                             w.focus(&view.focus, cx);
                         }
                         view.set_detail(scope, Some(row));
@@ -742,7 +742,7 @@ impl Workbench {
         let p = self.ozma_palette();
         let expanded = view.expanded_scope().is_some();
         let mut header = div().flex().items_center().gap(px(8.)).flex_none().min_h(px(36.));
-        if !expanded && !view.history.is_empty() && view.show_controls() && !view.dirty() {
+        if !expanded && view.can_go_back() {
             header = header.child(self.ozma_icon_button("ozma-back", "arrow-left", "Back", cx, |wb, _, cx| wb.ozma_back(cx)));
         }
         if !expanded && !view.dirty() && view.show_controls() && view.model.is_some() {
@@ -859,17 +859,26 @@ impl Workbench {
             self.resume_live(view, window, cx);
             self.place_ozma_frames(view, window, cx);
         }
-        let p = self.ozma_palette();
         let title = view
             .model
             .as_ref()
             .and_then(|m| model::label(&m.attrs["title"]))
             .or_else(|| view.route.target.as_ref()?.get("name")?.as_str())
             .unwrap_or(&view.title);
+        let body = self.ozma_view_body(view, title, window, cx);
+        if view.modals.is_empty() {
+            body
+        } else {
+            self.ozma_modal(view, title, body, window, cx)
+        }
+    }
+
+    fn ozma_view_body(&self, view: &View, title: &str, window: &mut Window, cx: &mut Context<Self>) -> AnyElement {
+        let p = self.ozma_palette();
         let mut body = div()
             .id(("ozma-body", view.tab.0))
             .debug_selector(|| "ozma-body".into())
-            .track_focus(&view.focus)
+            .when(view.modals.is_empty(), |d| d.track_focus(&view.focus))
             .relative()
             .role(Role::Group)
             .aria_label(title.to_owned())
