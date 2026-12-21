@@ -38,6 +38,21 @@ struct Card {
     tools: bool,
 }
 
+impl Lane {
+    // column_value rejects null keys. Keep public fields of cards with a private
+    // grouping field in one read-only lane, independent of their actual keys.
+    fn restricted() -> Self {
+        Self {
+            value: Value::Null,
+            title: super::chrome::label("Restricted Group"),
+            inferred_title: false,
+            revision: Arc::new(()),
+            cards: Vec::new(),
+            height: 0.,
+        }
+    }
+}
+
 impl Card {
     fn compare(&self, other: &Card) -> std::cmp::Ordering {
         self.rank.unwrap_or(0.).total_cmp(&other.rank.unwrap_or(0.)).then_with(|| self.row.cmp(&other.row))
@@ -49,6 +64,10 @@ impl Card {
 }
 
 impl Model {
+    fn board_value(&self, row: usize, col: usize) -> Option<&Value> {
+        self.rows[row][col].select_allowed.then(|| self.value(row, col))
+    }
+
     pub(super) fn board_row_disabled(&self, row: usize) -> bool {
         self.attrs["soft_disabled"] == true || self.row_attrs[row]["soft_disabled"] == true
     }
@@ -155,10 +174,10 @@ impl Board {
     }
 
     pub(super) fn same_card_layout(&self, old: &Model, row: usize, page: &Model, index: usize) -> bool {
-        old.value(row, self.group) == page.value(index, self.group)
+        old.board_value(row, self.group) == page.board_value(index, self.group)
             && old.rows[row][self.group].display == page.rows[index][self.group].display
             && old.rows[row][self.group].kind == page.rows[index][self.group].kind
-            && self.order.is_none_or(|col| old.value(row, col) == page.value(index, col))
+            && self.order.is_none_or(|col| old.board_value(row, col) == page.board_value(index, col))
             && old.can_delete(row) == page.can_delete(index)
             && old.row_actions[row].is_empty() == page.row_actions[index].is_empty()
             && (0..old.columns.len()).all(|col| {
@@ -181,7 +200,10 @@ impl Board {
         if first != kind || !page.rows.is_empty() && Self::group_kind(page, self.group, 0) != kind {
             return None;
         }
-        let supplied = page.board.take().unwrap_or_else(|| Self::project(page)).ok()?;
+        let mut supplied = page.board.take().unwrap_or_else(|| Self::project(page)).ok()?;
+        if self.lanes.last().is_some_and(|lane| lane.value.is_null()) && supplied.lanes.len() + 1 == self.lanes.len() {
+            supplied.lanes.push(Lane::restricted());
+        }
         if self.group != supplied.group || self.order != supplied.order || self.lanes.len() != supplied.lanes.len() {
             return None;
         }
@@ -189,11 +211,15 @@ impl Board {
         let sparse = patch.replacements && patch.indices.len() <= 32;
         if sparse {
             for &row in &patch.indices {
-                let value = old.value(row, self.group);
+                let value = match old.board_value(row, self.group) {
+                    Some(Value::Null) => continue,
+                    Some(value) => value,
+                    None => &Value::Null,
+                };
                 let Some(lane) = self.lanes.iter_mut().find(|lane| {
                     lane.value == *value || value.is_number() && lane.value.as_f64() == value.as_f64()
                 }) else { continue };
-                let rank = self.order.and_then(|col| old.value(row, col).as_f64()).unwrap_or(0.);
+                let rank = self.order.and_then(|col| old.board_value(row, col)?.as_f64()).unwrap_or(0.);
                 let pos = lane.cards.binary_search_by(|card| {
                     card.rank.unwrap_or(0.).total_cmp(&rank).then_with(|| card.row.cmp(&row))
                 }).ok()?;
@@ -236,6 +262,9 @@ impl Board {
             if !sparse && Arc::ptr_eq(&lane.revision, &self.generation) {
                 lane.cards.sort_unstable_by(Card::compare);
             }
+        }
+        if self.lanes.last().is_some_and(|lane| lane.value.is_null() && lane.cards.is_empty()) {
+            self.lanes.pop();
         }
         Some(())
     }
@@ -307,17 +336,22 @@ impl Board {
         if lanes.is_empty() {
             return Err("No board_columns match the grouping field.");
         }
+        let mut restricted = None;
         for (row, cells) in model.rows.iter().enumerate() {
             if model.deleted(row) {
                 continue;
             }
-            let raw = model.value(row, group);
-            let decimal = (kind["type"] == "decimal").then(|| raw.as_f64().map(Value::from)).flatten();
-            let Some(&index) = groups.get(decimal.as_ref().unwrap_or(raw)) else { continue };
-            let lane = &mut lanes[index];
-            if kind["type"] == "reference" && !cells[group].dirty && !cells[group].display.is_empty() && lane.title == raw.to_string() {
-                lane.title = cells[group].display.clone();
-            }
+            let lane = if let Some(raw) = model.board_value(row, group) {
+                let decimal = (kind["type"] == "decimal").then(|| raw.as_f64().map(Value::from)).flatten();
+                let Some(&index) = groups.get(decimal.as_ref().unwrap_or(raw)) else { continue };
+                let lane = &mut lanes[index];
+                if kind["type"] == "reference" && !cells[group].dirty && !cells[group].display.is_empty() && lane.title == raw.to_string() {
+                    lane.title = cells[group].display.clone();
+                }
+                lane
+            } else {
+                restricted.get_or_insert_with(Lane::restricted)
+            };
             let mut lines = Vec::new();
             let mut editable = false;
             for col in 0..cells.len() {
@@ -327,13 +361,14 @@ impl Board {
                     lines.push(col);
                 }
             }
-            let rank = order.and_then(|col| model.value(row, col).as_f64());
+            let rank = order.and_then(|col| model.board_value(row, col)?.as_f64());
             let actions = !model.row_actions[row].is_empty();
             let tools = model.can_delete(row) || model.is_new(row) || actions;
             let card = Card { row, rank, lines, editable, tools };
             lane.height += card.height(actions);
             lane.cards.push(card);
         }
+        lanes.extend(restricted);
         if order.is_some() {
             for lane in &mut lanes {
                 lane.cards.sort_unstable_by(Card::compare);
@@ -355,6 +390,9 @@ impl Board {
     }
 
     fn create_defaults(&self, lane: &Lane) -> Result<Vec<(usize, Value)>, &'static str> {
+        if lane.value.is_null() {
+            return Err("The grouping field is restricted.");
+        }
         let mut values = vec![(self.group, lane.value.clone())];
         if let Some(order) = self.order {
             let last = lane.cards.last().map(|c| c.rank.ok_or(INVALID_RANK)).transpose()?;
@@ -389,7 +427,9 @@ impl Board {
         let Some(cells) = model.rows.get(row).filter(|_| !model.deleted(row)) else {
             return Ok(vec![]);
         };
-        if model.board_row_disabled(row) || gap > lane.cards.len() {
+        if model.board_row_disabled(row) || lane.value.is_null() || gap > lane.cards.len() || !cells[self.group].select_allowed
+            || self.order.is_some_and(|c| !cells[c].select_allowed)
+        {
             return Ok(vec![]);
         }
         let mut patch = Vec::new();
@@ -499,6 +539,69 @@ pub(super) mod tests {
             assert_eq!(Arc::ptr_eq(&generation, &board.generation), !text.is_empty());
             assert_eq!(board.lanes[0].cards[1].lines.is_empty(), text.is_empty());
             assert_eq!(model.rows[0][2].card_text(), text);
+        }
+    }
+
+    #[test]
+    fn board_patch_keeps_public_card_fields_visible_without_using_a_hidden_group() {
+        use super::super::realtime::Patch;
+        let mut page = data();
+        page["info"]["domains"]["1"] = page["info"]["domains"]["0"].clone();
+        page["info"]["domains"]["1"]["stage"]["field"]["access"]["select"] = false.into();
+        let mut model = Model::parse(&page).unwrap();
+        model.index_labels("crm", true);
+        assert_eq!(Board::get(&model).unwrap().lanes.len(), 3);
+        page["result"]["rows"].as_array_mut().unwrap().truncate(1);
+        for (domain, group) in [(1, "new"), (1, "doing"), (0, "doing")] {
+            page["result"]["rows"][0]["domainId"] = domain.into();
+            page["result"]["rows"][0]["values"][0]["value"] = group.into();
+            let mut delta = Model::parse(&page).unwrap();
+            delta.index_labels("crm", false);
+            let change = Patch::parse(json!({"base":"a","length":3,"moves":[],"indices":[0]}), "a", 3, 3, 1).unwrap();
+            model.apply_rows(delta, &change);
+            let board = Board::get(&model).unwrap();
+            if domain == 0 {
+                assert_eq!(board.lanes.len(), 3);
+                assert_eq!(board.lanes[1].cards[1].row, 0);
+            } else {
+                assert_eq!(board.lanes.len(), 4);
+                assert_eq!(board.lanes[0].cards.len(), 1);
+                assert_eq!(board.lanes[1].cards.len(), 1);
+                let hidden = &board.lanes[3];
+                assert!(hidden.value.is_null());
+                assert_eq!(hidden.cards[0].row, 0);
+                assert_eq!(hidden.cards[0].lines, [2]);
+                assert!(board.create_defaults(hidden).is_err());
+                assert!(board.move_card(&model, 0, &board.lanes[1], 0).unwrap().is_empty());
+                assert!(board.move_card(&model, 1, hidden, 0).unwrap().is_empty());
+            }
+        }
+    }
+
+    #[test]
+    fn board_patch_keeps_a_hidden_rank_out_of_card_order() {
+        use super::super::realtime::Patch;
+        let mut page = data();
+        page["info"]["domains"]["1"] = page["info"]["domains"]["0"].clone();
+        page["info"]["domains"]["1"]["rank"]["field"]["access"]["select"] = false.into();
+        let mut model = Model::parse(&page).unwrap();
+        assert_eq!(Board::get(&model).unwrap().lanes[0].cards[0].row, 2);
+        page["result"]["rows"].as_array_mut().unwrap().truncate(1);
+        for (domain, rank) in [(1, 4), (1, 9), (0, 9)] {
+            page["result"]["rows"][0]["domainId"] = domain.into();
+            page["result"]["rows"][0]["values"][1]["value"] = rank.into();
+            let delta = Model::parse(&page).unwrap();
+            let change = Patch::parse(json!({"base":"a","length":3,"moves":[],"indices":[0]}), "a", 3, 3, 1).unwrap();
+            model.apply_rows(delta, &change);
+            let board = Board::get(&model).unwrap();
+            let first = &board.lanes[0].cards[0];
+            if domain == 0 {
+                assert_eq!(first.row, 2);
+            } else {
+                assert_eq!(first.row, 0);
+                assert!(first.rank.is_none());
+                assert!(board.move_card(&model, 0, &board.lanes[0], 2).unwrap().is_empty());
+            }
         }
     }
 

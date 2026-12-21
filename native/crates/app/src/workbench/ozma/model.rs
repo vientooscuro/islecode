@@ -551,6 +551,9 @@ impl Model {
 
     fn merge_metadata(&mut self, page: &mut Self) {
         self.page_token = page.page_token.take();
+        if page.username.is_some() {
+            self.username = page.username.take();
+        }
         self.cache_bytes = self.cache_bytes.saturating_add(page.cache_bytes);
         self.parents.append(&mut page.parents);
         self.board.take();

@@ -15,6 +15,7 @@ fn reorder<T: Default>(rows: &mut Vec<T>, order: &[usize]) {
 
 impl Model {
     pub(in crate::workbench::ozma) fn apply_rows(&mut self, mut page: Self, patch: &Patch) {
+        let hidden_groups = self.hidden_groups();
         let mut board = self.board.take().and_then(Result::ok).filter(|_| {
             page.board_labels.iter().all(|(id, label)| self.board_labels.get(id) == Some(label))
         });
@@ -35,7 +36,7 @@ impl Model {
         } else {
             self.reorder_rows(page, patch);
         }
-        if let Some(mut board) = board {
+        if !self.reconcile_group_titles(hidden_groups) && let Some(mut board) = board {
             if !reuse {
                 board.update_titles(self);
             }
@@ -125,7 +126,10 @@ impl Model {
             };
             let before = from.and_then(|r| self.rows.get(r));
             for (col, cell) in cells.iter().enumerate() {
-                if before.is_none_or(|row| row[col].initial != cell.initial || row[col].display != cell.display) {
+                if before.is_none_or(|row| {
+                    let old = &row[col];
+                    old.display != cell.display || old.select_allowed && cell.select_allowed && old.initial != cell.initial
+                }) {
                     changed.insert((to, col));
                     if changed.len() == 4096 {
                         return changed;

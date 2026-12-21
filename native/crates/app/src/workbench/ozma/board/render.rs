@@ -157,7 +157,7 @@ impl Workbench {
                         .child(lane.cards.len().to_string()),
                 );
             }
-            if add {
+            if add && !lane.value.is_null() {
                 let icon = self.icon("add", 24., 20., colors.fg)
                     .id(("ozma-card-add", lane_index))
                     .debug_selector(move || format!("ozma-card-add-{lane_index}"))
@@ -201,7 +201,7 @@ impl Workbench {
                 .text_color(colors.fg)
                 .when(self.theme.kind.is_high_contrast(), |v| v.border_1().border_color(self.color("contrastBorder")))
                 .child(header);
-            if editable {
+            if editable && !lane.value.is_null() {
                 column = column
                     .drag_over::<DraggedCard>(move |s, _, _, _| {
                         let s = s.border_1().border_color(focus);
@@ -336,7 +336,7 @@ impl Workbench {
         let board_enabled = view.idle() && view.allows_actions_at(scope) && model.attrs["soft_disabled"] != true;
         let can_edit = board_enabled && view.can_edit_at(scope);
         // The gap before this card belongs to the lane. Only the dragged row changes.
-        let accepts_drop = can_edit && board.can_rank(view, scope);
+        let accepts_drop = can_edit && !board.lanes[index].value.is_null() && board.can_rank(view, scope);
         let enabled = board_enabled && model.row_attrs[row]["soft_disabled"] != true;
         let active = enabled && can_edit;
         let edit = active && card.editable;
@@ -359,7 +359,9 @@ impl Workbench {
                 item.drag_over::<DraggedCard>(move |s, _, _, _| s.border_t_2().border_color(focus))
                     .on_drop(self.ozma_listener(cx, move |wb, drag: &DraggedCard, _, cx| wb.drop_board_card(scope, drag, index, pos, cx)))
             });
-        if active && accepts_drop && (model.rows[row][board.group].editable || board.order.is_some_and(|order| model.rows[row][order].editable)) {
+        if active && accepts_drop && board.order.is_none_or(|order| model.rows[row][order].select_allowed)
+            && (model.rows[row][board.group].editable || board.order.is_some_and(|order| model.rows[row][order].editable))
+        {
             let payload = DraggedCard {
                 row,
                 workbench: cx.entity_id(),

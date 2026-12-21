@@ -192,6 +192,7 @@ pub(super) struct Directory {
     retry: Option<Retry>,
     sources: HashMap<Arc<Value>, Source>,
     pending: BTreeMap<Position, Slot>,
+    hidden_groups: BTreeSet<usize>,
     cached: usize,
     bytes: usize,
 }
@@ -204,6 +205,7 @@ impl Directory {
 
     pub(super) fn remap(&mut self, map: impl Fn(usize) -> Option<usize>) {
         self.invalidate();
+        self.hidden_groups = std::mem::take(&mut self.hidden_groups).into_iter().filter_map(&map).collect();
         self.pending = std::mem::take(&mut self.pending).into_iter().filter_map(|(p, slot)| Some((p.moved(&map)?, slot))).collect();
         self.sources.retain(|_, group| {
             group.targets.retain(|_, targets| {
@@ -219,6 +221,7 @@ impl Directory {
     }
 
     pub(super) fn discard(&mut self, row: usize) {
+        self.hidden_groups.remove(&row);
         while let Some((&position, _)) = self.pending.range(Position::Cell(row, 0)..=Position::Cell(row, usize::MAX)).next() {
             self.remove(position);
         }
@@ -331,25 +334,32 @@ impl Directory {
         }
     }
 
+    fn board(&mut self, model: &Model, col: usize) {
+        let main = &model.column_info[col]["mainField"];
+        if main["field"]["fieldType"]["type"] == "reference"
+            && main["name"].is_string()
+            && !model.denied_references.contains(&col)
+            && let Some(lanes) = model.attrs["board_columns"].as_array()
+        {
+            let mut ids = lanes.iter().filter_map(Value::as_i64).peekable();
+            if ids.peek().is_some() {
+                let source = self.intern(json!({"entity":model.main,"field":main["name"]}));
+                self.add(Position::Board, source, ids);
+            }
+        }
+    }
+
     fn collect(model: &Model, home: &str, full: bool) -> Self {
         let mut index = Self {
             home: home.into(),
             ..Self::default()
         };
-        if full
-            && model.attrs["type"] == "board"
+        if model.attrs["type"] == "board"
             && let Some(col) = model.column_attrs.iter().position(|a| a["board_group"] == true)
-            && let main = &model.column_info[col]["mainField"]
-            && main["field"]["fieldType"]["type"] == "reference"
-            && main["name"].is_string()
-            && !model.denied_references.contains(&col)
-            && model.rows.iter().all(|row| row[col].select_allowed)
-            && let Some(lanes) = model.attrs["board_columns"].as_array()
         {
-            let mut ids = lanes.iter().filter_map(Value::as_i64).peekable();
-            if ids.peek().is_some() {
-                let source = index.intern(json!({"entity":model.main,"field":main["name"]}));
-                index.add(Position::Board, source, ids);
+            index.hidden_groups.extend(model.rows.iter().enumerate().filter_map(|(r, row)| (!row[col].select_allowed).then_some(r)));
+            if full && index.hidden_groups.is_empty() {
+                index.board(model, col);
             }
         }
         if full && let Some(arguments) = &model.arguments {
@@ -459,6 +469,27 @@ impl Model {
         self.directory = Some(Box::new(index));
     }
 
+    pub(in crate::workbench::ozma) fn hidden_groups(&self) -> bool {
+        self.directory.as_ref().is_some_and(|index| !index.hidden_groups.is_empty())
+    }
+
+    // Row domains can revoke access without changing the schema of the board.
+    // Invalidate the pending batch as well as any titles already on screen.
+    pub(in crate::workbench::ozma) fn reconcile_group_titles(&mut self, was_hidden: bool) -> bool {
+        if was_hidden == self.hidden_groups() {
+            return false;
+        }
+        self.board_labels.clear();
+        if let Some(mut index) = self.directory.take() {
+            index.remove(Position::Board);
+            if was_hidden && let Some(col) = self.column_attrs.iter().position(|a| a["board_group"] == true) {
+                index.board(self, col);
+            }
+            self.directory = Some(index);
+        }
+        true
+    }
+
     pub(in crate::workbench::ozma) fn labels_pending(&self) -> bool {
         self.directory.as_ref().is_some_and(|d| !d.pending.is_empty())
     }
@@ -517,8 +548,9 @@ impl Model {
 
     pub(super) fn merge_labels(&mut self, page: &mut Model, map: impl Fn(usize) -> usize) {
         let Some(from) = page.directory.take() else { return };
-        let Directory { home, pending, .. } = *from;
+        let Directory { home, pending, hidden_groups, .. } = *from;
         let index = self.directory.get_or_insert_with(|| Box::new(Directory { home, ..Directory::default() }));
+        index.hidden_groups.extend(hidden_groups.into_iter().map(&map));
         for (position, slot) in pending {
             if let Position::Cell(row, col) = position {
                 let key = index.sources.get_key_value(&slot.source).map(|(key, _)| key.clone()).unwrap_or(slot.source);

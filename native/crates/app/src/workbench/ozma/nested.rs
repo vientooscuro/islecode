@@ -196,6 +196,12 @@ impl View {
         self.model.iter().chain(self.nested.entries.values().filter_map(|c| c.model.as_ref()))
     }
 
+    pub(super) fn forget_authors(&mut self) {
+        for model in self.model.iter_mut().chain(self.nested.entries.values_mut().filter_map(|entry| entry.model.as_mut())) {
+            model.username = None;
+        }
+    }
+
     pub(super) fn model_at(&self, scope: usize) -> Option<&Model> {
         if scope == 0 {
             self.model.as_ref()
@@ -856,7 +862,9 @@ impl View {
             let model = current.as_mut().unwrap();
             let start = model.rows.len();
             let board = grid.board_scroll.remember(model);
+            let hidden_groups = model.hidden_groups();
             model.append(page);
+            model.reconcile_group_titles(hidden_groups);
             grid.append(model, start);
             grid.board_scroll.restore(model, board, Some);
         }

@@ -332,6 +332,7 @@ impl View {
                 if (page.request.movement == PageMove::Append || page.patch.is_some())
                     && let Some(model) = self.model_at(page.request.scope)
                 {
+                    page.author &= model.username.is_none();
                     page.markup.retain(|item| !item.resolved(model));
                     if page.markup.is_empty() { page.model.reuse_labels(model); }
                 }

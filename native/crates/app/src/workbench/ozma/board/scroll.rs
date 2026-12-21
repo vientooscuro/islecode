@@ -29,8 +29,8 @@ impl Position {
             return;
         }
         if let Some(Ok(board)) = old.board.get() && patch.indices.iter().enumerate().all(|(index, &row)| {
-            old.value(row, board.group) == page.value(index, board.group)
-                && board.order.is_none_or(|col| old.value(row, col) == page.value(index, col))
+            old.board_value(row, board.group) == page.board_value(index, board.group)
+                && board.order.is_none_or(|col| old.board_value(row, col) == page.board_value(index, col))
         }) {
             return;
         }

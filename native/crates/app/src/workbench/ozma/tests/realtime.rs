@@ -1216,3 +1216,117 @@ fn deferred_labels_extend_a_pinned_separator_fit_after_append_and_respect_resets
     assert_eq!(header(cx).size.width, original.size.width);
     assert!(pending.try_recv().unwrap().is_none());
 }
+
+#[test]
+fn board_patch_rechecks_group_titles_across_domain_changes_and_removal() {
+    let mut page = table(&[(7, "Note"), (8, "Task")]);
+    page["result"]["attributes"] = json!({"type":"board","board_columns":[7,8]});
+    page["result"]["columnAttributes"][1] = json!({"board_group":true});
+    let field = json!({"fieldType":{"type":"reference","entity":{"schema":"crm","name":"lanes"}}});
+    page["info"]["columns"][1]["mainField"]["field"] = field.clone();
+    page["info"]["domains"]["1"]["stage"] = json!({"field":field});
+    page["info"]["domains"]["2"] = page["info"]["domains"]["1"].clone();
+    page["info"]["domains"]["2"]["stage"]["field"]["access"]["select"] = false.into();
+    page["result"]["rows"][0]["values"][1]["value"] = 7.into();
+    page["result"]["rows"][1]["values"][1]["value"] = 8.into();
+    let mut model = Model::parse(&page).unwrap();
+    model.index_labels("crm", true);
+    let first = model.next_labels(&[]).unwrap();
+    first.apply(&mut model, &json!({"options":[{"id":7,"label":"First"},{"id":8,"label":"Second"}]}));
+    assert_eq!(model.board_labels[&7], "First");
+    let mut delta = page.clone();
+    delta["result"]["rows"].as_array_mut().unwrap().truncate(1);
+    delta["result"]["rows"][0]["domainId"] = 2.into();
+    let apply = |model: &mut Model, data: &Value, len, moves: Value, indices: Value| {
+        let mut patch = Model::parse(data).unwrap();
+        patch.index_labels("crm", false);
+        patch.reuse_labels(model);
+        let wire = json!({"base":FIRST,"length":len,"moves":moves,"indices":indices});
+        let change = super::super::realtime::Patch::parse(wire, FIRST, model.rows.len(), 5000, patch.rows.len()).unwrap();
+        assert!(change.compatible(model, &patch));
+        model.apply_rows(patch, &change);
+    };
+    apply(&mut model, &delta, 2, json!([]), json!([0]));
+    assert!(!model.rows[0][1].select_allowed);
+    assert!(model.board_labels.is_empty());
+    assert!(!model.labels_pending());
+    delta["result"]["rows"][0]["domainId"] = 1.into();
+    apply(&mut model, &delta, 2, json!([]), json!([0]));
+    let stale = model.next_labels(&[]).unwrap();
+    delta["result"]["rows"][0]["domainId"] = 2.into();
+    apply(&mut model, &delta, 2, json!([]), json!([0]));
+    stale.apply(&mut model, &json!({"options":[{"id":7,"label":"Stale"}]}));
+    assert!(model.board_labels.is_empty());
+    assert!(!model.labels_pending());
+    delta["result"]["rows"] = json!([]);
+    apply(&mut model, &delta, 2, json!([[0,1],[1,0]]), json!([]));
+    assert!(!model.labels_pending());
+    apply(&mut model, &delta, 1, json!([]), json!([]));
+    model.next_labels(&[]).unwrap().apply(&mut model, &json!({"options":[{"id":8,"label":"Updated"}]}));
+    assert_eq!(model.board_labels[&8], "Updated");
+}
+
+fn message_page() -> Value {
+    let mut page = table(&[(7, "Hi")]);
+    let date = json!({"fieldType":{"type":"datetime"},"access":{"insert":true},"isNullable":false});
+    let author = json!({"fieldType":{"type":"string"},"access":{"insert":true},"isNullable":false});
+    page["result"]["attributes"]["type"] = "timeline".into();
+    page["result"]["columnAttributes"] = json!([{"timeline_message":true},{"timeline_datetime":true},{"timeline_username":true}]);
+    page["result"]["rows"][0]["values"][1]["value"] = "2025-01-01T00:00:00Z".into();
+    page["info"]["columns"][1] = json!({"name":"time","valueType":{"type":"datetime"},"mainField":{"name":"time","field":date}});
+    page["info"]["columns"][2] = json!({"name":"author","mainField":{"name":"author","field":author}});
+    page["permissions"]["crm.deals"]["columnFields"]["time"] = date;
+    page["permissions"]["crm.deals"]["columnFields"]["author"] = author;
+    page
+}
+
+#[gpui::test]
+fn timeline_patch_reuses_the_current_author_and_retries_a_missing_one(cx: &mut gpui::TestAppContext) {
+    for known in [false, true] {
+        let (wb, cx) = fixture(cx);
+        open(&wb, cx, "one");
+        let mut data = message_page();
+        let mut author = reply(&wb, cx, json!({"session":"one","view":data,"pageToken":FIRST,"pageSize":5000}));
+        assert_eq!(sent(&mut author)["type"], "author");
+        let mut channel = reply(&wb, cx, json!({"session":"one","username":known.then_some("Operator")}));
+        for (base, token) in [(FIRST, SECOND), (SECOND, THIRD)] {
+            event(&wb, cx, base, "patch");
+            advance(cx, 400);
+            assert_eq!(sent(&mut channel)["realtime"], base);
+            data["result"]["rows"][0]["values"][0]["value"] = token.into();
+            channel = reply(&wb, cx, json!({
+                "session":"one","view":data,"pageToken":token,"pageSize":5000,
+                "rowPatch":{"base":base,"length":1,"moves":[],"indices":[0]}
+            }));
+            if !known && base == FIRST {
+                assert_eq!(sent(&mut channel)["type"], "author");
+                channel = reply(&wb, cx, json!({"session":"one","username":"Operator"}));
+            }
+            assert!(channel.try_recv().unwrap().is_none());
+            wb.read_with(cx, |wb, _| {
+                let model = wb.ozma.as_ref().unwrap().model_at(0).unwrap();
+                assert_eq!(model.value(0, 0), token);
+                assert_eq!(model.username.as_deref(), Some("Operator"));
+            });
+        }
+        wb.update(cx, |wb, cx| {
+            let view = wb.ozma.as_mut().unwrap();
+            view.invalidate(&json!({"generation":1,"reason":"auth"}), cx);
+            assert!(view.model_at(0).is_none_or(|model| model.username.is_none()));
+        });
+    }
+}
+
+#[test]
+fn a_hidden_value_does_not_flash_on_an_unrelated_live_change() {
+    let mut page = table(&[(7, "One")]);
+    page["info"]["domains"]["1"]["caption"]["field"]["access"]["select"] = false.into();
+    page["result"]["rows"][0]["values"][0]["pun"] = "Alias".into();
+    let before = Model::parse(&page).unwrap();
+    page["result"]["rows"][0]["values"][0]["value"] = "Two".into();
+    page["result"]["rows"][0]["values"][1]["value"] = "done".into();
+    let after = Model::parse(&page).unwrap();
+    assert_eq!(before.changed_cells(&after, None), [(0, 1)].into());
+    page["result"]["rows"][0]["values"][0]["pun"] = "New alias".into();
+    assert!(after.changed_cells(&Model::parse(&page).unwrap(), None).contains(&(0, 0)));
+}

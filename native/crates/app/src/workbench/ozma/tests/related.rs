@@ -1389,7 +1389,7 @@ fn board_position_drop_before_a_disabled_card_updates_only_the_source(cx: &mut g
     drag_board_card(cx, "ozma-board-card-1", "ozma-board-card-0");
     click(cx, "ozma-save");
     assert_eq!(sent(&mut request)["operations"], json!([{
-        "type":"update","entity":{"schema":"crm","name":"deal"},"id":2,"fields":{"stage":"new","rank":3.0}
+        "type":"update","entity":{"schema":"crm","name":"deal"},"id":2,"fields":{"stage":"new","rank":3}
     }]));
 }
 
@@ -1438,7 +1438,7 @@ fn board_position_add_uses_only_authorized_lane_defaults_for_read_only_fields(cx
         });
         click(cx, "ozma-save");
         assert_eq!(sent(&mut request)["operations"], json!([{
-            "type":"insert","entity":{"schema":"crm","name":"deal"},"fields":{"stage":"new","rank":5.0,"title":"Draft"}
+            "type":"insert","entity":{"schema":"crm","name":"deal"},"fields":{"stage":"new","rank":5,"title":"Draft"}
         }]));
     }
 }

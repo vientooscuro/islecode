@@ -169,6 +169,7 @@ impl View {
         }
         self.drop_filters();
         if reason != "write" {
+            self.forget_authors();
             self.copied_refs = None;
         }
         self.cache.clear();
