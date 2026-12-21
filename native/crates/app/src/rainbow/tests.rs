@@ -8,6 +8,16 @@ fn spectrum() -> Spectrum {
     Spectrum::new(&STOPS.map(|hex| Rgba::try_from(hex).unwrap()))
 }
 
+#[test]
+fn islands_light_preserves_custom_variable_colors_and_legible_default_stops() {
+    let white = rgb(0xffffff);
+    let light = Spectrum::for_light_background(&DEFAULT_STOPS.map(rgb), white);
+    assert_eq!(light.len(), spectrum().len());
+    assert!(light.0.iter().all(|c| crate::theme::contrast_ratio(Rgba::from(*c), white) >= 4.5));
+    let custom = [rgb(0x019999), rgb(0xfebb87)];
+    assert_eq!(Spectrum::for_light_background(&custom, white), Spectrum::new(&custom));
+}
+
 struct Document {
     lines: Vec<String>,
     rainbow: ModelRainbow,

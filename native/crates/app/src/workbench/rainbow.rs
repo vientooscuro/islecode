@@ -48,9 +48,20 @@ impl Workbench {
         let read = || {
             let value = settings.lock().unwrap().get_value(Some(COLORS), &Default::default());
             let stops: Vec<Rgba> = value.iter().flat_map(Value::as_array).flatten().filter_map(Value::as_str).filter_map(|hex| Rgba::try_from(hex).ok()).collect();
-            Spectrum::new(&stops)
+            if self.theme.settings_id == "Islands Light" {
+                Spectrum::for_light_background(&stops, self.theme.color("editor.background").unwrap_or_else(|| gpui::rgb(0xffffff)))
+            } else {
+                Spectrum::new(&stops)
+            }
         };
         self.rainbow.spectrum.get_or_insert_with(read).len()
+    }
+
+    /// A theme switch keeps each name's index. Only its paint color changes.
+    pub(super) fn recolor_rainbow(&mut self) {
+        if self.rainbow.spectrum.take().is_some() {
+            self.rainbow_spectrum_len();
+        }
     }
 
     /// Analyzes a model with the setting on; its provider's tokens come with their next answer.

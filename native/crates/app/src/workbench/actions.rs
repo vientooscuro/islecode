@@ -105,8 +105,13 @@ impl Workbench {
         });
         // editorActions.ts RevertAndCloseEditorAction: discard even when another group shows the
         // same model. A failed revert still closes the active tab without a save prompt.
-        self.commands.register("workbench.action.revertAndCloseActiveEditor", |workbench, _, _, cx| {
+        self.commands.register("workbench.action.revertAndCloseActiveEditor", |workbench, _, window, cx| {
             if let Some(index) = workbench.editors.active_index() {
+                if let Some(tab) = super::ozma::TabId::of(&workbench.editors.editors[index])
+                    && workbench.veto_ozma_close(tab, window, cx)
+                {
+                    return Outcome::done();
+                }
                 let active = [index];
                 let dirty: &[usize] = if workbench.tab_is_dirty(index) { &active } else { &[] };
                 workbench.discard_and_close(dirty, &active, cx);
@@ -135,7 +140,7 @@ impl Workbench {
         });
         // `closeEditors({ savedOnly: true })`: dirty editors stay, so nothing asks.
         self.commands.register("workbench.action.closeUnmodifiedEditors", |workbench, _, window, cx| {
-            let saved = workbench.non_sticky_editors().into_iter().filter(|index| !workbench.editors.editors[*index].is_dirty()).collect();
+            let saved = workbench.non_sticky_editors().into_iter().filter(|index| !workbench.tab_is_dirty(*index)).collect();
             workbench.close_editors(saved, window, cx)
         });
         // breadcrumbsControl.ts `CopyBreadcrumbPath`: the active editor's symbol path, `breadcrumbs.symbolPathSeparator` between.
@@ -174,6 +179,9 @@ impl Workbench {
     /// mainThreadWorkspace.ts `$save`: the editors of `uri` saved even when clean (`force`); the URI once saved.
     pub(crate) fn save_resource(&mut self, uri: &Value, cx: &mut Context<Self>) -> Outcome {
         let Ok((scheme, path)) = uri_parts(uri) else { return Outcome::done() };
+        if scheme == super::ozma::SCHEME {
+            return Outcome::done();
+        }
         let indexes: Vec<usize> = (0..self.editors.editors.len()).filter(|index| self.editors.editors[*index].document().is(scheme, &path)).collect();
         let saves: Vec<_> = indexes.into_iter().map(|index| self.save_editor(index, cx)).collect();
         let uri = uri.clone();
@@ -184,20 +192,35 @@ impl Workbench {
     /// mainThreadWorkspace.ts `$saveAll`: the dirty editors, untitled ones only with `include_untitled`; true once
     /// every one is saved.
     pub(crate) fn save_all(&mut self, include_untitled: bool, cx: &mut Context<Self>) -> Outcome {
-        let saves = self.save_all_editors(include_untitled, cx);
+        let saves = self.save_file_editors(include_untitled, cx);
         when_saved(saves, Value::Bool, cx)
     }
 
     /// editorService.ts `saveAll`: the dirty editors of every group, untitled ones only with `include_untitled`.
     pub(super) fn save_all_editors(&mut self, include_untitled: bool, cx: &mut Context<Self>) -> Vec<oneshot::Receiver<bool>> {
-        let dirty: Vec<(u32, usize)> = self.dirty_editors_in_groups().into_iter().filter(|&(group, index)| include_untitled || self.group_editors(group)[index].document().scheme != "untitled").collect();
+        let mut saves = self.save_file_editors(include_untitled, cx);
+        for tab in self.ozma.dirty_tabs() {
+            saves.push(self.with_ozma_tab(tab, |wb| wb.save_ozma(cx)));
+        }
+        saves
+    }
+
+    // Debug startup and workspace.saveAll must never submit pending CRM transactions.
+    pub(super) fn save_file_editors(&mut self, include_untitled: bool, cx: &mut Context<Self>) -> Vec<oneshot::Receiver<bool>> {
+        let dirty: Vec<(u32, usize)> = self.dirty_editors_in_groups().into_iter().filter(|&(group, index)| {
+            let document = self.group_editors(group)[index].document();
+            document.scheme != super::ozma::SCHEME && (include_untitled || document.scheme != "untitled")
+        }).collect();
         let mut saves: Vec<_> = dirty.into_iter().map(|(group, index)| self.with_group(group, |workbench| workbench.save_editor(index, cx))).collect();
         saves.extend(self.save_dirty_notebooks(cx));
         saves
     }
 
     pub(super) fn dirty_editors(&self) -> Vec<usize> {
-        (0..self.editors.editors.len()).filter(|index| self.editors.editors[*index].is_dirty()).collect()
+        (0..self.editors.editors.len()).filter(|&index| {
+            let editor = &self.editors.editors[index];
+            editor.is_dirty() || (editor.document().scheme == super::ozma::SCHEME && self.tab_is_dirty(index))
+        }).collect()
     }
 
     /// The dirty editors of every group as (group, index in the group), each working copy once: a file open in two
@@ -230,7 +253,7 @@ impl Workbench {
         resources.sort_unstable();
         resources.dedup();
         let notebooks = self.host.notebooks.models.iter().filter(|model| model.dirty).count();
-        (resources.len() + notebooks) as u64
+        (resources.len() + notebooks + self.ozma.iter().filter(|view| view.dirty()).count()) as u64
     }
 
     /// The active group's editors after its sticky ones (`getEditors(SEQUENTIAL, { excludeSticky: true })`).
@@ -405,6 +428,11 @@ impl Workbench {
             return Outcome::done();
         }
         let dirty: Vec<usize> = indices.iter().copied().filter(|index| self.tab_is_dirty(*index) && !self.tab_is_opened_in_other_group(*index)).collect();
+        if indices.iter().any(|&index| {
+            super::ozma::TabId::of(&self.editors.editors[index]).is_some_and(|tab| self.veto_ozma_close(tab, window, cx))
+        }) {
+            return Outcome::done();
+        }
         // showSaveConfirm answers Don't Save without a dialog while extension tests run.
         if dirty.is_empty() || self.skip_dialogs {
             indices.sort_unstable();
@@ -418,7 +446,8 @@ impl Workbench {
         let targets: Vec<_> = indices.iter().map(|&index| self.editors.editors[index].model_id).collect();
         let prompted: Vec<_> = dirty.iter().map(|&index| {
             let editor = &self.editors.editors[index];
-            Rc::new(CloseOrigin { group, tab: editor.model_id, revision: Cell::new(editor.text_model().version_id), path: editor.document().path.clone(), rejected: Cell::new(false) })
+            let draft = super::ozma::TabId::of(editor).and_then(|tab| self.ozma.get(tab)).map(|view| Box::new(view.draft()));
+            Rc::new(CloseOrigin { group, tab: editor.model_id, revision: Cell::new(editor.text_model().version_id), path: editor.document().path.clone(), draft, rejected: Cell::new(false) })
         }).collect();
         let answer = self.show_save_confirm(&names, window, cx);
         let (sender, receiver) = futures::channel::oneshot::channel();
@@ -430,6 +459,9 @@ impl Workbench {
                     let save = workbench.update(cx, |w, cx| {
                         let Some(index) = w.close_tab_index(group, origin.tab) else { return Ok(None) };
                         let untitled = w.editors.group_tabs(group).0[index].document().scheme == "untitled";
+                        if origin.draft.as_ref().is_some_and(|draft| !draft.current(&w.ozma)) {
+                            return Err(());
+                        }
                         if untitled && (!origin.is_current(w) || !w.reserve_draft_close(origin)) {
                             return Err(());
                         }
@@ -451,6 +483,9 @@ impl Workbench {
                         let (mut close, mut discard, mut drafts) = (Vec::new(), Vec::new(), Vec::new());
                         for (index, editor) in w.editors.editors.iter().enumerate() {
                             if !targets.contains(&editor.model_id) { continue }
+                            if super::ozma::TabId::of(editor).and_then(|tab| w.ozma.get(tab)).is_some_and(super::ozma::View::blocks_close) {
+                                return None;
+                            }
                             if w.tab_is_dirty(index) && !w.tab_is_opened_in_other_group(index) {
                                 let Some(origin) = prompted.iter().find(|o| o.tab == editor.model_id) else { return None };
                                 if (answer == ConfirmResult::Save && editor.document().scheme != "untitled") || !origin.is_current(w) {
@@ -468,7 +503,7 @@ impl Workbench {
                     };
                     let Some((close, discard, drafts)) = (if group == w.editors.id { targets(w) } else { w.with_group(group, targets) }) else { return };
                     // Do not synchronize the extension host with a temporarily active group.
-                    if w.editors.id != group && !discard.is_empty() { return }
+                    if w.editors.id != group && discard.iter().any(|&index| w.group_editors(group)[index].document().scheme != super::ozma::SCHEME) { return }
                     for path in drafts { w.revert_untitled(&path, cx); }
                     let mut finish = |w: &mut Workbench| {
                         w.close_confirmed(&discard, &close, cx);
@@ -512,6 +547,9 @@ impl Workbench {
     /// The tab's working copy is dirty: its text model, or a notebook tab's notebook.
     fn tab_is_dirty(&self, index: usize) -> bool {
         let editor = &self.editors.editors[index];
+        if editor.document().scheme == super::ozma::SCHEME {
+            return self.ozma.for_path(&editor.document().path).is_some_and(super::ozma::View::dirty);
+        }
         match editor.document().scheme == crate::notebook::NOTEBOOK_EDITOR_SCHEME {
             true => {
                 let key = editor.document().path.to_string_lossy().into_owned();
@@ -543,6 +581,12 @@ impl Workbench {
         let (scheme, path) = (document.scheme.clone(), document.path.clone());
         drop(document);
         match scheme.as_str() {
+            super::ozma::SCHEME => {
+                if let Some(tab) = super::ozma::TabId::from_path(&path) {
+                    self.with_ozma_tab(tab, |wb| wb.discard_ozma(cx));
+                }
+                false
+            }
             SEARCH_EDITOR_SCHEME => {
                 self.revert_search_editor(index, cx);
                 false
@@ -574,6 +618,7 @@ pub(super) struct CloseOrigin {
     group: u32,
     tab: u32,
     revision: Cell<u32>,
+    draft: Option<Box<super::ozma::Draft>>,
     pub(super) path: PathBuf,
     pub(super) rejected: Cell<bool>,
 }
@@ -585,7 +630,7 @@ impl CloseOrigin {
     }
 
     pub(super) fn is_current(&self, w: &Workbench) -> bool {
-        !self.rejected.get() && self.revision_in(w) == Some(self.revision.get())
+        !self.rejected.get() && self.revision_in(w) == Some(self.revision.get()) && self.draft.as_ref().is_none_or(|draft| draft.current(&w.ozma))
     }
 
     /// Called in the same update as a participant's own edit, never after waiting for a reply.

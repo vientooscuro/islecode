@@ -56,6 +56,7 @@ impl Workbench {
         }
         self.hide_extension_editors();
         self.hide_notebook_views();
+        self.hide_ozma_frame_for_project_switch();
         self.hide_welcome_media();
     }
 

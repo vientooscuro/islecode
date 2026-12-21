@@ -119,6 +119,17 @@ pub(super) struct ShownDialog {
     window: Option<(AnyWindowHandle, Option<FocusHandle>)>,
 }
 
+impl ShownDialog {
+    fn access_key(&self, keystroke: &Keystroke) -> Option<usize> {
+        let modifiers = keystroke.modifiers;
+        if !modifiers.alt || modifiers.control || modifiers.shift || modifiers.platform {
+            return None;
+        }
+        let key_code = crate::keybindings::key_codes::KEY_CODES[crate::keyboard_mapper::event_chord(keystroke).key].0;
+        mnemonic_button(&self.mnemonics, &keystroke.key, key_code)
+    }
+}
+
 pub(super) struct ShownInput {
     pub(super) input: InputBox,
     pub(super) view: InputView,
@@ -217,13 +228,9 @@ impl Workbench {
         let focused = self.focused_dialog_element(window);
         let in_input = focused < inputs;
         let cancel = shown.dialog.cancel;
-        let modifiers = keystroke.modifiers;
-        if modifiers.alt && !modifiers.control && !modifiers.shift && !modifiers.platform {
-            let key_code = crate::keybindings::key_codes::KEY_CODES[crate::keyboard_mapper::event_chord(keystroke).key].0;
-            if let Some(button) = mnemonic_button(&shown.mnemonics, &keystroke.key, key_code) {
-                self.close_custom_dialog(button, cx);
-                return true;
-            }
+        if let Some(button) = shown.access_key(keystroke) {
+            self.close_custom_dialog(button, cx);
+            return true;
         }
         match (keystroke.key.as_str(), keystroke.modifiers.shift) {
             // Enter in an input OKs the dialog: the first button in the row that is not the cancel one.
@@ -261,6 +268,13 @@ impl Workbench {
             shown.show_mnemonics = show;
             cx.notify();
         }
+    }
+
+    pub(super) fn dialog_activation(&self, key: &Keystroke, window: &Window) -> bool {
+        self.dialogs.first().is_some_and(|shown| {
+            matches!(key.key.as_str(), "enter" | "escape") || shown.access_key(key).is_some()
+                || key.key == "space" && self.focused_dialog_element(window) >= shown.inputs.len()
+        })
     }
 
     /// The index of the focused input, else of the focused button after the inputs.
@@ -627,10 +641,18 @@ mod tests {
         let (workbench, cx) = workbench(cx);
         let mut answer = show(&workbench, &["&&Yes", "&&No", "Cancel"], cx);
         for keys in ["alt-x", "n"] {
-            workbench.update_in(cx, |workbench, window, cx| workbench.custom_dialog_key(&gpui::Keystroke::parse(keys).unwrap(), window, cx));
+            workbench.update_in(cx, |workbench, window, cx| {
+                let key = gpui::Keystroke::parse(keys).unwrap();
+                assert!(!workbench.dialog_activation(&key, window));
+                workbench.custom_dialog_key(&key, window, cx)
+            });
         }
         assert!(answer.try_recv().unwrap().is_none(), "Alt+X and N alone press no button");
-        workbench.update_in(cx, |workbench, window, cx| workbench.custom_dialog_key(&gpui::Keystroke::parse("alt-n").unwrap(), window, cx));
+        workbench.update_in(cx, |workbench, window, cx| {
+            let key = gpui::Keystroke::parse("alt-n").unwrap();
+            assert!(workbench.dialog_activation(&key, window));
+            workbench.custom_dialog_key(&key, window, cx)
+        });
         assert_eq!(answer.try_recv().unwrap().map(|result| result.button), Some(1));
     }
 

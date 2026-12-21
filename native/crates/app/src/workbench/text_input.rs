@@ -53,6 +53,14 @@ impl Workbench {
         let document = self.editors.editor_model(&self.editors.group_tabs(group).0[index]).document();
         let (scheme, path) = (document.scheme.clone(), document.path.clone());
         drop(document);
+        if scheme == super::ozma::SCHEME {
+            if let Some(tab) = super::ozma::TabId::from_path(&path) {
+                return self.with_ozma_tab(tab, |wb| wb.save_ozma(cx));
+            }
+            let (tx, rx) = oneshot::channel();
+            let _ = tx.send(false);
+            return rx;
+        }
         if scheme == crate::notebook::NOTEBOOK_EDITOR_SCHEME {
             return self.save_notebook_editor(&path.to_string_lossy(), cx);
         }
@@ -200,9 +208,11 @@ impl EntityInputHandler for Workbench {
         self.marked_text.clone()
     }
 
-    fn unmark_text(&mut self, window: &mut Window, _: &mut Context<Self>) {
+    fn unmark_text(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         if let Some(id) = self.focused_input(window) {
-            self.input_view_mut(id).marked = None;
+            if self.input_view_mut(id).marked.take().is_some() && matches!(id, super::input_box_view::InputId::Ozma(_, false)) {
+                self.commit_ozma_search_composition(cx);
+            }
             return;
         }
         self.marked_text = None;
@@ -238,7 +248,13 @@ impl EntityInputHandler for Workbench {
     /// moves each cursor back from the marked text's end (`positionDelta` of `compositionType`).
     fn replace_and_mark_text_in_range(&mut self, range: Option<Range<usize>>, new_text: &str, new_selected_range: Option<Range<usize>>, window: &mut Window, cx: &mut Context<Self>) {
         if let Some(id) = self.focused_input(window) {
-            return self.input_replace(id, range, new_text, true, window, cx);
+            self.input_replace(id, range, new_text, true, window, cx);
+            if matches!(id, super::input_box_view::InputId::Ozma(_, true))
+                && let Some(selection) = new_selected_range
+            {
+                self.ozma_select_composition(selection);
+            }
+            return;
         }
         if self.edit_blocked(true, cx) {
             return;

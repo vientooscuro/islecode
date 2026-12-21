@@ -16,14 +16,42 @@ pub enum Motion {
     ValueEnd,
 }
 
+/// The replacement emitted by a single native text command for an editor that owns its
+/// history. Offsets are Unicode scalars, as in InputBox::selection.
+#[derive(Clone, Debug)]
+pub(crate) enum InputChange {
+    Replace {
+        removed: std::ops::Range<usize>,
+        inserted: usize,
+        coalesced: bool,
+    },
+    Undo {
+        redo: bool,
+    },
+}
+
+#[derive(Clone, Debug)]
+enum History {
+    Local {
+        undo: Vec<(String, (usize, usize))>,
+        redo: Vec<(String, (usize, usize))>,
+    },
+    External(Option<InputChange>),
+}
+
+impl Default for History {
+    fn default() -> Self {
+        Self::Local { undo: vec![], redo: vec![] }
+    }
+}
+
 #[derive(Clone, Default, Debug)]
 pub struct InputBox {
     pub value: String,
     /// Anchor and caret, char offsets into `value`.
     pub selection: (usize, usize),
     /// Values and selections before each edit, a run of typing as one step.
-    undo_stack: Vec<(String, (usize, usize))>,
-    redo_stack: Vec<(String, (usize, usize))>,
+    history: History,
     typing: bool,
 }
 
@@ -32,8 +60,35 @@ impl InputBox {
         InputBox { value, ..InputBox::default() }
     }
 
+    /// Use the same selection, IME and keyboard machinery for a projection of a richer
+    /// document. Its owner records a single undo step including any formatting changes.
+    pub(crate) fn edit_external(&mut self, edit: impl FnOnce(&mut Self)) -> Option<InputChange> {
+        let selection = self.selection;
+        let local = std::mem::replace(&mut self.history, History::External(None));
+        edit(self);
+        let History::External(change) = std::mem::replace(&mut self.history, local) else {
+            return None;
+        };
+        if change.is_none() && self.selection != selection {
+            self.typing = false;
+        }
+        change
+    }
+
+    pub(crate) fn finish_typing(&mut self) {
+        self.typing = false;
+    }
+
     /// Assigning the element's value: the caret goes to its end.
     pub fn set_value(&mut self, value: String) {
+        if let History::External(change) = &mut self.history {
+            *change = Some(InputChange::Replace {
+                removed: 0..self.value.chars().count(),
+                inserted: value.chars().count(),
+                coalesced: false,
+            });
+            self.typing = false;
+        }
         self.value = value;
         let end = self.len();
         self.selection = (end, end);
@@ -57,16 +112,29 @@ impl InputBox {
     pub fn insert(&mut self, range: Option<std::ops::Range<usize>>, text: &str) {
         let range = range.unwrap_or_else(|| self.selected_range());
         let typing = range.is_empty() && !text.is_empty();
-        if !(typing && self.typing) {
-            self.undo_stack.push((self.value.clone(), self.selection));
-        }
-        self.typing = typing;
-        self.redo_stack.clear();
         let chars: Vec<char> = self.value.chars().collect();
         let end = range.end.min(chars.len());
         let start = range.start.min(end);
+        let inserted = text.chars().count();
+        let coalesced = typing && self.typing;
+        match &mut self.history {
+            History::Local { undo, redo } => {
+                if !coalesced {
+                    undo.push((self.value.clone(), self.selection));
+                }
+                redo.clear();
+            }
+            History::External(change) => {
+                *change = Some(InputChange::Replace {
+                    removed: start..end,
+                    inserted,
+                    coalesced,
+                })
+            }
+        }
+        self.typing = typing;
         self.value = chars[..start].iter().copied().chain(text.chars()).chain(chars[end..].iter().copied()).collect();
-        let caret = start + text.chars().count();
+        let caret = start + inserted;
         self.selection = (caret, caret);
     }
 
@@ -92,16 +160,35 @@ impl InputBox {
 
     /// The chat draft associates workspace context with steps that can be undone.
     pub(crate) fn undo_depth(&self) -> usize {
-        self.undo_stack.len()
+        match &self.history {
+            History::Local { undo, .. } => undo.len(),
+            History::External(_) => 0,
+        }
     }
 
     pub(crate) fn redo_value(&self) -> Option<&str> {
-        self.redo_stack.last().map(|(value, _)| value.as_str())
+        match &self.history {
+            History::Local { redo, .. } => redo.last().map(|(value, _)| value.as_str()),
+            History::External(_) => None,
+        }
     }
 
     /// Cmd+Z and Shift+Cmd+Z in the input element.
     pub fn undo(&mut self, redo: bool) {
-        let (from, to) = if redo { (&mut self.redo_stack, &mut self.undo_stack) } else { (&mut self.undo_stack, &mut self.redo_stack) };
+        let (from, to) = match &mut self.history {
+            History::External(change) => {
+                *change = Some(InputChange::Undo { redo });
+                self.typing = false;
+                return;
+            }
+            History::Local { undo, redo: next } => {
+                if redo {
+                    (next, undo)
+                } else {
+                    (undo, next)
+                }
+            }
+        };
         let Some((value, selection)) = from.pop() else { return };
         to.push((std::mem::replace(&mut self.value, value), self.selection));
         self.typing = false;

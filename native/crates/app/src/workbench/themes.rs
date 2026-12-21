@@ -344,6 +344,8 @@ impl Workbench {
         for editor in self.editors.all_editors() {
             editor.model.borrow_mut().document.tokens.theme_changed();
         }
+        self.recolor_rainbow();
+        self.recolor_ozma_input();
         self.restyle_webviews();
     }
 

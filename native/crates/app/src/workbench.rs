@@ -55,6 +55,7 @@ mod debug_variables;
 mod xcode_breakpoints;
 mod xcode_navigation;
 mod disassembly_view;
+mod ozma;
 mod testing_continuous;
 mod testing_filter;
 pub(crate) mod commit_view;
@@ -516,6 +517,7 @@ pub struct Workbench {
     debug_inline_values: debug_inline_values::DebugInlineValues,
     debug_hover: debug_hover::DebugHover,
     disassembly_view: disassembly_view::DisassemblyView,
+    ozma: ozma::Tabs,
     color_detector: color_detector::ColorDetector,
     inline_completions: inline_completions::InlineCompletions,
     language_detection: language_detection::LanguageDetection,
@@ -725,6 +727,9 @@ impl Render for Workbench {
         self.root_ping.read(cx);
         // Before anything reads a cursor: an edit through another editor of the model leaves it past the line end (rscode#909).
         self.sync_editors(cx);
+        if self.ozma.is_some() {
+            self.update_ozma_frames(window, cx);
+        }
         self.parts_rendered_before = std::mem::take(&mut self.parts_rendered);
         self.forget_hidden_parts(window);
         self.close_editor_message_on_cursor_change(cx);
@@ -1000,6 +1005,7 @@ impl Workbench {
             debug_inline_values: Default::default(),
             debug_hover: debug_hover::DebugHover::new(cx),
             disassembly_view: disassembly_view::DisassemblyView::new(cx),
+            ozma: Default::default(),
             color_detector: Default::default(),
             inline_completions: Default::default(),
             language_detection: Default::default(),
@@ -1180,6 +1186,7 @@ impl Workbench {
         workbench.register_inspect_tokens_commands();
         workbench.register_word_wrap_commands();
         workbench.register_editor_commands();
+        workbench.register_ozma();
         workbench.register_find_commands();
         workbench.register_sticky_scroll_commands();
         workbench.register_context_commands();
@@ -1336,6 +1343,11 @@ impl Workbench {
             }
             let _ = entity.update(cx, |workbench, cx| {
                 workbench.user_activity(cx);
+                if event.is_held && workbench.ozma_repeats_answer(&event.keystroke, window) {
+                    workbench.cancel_keybinding_repeat();
+                    cx.stop_propagation();
+                    return;
+                }
                 let can_repeat = !crate::webview::PAGE_KEY.get() && !event.context_stack.iter().any(|context| context.contains("Webview"));
                 workbench.dispatch_key(&event.keystroke, can_repeat, window, cx)
             });
@@ -1483,6 +1495,7 @@ impl Workbench {
         self.init_notebook_variables_view(None, cx);
         self.notebook_variables_editor_changed(cx);
         self.drop_closed_search_editors();
+        self.sync_ozma_tabs(cx);
         self.drop_closed_playground();
         self.sync_terminal_editors(terminal, cx);
         self.sync_preferences_editors(cx);

@@ -43,7 +43,7 @@ async function prepare() {
 	// A stale bundle ships extension host code without the current patches (a mirror's out-exthost from an older sync).
 	// shortcut: compares with the port's inputs only, not the VS Code tree's src, which is pinned to the release tag.
 	const bundleTime = statSync('out-exthost/bootstrap-exthost.js').mtimeMs;
-	const exthostInputs = ['port/tools/build/build-exthost', 'port/tools/lib/product.ts', 'port/product.json', 'port/product.darwin.json', ...new Bun.Glob('port/patches/src-*.patch').scanSync()];
+	const exthostInputs = ['port/extensions/databases/package.json', 'port/extensions/databases/package-lock.json', 'port/tools/build/build-exthost', 'port/tools/lib/product.ts', 'port/product.json', 'port/product.darwin.json', ...new Bun.Glob('port/patches/src-*.patch').scanSync()];
 	const newerInputs = exthostInputs.filter(input => statSync(input).mtimeMs > bundleTime);
 	if (newerInputs.length) {
 		throw new Error(`out-exthost is older than ${newerInputs.join(', ')}: run port/tools/build/build-exthost`);

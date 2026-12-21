@@ -16,6 +16,9 @@ ghostty_vt = { path = "../ghostty_vt" }
 libc = "0.2"
 anyhow.workspace = true
 base64 = "0.23"
+barcoders = { version = "2.0", default-features = false, features = ["std"] }
+qrcodegen = "1.8"
+quick-xml = "0.41"
 chrono = { version = "0.4", default-features = false, features = ["clock"] }
 config = { path = "../config" }
 diff = { path = "../diff" }
@@ -29,6 +32,7 @@ icu_locale_core = "2"
 # Share the Local History formatter across threads.
 icu_provider = { version = "2.4", default-features = false, features = ["sync"] }
 icu_segmenter = "2"
+indexmap = "2"
 ttf-parser = "0.25"
 wuff = "0.2"
 raw-window-handle = "0.6"
@@ -46,7 +50,7 @@ onig = { version = "6.5", default-features = false }
 search = { path = "../search" }
 textmate = { path = "../textmate" }
 treesitter = { path = "../treesitter" }
-image = { version = "0.25", default-features = false, features = ["png"] }
+image = { version = "0.25", default-features = false, features = ["png", "jpeg", "gif", "webp"] }
 url = "2"
 
 [target.'cfg(unix)'.dependencies]

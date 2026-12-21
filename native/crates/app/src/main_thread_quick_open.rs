@@ -42,6 +42,7 @@ pub enum Owner {
     OpenWith(crate::workbench::custom_editors::OpenWithPicker),
     /// The `imagePreview.selectZoomLevel` picker.
     ImageZoom,
+    OzmaAction(String),
     /// `workbench.action.openRecent`: the recently opened entry of each item by handle.
     RecentlyOpened(Vec<Value>),
     /// `workbench.action.switchWindow`: the window of each item by handle.
@@ -270,6 +271,7 @@ impl Workbench {
             Owner::Output(_) => self.output_pick_event(id, event, window, cx),
             Owner::Terminal(_) => self.terminal_input_event(id, event, window, cx),
             Owner::OpenWith(_) => self.open_with_picker_event(id, event, window, cx),
+            Owner::OzmaAction(_) => self.ozma_picker_event(id, event, window, cx),
             Owner::ImageZoom => self.image_zoom_picker_event(id, event, window, cx),
             Owner::RecentlyOpened(_) => self.recently_opened_event(id, event, window, cx),
             Owner::SwitchWindow(_) => self.switch_window_event(id, event, window, cx),

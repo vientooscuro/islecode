@@ -7,6 +7,7 @@ use gpui::{App, AsyncApp, AsyncWindowContext, Context, PromptLevel, WeakEntity, 
 use serde_json::{Value, json};
 
 use super::Workbench;
+use super::ozma::Drafts;
 use super::actions::{file_names_message, save_confirm_text};
 use crate::commands::Outcome;
 use crate::dialog;
@@ -126,8 +127,14 @@ impl Workbench {
         }
         let veto = self.veto_shutdown(reason, window, cx);
         cx.spawn_in(window, async move |workbench, cx| {
-            if veto.await == Ok(false) {
-                let Ok(drain) = workbench.update(cx, |workbench, cx| workbench.drain_extension_locks(cx)) else { return };
+            if let Ok(Some(discarded)) = veto.await {
+                let Ok(Some((_guard, drain))) = workbench.update(cx, |workbench, cx| {
+                    if !workbench.ozma.can_shutdown(&discarded) {
+                        workbench.lifecycle.shutting_down = false;
+                        return None;
+                    }
+                    Some((workbench.ozma.pause_for_drain(), workbench.drain_extension_locks(cx)))
+                }) else { return };
                 drain.await;
                 let _ = workbench.update_in(cx, |workbench, window, cx| {
                     workbench.lifecycle.shutting_down = false;
@@ -150,23 +157,23 @@ impl Workbench {
         self.save_pending_comments();
     }
 
-    /// The `onBeforeShutdown` vetoes of this window: true when one vetoed. A shutdown asked while another runs is
-    /// vetoed, one runs at a time.
-    fn veto_shutdown(&mut self, reason: ShutdownReason, window: &mut Window, cx: &mut Context<Self>) -> oneshot::Receiver<bool> {
+    /// The `onBeforeShutdown` vetoes of this window. None vetoes shutdown. Keep the approved
+    /// discards until the last window and host have finished waiting.
+    fn veto_shutdown(&mut self, reason: ShutdownReason, window: &mut Window, cx: &mut Context<Self>) -> oneshot::Receiver<Option<Drafts>> {
         let (sender, receiver) = oneshot::channel();
         if self.lifecycle.shutting_down {
-            let _ = sender.send(true);
+            let _ = sender.send(None);
             return receiver;
         }
         self.lifecycle.shutting_down = true;
         let keyboard = window.modifiers().modified();
         cx.spawn_in(window, async move |workbench, cx| {
-            let veto = before_shutdown(&workbench, reason, keyboard, cx).await;
+            let approved = before_shutdown(&workbench, reason, keyboard, cx).await;
             // Close and reload must keep the target selected while its extension locks drain.
-            if veto || reason == ShutdownReason::Quit {
+            if approved.is_none() || reason == ShutdownReason::Quit {
                 let _ = workbench.update(cx, |workbench, _| workbench.lifecycle.shutting_down = false);
             }
-            let _ = sender.send(veto);
+            let _ = sender.send(approved);
         })
         .detach();
         receiver
@@ -229,6 +236,7 @@ pub(super) async fn quit_all_windows(cx: &mut AsyncWindowContext) -> bool {
     });
     let windows = windows.unwrap_or_default();
     let mut projects = Vec::new();
+    let mut discards = Vec::new();
     for handle in &windows {
         // Ask the originally selected project last so it remains selected for session restore.
         let Ok(tabs) = handle.update(cx, |workbench, _, cx| workbench.inactive_projects().cloned().chain([cx.entity()]).collect::<Vec<_>>()) else { continue };
@@ -240,25 +248,39 @@ pub(super) async fn quit_all_windows(cx: &mut AsyncWindowContext) -> bool {
                 }
             });
             let Ok(Some(veto)) = handle.update(cx, |workbench, window, cx| (id == cx.entity_id()).then(|| workbench.veto_shutdown(ShutdownReason::Quit, window, cx))) else { return false };
-            if veto.await.unwrap_or(true) {
-                return false;
-            }
+            let Ok(Some(discarded)) = veto.await else { return false };
             projects.push(tab);
+            discards.push(discarded);
         }
     }
-    // Only after every veto has cleared, drain all hosts in parallel before removing their windows.
-    let drains = projects.iter().map(|project| project.update(cx, |workbench, cx| workbench.drain_extension_locks(cx))).collect::<Vec<_>>();
+    // A folder opened during a prompt or host drain has not passed its own shutdown vetoes.
+    // Use app updates: a window update checks its window out, so handle.update would fail.
+    let all_approved = |cx: &mut App| {
+        cx.windows().into_iter().filter_map(|handle| handle.downcast::<Workbench>()).all(|handle| {
+            handle.update(cx, |workbench, _, cx| projects.contains(&cx.entity()) && workbench.inactive_projects().all(|tab| projects.contains(tab))).unwrap_or(false)
+        })
+    };
+    // Draining permanently stops a host granting locks. Recheck every draft before the
+    // first drain and keep all UserViews read-only until the last host finishes.
+    let Some((guards, drains)) = AsyncApp::update(cx, |cx| {
+        if !all_approved(cx) || projects.iter().zip(&discards).any(|(project, discarded)| !project.read(cx).ozma.can_shutdown(discarded)) {
+            return None;
+        }
+        let guards = projects.iter().map(|project| project.update(cx, |wb, _| wb.ozma.pause_for_drain())).collect::<Vec<_>>();
+        let drains = projects.iter().map(|project| project.update(cx, |wb, cx| wb.drain_extension_locks(cx))).collect::<Vec<_>>();
+        Some((guards, drains))
+    }) else { return false };
     futures::future::join_all(drains).await;
-    // An app update, not `cx.update`: a window update checks this window out, and `handle.update` of it fails.
     AsyncApp::update(cx, |cx| {
-        // A folder opened during a prompt or host drain has not passed its own shutdown vetoes.
-        for handle in cx.windows().into_iter().filter_map(|handle| handle.downcast::<Workbench>()) {
-            if !handle.update(cx, |workbench, _, cx| projects.contains(&cx.entity()) && workbench.inactive_projects().all(|tab| projects.contains(tab))).unwrap_or(false) {
-                return false;
+        if !all_approved(cx) {
+            drop(guards);
+            for project in &projects {
+                project.update(cx, |_, cx| cx.notify());
             }
+            return false;
         }
         save_windows_state(cx);
-        for project in projects {
+        for project in &projects {
             project.update(cx, |workbench, _| workbench.delete_wait_markers());
         }
         cx.quit();
@@ -311,18 +333,52 @@ fn save_windows_state(cx: &mut App) {
     windows_state::save(&user_data, last_active.as_ref(), &opened, exact);
 }
 
-/// The `onBeforeShutdown` participants in order; true when one vetoes.
-async fn before_shutdown(workbench: &WeakEntity<Workbench>, reason: ShutdownReason, keyboard: bool, cx: &mut AsyncWindowContext) -> bool {
+/// The `onBeforeShutdown` participants in order. A veto returns None.
+async fn before_shutdown(workbench: &WeakEntity<Workbench>, reason: ShutdownReason, keyboard: bool, cx: &mut AsyncWindowContext) -> Option<Drafts> {
     if reason == ShutdownReason::Close && !confirm_before_close(workbench, keyboard, cx).await {
-        return true;
+        return None;
     }
     if super::workspace_editing::save_untitled_before_shutdown(workbench, reason, cx).await {
-        return true;
+        return None;
+    }
+    if workbench.update_in(cx, |wb, window, cx| wb.ozma.blocked_tab().is_some_and(|tab| wb.veto_ozma_close(tab, window, cx))).unwrap_or(true) {
+        return None;
+    }
+    // UserView drafts belong to a live connection and cannot be restored from a text backup.
+    let prompt = workbench.update_in(cx, |wb, window, cx| {
+        let drafts = wb.ozma.drafts();
+        if drafts.is_empty() {
+            return None;
+        }
+        let names: Vec<_> = drafts.keys().map(|&tab| wb.ozma_tab_name(tab)).collect();
+        Some((drafts, wb.show_save_confirm(&names, window, cx)))
+    }).ok()?;
+    let mut discarded = Drafts::new();
+    if let Some((drafts, answer)) = prompt {
+        match answer.await.unwrap_or(ConfirmResult::Cancel) {
+            ConfirmResult::Save => {
+                for (tab, draft) in drafts {
+                    let saved = workbench.update(cx, |wb, cx| {
+                        draft.current(&wb.ozma).then(|| wb.with_ozma_tab(tab, |wb| wb.save_ozma(cx)))
+                    }).ok()??;
+                    if saved.await != Ok(true) {
+                        return None;
+                    }
+                }
+            }
+            ConfirmResult::Cancel => return None,
+            ConfirmResult::DontSave => discarded = drafts,
+        }
+    }
+    if !workbench.read_with(cx, |wb, _| wb.ozma.can_shutdown(&discarded)).ok()? {
+        return None;
     }
     let _ = workbench.update(cx, |workbench, _| workbench.suspend_backups(true));
     let veto = backup_tracker_before_shutdown(workbench, reason, cx).await;
-    let _ = workbench.update(cx, |workbench, _| workbench.suspend_backups(false));
-    veto
+    workbench.update(cx, |wb, _| {
+        wb.suspend_backups(false);
+        (!veto && wb.ozma.can_shutdown(&discarded)).then_some(discarded)
+    }).ok()?
 }
 
 /// window.ts `onBeforeShutdown` with `confirmOnShutdown`: with `window.confirmBeforeClose` `always`, or

@@ -140,6 +140,9 @@ impl Workbench {
                 workbench.leave_panel_group();
                 // `resolveCommandsContext`: the tab menu's editor is the one that goes.
                 if let Some(index) = workbench.context_editor(&args).filter(|_| matches!(transfer, Transfer::MoveEditor | Transfer::CopyEditor)) {
+                    if transfer == Transfer::CopyEditor && workbench.editors.editors[index].document().scheme == super::ozma::SCHEME {
+                        return Outcome::done();
+                    }
                     workbench.editors.activate(index);
                 }
                 let bounds = new_window_bounds(window.bounds(), None);
@@ -228,28 +231,37 @@ impl Workbench {
         if matches!(transfer, Transfer::MoveEditor | Transfer::CopyEditor) && self.editors.active().is_none() {
             return;
         }
+        let active = self.editors.active_tab().map(|editor| editor.model_id);
         let copies: Vec<_> = match transfer {
             Transfer::CopyEditor => self.copy_active_editor().into_iter().collect(),
             Transfer::CopyGroup => self.copy_group_editors(),
             _ => Vec::new(),
         };
+        if transfer == Transfer::CopyEditor && copies.is_empty() {
+            return;
+        }
         let moved: Vec<_> = match transfer {
             Transfer::MoveEditor => vec![self.editors.take_editor(self.editors.active_index().expect("checked above"))],
             Transfer::MoveGroup => (0..self.editors.editors.len()).map(|_| self.editors.take_editor(0)).collect(),
             _ => Vec::new(),
         };
-        let active = self.editors.active_index();
         let group = self.create_auxiliary_part(bounds, cx);
         self.activate_group(group);
         let copied: Vec<_> = copies.iter().map(|(source, copy)| (*source, copy.model_id)).collect();
         for editor in copies.into_iter().map(|(_, copy)| copy).chain(moved) {
             self.insert_moved_editor(editor);
         }
+        let mut selected = active;
         for (source, copy) in copied {
+            if active == Some(source) {
+                selected = Some(copy);
+            }
             self.copy_custom_text_editor(source, copy);
         }
-        if let (Transfer::CopyGroup | Transfer::MoveGroup, Some(active)) = (transfer, active) {
-            self.editors.activate(active.min(self.editors.editors.len().saturating_sub(1)));
+        if matches!(transfer, Transfer::CopyGroup | Transfer::MoveGroup)
+            && let Some(index) = self.editors.editors.iter().position(|editor| Some(editor.model_id) == selected)
+        {
+            self.editors.activate(index);
         }
         // `mergeGroup` removes the moved group unless it is its part's last.
         let several = self.part_of_group(source).is_some_and(|part| self.part_groups(part).len() > 1);
@@ -290,7 +302,7 @@ impl Workbench {
     }
 
     fn copy_active_editor(&mut self) -> Option<(u32, crate::editor::OpenEditor)> {
-        let source = self.editors.active_tab()?.model_id;
+        let source = self.editors.active_tab().filter(|editor| editor.document().scheme != super::ozma::SCHEME)?.model_id;
         self.editors.copy_active().map(|copy| (source, copy))
     }
 
@@ -368,7 +380,10 @@ impl Workbench {
         let target = self.part_active_group(MAIN_PART).expect("the main part has a group");
         for group in self.part_groups(part) {
             let dirty: Vec<_> = self.with_group(group, |workbench| {
-                let dirty: Vec<usize> = (0..workbench.editors.editors.len()).filter(|index| workbench.editor_shows_dirty(&workbench.editors.editors[*index])).collect();
+                let dirty: Vec<usize> = (0..workbench.editors.editors.len()).filter(|&index| {
+                    let editor = &workbench.editors.editors[index];
+                    workbench.editor_shows_dirty(editor) || super::ozma::TabId::of(editor).and_then(|tab| workbench.ozma.get(tab)).is_some_and(super::ozma::View::blocks_close)
+                }).collect();
                 dirty.into_iter().rev().map(|index| workbench.editors.take_editor(index)).collect()
             });
             if !dirty.is_empty() {
@@ -472,6 +487,9 @@ impl Workbench {
         state.bounds.set(window.bounds());
         let Some(group) = self.part_active_group(part) else { return div().into_any_element() };
         self.sync_editors(cx);
+        if self.ozma.is_some() {
+            self.update_ozma_frames(window, cx);
+        }
         let viewport = window.viewport_size();
         let title = self.with_group(group, |workbench| workbench.window_title());
         window.set_window_title(&title);

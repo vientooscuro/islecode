@@ -1,0 +1,9 @@
+{
+  "scopeName": "source.funql",
+  "patterns": [
+    { "match": "\\$[a-zA-Z_][a-zA-Z_0-9]*", "name": "variable.parameter.funql" },
+    { "match": "=>|@\\{|::", "name": "keyword.operator.funql" },
+    { "match": "(?i)\\b(reference|inherited|pun|sub_entity)\\b", "name": "storage.type.funql" },
+    { "include": "source.sql" }
+  ]
+}

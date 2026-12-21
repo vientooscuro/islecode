@@ -66,6 +66,9 @@ impl Workbench {
     /// restart anyway; true when the host stopped.
     pub(crate) fn stop_extension_hosts(&mut self, reason: &str, window: &mut Window, cx: &mut Context<Self>) -> Task<bool> {
         let mut vetoes = Vec::new();
+        if self.ozma.iter().any(|view| view.dirty() || view.blocks_close()) {
+            vetoes.push("Restarting will disconnect the UserView with unsaved changes.".to_owned());
+        }
         // debugService.ts
         if !self.debug.sessions.is_empty() {
             vetoes.push(localize_key(Some("vs/workbench/contrib/debug/browser/debugService#active debug session"), "A debug session is still running that would terminate.").into_owned());
@@ -153,6 +156,9 @@ impl Workbench {
         self.register_builtin_providers();
         self.folding_providers = Default::default();
         self.scm_extension_host_stopping();
+        for view in self.ozma.iter_mut() {
+            view.disconnect();
+        }
         self.scm.model = Default::default();
         self.webview_views = Default::default();
         self.urls.handlers.clear();

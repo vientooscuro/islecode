@@ -1877,7 +1877,7 @@ async fn save_all_before_debug_start(this: &WeakEntity<Workbench>, cx: &mut Asyn
         workbench.settings.lock().unwrap().get_value(Some("debug.saveBeforeStart"), &overrides).unwrap_or(Value::Null)
     })?;
     if mode != "none" {
-        let saves = on_workbench(this, cx, |workbench, _, cx| workbench.save_all_editors(false, cx))?;
+        let saves = on_workbench(this, cx, |workbench, _, cx| workbench.save_file_editors(false, cx))?;
         futures::future::join_all(saves).await;
         if mode == "allEditorsInActiveGroup" {
             let save = on_workbench(this, cx, |workbench, _, cx| {
