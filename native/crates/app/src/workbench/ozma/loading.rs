@@ -208,6 +208,7 @@ impl View {
                 if !wb.workspace_trust.is_trusted() {
                     view.disconnect();
                 } else {
+                    let windows = view.modals.len();
                     if view.live.inflight.is_some() && !matches!(page, Page::Reload(..)) && (!visible || !view.current_refresh(window)) {
                         // Keep the last accepted model and cursor. Focus or a schema
                         // notification may have changed during parsing or label reads.
@@ -221,6 +222,15 @@ impl View {
                         view.resume_arguments(cx);
                     }
                     view.sync_live(&wb.host);
+                    if view.modals.len() > windows {
+                        // A panel's Load button disappears as its query starts.
+                        // Restore keyboard navigation only within the selected editor.
+                        let focus = window.focused(cx).is_none() || view.focus.contains_focused(window, cx) || view.input.focus.is_focused(window);
+                        if focus && wb.ozma.selected(ticket.tab) {
+                            window.focus(&wb.editor_focus, cx);
+                        }
+                        wb.trim_ozma_cache();
+                    }
                     wb.schedule_refresh(ticket.tab, window, cx);
                 }
                 if unchanged { wb.notify_editor_view(cx); } else { cx.notify(); }
@@ -350,11 +360,14 @@ impl View {
             return;
         }
         if let Some(pending) = page.request.redirects.pending.take() {
-            let original = pending.origin;
+            let mut original = pending.origin;
             if original.scope == 0 && original.movement.filters() {
-                self.accept_arguments(original.args, original.movement);
+                self.accept_arguments(original.args.take(), original.movement);
             }
-            self.result_route(pending.route, true);
+            if let Err(error) = self.redirected_route(pending.route, original.scope, cx) {
+                self.page_error(original, error.into(), cx);
+                return;
+            }
         }
         self.inspector = None;
         self.range = None;

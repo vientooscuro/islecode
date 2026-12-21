@@ -76,10 +76,10 @@ impl Workbench {
             .tooltip(self.title_tooltip(text))
     }
 
-    pub(super) fn ozma_chrome(&self, view: &View, layout: Layout, title: &str, window: &mut Window, cx: &mut Context<Self>) -> Div {
+    fn ozma_width(id: &'static str, view: &View, window: &mut Window, cx: &mut Context<Self>) -> (f32, AnyElement) {
         // Measure the group once per resize, including inactive splits and empty
         // forms which have no list viewport. Start compact until the first layout.
-        let measured = window.use_keyed_state(("ozma-chrome-width", view.tab.0), cx, |_, _| Cell::new(px(0.)));
+        let measured = window.use_keyed_state((id, view.tab.0), cx, |_, _| Cell::new(px(0.)));
         let width = f32::from(measured.read(cx).get());
         let measure = canvas(
             move |bounds, window, cx| {
@@ -91,6 +91,35 @@ impl Workbench {
         )
         .absolute()
         .inset_0();
+        (width, measure.into_any_element())
+    }
+
+    // PopupWindow.vue inside the editor group. A compact path stands in for
+    // the background views, so only the current page participates in hit testing.
+    pub(super) fn ozma_modal(&self, view: &View, title: &str, body: AnyElement, window: &mut Window, cx: &mut Context<Self>) -> AnyElement {
+        let p = self.ozma_palette();
+        let (width, measure) = Self::ozma_width("ozma-modal-width", view, window, cx);
+        let wide = width >= 640.;
+        let path = view.modal_path();
+        let header = row().h(px(islands::HEADER_HEIGHT)).px(px(islands::TREE_ROW_INSET)).gap(px(8.))
+            .bg(p.header).border_b_1().border_color(p.card_border)
+            .child(self.icon("layers", 16., 15., p.muted))
+            .child(div().id("ozma-modal-path").role(Role::Label).aria_label(path.clone()).flex_1().min_w_0().truncate().text_color(p.muted).text_size(px(12.))
+                .tooltip(self.title_tooltip(path.clone())).child(path))
+            .when(view.can_go_back(), |d| d.child(self.ozma_tool_icon("ozma-modal-close", "close", "Close", cx, Self::ozma_close_modal)));
+        let card = div().id(("ozma-modal", view.tab.0)).debug_selector(|| "ozma-modal".into())
+            .track_focus(&view.focus).role(Role::Dialog).aria_label(title.to_owned())
+            .flex().flex_col().flex_1().min_w_0().min_h_0().w_full().max_w(px(1360.)).overflow_hidden().bg(p.page)
+            .when(wide, |d| d.rounded(px(islands::CARD_RADIUS)).border_1().border_color(p.card_border).shadow_lg())
+            .child(header).child(body);
+        div().relative().flex().flex_col().items_center().flex_1().min_w_0().min_h_0().overflow_hidden()
+            .bg(crate::theme::color_mix(p.text, 0.06, p.page))
+            .when(wide, |d| d.px(px(width * 0.045)).py(px(islands::TREE_ROW_INSET)))
+            .child(measure).child(card).into_any_element()
+    }
+
+    pub(super) fn ozma_chrome(&self, view: &View, layout: Layout, title: &str, window: &mut Window, cx: &mut Context<Self>) -> Div {
+        let (width, measure) = Self::ozma_width("ozma-chrome-width", view, window, cx);
         let expanded = view.expanded_scope().is_some();
         let table = layout == Layout::Table && !expanded;
         let split = width < if table { 800. } else { 640. };
@@ -170,7 +199,7 @@ impl Workbench {
         let p = self.ozma_palette();
         let expanded = view.expanded_scope().is_some();
         let mut heading = row().flex_1().gap(px(7.)).when(width >= 640., |d| d.min_w(px(185.)));
-        if !expanded && !view.history.is_empty() && view.show_controls() && !view.dirty() {
+        if !expanded && view.can_go_back() {
             heading = heading.child(self.ozma_tool_icon("ozma-back", "arrow-left", "Back", cx, |wb, _, cx| wb.ozma_back(cx)));
         }
         let icon = match layout {

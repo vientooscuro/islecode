@@ -123,6 +123,7 @@ pub(super) struct View {
     layout: Layout,
     route: Route,
     history: Vec<navigation::Location>,
+    modals: Vec<navigation::Modal>,
     cache: cache::Cache,
     return_to: Option<(Layout, Option<Box<table::SavedGrid>>)>,
     nested: nested::Nested,
@@ -177,6 +178,7 @@ impl View {
             layout: Layout::Table,
             route,
             history: Vec::new(),
+            modals: Vec::new(),
             cache: Default::default(),
             return_to: None,
             nested: Default::default(),
@@ -283,6 +285,7 @@ impl View {
         self.frames.clear();
         self.search = Search::default();
         self.live = Default::default();
+        self.modals.clear();
         self.cache = Default::default();
         self.phase = Phase::Closed;
         self.copied_refs = None;

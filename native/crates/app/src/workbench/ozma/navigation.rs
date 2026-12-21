@@ -7,7 +7,9 @@ use gpui::{Bounds, ClickEvent, Context, MouseButton, MouseDownEvent, StatefulInt
 use std::{rc::Rc, sync::Arc};
 use serde_json::{Value, json};
 
+mod modal;
 mod prompts;
+pub(super) use modal::{Modal, WindowTarget};
 pub(super) use prompts::Choice;
 
 #[derive(Default)]
@@ -19,6 +21,8 @@ pub(super) struct Route {
     // target.new asks the worker for metadata. Only the initial visit
     // should also create a local draft from those defaults.
     pub seed_draft: bool,
+    pub window: WindowTarget,
+    pub deferred_panels: std::collections::BTreeSet<u64>,
     pub query: PageQuery,
 }
 
@@ -52,6 +56,7 @@ impl Route {
         }
         Some(Self {
             seed_draft: target["new"] == true,
+            window: WindowTarget::from_link(link),
             defaults: defaults.clone(),
             args: target["args"].clone(),
             target: Some(target),
@@ -208,10 +213,10 @@ impl View {
         // typing session. Intermediate reads need neither a grid nor a child snapshot.
         let mut typing = matches!(movement, PageMove::AutoFilters { .. });
         if matches!(movement, PageMove::AutoFilters { replace: true }) {
-            if self.history.last().is_some_and(|place| {
+            if !self.at_modal_start() && self.history.last().is_some_and(|place| {
                 place.route.args == args && place.route.query.offset == 0 && place.route.query.search.is_empty()
             }) {
-                self.history.pop();
+                self.pop_location();
                 typing = false;
             }
         } else if movement.filters() {
@@ -246,7 +251,7 @@ impl View {
     }
 
     pub(super) fn restore_location(&mut self) -> bool {
-        let Some(place) = self.history.pop() else { return false };
+        let Some(place) = self.pop_location() else { return false };
         self.cache.remove(place.cached);
         self.grid.columns = Default::default();
         self.route = place.route;
@@ -268,13 +273,30 @@ impl View {
 
     // A committed write invalidates the model. Keep the return position
     // prepared by remember_reload, never a cache entry containing old rows.
-    pub(super) fn result_route(&mut self, route: Route, replace: bool) {
+    pub(super) fn result_route(&mut self, mut route: Route, replace: bool) {
+        let Some(replace) = self.window_navigation(&mut route, replace) else { return };
         let previous = std::mem::replace(&mut self.route, route);
         let (layout, grid) = self.return_to.take().unwrap_or((self.layout, None));
         if !replace {
             self.history.push(Location { route: previous, layout, grid, related: self.nested.take_saved(), cached: None });
         }
         self.reset_navigation();
+    }
+
+    fn push_route(&mut self, route: Route, cx: &mut Context<Workbench>) -> bool {
+        let grid = self.model.as_ref().map(|m| self.grid.remember(m, self.detail));
+        self.remember_related();
+        let related = self.nested.take_saved();
+        let cached = self.cache_page(cx);
+        self.history.push(Location {
+            route: std::mem::replace(&mut self.route, route),
+            layout: self.layout,
+            grid,
+            related,
+            cached,
+        });
+        self.return_to = None;
+        cached.is_some()
     }
 
     fn reset_navigation(&mut self) {
@@ -305,10 +327,10 @@ impl View {
 
 impl Workbench {
     pub(super) fn ozma_back(&mut self, cx: &mut Context<Self>) {
-        let Some(view) = self.ozma.as_mut().filter(|v| v.idle() && !v.dirty() && v.visible()) else { return };
+        let Some(view) = self.ozma.as_mut().filter(|v| v.can_go_back()) else { return };
         let Some(cached) = view.history.last().map(|place| place.cached) else { return };
         if view.restore_cached(cached, cx) {
-            let place = view.history.pop().unwrap();
+            let place = view.pop_location().unwrap();
             view.route = place.route;
             view.layout = place.layout;
             view.sync_live(&self.host);
@@ -440,7 +462,7 @@ impl Workbench {
         self.ozma_open_route(route, link["target"] == "blank", link["target"] == "root" && link["replace"] == true, window, cx);
     }
 
-    pub(super) fn ozma_open_route(&mut self, route: Route, blank: bool, replace: bool, window: &mut Window, cx: &mut Context<Self>) {
+    pub(super) fn ozma_open_route(&mut self, mut route: Route, blank: bool, replace: bool, window: &mut Window, cx: &mut Context<Self>) {
         let Some(view) = self.ozma.as_mut() else { return };
         let modifiers = window.modifiers();
         let new_tab = if cfg!(target_os = "macos") { modifiers.platform } else { modifiers.control };
@@ -450,8 +472,16 @@ impl Workbench {
             return;
         }
         if view.dirty() {
-            self.ozma_error("Save or discard changes before opening another view.", cx);
+            self.ozma_error("Save or discard changes, or open the link in a new tab.", cx);
             return;
+        }
+        let was_modal = !view.modals.is_empty();
+        let Some(replace) = view.window_navigation(&mut route, replace) else {
+            cx.notify();
+            return;
+        };
+        if was_modal || !view.modals.is_empty() {
+            window.focus(&self.editor_focus, cx);
         }
         if replace {
             view.return_to = None;
@@ -460,20 +490,9 @@ impl Workbench {
             cx.notify();
             return;
         }
-        let grid = view.model.as_ref().map(|m| view.grid.remember(m, view.detail));
-        view.remember_related();
-        let related = view.nested.take_saved();
-        let cached = view.cache_page(cx);
-        view.history.push(Location {
-            route: std::mem::replace(&mut view.route, route),
-            layout: view.layout,
-            grid,
-            related,
-            cached,
-        });
-        view.return_to = None;
+        let cached = view.push_route(route, cx);
         view.navigate();
-        if cached.is_some() {
+        if cached {
             self.trim_ozma_cache();
         }
         cx.notify();
