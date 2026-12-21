@@ -94,7 +94,8 @@ function createRealtime(base, ticket, invalidate, advance) {
 	url.protocol = url.protocol === 'https:' ? 'wss:' : 'ws:';
 	const staged = new Map(), active = new Map(), listeners = new Map();
 	const heavy = new Map(), sockets = [];
-	let bytes = 0, closed = false, clearedSchema;
+	const revisions = new Map(), receivedAt = new WeakMap();
+	let bytes = 0, closed = false, clearedSchema, revisionSchema, lossEpoch = 0;
 
 	// The HTTP baseline, its pending update and the staged native page can all
 	// reference the same immutable objects. Only their owners keep them alive.
@@ -184,6 +185,7 @@ function createRealtime(base, ticket, invalidate, advance) {
 		const state = snapshot(value);
 		if (!state || closed) return;
 		if (paused) state.topics = {};
+		if (!receivedAt.has(state.topics)) receivedAt.set(state.topics, lossEpoch);
 		const page = { token: randomUUID(), session, scope, snapshot: state, projection, origin };
 		for (const previous of staged.values()) {
 			if (previous.session === session && previous.scope === scope) {
@@ -212,7 +214,10 @@ function createRealtime(base, ticket, invalidate, advance) {
 		// outstanding patch still waits for acceptance. Don't reveal its tail.
 		const { schema, topics } = page.snapshot;
 		if (!sockets.every(slot => slot.online && slot.latest.schema === schema)) return false;
+		const received = receivedAt.get(topics);
 		for (const key in topics) {
+			const known = revisions.get(key);
+			if (!known || known.latest > topics[key] || known.lostAt > received) return false;
 			let covered = false;
 			for (const slot of sockets) {
 				const revision = slot.latest.topics[key];
@@ -267,6 +272,7 @@ function createRealtime(base, ticket, invalidate, advance) {
 			for (const page of active.values()) {
 				if (page.snapshot.cursor !== cursor || page.kind || !page.wire) continue;
 				const next = !frame.fallback && apply(page.wire, frame);
+				if (next) receivedAt.set(next.raw.realtime.topics, lossEpoch);
 				if (!next) {
 					change(page, 'reload');
 				} else if (next.empty && !page.projection.bound) {
@@ -284,6 +290,21 @@ function createRealtime(base, ticket, invalidate, advance) {
 		}
 		const current = snapshot(frame, true);
 		if (!current) return;
+		// A topic can move between sockets or be shared by several. Keep its
+		// highest revision while subscribed. A lost revision (-1) invalidates
+		// baselines already received, including those awaiting native acceptance.
+		if (revisionSchema !== current.schema) {
+			revisions.clear();
+			revisionSchema = current.schema;
+		}
+		for (const key in current.topics) {
+			if (!slot.group.topics.has(key)) continue;
+			let known = revisions.get(key);
+			if (!known) revisions.set(key, known = { latest: 0, lostAt: 0 });
+			const revision = current.topics[key];
+			if (revision === -1) known.lostAt = ++lossEpoch;
+			else known.latest = Math.max(known.latest, revision);
+		}
 		slot.delay = 1000;
 		slot.latest = current;
 		slot.online = true;
@@ -361,6 +382,9 @@ function createRealtime(base, ticket, invalidate, advance) {
 
 	function sync() {
 		const groups = subscriptions(active.values()) || [];
+		for (const key of revisions.keys()) {
+			if (!groups.some(group => group.topics.has(key))) revisions.delete(key);
+		}
 		while (sockets.length > groups.length) stop(sockets.pop());
 		groups.forEach((group, index) => {
 			const slot = sockets[index];
@@ -371,7 +395,9 @@ function createRealtime(base, ticket, invalidate, advance) {
 			} else {
 				// A status from before a subscription gap cannot confirm the readded topic.
 				if (slot.latest) {
-					for (const key of group.topics) if (!slot.group.topics.has(key)) delete slot.latest.topics[key];
+					for (const key in slot.latest.topics) {
+						if (!group.topics.has(key) || !slot.group.topics.has(key)) delete slot.latest.topics[key];
+					}
 				}
 				slot.group = group;
 				if (slot.ws?.readyState === WebSocket.OPEN) {
@@ -439,6 +465,7 @@ function createRealtime(base, ticket, invalidate, advance) {
 		staged.clear();
 		active.clear();
 		listeners.clear();
+		revisions.clear();
 		for (const page of heavy.values()) release(page);
 		while (sockets.length) stop(sockets.pop());
 	}

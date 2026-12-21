@@ -811,3 +811,47 @@ test('realtime cannot restore a window evicted while the turn awaits authorizati
 	assert.deepEqual(adjacent.view.result.rows[2], row(12, 'current'));
 	assert.equal(f.reads.length, 4);
 });
+
+test('realtime keeps a shared topic revision after the reporting shard drops its subscription', async t => {
+	const f = await fixture(t);
+	const fixed = Object.fromEntries(Array.from({ length: 1799 }, () => [id(), 0]));
+	f.realtime = { schema: 1, topics: fixed, cursor: id() };
+	f.watch([(await f.load()).pageToken]);
+	await tick();
+	const [first] = f.sockets;
+	first.open();
+	const extra = id();
+	for (const revision of [1, -1]) {
+		f.row = row;
+		f.realtime = f.snapshot();
+		f.watch([(await f.load({}, 'a')).pageToken], 'a');
+		const topics = { [f.topic]: 0, [extra]: 0 };
+		f.realtime = { schema: 1, topics, cursor: id() };
+		let page = await f.load({}, 'b');
+		f.watch([page.pageToken], 'b');
+		await tick();
+		const second = f.sockets.at(-1);
+		second.open();
+		second.receive({ schema: 1, topics });
+		const reads = f.reads.length;
+		let offset = 10;
+		if (revision === -1) {
+			// The last subscriber left between runs. The old high revision is gone.
+			page = await f.load({ offset, cursor: page.cursor }, 'b');
+			assert.equal(f.reads.length, reads);
+			f.watch([page.pageToken], 'b');
+			offset += 10;
+		}
+		first.receive({ schema: 1, topics: { ...fixed, [f.topic]: revision } });
+		f.watch([], 'a');
+		first.receive({ schema: 1, topics: fixed });
+		second.receive({ schema: 1, topics });
+
+		f.row = n => row(n, 'fresh');
+		f.realtime = { schema: 1, topics: { ...topics, [f.topic]: 1 }, cursor: id() };
+		const adjacent = await f.load({ offset, cursor: page.cursor }, 'b');
+		assert.deepEqual(adjacent.view.result.rows[2], row(offset + 2, 'fresh'));
+		assert.equal(f.reads.length, reads + 1);
+		f.watch([], 'b');
+	}
+});
