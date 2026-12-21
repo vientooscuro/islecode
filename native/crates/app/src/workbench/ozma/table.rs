@@ -12,6 +12,7 @@ use std::{
 };
 
 const TECHNICAL: f32 = 44.;
+pub(super) const NARROW_COLUMN: f32 = 64.;
 
 pub(super) fn row_link_enabled(link: &Value) -> bool {
     (link.get("ref").unwrap_or(link)["name"].is_string() || link["action"].is_object() || link["href"].is_string() || link.is_string())
@@ -596,7 +597,7 @@ impl Workbench {
             .overflow_hidden()
             .flex()
             .items_center()
-            .px(px(12.))
+            .px(px(if w <= NARROW_COLUMN { ((w - 48.) * 0.5).min(4.) } else { 12. }))
             .text_align(align)
             .when(align == TextAlign::Right, |el| el.justify_end())
             .when(align == TextAlign::Center, |el| el.justify_center());
