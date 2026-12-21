@@ -63,6 +63,16 @@ async function handle({ type, index, text, mode, argumentsText }) {
 	return { result: display(await db.query(text, item, limit + 1, mode, undefined, args)), text };
 }
 
+function exportError(error) {
+	const message = error.message;
+	if ([
+		'The selection changed. Reload before exporting.', 'Too many entries to export', 'CSV export exceeds 32 MiB.',
+		'Check permissions before exporting.', 'CSV export is not enabled.', 'The export exceeds 32 MiB.',
+		'No document generator for this API endpoint.', 'Unexpected export format.',
+	].includes(message)) return message;
+	return 'Export failed. Check the connection, permissions and file format.';
+}
+
 parentPort.on('message', async message => {
 	if (message.type === 'watch') {
 		const { session, tokens } = message;
@@ -72,15 +82,19 @@ parentPort.on('message', async message => {
 	if (message.type === 'userView') {
 		const { session } = message;
 		const request = { session, generation };
+		const exporting = message.operation.type === 'export';
+		if (exporting) request.exportId = message.exportId;
 		try {
 			const result = await db.userView({ ...message, started: () => { request.generation = generation; } });
 			if (request.generation !== generation && !['save', 'action'].includes(message.operation.type)) {
 				parentPort.postMessage({ ...request, reload: true, error: 'Refresh the view to check for changes.' });
+			} else if (exporting) {
+				parentPort.postMessage({ ...request, bytes: result.bytes }, [result.bytes.buffer]);
 			} else {
 				parentPort.postMessage({ ...request, ...result });
 			}
 		} catch (error) {
-			const detail = String(error.message || 'Request failed');
+			const detail = exporting ? exportError(error) : String(error.message || 'Request failed');
 			parentPort.postMessage({ ...request, error: (password ? detail.replaceAll(password, '[hidden]') : detail).slice(0, 1000) });
 		}
 		return;
