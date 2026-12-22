@@ -1,0 +1,157 @@
+{
+	"name": "agent-permissions",
+	"displayName": "Agent Permissions",
+	"description": "What coding agents may do without asking, and what a repository makes run on this machine.",
+	"version": "1.0.0",
+	"publisher": "rscode",
+	"license": "LicenseRef-IsleCode-1.1",
+	"homepage": "https://github.com/vientooscuro",
+	"engines": {
+		"vscode": "^1.151.0"
+	},
+	"categories": [
+		"Other"
+	],
+	"main": "./extension.js",
+	"activationEvents": [
+		"workspaceContains:.claude/settings.json",
+		"workspaceContains:.claude/settings.local.json",
+		"workspaceContains:.mcp.json",
+		"workspaceContains:.cursor/hooks.json",
+		"workspaceContains:.cursor/mcp.json",
+		"workspaceContains:.cursor/environment.json",
+		"workspaceContains:.vscode/tasks.json",
+		"workspaceContains:.vscode/mcp.json",
+		"workspaceContains:.devcontainer/devcontainer.json",
+		"workspaceContains:.devcontainer.json",
+		"workspaceContains:.codex/config.toml"
+	],
+	"capabilities": {
+		"untrustedWorkspaces": {
+			"supported": "limited",
+			"description": "In an untrusted folder git is not run: a tracked local settings file and committed Git hooks are not listed."
+		},
+		"virtualWorkspaces": false
+	},
+	"contributes": {
+		"views": {
+			"islecode-agent-workspace": [
+				{
+					"id": "rscode.agentPermissions.view",
+					"name": "Permissions",
+					"icon": "$(shield)",
+					"contextualTitle": "Agent Permissions"
+				}
+			]
+		},
+		"viewsWelcome": [
+			{
+				"view": "rscode.agentPermissions.view",
+				"contents": "No agent settings here, and nothing in this folder runs by itself. Claude Code, Codex, MCP servers, hooks, folder-open tasks and dev container commands are listed when there are some.\n[Refresh](command:rscode.agentPermissions.refresh)"
+			}
+		],
+		"commands": [
+			{
+				"command": "rscode.agentPermissions.refresh",
+				"title": "Refresh",
+				"category": "Agent Permissions",
+				"icon": "$(refresh)"
+			},
+			{
+				"command": "rscode.agentPermissions.copyReport",
+				"title": "Copy Report",
+				"category": "Agent Permissions",
+				"icon": "$(copy)"
+			},
+			{
+				"command": "rscode.agentPermissions.markSeen",
+				"title": "Mark as Seen",
+				"category": "Agent Permissions",
+				"icon": "$(check-all)"
+			},
+			{
+				"command": "rscode.agentPermissions.open",
+				"title": "Open Rule",
+				"category": "Agent Permissions",
+				"icon": "$(go-to-file)"
+			},
+			{
+				"command": "rscode.agentPermissions.removeRule",
+				"title": "Remove Rule",
+				"category": "Agent Permissions",
+				"icon": "$(trash)"
+			},
+			{
+				"command": "rscode.agentPermissions.tighten",
+				"title": "Tighten...",
+				"category": "Agent Permissions",
+				"icon": "$(filter)"
+			}
+		],
+		"menus": {
+			"view/title": [
+				{
+					"command": "rscode.agentPermissions.markSeen",
+					"when": "view == rscode.agentPermissions.view",
+					"group": "navigation@1"
+				},
+				{
+					"command": "rscode.agentPermissions.copyReport",
+					"when": "view == rscode.agentPermissions.view",
+					"group": "navigation@2"
+				},
+				{
+					"command": "rscode.agentPermissions.refresh",
+					"when": "view == rscode.agentPermissions.view",
+					"group": "navigation@3"
+				}
+			],
+			"view/item/context": [
+				{
+					"command": "rscode.agentPermissions.markSeen",
+					"when": "view == rscode.agentPermissions.view && viewItem == unseen",
+					"group": "inline"
+				},
+				{
+					"command": "rscode.agentPermissions.tighten",
+					"when": "view == rscode.agentPermissions.view && viewItem =~ /tightenable/",
+					"group": "inline@1"
+				},
+				{
+					"command": "rscode.agentPermissions.removeRule",
+					"when": "view == rscode.agentPermissions.view && viewItem =~ /removable/",
+					"group": "inline@2"
+				},
+				{
+					"command": "rscode.agentPermissions.open",
+					"when": "view == rscode.agentPermissions.view && viewItem =~ /^entry/",
+					"group": "1_open@1"
+				},
+				{
+					"command": "rscode.agentPermissions.tighten",
+					"when": "view == rscode.agentPermissions.view && viewItem =~ /tightenable/",
+					"group": "2_change@1"
+				},
+				{
+					"command": "rscode.agentPermissions.removeRule",
+					"when": "view == rscode.agentPermissions.view && viewItem =~ /removable/",
+					"group": "2_change@2"
+				}
+			],
+			"commandPalette": [
+				{
+					"command": "rscode.agentPermissions.open",
+					"when": "false"
+				},
+				{
+					"command": "rscode.agentPermissions.removeRule",
+					"when": "false"
+				},
+				{
+					"command": "rscode.agentPermissions.tighten",
+					"when": "false"
+				}
+			]
+		}
+	}
+}
