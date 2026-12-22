@@ -5,6 +5,7 @@ const path = require('node:path');
 const ui = require('./ui');
 const derivedData = require('./lib/derived-data');
 const diagnostics = require('./lib/diagnostics');
+const archive = require('./lib/archive');
 const { absolutePath, containsPath, insideWorkspace } = require('./lib/safe');
 const { selectionArgs, report, destinationLabel, destinationSDK } = require('./lib/xcodebuild');
 const { isMac } = require('./lib/selection');
@@ -70,9 +71,12 @@ async function perform(env, action) {
 		if (signal.aborted || !current()) return;
 		const target = { ...selection, container };
 		if (action === 'build' && !extra.includes('-showBuildTimingSummary')) extra.push('-showBuildTimingSummary');
-		const args = [...selectionArgs(target, extra), ...extra, ...flags, action];
+		const signed = archive.withKey([...selectionArgs(target, extra), ...extra, ...flags, action], archive.keySettings(vscode.workspace.getConfiguration('rscode.xcode.distribution')));
+		if (signed.error) throw new Error(signed.error);
+		const { args } = signed;
 		const log = line => env.output.appendLine(line);
 		log(`${title} ${scheme} (${configuration}) · ${destinationLabel(destination)}`);
+		if (signed.source) log(`Signing with the ${signed.source}.`);
 		const result = await ui.waitForBuilds(env, options => ui.runBuild(env, args, options, current), {
 			cwd: root, signal, env: environment, onStdout: log, onStderr: log, report: report(action, target),
 		});

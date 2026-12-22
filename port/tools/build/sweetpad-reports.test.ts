@@ -148,3 +148,30 @@ test('an early SweetPad build cancellation cannot stop a replacement of the same
 	expect(stopped).toEqual(['App']);
 	monitor.dispose();
 });
+
+test('a run gets the arguments its trace prepares, and a refusal starts nothing', async () => {
+	const execute = require('./sweetpad-progress.js');
+	const manager = new EventEmitter();
+	let refuse = false;
+	const activate = async () => ({
+		beginSweetPadBuild: () => ({
+			finish() {},
+			buildArguments(args: string[]) {
+				if (refuse) throw new Error('The key is incomplete');
+				return [...args, '-key'];
+			},
+		}),
+	});
+	const monitor = observe({ extensions: { getExtension: () => ({ activate }) }, workspace: { isTrusted: true }, tasks: { taskExecutions: [] } }, manager);
+	await Promise.resolve();
+	manager.emit('buildSessionStarted', { command: 'launch', scheme: 'App' });
+	const started: any[] = [];
+	const spec = { command: 'xcodebuild', args: ['-scheme', 'App', 'build'] };
+	const run = () => execute(manager, { execute: (command: any) => started.push(command.args) }, spec);
+	await run();
+	expect([started, spec.args]).toEqual([[['-scheme', 'App', 'build', '-key']], ['-scheme', 'App', 'build']]);
+	refuse = true;
+	await expect(run()).rejects.toThrow('incomplete');
+	expect(started).toHaveLength(1);
+	monitor.dispose();
+});

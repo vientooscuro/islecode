@@ -28,9 +28,18 @@ exports.create = env => ({
 		const label = typeof destination?.type === 'string' ? require('./lib/xcodebuild').destinationLabel(destination) : undefined;
 		const container = env.container;
 		const session = env.reports.start({ action, scheme, configuration, destination: label, container, cancel });
-		if (!session?.progress) return session;
+		if (!session) return session;
+		const buildArguments = args => {
+			const { keySettings, withKey } = require('./lib/archive');
+			const signed = withKey(args, keySettings(require('vscode').workspace.getConfiguration('rscode.xcode.distribution')));
+			if (signed.error) throw new Error(signed.error);
+			if (signed.source) env.output.appendLine(`Signing with the ${signed.source}.`);
+			return signed.args;
+		};
+		if (!session.progress) return { ...session, buildArguments };
 		return {
 			...session,
+			buildArguments,
 			async withBuildProgress(command, readEnvironment, execute) {
 				const options = { env: {}, readEnvironment, onBuildProgress: session.progress };
 				try {

@@ -56,19 +56,46 @@ function archivePathFor({ home, scheme, date }) {
 
 const escapeXml = value => value.replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;');
 
-function exportOptionsPlist({ method, destination, teamId }) {
+const TEAM = /^[A-Z0-9]{10}$/;
+const BUNDLE = /^[A-Za-z0-9.-]+$/;
+const FINGERPRINT = /^[0-9A-F]{40}$/;
+const UUID = /^[0-9A-Fa-f]{8}(?:-[0-9A-Fa-f]{4}){3}-[0-9A-Fa-f]{12}$/;
+
+/**
+ * `manual` signs with an identity of the Keychain, by its SHA-1, and one profile for each bundle id of the archive:
+ * { certificate, profiles: [{ bundleId, uuid }] }. Without it Xcode signs by itself.
+ */
+function exportOptionsPlist({ method, destination, teamId, manual }) {
 	if (!Object.hasOwn(METHODS, method)) {
 		throw new Error(`Unknown export method: ${method}`);
 	}
 	if (!EXPORT_DESTINATIONS.includes(destination)) {
 		throw new Error(`Unknown export destination: ${destination}`);
 	}
-	const entries = [['method', method], ['destination', destination], ['signingStyle', 'automatic'], ...(teamId ? [['teamID', teamId]] : [])];
-	return `<?xml version="1.0" encoding="UTF-8"?>\n<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">\n<plist version="1.0">\n<dict>\n${entries.map(([key, value]) => `\t<key>${key}</key>\n\t<string>${escapeXml(value)}</string>`).join('\n')}\n</dict>\n</plist>\n`;
+	if (manual && (!TEAM.test(teamId ?? '') || !FINGERPRINT.test(manual.certificate) || manual.profiles.length === 0
+		|| manual.profiles.some(({ bundleId, uuid }) => !BUNDLE.test(bundleId) || !UUID.test(uuid)))) {
+		throw new Error('The export needs the team, the signing certificate and a provisioning profile for each bundle id.');
+	}
+	const entries = [['method', method], ['destination', destination], ['signingStyle', manual ? 'manual' : 'automatic'], ...(teamId ? [['teamID', teamId]] : []), ...(manual ? [['signingCertificate', manual.certificate]] : [])];
+	const profiles = manual ? `\n\t<key>provisioningProfiles</key>\n\t<dict>\n${manual.profiles.map(({ bundleId, uuid }) => `\t\t<key>${bundleId}</key>\n\t\t<string>${uuid}</string>`).join('\n')}\n\t</dict>` : '';
+	return `<?xml version="1.0" encoding="UTF-8"?>\n<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">\n<plist version="1.0">\n<dict>\n${entries.map(([key, value]) => `\t<key>${key}</key>\n\t<string>${escapeXml(value)}</string>`).join('\n')}${profiles}\n</dict>\n</plist>\n`;
 }
 
 function exportArgs({ archivePath, exportPath, optionsPath, auth = [] }) {
 	return ['-exportArchive', '-archivePath', archivePath, '-exportPath', exportPath, '-exportOptionsPlist', optionsPath, ...auth];
+}
+
+const keySettings = config => ({ keyPath: config.get('apiKeyPath') || undefined, keyId: config.get('apiKeyId') || undefined, issuerId: config.get('apiKeyIssuerId') || undefined });
+
+/**
+ * The arguments of a build with the API key beside -allowProvisioningUpdates: { args, source } or { error }. A build that
+ * asks for no updates, or brings its own key, stays as it is and has no source to name.
+ */
+function withKey(args, key) {
+	const at = args.indexOf('-allowProvisioningUpdates');
+	if (at < 0 || args.includes('-authenticationKeyPath')) return { args };
+	const auth = authArgs({ ...key, provisioning: false });
+	return auth.error ? auth : { args: [...args.slice(0, at + 1), ...auth.args, ...args.slice(at + 1)], source: auth.source };
 }
 
 // The Xcode account signed in on this Mac is the default. An API key is the user's own setting: its path and ids go to
@@ -123,4 +150,4 @@ function parseIssue(line) {
 	return bare ? { severity: bare[1], message: bare[2] } : undefined;
 }
 
-module.exports = { METHODS, genericDestination, archiveArgs, archivePathFor, exportOptionsPlist, exportArgs, authArgs, exportMethods, summarize, uploadConfirmation, parseIssue };
+module.exports = { METHODS, genericDestination, archiveArgs, archivePathFor, exportOptionsPlist, exportArgs, authArgs, keySettings, withKey, exportMethods, summarize, uploadConfirmation, parseIssue };

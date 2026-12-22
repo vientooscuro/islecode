@@ -3,6 +3,9 @@
 // create this way, and a readable cause for a signing error of xcodebuild. Nothing here runs anything or reads a secret.
 const { authArgs } = require('./archive');
 
+/** RSCode's own page, named before Xcode's in every message about an account. */
+const ACCOUNTS = 'Settings > Build, Execution, Debugging > Xcode > Apple Accounts';
+
 const PORTAL = 'https://developer.apple.com/account/resources';
 const LINKS = {
 	identifiers: `${PORTAL}/identifiers/list`,
@@ -93,7 +96,7 @@ function confirmation({ target, scheme, additionalTargets = [], bundleId, team, 
 }
 
 const CAUSES = [
-	{ test: /No Accounts|no account for team|Add a new account|No account found/i, title: 'No Apple account is available to xcodebuild', next: 'Sign in under Xcode > Settings > Accounts, or set the App Store Connect API key (rscode.xcode.distribution.apiKeyPath, apiKeyId, apiKeyIssuerId), then run the command again.' },
+	{ test: /No Accounts|no account for team|Add a new account|No account found/i, title: 'No Apple account is available to xcodebuild', next: `Add an App Store Connect API key in ${ACCOUNTS}, or sign in under Xcode > Settings > Accounts, then run the command again.` },
 	{ test: /Your team has no devices|no devices from which to generate a provisioning profile/i, title: 'The team has no registered device', next: 'Register a device: run the command again with "Register this device" chosen, or add one on the Devices page.', link: LINKS.devices },
 	{ test: /doesn.t include the currently selected device|does not include the currently selected device|doesn.t include .* device/i, title: 'The profile does not include this device', next: 'Run the command with device registration chosen, or add the device on the Devices page and update the profile.', link: LINKS.devices },
 	{ test: /doesn.t include signing certificate|no signing certificate|No signing certificate|Failed to create provisioning profile.*certificate|valid signing identities/i, title: 'No usable signing certificate', next: 'Run the command to let xcodebuild create a development certificate, or create or download one on the Certificates page. The private key must be in this Mac\'s keychain.', link: LINKS.certificates },
@@ -106,7 +109,7 @@ const CAUSES = [
 	{ test: /requires a development team|Signing for .* requires a development team/i, title: 'The target has no development team', next: 'Choose a team in Target Settings (Signing), then run the command again.' },
 	{ test: /Communication with Apple failed|network|timed out|offline|could not connect/i, title: 'xcodebuild could not reach Apple', next: 'Check the network connection and try again.' },
 	{ test: /PLA Update available|agreement/i, title: 'An agreement of the developer account is waiting', next: 'Accept the updated agreement on the Apple Developer website, then run the command again.', link: 'https://developer.apple.com/account' },
-	{ test: /Unable to (authenticate|process request)|authentication key|Invalid .* key|401|403/i, title: 'The Apple account or the API key was refused', next: 'Check the key path, key id and issuer id, and that the key has the Developer or Admin role. Without a key, sign in again under Xcode > Settings > Accounts.', link: LINKS.keys },
+	{ test: /Unable to (authenticate|process request)|authentication key|Invalid .* key|401|403/i, title: 'The Apple account or the API key was refused', next: `Check the key in ${ACCOUNTS}, and that it has the Developer or Admin role. Without a key, sign in again under Xcode > Settings > Accounts.`, link: LINKS.keys },
 ];
 
 /** Reads xcodebuild's output: `{ title, next, link, line }` for the first known signing error, else undefined. */
@@ -121,4 +124,4 @@ function explain(output) {
 	return undefined;
 }
 
-module.exports = { LINKS, outsideXcodebuild, updateArgs, confirmation, explain, NEEDS_REQUEST };
+module.exports = { ACCOUNTS, LINKS, outsideXcodebuild, updateArgs, confirmation, explain, NEEDS_REQUEST };

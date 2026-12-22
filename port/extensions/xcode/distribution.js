@@ -8,6 +8,7 @@ const path = require('node:path');
 const vscode = require('vscode');
 const archive = require('./lib/archive');
 const ui = require('./ui');
+const { ACCOUNTS } = require('./lib/provisioning');
 
 const LAST_KEY = 'rscode.xcode.lastArchive';
 const archivesRoot = () => path.join(os.homedir(), 'Library/Developer/Xcode/Archives');
@@ -87,7 +88,7 @@ async function pickArchive(env, title) {
 
 function authOrExplain() {
 	const config = settings();
-	const auth = archive.authArgs({ keyPath: config.get('apiKeyPath') || undefined, keyId: config.get('apiKeyId') || undefined, issuerId: config.get('apiKeyIssuerId') || undefined, provisioning: allowsProvisioning() });
+	const auth = archive.authArgs({ ...archive.keySettings(config), provisioning: allowsProvisioning() });
 	if (auth.error) {
 		vscode.window.showErrorMessage(auth.error);
 		return undefined;
@@ -120,7 +121,7 @@ function finish(result, ok, failure) {
 	if (result.code === 0) {
 		vscode.window.showInformationMessage(ok);
 	} else {
-		vscode.window.showErrorMessage(`${failure} (exit ${result.code}). If it asks for an account, sign in under Xcode Settings > Accounts or set the API key settings of rscode.xcode.distribution. See the Xcode output.`);
+		vscode.window.showErrorMessage(`${failure} (exit ${result.code}). If it asks for an account, add an API key in ${ACCOUNTS}, or sign in under Xcode > Settings > Accounts. See the Xcode output.`);
 	}
 }
 
@@ -132,6 +133,8 @@ async function archiveCommand(env) {
 	if (!chosen || chosen.missing.length > 0) {
 		return;
 	}
+	const auth = authOrExplain();
+	if (!auth) return;
 	const archivePath = archive.archivePathFor({ home: os.homedir(), scheme: chosen.scheme, date: new Date() });
 	await fs.promises.mkdir(path.dirname(archivePath), { recursive: true });
 	const configuration = settings().get('configuration') || undefined;
@@ -142,10 +145,11 @@ async function archiveCommand(env) {
 		destination: chosen.destination,
 		archivePath,
 		derivedDataPath: ui.derivedDataPath(env),
-		extra: allowsProvisioning() ? ['-allowProvisioningUpdates'] : [],
+		extra: allowsProvisioning() ? auth.args : [],
 	});
 	const destination = archive.genericDestination(chosen.destination).replace('generic/platform=', '').replace(',variant=', ' · ');
 	const report = { action: 'archive', container: env.container, scheme: chosen.scheme, configuration, destination };
+	if (allowsProvisioning()) env.output.appendLine(`Signing with the ${auth.source}.`);
 	const result = await stream(env, `Archiving ${chosen.scheme}`, args, { report });
 	if (result.aborted) {
 		return;
