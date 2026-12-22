@@ -529,7 +529,9 @@ test('the bundled destination item follows Catalyst, scheme changes and a return
 		bridge.text = 'Phone Simulator';
 		await Promise.resolve();
 		expect(item.command).toBe('rscode.xcode.chooseDestination');
-		expect(item.text).toBe('Phone Simulator');
+		// The app's own name for the device, whatever SweetPad's item says.
+		const simulator = '$(sweetpad-device-mobile-check) iOS Simulator';
+		expect(item.text).toBe(simulator);
 		await commands.chooseDestination(env);
 		expect(item.text).toBe('$(device-desktop) Mac Catalyst');
 		bridge.text = 'Reloaded Simulator';
@@ -537,16 +539,16 @@ test('the bundled destination item follows Catalyst, scheme changes and a return
 		const update = () => changed({ affectsConfiguration: (key: string) => key === 'sweetpad.build' });
 		state.config['sweetpad.build.scheme'] = 'Other';
 		update();
-		expect(item.text).toBe('Reloaded Simulator');
+		expect(item.text).toBe(simulator);
 		state.config['sweetpad.build.scheme'] = 'Probe';
 		update();
 		expect(item.text).toBe('$(device-desktop) Mac Catalyst');
 		state.config['sweetpad.build.destination'] = { id: 'second', type: 'iOSSimulator' };
 		update();
-		expect(item.text).toBe('Reloaded Simulator');
+		expect(item.text).toBe(simulator);
 		state.config['sweetpad.build.destination'] = { type: 'iOSSimulator', id: 'iossimulator-' + udid };
 		update();
-		expect(item.text).toBe('Reloaded Simulator');
+		expect(item.text).toBe(simulator);
 		state.config['sweetpad.build.destination'] = { id: 'local', type: 'macOS' };
 		update();
 		expect(item.text).toBe('$(device-desktop) My Mac');

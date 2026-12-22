@@ -1,0 +1,131 @@
+{
+	"name": "HTTP Response",
+	"scopeName": "text.http-response",
+	"patterns": [
+		{
+			"include": "#status"
+		},
+		{
+			"include": "#failure"
+		},
+		{
+			"include": "#warning"
+		},
+		{
+			"include": "#note"
+		},
+		{
+			"include": "#meta"
+		},
+		{
+			"include": "#headers"
+		},
+		{
+			"include": "#header"
+		},
+		{
+			"include": "#json"
+		},
+		{
+			"include": "#xml"
+		}
+	],
+	"repository": {
+		"status": {
+			"patterns": [
+				{
+					"match": "^(HTTP/[\\d.]+) ([123]\\d\\d)(.*)$",
+					"captures": {
+						"1": {
+							"name": "constant.language.version.http"
+						},
+						"2": {
+							"name": "constant.numeric.status.http markup.inserted.http"
+						},
+						"3": {
+							"name": "markup.bold.http"
+						}
+					}
+				},
+				{
+					"match": "^(HTTP/[\\d.]+) ([45]\\d\\d)(.*)$",
+					"captures": {
+						"1": {
+							"name": "constant.language.version.http"
+						},
+						"2": {
+							"name": "constant.numeric.status.http markup.deleted.http"
+						},
+						"3": {
+							"name": "invalid.illegal.status.http"
+						}
+					}
+				}
+			]
+		},
+		"failure": {
+			"match": "^Request Failed$",
+			"name": "markup.deleted.http"
+		},
+		"warning": {
+			"match": "^Warning: .*$",
+			"name": "markup.changed.http"
+		},
+		"note": {
+			"match": "^(Note|Redirect \\d+|Proxy|Time|Size|Receiving\\.\\.\\.|Sending\\.\\.\\.)\\b.*$",
+			"name": "meta.note.http"
+		},
+		"meta": {
+			"match": "^(GET|POST|PUT|PATCH|DELETE|HEAD|OPTIONS|TRACE|CONNECT|GRAPHQL|WEBSOCKET|GRPC) (\\S+)(.*)$",
+			"captures": {
+				"1": {
+					"name": "keyword.control.method.http"
+				},
+				"2": {
+					"name": "markup.underline.link.url.http"
+				},
+				"3": {
+					"name": "meta.environment.http"
+				}
+			}
+		},
+		"headers": {
+			"match": "^Headers \\(\\d+\\)$",
+			"name": "markup.heading.http entity.name.section.http"
+		},
+		"header": {
+			"match": "^    ([^:\\s]+)(:)(.*)$",
+			"captures": {
+				"1": {
+					"name": "entity.name.tag.header.http"
+				},
+				"2": {
+					"name": "punctuation.separator.header.http"
+				},
+				"3": {
+					"name": "constant.other.header-value.http"
+				}
+			}
+		},
+		"json": {
+			"begin": "^(?=[\\[{])",
+			"end": "(?=not)possible",
+			"contentName": "meta.embedded.block.json",
+			"patterns": [
+				{
+					"include": "source.json.comments"
+				}
+			]
+		},
+		"xml": {
+			"begin": "^(?=<)",
+			"end": "(?=not)possible",
+			"contentName": "meta.embedded.block.xml",
+			"patterns": [
+				{
+					"include": "text.xml"
+				}
+			]
+		}
+	}
+}

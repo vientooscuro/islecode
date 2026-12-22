@@ -92,6 +92,17 @@ async function buildAction(env, action) {
 
 const build = env => buildAction(env, 'build');
 const clean = env => buildAction(env, 'clean');
+
+/** For the workbench's Clean Build Folder, which found the projects; it goes on only after `true`. */
+async function cleanBuildFolder(env, paths) {
+	try {
+		return await require('./build').cleanFolder(env, paths);
+	} catch (error) {
+		if (error.name !== 'AbortError') vscode.window.showErrorMessage('Xcode: ' + error.message);
+		return false;
+	}
+}
+
 // When the console owns Run, leave unrelated builds, debug preparations and SweetPad sessions alone.
 const stop = env => {
 	const runs = env.runSignals;
@@ -180,4 +191,4 @@ async function profileInstruments(env) {
 	return require('./device-commands').profile(env);
 }
 
-module.exports = { run, runDevice, build, stop, clean, debug, test, chooseScheme, chooseDestination, applyScheme, applyDestination, openInXcode, openSimulator, pairDevice, profileInstruments };
+module.exports = { run, runDevice, build, stop, clean, cleanBuildFolder, debug, test, chooseScheme, chooseDestination, applyScheme, applyDestination, openInXcode, openSimulator, pairDevice, profileInstruments };

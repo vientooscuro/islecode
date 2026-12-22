@@ -111,6 +111,11 @@ pub fn set_proxy_authorization(authorization: Option<String>) {
     *PROXY_AUTHORIZATION.lock().unwrap() = authorization;
 }
 
+/// For a client that does not send through [`request`].
+pub fn proxy_authorization() -> Option<String> {
+    PROXY_AUTHORIZATION.lock().unwrap().clone()
+}
+
 pub struct Request<'a> {
     pub url: &'a str,
     pub method: &'a str,
@@ -171,7 +176,7 @@ impl Response {
 /// Sends the request and blocks the calling thread until the whole body arrived, gzip decoded.
 pub fn request(options: &Request) -> anyhow::Result<Response> {
     let proxy = current_session_proxy();
-    let authorization = PROXY_AUTHORIZATION.lock().unwrap().clone();
+    let authorization = proxy_authorization();
     send(options, proxy.as_ref(), authorization.as_deref())
 }
 

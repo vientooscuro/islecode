@@ -15,6 +15,9 @@
 		"html": {
 			"iconPath": "./html.svg"
 		},
+		"http": {
+			"iconPath": "./http.svg"
+		},
 		"image": {
 			"iconPath": "./image.svg"
 		},
@@ -161,6 +164,8 @@
 		"contents.json": "assets"
 	},
 	"languageIds": {
+		"http": "http",
+		"http-response": "http",
 		"python": "python",
 		"javascript": "javascript",
 		"javascriptreact": "javascript",

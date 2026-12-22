@@ -109,6 +109,11 @@ impl Commands {
         self.handlers.get(id).and_then(|stack| stack.last()).map(|(_, handler)| handler.clone())
     }
 
+    /// The app's own handler of `id`, under whatever an extension registered over it.
+    pub fn builtin(&self, id: &str) -> Option<Handler> {
+        self.handlers.get(id).and_then(|stack| stack.first()).map(|(_, handler)| handler.clone())
+    }
+
     pub fn ids(&self) -> impl Iterator<Item = &str> {
         self.handlers.keys().map(String::as_str)
     }

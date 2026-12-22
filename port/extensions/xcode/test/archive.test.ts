@@ -72,3 +72,12 @@ test('issues of xcodebuild output become problems', () => {
 	expect(a.parseIssue('error: Signing for "App" requires a development team.')).toEqual({ severity: 'error', message: 'Signing for "App" requires a development team.' });
 	expect(a.parseIssue('** ARCHIVE SUCCEEDED **')).toBeUndefined();
 });
+
+test('the key goes beside the provisioning updates of a build, and nothing else changes one', () => {
+	const args = ['-scheme', 'A', '-allowProvisioningUpdates', 'build'];
+	const key = { keyPath: '/k/AuthKey.p8', keyId: 'K1', issuerId: 'I1' };
+	expect(a.withKey(args, {})).toEqual({ args, source: 'Xcode account' });
+	expect(a.withKey(args, key)).toEqual({ args: ['-scheme', 'A', '-allowProvisioningUpdates', '-authenticationKeyPath', '/k/AuthKey.p8', '-authenticationKeyID', 'K1', '-authenticationKeyIssuerID', 'I1', 'build'], source: 'App Store Connect API key' });
+	expect(a.withKey(args, { keyPath: '/k' }).error).toMatch(/apiKeyId.*apiKeyIssuerId/);
+	for (const other of [['-scheme', 'A', 'build'], ['-allowProvisioningUpdates', '-authenticationKeyPath', '/mine', 'build']]) expect(a.withKey(other, key)).toEqual({ args: other });
+});

@@ -138,6 +138,29 @@ impl Drop for Repo {
 
 const TEN: &str = "1\n2\n3\n4\n5\n6\n7\n8\n9\n10\n";
 
+/// An edit of the same size in the second the index was written, which git finds only by the index's time.
+#[test]
+fn a_copied_index_still_shows_an_edit_from_the_second_it_was_written() {
+    let repo = Repo::empty("racy");
+    repo.git(&["config", "core.trustctime", "false"]);
+    let time = std::time::SystemTime::UNIX_EPOCH + std::time::Duration::new(1_700_000_000, 123_456_700);
+    let set_time = |path: &str| File::options().write(true).open(repo.path(path)).unwrap().set_modified(time).unwrap();
+    repo.write("a.txt", "one\n");
+    set_time("a.txt");
+    repo.git(&["add", "a.txt"]);
+    set_time(".git/index");
+    repo.write("a.txt", "two\n");
+    set_time("a.txt");
+
+    let copy = repo.path(".git/copy");
+    // As `fs::copy` does on Linux: the bytes without the time.
+    let bytes = |from: &Path, to: &Path| std::io::copy(&mut File::open(from)?, &mut File::create(to)?);
+    copy_index_by(bytes, &repo.path(".git/index"), &copy).unwrap();
+    assert_eq!(std::fs::metadata(&copy).unwrap().modified().unwrap(), std::fs::metadata(repo.path(".git/index")).unwrap().modified().unwrap());
+    let changed = repo.repository.text(&GitCommand::query(["diff-files", "--name-only"]).env("GIT_INDEX_FILE", copy.to_str().unwrap())).unwrap();
+    assert_eq!(changed.trim(), "a.txt");
+}
+
 #[test]
 fn resolving_checks_for_custom_markers_and_an_unmerged_index() {
     let repo = merging("custom markers");
