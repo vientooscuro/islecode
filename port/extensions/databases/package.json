@@ -2,6 +2,7 @@
   "name": "databases",
   "displayName": "Databases",
   "description": "Browse and query PostgreSQL, MySQL, MariaDB, MongoDB, SQLite, OzmaDB, and CSV or JSON files.",
+  "version": "1.6.0",
   "publisher": "rscode",
   "license": "LicenseRef-IsleCode-1.1",
   "engines": {
