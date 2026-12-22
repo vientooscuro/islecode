@@ -3,6 +3,7 @@
 //! Blocking: background threads only, in a trusted folder.
 use crate::{
     git_command::{GitCommand, GitError, GitRunner},
+    git_commit::copy_index,
     git_log::Oid,
 };
 use serde::{Deserialize, Serialize};
@@ -258,7 +259,7 @@ impl Store {
 
     fn try_snapshot(&self) -> Result<Snapshot, String> {
         let index = self.temporary();
-        match fs::copy(self.git_dir.join("index"), &index.0) {
+        match copy_index(&self.git_dir.join("index"), &index.0) {
             Err(error) if error.kind() != std::io::ErrorKind::NotFound => return Err(format!("The index is not readable: {error}")),
             _ => {}
         }

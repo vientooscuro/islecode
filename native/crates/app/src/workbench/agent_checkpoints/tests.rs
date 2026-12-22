@@ -92,6 +92,23 @@ fn a_turn_is_recorded_and_restored_without_touching_the_person_s_state() {
     assert!(fs::read_dir(test.root.join(".git")).unwrap().flatten().all(|entry| !entry.file_name().to_string_lossy().starts_with("islecode")));
 }
 
+/// Git of most Linux systems compares whole seconds.
+#[test]
+fn an_edit_of_the_same_size_and_time_as_the_index_is_seen() {
+    let test = TestRepository::new("checkpoint-racy");
+    let time = std::time::SystemTime::UNIX_EPOCH + std::time::Duration::from_secs(1_700_000_000);
+    let at_once = |path: &str| fs::OpenOptions::new().write(true).open(test.root.join(path)).unwrap().set_modified(time).unwrap();
+    test.git(&["config", "core.trustctime", "false"]);
+    test.write("a.txt", "one\n");
+    at_once("a.txt");
+    test.git(&["add", "a.txt"]);
+    let staged = test.git(&["write-tree"]);
+    test.write("a.txt", "two\n");
+    at_once("a.txt");
+    at_once(".git/index");
+    assert_ne!(store(&test.root).snapshot().unwrap().tree, staged.trim());
+}
+
 #[test]
 fn later_edits_are_merged_or_left_alone() {
     let test = TestRepository::new("checkpoint-later");

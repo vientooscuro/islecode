@@ -327,7 +327,7 @@ fn io_error(what: &str) -> impl Fn(std::io::Error) -> GitError {
 
 /// Copies an index with its modification time: git reads a file again when it changed no earlier than its index, so a
 /// newer copy hides an edit of the same size from the same second. `fs::copy` does not keep the time on Linux.
-fn copy_index(from: &Path, to: &Path) -> std::io::Result<()> {
+pub(crate) fn copy_index(from: &Path, to: &Path) -> std::io::Result<()> {
     copy_index_by(|from, to| std::fs::copy(from, to), from, to)
 }
 
