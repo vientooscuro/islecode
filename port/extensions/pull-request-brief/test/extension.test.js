@@ -108,3 +108,20 @@ test('says when there is nothing to describe', async t => {
 	assert.equal(await commands.get('rscode.pullRequestBrief.compose')(), undefined);
 	assert.deepEqual(seen.messages, ['There are no changes to describe.']);
 });
+
+test('a recorded run counts only for the state it ran on', async t => {
+	const root = temporary(t);
+	git(root, 'init', '-q', '-b', 'main');
+	commit(root, 'Base', { 'a.js': '1\n' });
+	write(root, { 'a.js': '2\n' });
+	const head = git(root, 'rev-parse', 'HEAD').trim();
+	const { fingerprint } = require('../../affected-tests/lib/repo');
+	const last = { root, base: head, head, fingerprint: await fingerprint(root, head), label: 'uncommitted changes', changed: 1, uncovered: [], passed: true, steps: [{ command: 'node --test', exit: 0 }] };
+	const { commands, vscode } = fake(root, temporary(t));
+	const api = { brief: options => require('../../affected-tests/lib/brief').brief(last, options) };
+	vscode.extensions = { getExtension: id => (id === 'rscode.affected-tests' ? { activate: async () => api } : undefined) };
+	const compose = async () => (await commands.get('rscode.pullRequestBrief.compose')()).getText();
+	assert.match(await compose(), /Passed on this working tree[\s\S]*`node --test`/);
+	write(root, { 'a.js': '3\n' });
+	assert.match(await compose(), /Not tested on this state of the code\. The last recorded run/);
+});
