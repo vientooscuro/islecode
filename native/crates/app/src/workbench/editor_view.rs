@@ -1769,6 +1769,7 @@ impl Workbench {
                             .children(self.inspect_tokens_widget(editor, metrics.content_left(), metrics.char_width, window))
                     }),
             )
+            .children(self.code_lens_widgets(editor, metrics.content_left(), metrics.char_width, cx))
             // Thread widgets are view zones: they show in an editor without the focus too (a diff's other side).
             .children(self.comment_thread_widgets(editor, metrics.content_left(), metrics.char_width, window, cx))
             // Overlay widgets: placed from the editor's right edge whichever side the minimap is on. Each code editor
@@ -1779,7 +1780,6 @@ impl Workbench {
                     .children(self.lightbulb_widget(editor, metrics.content_left(), metrics.char_width, cx))
                     .children(self.paste_widget(editor, metrics.content_left(), metrics.char_width, cx))
                     .children(self.inline_progress_widget(editor, metrics.content_left(), metrics.char_width, cx))
-                    .children(self.code_lens_widgets(editor, metrics.content_left(), metrics.char_width, cx))
                     .children(self.rename_widget(editor, metrics.content_left(), metrics.char_width, window, cx))
                     .children(self.suggest_widget(editor, metrics.content_left(), metrics.char_width, window, cx))
                     .children(self.find_options_widget(minimap_width, cx))

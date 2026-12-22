@@ -837,10 +837,10 @@ impl Workbench {
             _ => return None,
         };
         let setting = self.suggest_setting(editor, "editor.codeLensFontSize").as_f64().unwrap_or(0.);
-        let line_height = if setting < 5. { self.editors.viewport.line_height } else { self.code_lens_height() };
+        let line_height = if setting < 5. { self.editors.viewport.line_height } else { self.code_lens_height(editor, self.editors.viewport) };
         let family = self.suggest_setting(editor, "editor.codeLensFontFamily");
         let family = family.as_str().filter(|family| !family.is_empty()).unwrap_or(super::peek_view::UI_FONT).to_owned();
-        let label = div().absolute().bottom_0().left(px(content_left)).h(px(line_height)).whitespace_nowrap().font_family(family).text_size(px(self.code_lens_font_size())).line_height(px(line_height)).text_color(self.color("editorCodeLens.foreground")).child(title);
+        let label = div().absolute().bottom_0().left(px(content_left)).h(px(line_height)).whitespace_nowrap().font_family(family).text_size(px(self.code_lens_font_size(editor))).line_height(px(line_height)).text_color(self.color("editorCodeLens.foreground")).child(title);
         Some(div().h(px(height)).relative().child(label))
     }
 
