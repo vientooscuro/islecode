@@ -17,6 +17,48 @@ pub enum Page {
     /// The settings of the `[language]` block beside a sample; the general page has no language.
     CodeStyle(Option<&'static str>),
     ColorScheme(ColorArea),
+    /// Xcode's own settings, read from its tools.
+    #[cfg(target_os = "macos")]
+    Xcode(XcodePage),
+}
+
+impl Page {
+    /// The page has content of its own, so its category stays without a setting.
+    pub fn stands_alone(self) -> bool {
+        #[cfg(target_os = "macos")]
+        if let Page::Xcode(_) = self {
+            return true;
+        }
+        false
+    }
+
+    /// What a search finds the page by besides its name.
+    fn keywords(self) -> &'static str {
+        #[cfg(target_os = "macos")]
+        if let Page::Xcode(page) = self {
+            return page.keywords();
+        }
+        ""
+    }
+}
+
+#[cfg(target_os = "macos")]
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub enum XcodePage {
+    Accounts,
+    Locations,
+    Components,
+}
+
+#[cfg(target_os = "macos")]
+impl XcodePage {
+    fn keywords(self) -> &'static str {
+        match self {
+            XcodePage::Accounts => "xcode apple id account sign in login team app store connect api key signing upload",
+            XcodePage::Locations => "xcode derived data archives compilation cache command line tools xcode-select custom paths build location",
+            XcodePage::Components => "xcode platforms simulators runtimes sdk metal toolchain macos ios watchos tvos visionos",
+        }
+    }
 }
 
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -222,6 +264,17 @@ const TREE: &[Node] = &[
             leaf("build/debugger", "Debugger", &[section("", &["debug.*", "launch"]), section("Console", &["debug.console.*"])]),
             leaf("build/tests", "Tests", &[section("", &["testing.*"])]),
             leaf("build/tasks", "Tasks", &[section("", &["task.*"])]),
+            Node {
+                id: "build/xcode",
+                label: "Xcode",
+                page: Page::Settings,
+                sections: &[
+                    section("", &["rscode.xcode.applicationPath", "rscode.xcode.*"]),
+                    section("Diagnostics", &["rscode.xcode.diagnostics.*"]),
+                    section("Distribution", &["rscode.xcode.distribution.*"]),
+                ],
+                children: XCODE_PAGES,
+            },
         ],
     },
     Node {
@@ -247,6 +300,15 @@ const TREE: &[Node] = &[
     // The installed extensions follow as its categories.
     leaf("extensions", "Extensions", &[section("", &["extensions.autoUpdate", "extensions.*"])]),
 ];
+
+#[cfg(target_os = "macos")]
+const XCODE_PAGES: &[Node] = &[
+    Node { id: "build/xcode/accounts", label: "Apple Accounts", page: Page::Xcode(XcodePage::Accounts), sections: &[], children: &[] },
+    Node { id: "build/xcode/locations", label: "Locations", page: Page::Xcode(XcodePage::Locations), sections: &[], children: &[] },
+    Node { id: "build/xcode/components", label: "Components", page: Page::Xcode(XcodePage::Components), sections: &[], children: &[] },
+];
+#[cfg(not(target_os = "macos"))]
+const XCODE_PAGES: &[Node] = &[];
 
 const CODE_STYLE_SECTIONS: &[Section] = &[
     section("Tabs and Indents", &["editor.insertSpaces", "editor.tabSize", "editor.indentSize", "editor.detectIndentation", "editor.autoIndent", "editor.autoIndent*", "editor.trimAutoWhitespace"]),
@@ -368,6 +430,23 @@ pub(super) fn resolve(settings: &[Setting], exclude_advanced: bool, is_language:
     let mut resolver = Resolver { settings, exclude_advanced, is_language, claims: claims.into_iter() };
     let groups = TREE.iter().map(|node| resolver.node(node)).collect::<Vec<_>>().into_iter().filter(Group::is_page).collect();
     (groups, owned)
+}
+
+/// The pages without settings whose name or keywords have every word of `query`: no setting leads to them.
+pub fn matching_pages(root: &Group, query: &str) -> Vec<(String, String)> {
+    fn visit(group: &Group, words: &[String], found: &mut Vec<(String, String)>) {
+        let text = || format!("{} {}", group.label.to_lowercase(), group.page.keywords());
+        if group.page.stands_alone() && words.iter().all(|word| text().contains(word)) {
+            found.push((group.id.clone(), group.label.clone()));
+        }
+        group.children.iter().for_each(|child| visit(child, words, found));
+    }
+    let words: Vec<String> = query.split_whitespace().map(str::to_lowercase).collect();
+    let mut found = Vec::new();
+    if words.iter().any(|word| word.chars().count() > 2) {
+        visit(root, &words, &mut found);
+    }
+    found
 }
 
 /// Upstream leaves these to settings.json; the Islands design gives them a checkbox or a list of values.

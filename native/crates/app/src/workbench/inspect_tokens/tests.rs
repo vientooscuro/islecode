@@ -144,7 +144,8 @@ fn a_semantic_token_adds_its_table_and_strikes_the_textmate_rule_it_overrides() 
     let foreground = &inspection.tables[1][2];
     assert_eq!(foreground.0, "foreground");
     let Value_::ScopeRule { scope, selectors, .. } = &foreground.1 else { panic!("a TextMate rule styles {foreground:?}") };
-    assert_eq!(scope, "variable.other.readwrite");
+    // The TypeScript extension's `semanticTokenScopes` win over the default mapping.
+    assert_eq!(scope, "variable.other.readwrite.ts");
     assert!(selectors.contains(&"variable".to_string()), "{selectors:?}");
     let textmate = inspection.tables[2].iter().find(|(key, _)| key == "foreground").expect("the TextMate rule row");
     assert!(matches!(textmate.1, Value_::ThemeRule { struck: true, .. }), "{textmate:?}");

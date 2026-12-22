@@ -320,7 +320,7 @@ pub(crate) fn workspace_watches(folders: &[WorkspaceFolder], settings: &Settings
 
 /// Only the local user can select executables. Never take a toolchain from workspace or folder settings.
 #[cfg(target_os = "macos")]
-fn xcode_environment(configuration: &config::configuration::Configuration, env: &mut Vec<(String, String)>) -> Option<String> {
+pub(crate) fn xcode_environment(configuration: &config::configuration::Configuration, env: &mut Vec<(String, String)>) -> Option<String> {
     // extHostConfiguration.ts inspect().globalValue includes settings applied to all profiles.
     let key = Some("rscode.xcode.applicationPath");
     let Value::String(app) = configuration.local_user.get_value(key).or_else(|| configuration.application.get_value(key))? else { return None };

@@ -38,7 +38,7 @@ Use the buttons on the left or the default macOS shortcuts. **Project** (Cmd+1) 
 
 - **Git** (Cmd+9) opens Log, Console and Worktrees. Filter local branches, remotes and tags independently of the history search. Maximize the bottom panel for a larger graph, then restore the previous layout.
 - Select **Working Tree** in Log to review files by path or tree. Stage or unstage changes and commit the staged contents. A file with more edits on disk can appear in both lists. Select a commit to inspect its files and diff.
-- **Commit** (Cmd+K or Cmd+0) opens a separate view where checkboxes select files and hunks. Dock it in the side bar to review the diff in an editor. **Push** (Cmd+Shift+K) opens a preview. Source Control remains available from the Command Palette.
+- **Commit** (Cmd+K or Cmd+0) opens a separate view where checkboxes select files and hunks. Dock it in the side bar to review the diff in an editor. **Push** (Ctrl+Shift+K) opens a preview. Source Control remains available from the Command Palette.
 - In Islands, Cmd+K outside the terminal opens Commit even with the VS Code keymap. Use the Command Palette for commands that share this chord prefix, or bind them in `keybindings.json`. With the IDEA keymap, Escape in the Source Control message box returns to the editor and keeps the draft.
 
 ### Swift and Objective-C on macOS
@@ -49,6 +49,20 @@ Install Xcode and an iOS Simulator runtime. The macOS bundle includes the Swift,
 - Choose a scheme and destination, then use Run or F5. On a simulator, inspect the call stack, filter variables, evaluate expressions in the LLDB console and follow the app's CPU, memory and I/O. Use **Show Preview** for SwiftUI or UIKit and **Debug View Hierarchy** to inspect a running or paused debug build.
 - Open a string catalog, asset catalog or Core Data model to edit it visually. In Storyboard and XIB files, use **Add Object**, select a component, then edit its attributes, size, traits and connections. Control-drag between views to set up a constraint or a connection. Undo works on the source document.
 - **Design** estimates UIKit layout. **Frames** shows stored rectangles. **Render** uses a simulator with standard UIKit classes. **Update Frames** writes the measured rectangles to the document. Use **Identity** > **Show in Text** to jump to the selected object's XML or **Open as Text** for the entire file.
+- **Clean Build Folder** (Cmd+Shift+K on macOS) cleans the project of the active file. An Xcode project loses its derived data after a question. Cargo, SwiftPM, Gradle, CMake and similar tools run their own clean. JavaScript and Python output goes only when Git ignores it. On macOS the key replaces Delete Line, and Push is Ctrl+Shift+K. On Linux and Windows, run it from the Command Palette or the Terminal menu.
+- **Settings** > **Build, Execution, Debugging** > **Xcode** has three pages. **Locations** sets Derived Data, Archives, the compilation cache, the command line tools and custom paths. **Components** downloads and deletes simulator platforms and the Metal toolchain. **Apple Accounts** holds the account and the App Store Connect API key.
+
+#### Apple Account
+
+You can sign in with an Apple ID, password and verification code. The sign-in uses the private web protocol of Apple's own sign-in page, so Apple can change or block it at any time. The password is not sent or stored: Apple gets a proof of it. The session is kept in the login Keychain. An account that has only security keys cannot sign in here.
+
+The page lists your teams. An Account Holder or Admin can create an App Store Connect API key there, which the Xcode commands use for device builds, archives, export and upload.
+
+A free personal team cannot sign here, because it is not in App Store Connect. Xcode still signs for it.
+
+Without signing in you can edit, build, run on simulators, debug and use Locations, Components and Clean Build Folder. **Add API Key...** takes a key somebody else created. Without a key and an account, `xcodebuild` uses the accounts you added in Xcode.
+
+With the account signed in and no key set, a build for a device is signed with it. An installed certificate and profile are used first. When something is missing, a question names what Apple is asked to make: a certificate, a device, an app ID or a profile. Capabilities such as Sign in with Apple, app groups and iCloud containers have to be set up at the Apple Developer site first, and App Clips need Xcode's account. The project files do not change. **Export**, **Validate** and **Upload to App Store Connect** work with the account for iOS, tvOS, watchOS and visionOS. Mac apps still use Xcode's account. Apple may refuse an upload from this session. The build then goes through Apple's altool with an app-specific password, which is kept in the login Keychain until you sign out.
 
 The [integration report](port/plans/swift-objc-support.md#integration-evidence) covers the tested workflows, simulator limits and checks requiring an Apple account or a physical device.
 
@@ -87,7 +101,7 @@ The [ledger](port/ledger.md) tracks 442 parts and 236 milestone tasks. A part ma
 Each part counts once, even when several issues describe its gaps.
 
 - `workbench/contrib/webview` · 9 gaps · [#595](https://github.com/rokartur/rscode/issues/595), [#444](https://github.com/rokartur/rscode/issues/444), [#414](https://github.com/rokartur/rscode/issues/414), [#402](https://github.com/rokartur/rscode/issues/402), [#864](https://github.com/rokartur/rscode/issues/864), [#366](https://github.com/rokartur/rscode/issues/366), [#14](https://github.com/rokartur/rscode/issues/14)
-- `editor/browser` · 5 gaps · [#526](https://github.com/rokartur/rscode/issues/526), [#477](https://github.com/rokartur/rscode/issues/477), [#455](https://github.com/rokartur/rscode/issues/455), [#421](https://github.com/rokartur/rscode/issues/421), [#420](https://github.com/rokartur/rscode/issues/420)
+- `editor/browser` · 4 gaps · [#526](https://github.com/rokartur/rscode/issues/526), [#477](https://github.com/rokartur/rscode/issues/477), [#455](https://github.com/rokartur/rscode/issues/455), [#420](https://github.com/rokartur/rscode/issues/420)
 - `platform/globalKeybindings` · 2 gaps
 - `workbench/contrib/codeEditor` · 2 gaps · [#370](https://github.com/rokartur/rscode/issues/370), [#326](https://github.com/rokartur/rscode/issues/326)
 - `workbench/contrib/scm` · 2 gaps

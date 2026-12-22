@@ -101,7 +101,7 @@ fn warning(index: usize, line: &str, pos: usize, word: &str, from: usize, to: us
     };
     let mut marker = range(pos, pos + word.len());
     marker["severity"] = json!(4);
-    marker["source"] = json!("RSCode");
+    marker["source"] = json!(crate::product::name_short());
     marker["code"] = json!(format!("duplicate-{kind}"));
     marker["message"] = json!(format!("Duplicate {kind} '{word}'"));
     marker["fixes"] = json!([{
@@ -156,7 +156,7 @@ pub(super) fn duplicates(source: &str, outline: &crate::outline_model::OutlineMo
             let edit = json!({"startLineNumber": a.end.0, "startColumn": end, "endLineNumber": b.end.0, "endColumn": end});
             markers.push(json!({
                 "startLineNumber": name.start.0, "startColumn": name.start.1, "endLineNumber": name.end.0, "endColumn": name.end.1,
-                "source": "RSCode", "code": "duplicate-definition", "severity": 4,
+                "source": crate::product::name_short(), "code": "duplicate-definition", "severity": 4,
                 "message": format!("Identical {kind} '{}' already defined on line {}", second.name, a.start.0),
                 "fixes": [{"title": title, "edits": [{"range": edit, "text": ""}]}]
             }));

@@ -31,7 +31,7 @@ test('an empty window can create projects, choose Xcode and monitor apps', async
 	const { activate } = require('../extension');
 	await activate(context());
 	expect(contextKeys.get('rscode.xcode.active')).toBe(false);
-	expect([...registered.keys()].sort()).toEqual(['rscode.xcode.monitorApp', 'rscode.xcode.newProject', 'rscode.xcode.selectVersion', 'rscode.xcode.stopMonitoring']);
+	expect([...registered.keys()].sort()).toEqual(['rscode.xcode.cleanBuildFolder', 'rscode.xcode.monitorApp', 'rscode.xcode.newProject', 'rscode.xcode.selectVersion', 'rscode.xcode.stopMonitoring']);
 });
 
 test('an early status subscription follows the first project and registers commands only once', async () => {
@@ -91,7 +91,8 @@ test('active with a project: key true, commands and a dynamic debug provider', a
 	expect(contextKeys.get('rscode.xcode.active')).toBe(true);
 	const manifest = require('../package.json');
 	const declared = manifest.contributes.commands.map((c: any) => c.command).sort();
-	expect([...registered.keys()].sort()).toEqual(declared);
+	// The workbench's own command calls it, so no menu names it.
+	expect([...registered.keys()].sort()).toEqual([...declared, 'rscode.xcode.cleanBuildFolder'].sort());
 	expect(debugProviders).toEqual([{ type: 'rscode-xcode', provider: expect.anything(), kind: 2 }]);
 });
 
@@ -190,6 +191,7 @@ test('xcode keymap only through the setting', () => {
 	const { keybindings } = require('../package.json').contributes;
 	expect(keybindings.map((k: any) => k.key)).toEqual(['cmd+r', 'cmd+b', 'cmd+u', 'cmd+.', 'cmd+shift+k']);
 	for (const k of keybindings) expect(k.when).toContain('config.rscode.xcode.keymap == xcode');
+	expect(keybindings.at(-1).command).toBe('rscode.cleanBuildFolder');
 });
 
 test('an absent pinned workspace cannot redirect Build or Clean to the first project', async () => {

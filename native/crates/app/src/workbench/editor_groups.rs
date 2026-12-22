@@ -1085,6 +1085,18 @@ impl Workbench {
                         cx.stop_propagation();
                     }
                 });
+                let pressed_hitbox = hitbox.clone();
+                let pressed = workbench.clone();
+                window.on_mouse_event(move |event: &MouseDownEvent, phase, window, cx| {
+                    // A pinned column or sticky line blocks the mouse for the body below it, whose listener then does not run.
+                    if phase == DispatchPhase::Capture && pressed_hitbox.is_hovered(window) {
+                        pressed.update(cx, |workbench, cx| {
+                            if workbench.editors.id != group {
+                                workbench.pressed_inactive_group(group, event, window, cx);
+                            }
+                        });
+                    }
+                });
                 // UserView lists have their own scroll handlers, independent of the text editor.
                 if user_view {
                     return;
@@ -1101,16 +1113,20 @@ impl Workbench {
         // Capture listeners run in paint order: the body's, painted before its editors', activates the group before
         // a frame editor's press takes the focus in it (a guard painted last ran after and dropped that focus).
         body.capture_any_mouse_down(cx.listener(move |workbench, event: &MouseDownEvent, window, cx| {
-            // A single click activates the group in capture and places the caret in bubble. Only the latter belongs in Back.
-            let defer = workbench.editors.id != group && event.button == MouseButton::Left && workbench.keybindings.keymap == "idea";
-            workbench.history.defer_group_change = defer;
-            workbench.focus_group(group, window, cx);
-            if defer {
-                workbench.history.defer_group_change = false;
-                // The click may have left the caret in place. Record the activation only if the editor did not already do it.
-                cx.defer_in(window, |workbench, _, _| workbench.record_navigation(None));
-            }
+            workbench.pressed_inactive_group(group, event, window, cx);
         })).child(guard.absolute().inset_0())
+    }
+
+    fn pressed_inactive_group(&mut self, group: u32, event: &MouseDownEvent, window: &mut Window, cx: &mut Context<Self>) {
+        // A single click activates the group in capture and places the caret in bubble. Only the latter belongs in Back.
+        let defer = self.editors.id != group && event.button == MouseButton::Left && self.keybindings.keymap == "idea";
+        self.history.defer_group_change = defer;
+        self.focus_group(group, window, cx);
+        if defer {
+            self.history.defer_group_change = false;
+            // The click may have left the caret in place. Record the activation only if the editor did not already do it.
+            cx.defer_in(window, |workbench, _, _| workbench.record_navigation(None));
+        }
     }
 
     /// The text area of a group that is not active got its size (see `editor_laid_out`).
