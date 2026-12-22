@@ -532,7 +532,12 @@ exports.activate = (context, vscode = require('vscode')) => {
 	if (treeView.visible && stale) {
 		void refresh();
 	}
-	return { settled: () => scanning?.promise, compared: () => comparing?.promise };
+	// `brief` is read-only, for Pull Request Brief.
+	return {
+		settled: () => scanning?.promise,
+		compared: () => comparing?.promise,
+		brief: (folder, options) => require('./lib/brief').brief(folder, { storage: path.join(context.globalStorageUri.fsPath, 'conflicts'), ...options }),
+	};
 };
 
 // Awaited at shutdown, so the private repositories do not stay in the temporary folder.
