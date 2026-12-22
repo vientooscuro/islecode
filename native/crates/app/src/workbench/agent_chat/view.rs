@@ -286,6 +286,7 @@ impl Workbench {
                             wb.agent_chat.active_mut().detail = Some(Attachment {
                                 label: "Your Message".into(),
                                 text: question.clone(),
+                                ..Default::default()
                             });
                             cx.notify();
                         })),
@@ -319,6 +320,7 @@ impl Workbench {
                             session.detail = Some(Attachment {
                                 label: "Agent Steps".into(),
                                 text: turn.actions.join("\n").into(),
+                                ..Default::default()
                             });
                             cx.notify();
                         }
@@ -354,6 +356,7 @@ impl Workbench {
                         wb.agent_chat.active_mut().detail = Some(Attachment {
                             label: format!("{name} · Answer"),
                             text: text.clone(),
+                            ..Default::default()
                         });
                         cx.notify();
                     })),
@@ -467,10 +470,15 @@ impl Workbench {
             .child(self.list_scroll_layer(ListId::AgentChat, cx))
     }
 
-    fn agent_detail(&self, title: String, text: SharedString, cx: &mut Context<Self>) -> Div {
+    fn agent_detail(&self, title: String, text: SharedString, query: &[super::query_view::Block], window: &Window, cx: &mut Context<Self>) -> Div {
         self.text_selection.begin(DETAIL);
-        let content = gpui::StyledText::new(text.clone());
-        let selection = self.selectable_text(DETAIL, content.layout(), text.clone(), "");
+        let content = if query.is_empty() {
+            let content = gpui::StyledText::new(text.clone());
+            let selection = self.selectable_text(DETAIL, content.layout(), text.clone(), "");
+            div().relative().child(selection).child(content)
+        } else {
+            self.agent_query_blocks(query, window)
+        };
         let preview = self
             .agent_chat
             .active()
@@ -485,7 +493,7 @@ impl Workbench {
             .py_1()
             .text_size(px(12.))
             .on_mouse_down(MouseButton::Left, |_, window, cx| window.blur(cx))
-            .child(div().relative().child(selection).child(content));
+            .child(content);
         let body = self.text_selection_root(DETAIL, body, cx);
         div()
             .flex_1()
@@ -504,7 +512,7 @@ impl Workbench {
             .child(self.scrollable(DETAIL, None, body, cx).flex_1())
     }
 
-    fn agent_permission(&self, permission: &Approval, cx: &mut Context<Self>) -> Div {
+    fn agent_permission(&self, permission: &Approval, window: &Window, cx: &mut Context<Self>) -> Div {
         let session = self.agent_chat.active();
         let id = permission.id;
         let key = session.key.clone();
@@ -534,7 +542,7 @@ impl Workbench {
             .min_h_0()
             .flex()
             .flex_col()
-            .child(self.agent_detail(format!("Approval Required · {}", permission.title), permission.detail.clone(), cx))
+            .child(self.agent_detail(format!("Approval Required · {}", permission.title), permission.detail.clone(), &[], window, cx))
             .child(buttons)
     }
 
@@ -634,6 +642,7 @@ impl Workbench {
                                         s.detail = Some(Attachment {
                                             label: item.label.clone(),
                                             text: item.text.clone(),
+                                            ..Default::default()
                                         });
                                     }
                                     cx.notify();
@@ -851,13 +860,13 @@ impl Workbench {
             .child(self.agent_header(cx));
         if let Some(request) = session.job.as_ref().and_then(|j| j.permission.as_ref()) {
             return panel.child(match &request.reply {
-                Answer::File(_) => self.agent_permission(request, cx),
+                Answer::File(_) => self.agent_permission(request, window, cx),
                 Answer::Query(pending) => self.agent_query_permission(request, pending, window, cx),
             });
         }
         if let Some(detail) = &session.detail {
             let text = detail.text.clone();
-            return panel.child(self.agent_detail(detail.label.clone(), text.clone(), cx)).child(
+            return panel.child(self.agent_detail(detail.label.clone(), text.clone(), &detail.query, window, cx)).child(
                 div()
                     .flex()
                     .flex_none()

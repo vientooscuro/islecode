@@ -423,6 +423,7 @@ impl Workbench {
                     s.detail = Some(Attachment {
                         label: format!("{} · Provider Status", provider_name(provider)),
                         text: format!("{result}\n\n{} · {extension}", provider.extension_id()).into(),
+                        ..Default::default()
                     });
                     cx.notify();
                 }

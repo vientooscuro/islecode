@@ -180,6 +180,7 @@ impl Workbench {
                                     path.display()
                                 )
                                 .into(),
+                                ..Default::default()
                             });
                         } else if create {
                             session.root = None;
@@ -205,6 +206,7 @@ impl Workbench {
                     tree.root.display()
                 )
                 .into(),
+                ..Default::default()
             });
         });
     }
@@ -483,6 +485,7 @@ impl Workbench {
             session.detail = Some(Attachment {
                 label: report.label.clone(),
                 text: report.text.clone(),
+                ..Default::default()
             });
         }
     }

@@ -20,6 +20,8 @@ mod capabilities;
 pub(super) use capabilities::provider_status;
 mod data;
 pub(super) use data::{DataRequest, Query, Source, ViewKind, hidden};
+mod sql;
+pub(super) use sql::{Line as QueryLine, lines as query_lines};
 mod steps;
 #[cfg(unix)]
 mod tools;

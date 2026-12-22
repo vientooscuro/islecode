@@ -31,6 +31,7 @@ mod history;
 mod import;
 mod media;
 mod provider_log;
+mod query_view;
 mod teamwork;
 pub(super) use history::private_storage_key;
 mod selection;
@@ -177,9 +178,12 @@ struct ContextItem {
     roots: Vec<PathBuf>,
 }
 
+#[derive(Default)]
 struct Attachment {
     label: String,
     text: SharedString,
+    /// The parts of a query, shown instead of the plain text.
+    query: Vec<query_view::Block>,
 }
 
 pub(super) struct ReviewGuard {
@@ -396,6 +400,7 @@ pub(super) struct AgentChat {
     imports: import::Imports,
     detail_page: Option<(String, u64)>,
     models: [Option<(Cli, Vec<String>)>; 2],
+    queries: query_view::Queries,
     /// The databases as last asked, for the first screen.
     sources: source::Sources,
     pub(super) start: start::Start,
@@ -418,6 +423,7 @@ impl AgentChat {
             imports: Default::default(),
             detail_page: None,
             models: Default::default(),
+            queries: Default::default(),
             sources: Default::default(),
             start: start::Start::new(cx),
             reveal: Default::default(),
@@ -426,6 +432,9 @@ impl AgentChat {
             #[cfg(test)]
             rows_drawn: Default::default(),
         }
+    }
+    pub(super) fn theme_changed(&self) {
+        self.queries.clear();
     }
     fn active(&self) -> &Session {
         &self.chats[0]

@@ -1,8 +1,8 @@
 //! A connected database in a chat: the attached source, the bridge to the extension that owns the connection,
 //! and the consent for each query. The worker only waits for a text, so every way out of here either answers
 //! or drops its sender.
-use super::super::{editor_options::FONT_FAMILY, editor_view::font_info::resolve_family};
 use super::card::{Card, Loaded, MAX_ROWS, one_line, release};
+use super::query_view::blocks;
 use super::view::DETAIL;
 use super::*;
 use agent_runtime::{DataRequest, Query, Source};
@@ -557,24 +557,12 @@ impl Workbench {
 
     pub(super) fn agent_query_permission(&self, permission: &Approval, pending: &Pending, window: &Window, cx: &mut Context<Self>) -> Div {
         let muted = self.foreground_or("descriptionForeground");
-        let text = permission.detail.clone();
         self.text_selection.begin(DETAIL);
-        let content = gpui::StyledText::new(text.clone());
-        let selection = self.selectable_text(DETAIL, content.layout(), text, "");
         let query = div()
-            .id("agents-query")
-            .debug_selector(|| "agents-query".into())
-            .role(Role::Group)
-            .aria_label("Query")
+            .id("agents-query-text")
             .mx_2()
-            .p_2()
-            .rounded(px(self.ui_radius(6.)))
-            .bg(self.color("textCodeBlock.background"))
-            .font_family(resolve_family(&self.global_editor_option(&FONT_FAMILY), window))
-            .text_size(px(12.))
-            .line_height(px(18.))
             .on_mouse_down(MouseButton::Left, |_, window, cx| window.blur(cx))
-            .child(div().relative().child(selection).child(content));
+            .child(self.agent_query_blocks(&blocks(&pending.query, &pending.source), window));
         let query = self.text_selection_root(DETAIL, query, cx);
         let (key, id) = (self.agent_chat.active().key.clone(), permission.id);
         let mut button = |button_id: &'static str, label: &'static str, consent| {
