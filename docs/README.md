@@ -105,7 +105,7 @@ A model knows the stock library. The port uses a fork, a pin or only a part of i
 
 | Library | What differs | Read |
 |---|---|---|
-| GPUI | gpui-fast, a fork with Retained Mode: a view keeps its last frame until it calls `cx.notify()`. The crates the port changes are copies in `native/vendor/gpui-fast`. The port does not use GPUI's actions and keymap. | ARCHITECTURE.md, "GPUI as the port uses it"; `native/vendor/README.md` |
+| GPUI | gpui-fast, a fork with Retained Mode: a view keeps its last frame until it calls `cx.notify()`. The crates the port changes are copies in `native/vendor/gpui-fast`. One of the changes, `Window::pressed_control`, is the control under the last mouse down, which the popovers of quick inputs hang from. The port does not use GPUI's actions and keymap. | ARCHITECTURE.md, "GPUI as the port uses it"; `native/vendor/README.md` |
 | Bun | The extension host runs on Bun 1.4.5, not Node. Each difference is a patch in `port/patches`, gated on `process.versions.bun`. `--node` is the control. | [extension-host.md](extension-host.md); `port/notes.md`, "Bun (1.4.5) as the extension host runtime" |
 | libghostty-vt | The terminal screen, from a fork of libghostty-rs pinned by commit in `native/crates/ghostty_vt/Cargo.toml`. It needs Zig 0.17 to build. Its key encoder is not used. | [terminal.md](terminal.md) |
 | Web views | No wry. Each OS has its own: WKWebView, WebKitGTK, WebView2. | [webviews.md](webviews.md) |
