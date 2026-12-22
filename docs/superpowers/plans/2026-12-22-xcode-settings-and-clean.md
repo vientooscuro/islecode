@@ -15,7 +15,7 @@ Decisions of the director:
 
 ## Task 1: Clean Build Folder (branch `xcode-clean`)
 
-Files: new `native/crates/app/src/clean_build.rs` (pure: detection and plan), new `native/crates/app/src/workbench/clean_build.rs` (command, confirmation, run), `workbench/commit_view.rs` (Push key), `port/extensions/xcode` (`package.json`, `commands.js`, new `lib/derived-data.js`), `port/tools/generate/idea-keymap`, menus and palette.
+Files: new `native/crates/app/src/clean_build.rs` (pure: detection and plan), new `native/crates/app/src/workbench/clean_build.rs` (command, confirmation, run), `app/src/workbench/commit_view.rs` (Push key), `port/extensions/xcode` (`package.json`, `commands.js`, new `lib/derived-data.js`), `port/tools/generate/idea-keymap`, menus and palette.
 
 1. Command `rscode.cleanBuildFolder`, title `Clean Build Folder`, in the palette and beside the build entries of the menu bar.
 2. The project is the nearest ancestor of the active file, inside its workspace folder, that has a marker; without an active file, the workspace folder. Several projects at one level run in turn.
@@ -29,7 +29,7 @@ Checks: unit tests of detection, order, the git filter, symlinks and every refus
 
 ## Task 2: page scaffold, Locations and Components (branch `xcode-settings`)
 
-Files: `settings_editor/islands.rs` (node `xcode` with three pages, macOS only), new `native/crates/app/src/xcode_settings.rs` and `xcode_settings/{locations,components}.rs` (pure parsing and arguments), new `workbench/settings_editor_view/xcode.rs` and `xcode/{locations,components}.rs` (cards after the owner's screenshots: rounded card, title, grey second line, control on the right).
+Files: `app/src/settings_editor/islands.rs` (node `xcode` with three pages, macOS only), new `native/crates/app/src/xcode_settings.rs` and `xcode_settings/{locations,components}.rs` (pure parsing and arguments), new `app/src/workbench/settings_editor_view/xcode.rs` and `xcode/{locations,components}.rs` (cards after the owner's screenshots: rounded card, title, grey second line, control on the right).
 
 1. Categories without settings must survive the tree builder, the search and Back and Forward.
 2. Locations: Derived Data, Archives, Compilation Cache, Command Line Tools, Custom Paths. Each location shows Default or Custom, the path and an arrow that reveals it in Finder. Values are Xcode's own preferences (`com.apple.dt.Xcode`). Confirm each key in the installed Xcode's frameworks; a key that is not confirmed is read-only or left out, and the report names it.
@@ -87,7 +87,7 @@ Checks: scripted transport for reserve, parts, commit, refusal, cancel and a for
 
 ## Task 3b: Apple Accounts page (branch `xcode-settings`, after 2 and 3a)
 
-Files: `workbench/settings_editor_view/xcode/accounts.rs`, `xcode_settings/accounts.rs`, `port/extensions/xcode/build.js` and the other callers of `xcodebuild`.
+Files: `app/src/workbench/settings_editor_view/xcode/accounts.rs`, `app/src/xcode_settings/accounts.rs`, `port/extensions/xcode/build.js` and the other callers of `xcodebuild`.
 
 1. Empty state after the owner's screenshot: Apple logo, `Sign in to your Apple Account`, second line, `Sign In...`; under it `Add API Key...`.
 2. The form: Apple ID, password (masked, no undo history, no accessibility value, cleared when it is sent or closed), then the code with `Resend Code` and `Text Me`. Errors show in the form.
