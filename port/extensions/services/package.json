@@ -1,0 +1,189 @@
+{
+	"name": "services",
+	"displayName": "Running Services",
+	"description": "The development servers, watchers and containers that listen on a port: which project and branch they belong to, who started them, and a safe way to stop them.",
+	"version": "1.0.0",
+	"publisher": "rscode",
+	"license": "LicenseRef-IsleCode-1.1",
+	"engines": {
+		"vscode": "^1.151.0"
+	},
+	"categories": [
+		"Other"
+	],
+	"main": "./extension.js",
+	"activationEvents": [],
+	"capabilities": {
+		"untrustedWorkspaces": {
+			"supported": "limited",
+			"description": "In an untrusted workspace git is not run, so other worktrees are not told apart."
+		},
+		"virtualWorkspaces": false
+	},
+	"contributes": {
+		"views": {
+			"islecode-agent-workspace": [
+				{
+					"id": "rscode.services.view",
+					"name": "Running Services",
+					"icon": "$(server-process)"
+				}
+			]
+		},
+		"viewsWelcome": [
+			{
+				"view": "rscode.services.view",
+				"contents": "Looking for listening processes...",
+				"when": "rscode.services.state == loading"
+			},
+			{
+				"view": "rscode.services.view",
+				"contents": "Nothing is listening on a port.\nIf a run fails with EADDRINUSE or \"address already in use\", find what holds the port.\n[Free a Port...](command:rscode.services.freePort)",
+				"when": "rscode.services.state == empty"
+			},
+			{
+				"view": "rscode.services.view",
+				"contents": "Listening processes could not be read.\n[Refresh](command:rscode.services.refresh)",
+				"when": "rscode.services.state == failed"
+			},
+			{
+				"view": "rscode.services.view",
+				"contents": "Running Services is available on macOS and Linux.",
+				"when": "rscode.services.state == unsupported"
+			}
+		],
+		"commands": [
+			{
+				"command": "rscode.services.freePort",
+				"title": "Free a Port...",
+				"category": "Running Services",
+				"icon": "$(search)"
+			},
+			{
+				"command": "rscode.services.refresh",
+				"title": "Refresh",
+				"category": "Running Services",
+				"icon": "$(refresh)"
+			},
+			{
+				"command": "rscode.services.stopOrphaned",
+				"title": "Stop All Orphaned in This Project...",
+				"category": "Running Services",
+				"icon": "$(clear-all)"
+			},
+			{
+				"command": "rscode.services.openInBrowser",
+				"title": "Open in Browser",
+				"category": "Running Services",
+				"icon": "$(globe)"
+			},
+			{
+				"command": "rscode.services.copyUrl",
+				"title": "Copy URL",
+				"category": "Running Services",
+				"icon": "$(copy)"
+			},
+			{
+				"command": "rscode.services.showCommand",
+				"title": "Show Command and Environment Names",
+				"category": "Running Services",
+				"icon": "$(info)"
+			},
+			{
+				"command": "rscode.services.goToTerminal",
+				"title": "Go to Terminal",
+				"category": "Running Services",
+				"icon": "$(terminal)"
+			},
+			{
+				"command": "rscode.services.stop",
+				"title": "Stop...",
+				"category": "Running Services",
+				"icon": "$(debug-stop)"
+			}
+		],
+		"menus": {
+			"view/title": [
+				{
+					"command": "rscode.services.stopOrphaned",
+					"when": "view == rscode.services.view && rscode.services.orphans",
+					"group": "navigation@1"
+				},
+				{
+					"command": "rscode.services.freePort",
+					"when": "view == rscode.services.view && rscode.services.state != unsupported",
+					"group": "navigation@2"
+				},
+				{
+					"command": "rscode.services.refresh",
+					"when": "view == rscode.services.view && rscode.services.state != unsupported",
+					"group": "navigation@3"
+				}
+			],
+			"view/item/context": [
+				{
+					"command": "rscode.services.openInBrowser",
+					"when": "view == rscode.services.view && viewItem =~ /\\.web/",
+					"group": "inline@1"
+				},
+				{
+					"command": "rscode.services.goToTerminal",
+					"when": "view == rscode.services.view && viewItem =~ /\\.terminal/",
+					"group": "inline@2"
+				},
+				{
+					"command": "rscode.services.stop",
+					"when": "view == rscode.services.view && viewItem =~ /\\.stop/",
+					"group": "inline@3"
+				},
+				{
+					"command": "rscode.services.openInBrowser",
+					"when": "view == rscode.services.view && viewItem =~ /\\.web/",
+					"group": "1_open@1"
+				},
+				{
+					"command": "rscode.services.copyUrl",
+					"when": "view == rscode.services.view && viewItem =~ /^(service|container)/",
+					"group": "1_open@2"
+				},
+				{
+					"command": "rscode.services.showCommand",
+					"when": "view == rscode.services.view && viewItem =~ /^service/",
+					"group": "2_inspect@1"
+				},
+				{
+					"command": "rscode.services.goToTerminal",
+					"when": "view == rscode.services.view && viewItem =~ /\\.terminal/",
+					"group": "2_inspect@2"
+				},
+				{
+					"command": "rscode.services.stop",
+					"when": "view == rscode.services.view && viewItem =~ /\\.stop/",
+					"group": "3_stop@1"
+				}
+			],
+			"commandPalette": [
+				{
+					"command": "rscode.services.openInBrowser",
+					"when": "false"
+				},
+				{
+					"command": "rscode.services.copyUrl",
+					"when": "false"
+				},
+				{
+					"command": "rscode.services.showCommand",
+					"when": "false"
+				},
+				{
+					"command": "rscode.services.goToTerminal",
+					"when": "false"
+				},
+				{
+					"command": "rscode.services.stop",
+					"when": "false"
+				}
+			]
+		}
+	}
+}
