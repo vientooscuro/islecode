@@ -12,7 +12,7 @@ use crate::{
     syntax::Tokenization,
     theme::color_mix,
 };
-use gpui::{AnyElement, ClipboardItem, Div, ElementId, FontWeight, HighlightStyle, Rgba, Role, Stateful, StyledText};
+use gpui::{AnyElement, ClipboardItem, Div, ElementId, HighlightStyle, Rgba, Role, Stateful, StyledText};
 use std::{cell::RefCell, ops::Range, rc::Rc, time::Duration};
 
 /// The code blocks of about two long answers.
@@ -288,8 +288,7 @@ impl Workbench {
                         .when(index > 0, |heading| heading.pt(px(6.)))
                         .text_size(px(prose.size))
                         .line_height(px(prose.line))
-                        .font_weight(FontWeight::SEMIBOLD)
-                        .child(self.agent_inline(&id, inline, prose, cx))
+                        .child(self.agent_strong(&id, inline, prose, cx))
                         .into_any_element()
                 }
                 Block::Code { language, text } => self.agent_code(&id, language, text, prose.selectable, window, cx).into_any_element(),
@@ -310,6 +309,13 @@ impl Workbench {
             column = column.child(element);
         }
         column
+    }
+
+    /// `agent_inline` in bold: the runs of Markdown carry their own weight, so a box around them cannot set it.
+    fn agent_strong(&self, id: &str, inline: &Inline, prose: Prose, cx: &mut Context<Self>) -> AnyElement {
+        let mut strong = inline_slice(inline, 0..inline.text.len());
+        strong.spans.iter_mut().for_each(|span| span.bold = true);
+        self.agent_inline(id, &strong, prose, cx)
     }
 
     fn agent_inline(&self, id: &str, inline: &Inline, prose: Prose, cx: &mut Context<Self>) -> AnyElement {
@@ -374,12 +380,18 @@ impl Workbench {
 
     /// A table as wide as the column. Columns share the width by their longest texts, and a wide table scrolls.
     fn agent_table(&self, id: &str, align: &[Align], rows: &[Vec<Inline>], prose: Prose, cx: &mut Context<Self>) -> AnyElement {
-        const LEAST: f32 = 64.;
+        /// About the widest letters of the text's size, and the padding of a cell.
+        const LETTER: f32 = 7.6;
+        const PADDING: f32 = 20.;
         let columns = align.len().max(1);
         let mut weights = vec![4f32; columns];
+        let mut least = vec![0f32; columns];
         for row in rows {
-            for (weight, cell) in weights.iter_mut().zip(row) {
-                *weight = weight.max(cell.text.chars().take(36).count() as f32);
+            for (column, cell) in row.iter().enumerate().take(columns) {
+                weights[column] = weights[column].max(cell.text.chars().take(36).count() as f32);
+                // No word breaks in the middle, except one longer than a column should be.
+                let word = cell.text.split_whitespace().map(|word| word.chars().take(18).count()).max().unwrap_or_default();
+                least[column] = least[column].max(word as f32 * LETTER + PADDING);
             }
         }
         let total: f32 = weights.iter().sum();
@@ -389,17 +401,19 @@ impl Workbench {
             line: prose.line - 2.,
             ..prose
         };
-        let mut table = div().flex().flex_col().min_w(px(LEAST * columns as f32)).w_full();
+        let mut table = div().flex().flex_col().min_w(px(least.iter().sum())).w_full();
         for (index, row) in rows.iter().enumerate() {
             let head = index == 0;
             let cells = row.iter().enumerate().map(|(column, cell)| {
-                let text = div().min_w_0().max_w_full().child(self.agent_inline(&format!("{id}-{index}-{column}"), cell, prose, cx));
+                let cell_id = format!("{id}-{index}-{column}");
+                let text = if head { self.agent_strong(&cell_id, cell, prose, cx) } else { self.agent_inline(&cell_id, cell, prose, cx) };
+                let text = div().min_w_0().max_w_full().child(text);
                 let share = gpui::relative(weights.get(column).copied().unwrap_or(4.) / total);
                 div()
                     .flex()
                     .flex_shrink(1.)
                     .flex_basis(share)
-                    .min_w(px(LEAST))
+                    .min_w(px(least.get(column).copied().unwrap_or(PADDING)))
                     .px(px(10.))
                     .py(px(5.))
                     .map(|cell| match align.get(column) {
@@ -412,7 +426,7 @@ impl Workbench {
             let row = div()
                 .flex()
                 .w_full()
-                .when(head, |row| row.bg(self.agent_fill(0.06)).font_weight(FontWeight::SEMIBOLD))
+                .when(head, |row| row.bg(self.agent_fill(0.06)))
                 .when(!head, |row| row.border_t_1().border_color(line))
                 .children(cells);
             table = table.child(row);

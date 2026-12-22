@@ -9,6 +9,8 @@ use super::Workbench;
 /// The share of the text color in the fill, over whatever the field stands on.
 const REST: f32 = 0.06;
 const FOCUSED: f32 = 0.09;
+/// On a light surface a darker fill reads as disabled, so the focus takes some of it away.
+const FOCUSED_LIGHT: f32 = 0.03;
 /// How much of the focus and error colors the line has.
 const FOCUS_LINE: f32 = 0.5;
 const ERROR_LINE: f32 = 0.8;
@@ -56,7 +58,12 @@ impl Workbench {
         if !self.quiet_fields() {
             return classic;
         }
-        Rgba { a: if focused { FOCUSED } else { REST }, ..self.foreground_or("foreground") }
+        let share = match focused {
+            true if self.theme.kind.is_light() => FOCUSED_LIGHT,
+            true => FOCUSED,
+            false => REST,
+        };
+        Rgba { a: share, ..self.foreground_or("foreground") }
     }
 
     /// The corners of a field: those between two fields of a group are nearly square.

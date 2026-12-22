@@ -426,12 +426,13 @@ impl Workbench {
             rows.into_iter().map(|(name, detail, choice)| (name, detail, Source::Data(choice))).collect()
         };
         let pick = Pick {
-            title: "Add Context",
+            title: "Add Context".into(),
             placeholder: "Search context to add",
             loading: true,
             decorate: Source::decorate,
             section: |_| None,
             anchor: Some((super::actions::TOOLS, "agents-context")),
+            question: false,
         };
         self.agent_pick_with(pick, rows, sources, window, cx, |wb, source, window, cx| {
             if !wb.workspace_trust.is_trusted() {

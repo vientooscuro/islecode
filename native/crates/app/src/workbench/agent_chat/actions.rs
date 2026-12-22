@@ -58,7 +58,7 @@ pub(super) enum Manage {
 
 /// How a picker looks beside its rows.
 pub(super) struct Pick<T> {
-    pub title: &'static str,
+    pub title: String,
     pub placeholder: &'static str,
     /// More choices follow, which the progress bar shows.
     pub loading: bool,
@@ -68,6 +68,8 @@ pub(super) struct Pick<T> {
     pub section: fn(&T) -> Option<&'static str>,
     /// The bar and the button the menu hangs from. Without one it stands in the middle of the window.
     pub anchor: Option<(&'static str, &'static str)>,
+    /// Its title asks something, so a menu shows it too.
+    pub question: bool,
 }
 
 impl Manage {
@@ -249,11 +251,12 @@ impl Workbench {
         cx: &mut Context<Self>,
         accept: impl FnOnce(&mut Self, T, &mut Window, &mut Context<Self>) + 'static,
     ) {
-        let mut input = Self::agent_pick_input(pick.title, &[] as &[(String, String, T)]);
+        let mut input = Self::agent_pick_input(&pick.title, &[] as &[(String, String, T)]);
         input.placeholder = Some(pick.placeholder.into());
         input.busy = pick.loading;
         if let Some(anchor) = pick.anchor {
-            input.title = None;
+            // A menu says what it is by its button, a question has to say it.
+            input.title.take_if(|_| !pick.question);
             input.match_on_detail = true;
             input.popover = Some(Popover {
                 look: Look::Menu,
@@ -367,6 +370,10 @@ impl Workbench {
         input.title = Some(title.to_owned());
         input.input_box.set_value(value.to_owned());
         input.input_box.select_all();
+        input.popover = Some(Popover {
+            look: Look::Menu,
+            anchor: Some((BAR, if title == "Model ID" { "agents-model" } else { "agents-manage" })),
+        });
         let reply = self.ask_input(input, window, cx);
         cx.spawn_in(window, async move |wb, cx| {
             let Some(value) = reply
@@ -397,17 +404,21 @@ impl Workbench {
         cx: &mut Context<Self>,
         run: impl FnOnce(&mut Self, &mut Window, &mut Context<Self>) + 'static,
     ) {
-        self.agent_pick(
-            title,
-            vec![("Cancel".into(), String::new(), false), (label.into(), why.into(), true)],
-            window,
-            cx,
-            move |wb, yes, window, cx| {
-                if yes {
-                    run(wb, window, cx);
-                }
-            },
-        );
+        let pick = Pick {
+            title: title.to_owned(),
+            placeholder: "Choose an answer",
+            loading: false,
+            decorate: |yes: &bool, item| item.icon = Some(if *yes { "check" } else { "close" }.into()),
+            section: |_| None,
+            anchor: Some((BAR, "agents-manage")),
+            question: true,
+        };
+        let rows = vec![("Cancel".into(), String::new(), false), (label.into(), why.into(), true)];
+        self.agent_pick_with(pick, rows, std::future::ready(Vec::new()), window, cx, move |wb, yes, window, cx| {
+            if yes {
+                run(wb, window, cx);
+            }
+        });
     }
 
     pub(super) fn new_agent_chat(&mut self, window: &mut Window, cx: &mut Context<Self>) {
@@ -621,12 +632,13 @@ impl Workbench {
         const ORDER: [&str; 5] = ["Send", "Chat", "Worktree", "Provider", "Extension"];
         rows.sort_by_key(|(_, _, action): &(String, String, Manage)| ORDER.iter().position(|section| *section == action.section()));
         let pick = Pick {
-            title: "Manage Chat",
+            title: "Manage Chat".into(),
             placeholder: "Search actions",
             loading: false,
             decorate: |action: &Manage, item| item.icon = Some(action.icon().into()),
             section: |action| Some(action.section()),
             anchor: Some((BAR, "agents-manage")),
+            question: false,
         };
         self.agent_pick_with(pick, rows, std::future::ready(Vec::new()), window, cx, |wb, action, window, cx| {
             wb.manage_agent_action(action, window, cx)

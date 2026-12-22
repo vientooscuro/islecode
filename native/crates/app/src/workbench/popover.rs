@@ -521,7 +521,11 @@ impl Workbench {
 
     /// A name over what it is for. The icons of a menu stand in one column, a model has none.
     fn menu_choice(&self, row: &Row, look: Look, tones: &Tones) -> Div {
-        let icon = row.item.icon.as_deref().map(|icon| self.icon(icon, 20., 15., tones.muted));
+        let file = row.item.file_icon.as_ref().and_then(|path| {
+            let icons = self.file_icons.as_ref()?;
+            icons.file_icon(path, self.languages.language_of(path, ""), self.theme.kind, 15., 20., tones.muted)
+        });
+        let icon = file.or_else(|| row.item.icon.as_deref().map(|icon| self.icon(icon, 20., 15., tones.muted)));
         let picture = (look == Look::Menu || icon.is_some()).then(|| div().w(px(20.)).flex_none().children(icon));
         let detail = row.item.detail.as_ref().filter(|detail| !detail.is_empty());
         let name = line_of(&row.item.label, &row.label_highlights, tones.highlight).when(detail.is_some(), |name| name.font_weight(FontWeight::MEDIUM));

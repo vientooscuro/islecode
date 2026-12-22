@@ -457,12 +457,13 @@ impl Workbench {
             let listed = listed.await;
             let _ = wb.update_in(cx, |wb, window, cx| {
                 let pick = Pick {
-                    title,
+                    title: title.into(),
                     placeholder: "Search boards",
                     loading: false,
                     decorate: |path: &Option<PathBuf>, item| item.icon = Some(if path.is_some() { "dashboard" } else { "add" }.into()),
                     section: |_| None,
                     anchor: None,
+                    question: false,
                 };
                 let mut choices = Self::board_choices(listed);
                 choices.push(("New Board...".into(), String::new(), None));

@@ -77,17 +77,26 @@ impl Workbench {
             }
             let mut rows = vec![("Cancel".into(), String::new(), None)];
             for root in wb.workspace_folders().into_iter().filter(|root| wb.agent_root_trusted(root)) {
-                rows.push((
-                    format!("Create From HEAD · {}", root.display()),
-                    "Excludes uncommitted changes".into(),
-                    Some(root),
-                ));
+                let name = root.file_name().unwrap_or_default().to_string_lossy();
+                rows.push((format!("Create From HEAD of {name}"), "Without uncommitted changes".into(), Some(root)));
             }
             if rows.len() == 1 {
                 wb.agent_chat.active_mut().notice = Some("Open a trusted local Git repository first.".into());
                 cx.notify();
             } else {
-                wb.agent_pick("New Isolated Task", rows, window, cx, |wb, root, window, cx| {
+                let pick = super::actions::Pick {
+                    title: "New Isolated Task".into(),
+                    placeholder: "Select a repository",
+                    loading: false,
+                    decorate: |root: &Option<PathBuf>, item| {
+                        item.icon = Some(if root.is_some() { "git-branch" } else { "close" }.into());
+                        item.tooltip = root.as_ref().map(|root| root.display().to_string());
+                    },
+                    section: |_| None,
+                    anchor: Some((super::actions::BAR, "agents-task")),
+                    question: true,
+                };
+                wb.agent_pick_with(pick, rows, std::future::ready(Vec::new()), window, cx, |wb, root, window, cx| {
                     if let Some(root) = root {
                         wb.create_agent_task(root, window, cx);
                     }
@@ -386,7 +395,16 @@ impl Workbench {
             if rows.len() == 1 {
                 ask(wb, None, window, cx);
             } else {
-                wb.agent_pick(title, rows, window, cx, ask);
+                let pick = super::actions::Pick {
+                    title: title.into(),
+                    placeholder: "Select a command",
+                    loading: false,
+                    decorate: |line: &Option<String>, item| item.icon = Some(if line.is_some() { "play" } else { "edit" }.into()),
+                    section: |_| None,
+                    anchor: Some((super::actions::BAR, "agents-manage")),
+                    question: true,
+                };
+                wb.agent_pick_with(pick, rows, std::future::ready(Vec::new()), window, cx, ask);
             }
         });
     }

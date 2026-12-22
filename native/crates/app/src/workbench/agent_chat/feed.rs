@@ -223,6 +223,10 @@ impl Workbench {
         if open {
             let last = groups.len() - 1;
             for (at, (family, range)) in groups.into_iter().enumerate() {
+                // The status line says that it thinks. Without words there is nothing to add.
+                if at == last && trail.thinks() && trail.entries[range.clone()].iter().all(|entry| entry.step.detail.trim().is_empty()) {
+                    continue;
+                }
                 column = column.child(self.agent_group(index, trail, family, range, (at > 0, at < last), window, cx));
             }
         }
@@ -324,13 +328,14 @@ impl Workbench {
                 .hover(move |row| row.text_color(foreground))
                 .on_click(cx.listener(move |wb, _, window, cx| wb.open_agent_file(&path, window, cx)));
         }
-        let mut body = div().flex_1().min_w_0().pl(px(6.)).flex().flex_col().child(heading);
+        let streams = running && family == Family::Thought && words && !open;
+        let mut body = div().flex_1().min_w_0().pl(px(6.)).flex().flex_col().when(!streams, |body| body.child(heading));
         if open {
             let id = format!("agents-step-{}", trail.id);
             let single = entries.len() == 1;
             let steps = entries.iter().zip(range.clone()).map(|(entry, at)| self.agent_step_body(&format!("{id}-{at}"), index, at, &entry.step, single, window, cx));
             body = body.child(div().w_full().min_w_0().flex().flex_col().gap(px(if family == Family::Explore { 0. } else { 8. })).pb(px(10.)).children(steps));
-        } else if running && family == Family::Thought && words {
+        } else if streams {
             // The newest lines stand at the foot of the window, older ones leave over its top.
             let blocks = crate::markdown::parse_answer(tail_lines(&last.step.detail));
             let thought = self.agent_prose(&format!("agents-thinking-{}", trail.id), &blocks, self.agent_thought_look(), window, cx);
@@ -342,6 +347,7 @@ impl Workbench {
                     .flex()
                     .flex_col()
                     .justify_end()
+                    .pt(px(4.))
                     .pb(px(6.))
                     .child(thought.flex_none()),
             );
@@ -656,14 +662,19 @@ impl Workbench {
     fn agent_answer_tools(&self, index: usize, turn: &Turn, cx: &mut Context<Self>) -> Option<Div> {
         let muted = self.foreground_or("descriptionForeground");
         let mut facts = Vec::new();
+        let mut all = Vec::new();
         if let Some((input, output)) = turn.usage {
-            facts.push(format!("{} in", tokens(input)));
-            facts.push(format!("{} out", tokens(output)));
+            facts.push(format!("{} tokens", tokens(output)));
+            all.push(format!("Tokens Read: {}", grouped(input)));
+            all.push(format!("Tokens Written: {}", grouped(output)));
         }
         if turn.thinking > 0 {
-            facts.push(format!("{} thinking", tokens(turn.thinking)));
+            all.push(format!("Of These for Thinking: {}", grouped(turn.thinking)));
         }
-        facts.extend(turn.trail.took().filter(|_| turn.trail.groups().len() < 2).map(duration));
+        if let Some(took) = turn.trail.took().map(duration) {
+            all.push(format!("Time: {took}"));
+            facts.push(took);
+        }
         let written = !turn.text().trim().is_empty();
         if !written && facts.is_empty() {
             return None;
@@ -683,7 +694,18 @@ impl Workbench {
                     .on_click(cx.listener(move |wb, _, window, cx| wb.preview_agent_replacement(index, window, cx))),
             );
         }
-        let facts = div().flex_1().min_w_0().flex().justify_end().child(div().min_w_0().truncate().text_size(px(11.)).line_height(px(16.)).text_color(muted).child(facts.join(" · ")));
+        let facts = div().flex_1().min_w_0().flex().justify_end().child(
+            div()
+                .id(("agents-cost", index))
+                .relative()
+                .min_w_0()
+                .truncate()
+                .text_size(px(11.))
+                .line_height(px(16.))
+                .text_color(muted)
+                .child(facts.join(" · "))
+                .children((!all.is_empty()).then(|| self.hover_target(("agents-cost", index), HoverContent::Text(all.join("\n")), HoverOptions::element()))),
+        );
         Some(tools.child(facts))
     }
 
@@ -771,6 +793,11 @@ impl Workbench {
             .children(jump)
             .child(self.list_scroll_layer(ListId::AgentChat, cx))
     }
+}
+
+/// `18427` as `18 427`.
+fn grouped(number: u64) -> String {
+    super::card::grouped(&number.to_string())
 }
 
 /// The last part of a thought that can show, from the start of a line.

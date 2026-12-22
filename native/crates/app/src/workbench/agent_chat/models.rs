@@ -225,12 +225,13 @@ impl Workbench {
             (effort_name(&effort), String::new(), (Some(effort), picked))
         }));
         let pick = Pick {
-            title: "Reasoning Effort",
+            title: "Reasoning Effort".into(),
             placeholder: "Select a reasoning effort",
             loading: false,
             decorate: |(_, picked): &(Option<String>, bool), item| item.picked = *picked,
             section: |_| None,
             anchor: Some((BAR, "agents-model")),
+            question: true,
         };
         self.agent_pick_with(pick, rows, std::future::ready(Vec::new()), window, cx, |wb, (effort, _), _, cx| wb.change_agent_effort(effort, cx));
     }

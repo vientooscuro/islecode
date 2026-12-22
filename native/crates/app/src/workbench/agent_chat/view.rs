@@ -7,6 +7,12 @@ use gpui::{Div, FontWeight, MouseButton, Role, Stateful};
 pub(super) const DETAIL: &str = "isle-agent-detail";
 /// The height of every control in the header and of every chip.
 pub(super) const CONTROL: f32 = 24.;
+/// Under this width the header has two rows.
+const NARROW: f32 = 560.;
+/// Under this height the messages need the room more than a long draft.
+const SHORT: f32 = 420.;
+const DRAFT_LINE: f32 = 19.;
+const MAX_DRAFT_LINES: usize = 7;
 
 impl Workbench {
     pub(super) fn agent_icon(
@@ -103,7 +109,7 @@ impl Workbench {
                     .px(px(8.))
                     .cursor_pointer()
                     .whitespace_nowrap()
-                    .when(selected, |tab| tab.bg(self.color("list.inactiveSelectionBackground")).font_weight(FontWeight::SEMIBOLD))
+                    .when(selected, |tab| tab.bg(self.color("editor.background")).font_weight(FontWeight::SEMIBOLD))
                     .when(!selected, |tab| tab.hover(move |tab| tab.bg(hover)))
                     .on_click(cx.listener(move |wb, _, window, cx| {
                         wb.select_agent_provider(provider);
@@ -126,7 +132,9 @@ impl Workbench {
         let effort = session.effort.as_deref().map(super::models::effort_name);
         let enabled = session.available();
         let picking = self.quick_inputs.current().and_then(|input| input.popover).is_some_and(|popover| popover.anchor == Some((BAR, "agents-model")));
-        top = top.child(tabs).child(self.action_bar_item(
+        // In a side bar the agents and the buttons take the first row, the model and the chat the second.
+        let narrow = self.agent_place().0 < NARROW;
+        let model = self.action_bar_item(
             BAR,
             "agents-model",
             div()
@@ -155,7 +163,7 @@ impl Workbench {
                 .child(self.icon("chevron-down", 16., 12., muted))
                 .on_click(cx.listener(|wb, _, window, cx| wb.pick_agent_model(window, cx))),
             cx,
-        ));
+        );
         let current = chat.chats.iter().filter(|s| s.job.is_some() || s.unread).count();
         let untitled = session.turns.is_empty() && session.title.is_none() && session.root.is_none() && session.shared.is_none();
         let browsing = chat.browser.open;
@@ -199,26 +207,36 @@ impl Workbench {
                     .child(current.to_string()),
             );
         }
-        // In a side bar the chat and its buttons take the next row together.
-        let chat_row = div()
+        let buttons = div()
             .flex()
-            .flex_1()
-            .flex_basis(px(200.))
-            .min_w_0()
+            .flex_none()
             .items_center()
             .gap(px(2.))
-            .child(div().flex().flex_1().min_w_0().child(history))
-            .child(self.agent_icon("agents-new", "add", "New Chat", cx, |wb, window, cx| wb.new_agent_chat(window, cx)))
-            .child(self.agent_icon("agents-task", "git-branch", "New Worktree Task", cx, |wb, window, cx| {
-                wb.new_agent_task(window, cx)
-            }))
+            .child(self.action_bar_item(
+                BAR,
+                "agents-new",
+                self.agent_icon("agents-new", "add", "New Chat", cx, |wb, window, cx| wb.new_agent_chat(window, cx)),
+                cx,
+            ))
+            .child(self.action_bar_item(
+                BAR,
+                "agents-task",
+                self.agent_icon("agents-task", "git-branch", "New Worktree Task", cx, |wb, window, cx| wb.new_agent_task(window, cx)),
+                cx,
+            ))
             .child(self.action_bar_item(
                 BAR,
                 "agents-manage",
                 self.agent_icon("agents-manage", "ellipsis", "Manage Chat", cx, |wb, window, cx| wb.manage_agent_chat(window, cx)),
                 cx,
             ));
-        top = top.child(chat_row);
+        let chat = div().flex().flex_1().min_w_0().child(history);
+        top = match narrow {
+            true => top
+                .child(div().flex().w_full().min_w_0().items_center().child(tabs).child(div().flex_1()).child(buttons))
+                .child(div().flex().w_full().min_w_0().items_center().gap(px(4.)).child(model).child(chat)),
+            false => top.child(tabs).child(model).child(chat).child(buttons),
+        };
         let mut header = div()
             .flex()
             .flex_col()
@@ -268,8 +286,8 @@ impl Workbench {
             if session.available() {
                 task = task
                     .child(self.chip_button("agents-review", "Review Changes", true, cx, |wb, window, cx| wb.review_agent_task(window, cx)))
-                    .child(self.chip_button("agents-build", "Build", false, cx, |wb, window, cx| wb.choose_agent_check(false, window, cx)))
-                    .child(self.chip_button("agents-test", "Test", false, cx, |wb, window, cx| wb.choose_agent_check(true, window, cx)));
+                    .child(self.agent_icon("agents-build", "tools", "Run Build...", cx, |wb, window, cx| wb.choose_agent_check(false, window, cx)))
+                    .child(self.agent_icon("agents-test", "beaker", "Run Tests...", cx, |wb, window, cx| wb.choose_agent_check(true, window, cx)));
             }
             if let Some(report) = &session.report {
                 task = task.child(
@@ -524,6 +542,8 @@ impl Workbench {
         } else {
             chat.input_view.agent_draft_layout()
         };
+        // A long draft shows as much of itself as the panel can spare.
+        let shown = rows.min(if self.agent_place().1 < SHORT { 2 } else { MAX_DRAFT_LINES });
         let placeholder = match (&session.root, session.sources.is_empty()) {
             (Some(_), _) => "Describe a change",
             (None, false) => "Ask about your data",
@@ -535,8 +555,8 @@ impl Workbench {
             .flex()
             .flex_1()
             .min_w_0()
-            .h(px(if rows > 1 { 58. } else { HEIGHT }))
-            .rounded(px(HEIGHT / 2.))
+            .h(px(if shown > 1 { shown as f32 * DRAFT_LINE + 20. } else { HEIGHT }))
+            .rounded(px(if shown > 2 { 16. } else { HEIGHT / 2. }))
             .bg(background)
             .border_1()
             .border_color(border)
