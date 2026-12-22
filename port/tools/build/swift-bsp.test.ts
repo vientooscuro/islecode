@@ -1,7 +1,8 @@
 import { afterEach, expect, test } from 'bun:test';
-import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
+import { mkdtempSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
+import { stateFolder } from './sweetpad-state.fixture.ts';
 const watch = require('./swift-bsp.js');
 const { withOneRestart, restartClient } = require('./swift-restart.js');
 
@@ -12,8 +13,8 @@ afterEach(() => {
 
 function fixture() {
 	const root = mkdtempSync(join(tmpdir(), 'swift-bsp-'));
-	const config = join(root, '.sweetpad/bsp.json');
-	mkdirSync(join(root, '.sweetpad'));
+	const state = stateFolder();
+	const config = state.config(root);
 	writeFileSync(config, JSON.stringify({ workspacePath: root, projectPath: join(root, 'App.xcodeproj'), derivedDataPath: root + '/Index.noindex/SweetPad' }));
 	writeFileSync(join(root, 'buildServer.json'), JSON.stringify({ name: 'sweetpad', argv: ['sweetpad', 'bsp', 'serve', '--config', config] }));
 	const events: Record<string, (...args: any[]) => void> = {};
@@ -44,7 +45,7 @@ function fixture() {
 	};
 	const focus = (doc: typeof app) => { vscode.window.activeTextEditor = { document: doc }; events.focus(); };
 	const watcher = watch(client, vscode, 5);
-	cleanup.push(() => { watcher.dispose(); rmSync(root, { recursive: true, force: true }); });
+	cleanup.push(() => { watcher.dispose(); state.remove(); rmSync(root, { recursive: true, force: true }); });
 	return { root, calls, commands, client, events, focus, app, other: document('B.swift'), testFile, folder, vscode, targets, watcher, disable: () => enabled = false };
 }
 

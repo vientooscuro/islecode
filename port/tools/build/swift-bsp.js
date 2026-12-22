@@ -1,21 +1,12 @@
 // SweetPad 0.1.36 skips prepare for a dependent target after a source edit. Reopen the saved module with
 // swift-vscode's own client when the user moves to another target. It replays open documents, including dirty ones.
 'use strict';
-const fs = require('node:fs/promises');
-const { join } = require('node:path');
 const { restartClient } = require('./swift-restart.js');
-
-async function json(path) {
-	const stat = await fs.lstat(path);
-	if (stat.isFile() && stat.size < 1024 * 1024) return JSON.parse(await fs.readFile(path, 'utf8'));
-}
+const { serverConfig } = require('./sweetpad-config.js');
 
 async function activeContainer(root) {
-	const server = await json(join(root, 'buildServer.json'));
-	const path = join(root, '.sweetpad/bsp.json');
-	if (server?.name !== 'sweetpad' || !Array.isArray(server.argv) || server.argv.at(-2) !== '--config' || server.argv.at(-1) !== path) return;
-	const config = await json(path);
-	if (config?.workspacePath === root && config.derivedDataPath?.endsWith('/Index.noindex/SweetPad')) return config.projectPath;
+	const config = await serverConfig(root);
+	if (config?.derivedDataPath?.endsWith('/Index.noindex/SweetPad')) return config.projectPath;
 }
 
 // One subscription per running client, owned by its WorkspaceFolders feature. A shared client cannot be restarted
