@@ -826,7 +826,7 @@ impl Workbench {
                     .items_center()
                     .justify_center()
                     .border_1()
-                    .border_color(if selected { p.check } else { p.control })
+                    .border_color(if selected { p.check } else { self.ozma_box_line(row.map(|row| self.ozma_row_tint(model, row)), &p) })
                     .when(selected, |el| {
                         el.bg(p.check).child(self.icon(if partly { "dash" } else { "check" }, 14., 13., p.on_check))
                     }),

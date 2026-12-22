@@ -424,7 +424,7 @@ impl Workbench {
                     .flex_none()
                     .rounded(px(4.))
                     .border_1()
-                    .border_color(if value == true { p.check } else { p.control })
+                    .border_color(if value == true { p.check } else { self.ozma_box_line((!form).then(|| self.ozma_cell_tint(model, row, col)), &p) })
                     .flex()
                     .items_center()
                     .justify_center()

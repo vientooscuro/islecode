@@ -5,8 +5,6 @@ mod controls;
 mod csv_import;
 mod grid;
 mod inspect;
-#[cfg(target_os = "macos")]
-mod look;
 mod realtime;
 mod related;
 mod tabs;

@@ -457,6 +457,14 @@ impl Workbench {
         value.map_or_else(Tint::default, |value| self.ozma_tint(Rule::Color, value))
     }
 
+    /// The outline of an empty check box, in the text color of the fill under it.
+    pub(super) fn ozma_box_line(&self, tint: Option<Tint>, p: &Palette) -> Rgba {
+        match tint.filter(|tint| tint.fill.is_some()) {
+            Some(tint) => Rgba { a: 0.5, ..tint.ink.unwrap_or(p.text) },
+            None => p.control,
+        }
+    }
+
     pub(super) fn ozma_cell_colors(&self, model: &Model, row: usize, col: usize, _: &Palette) -> (Option<Rgba>, Option<Rgba>) {
         let tint = self.ozma_cell_tint(model, row, col);
         (tint.fill, tint.ink)
