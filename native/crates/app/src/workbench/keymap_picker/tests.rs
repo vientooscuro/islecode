@@ -222,7 +222,12 @@ fn macos_keys_in_the_editor_are_ideas() {
         ("cmd+f8", "editor.debug.action.toggleBreakpoint"),
         ("cmd+t", "git.pull"),
         ("ctrl+h", "references-view.showTypeHierarchy"),
-        ("cmd+.", "editor.toggleFold"),
+        ("cmd+,", "editor.fold"),
+        ("cmd+.", "editor.unfold"),
+        ("cmd+-", "editor.action.fontZoomOut"),
+        ("cmd+=", "editor.action.fontZoomIn"),
+        ("cmd+shift+-", "editor.foldAll"),
+        ("cmd+shift+=", "editor.unfoldAll"),
         // Stepping waits for the debugger; VS Code's Next Problem and Toggle Breakpoint stay away.
         ("f8", "nothing"),
         ("f9", "nothing"),
@@ -303,6 +308,8 @@ fn inputs_lists_and_widgets_keep_their_keys() {
         ("backspace", "moveFileToTrash"),
         ("shift+escape", "workbench.action.closeSidebar"),
         ("cmd+-", "workbench.files.action.collapseExplorerFolders"),
+        ("cmd+=", "rscode.explorer.expandAll"),
+        ("cmd+,", "workbench.action.openSettings"),
         // IDEA has no action there, and VS Code's would hide the side bar or start a chord.
         ("cmd+b", "nothing"),
         ("cmd+j", "nothing"),

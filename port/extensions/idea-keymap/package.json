@@ -423,8 +423,8 @@
 			{"command":"moveFileToTrash","mac":"cmd+backspace","when":"config.rscode.keymap == 'idea' && explorerResourceMoveableToTrash && filesExplorerFocus && foldersViewVisible && !inputFocus"},
 			{"command":"moveFileToTrash","mac":"backspace","when":"config.rscode.keymap == 'idea' && explorerResourceMoveableToTrash && filesExplorerFocus && foldersViewVisible && !inputFocus"},
 			{"command":"moveFileToTrash","mac":"delete","win":"delete","linux":"delete","when":"config.rscode.keymap == 'idea' && explorerResourceMoveableToTrash && filesExplorerFocus && foldersViewVisible && !inputFocus"},
-			{"command":"editor.unfold","mac":"cmd+=","win":"ctrl+=","linux":"ctrl+=","when":"config.rscode.keymap == 'idea' && editorTextFocus && foldingEnabled"},
-			{"command":"editor.unfold","mac":"cmd+numpad_add","win":"ctrl+numpad_add","linux":"ctrl+numpad_add","when":"config.rscode.keymap == 'idea' && editorTextFocus && foldingEnabled"},
+			{"command":"editor.unfold","win":"ctrl+=","linux":"ctrl+=","when":"config.rscode.keymap == 'idea' && editorTextFocus && foldingEnabled"},
+			{"command":"editor.unfold","win":"ctrl+numpad_add","linux":"ctrl+numpad_add","when":"config.rscode.keymap == 'idea' && editorTextFocus && foldingEnabled"},
 			{"command":"editor.unfoldRecursively","mac":"alt+cmd+=","win":"ctrl+alt+=","linux":"ctrl+alt+=","when":"config.rscode.keymap == 'idea' && editorTextFocus && foldingEnabled"},
 			{"command":"editor.unfoldRecursively","mac":"alt+cmd+numpad_add","win":"ctrl+alt+numpad_add","linux":"ctrl+alt+numpad_add","when":"config.rscode.keymap == 'idea' && editorTextFocus && foldingEnabled"},
 			{"command":"editor.foldRecursively","mac":"alt+cmd+-","win":"ctrl+alt+-","linux":"ctrl+alt+-","when":"config.rscode.keymap == 'idea' && editorTextFocus && foldingEnabled"},
@@ -434,10 +434,10 @@
 			{"command":"editor.foldAll","mac":"shift+cmd+-","win":"ctrl+shift+-","linux":"ctrl+shift+-","when":"config.rscode.keymap == 'idea' && editorTextFocus && foldingEnabled"},
 			{"command":"editor.foldAll","mac":"shift+cmd+numpad_subtract","win":"ctrl+shift+numpad_subtract","linux":"ctrl+shift+numpad_subtract","when":"config.rscode.keymap == 'idea' && editorTextFocus && foldingEnabled"},
 			{"command":"editor.fold","mac":"shift+cmd+.","win":"ctrl+shift+.","linux":"ctrl+shift+.","when":"config.rscode.keymap == 'idea' && editorTextFocus && foldingEnabled"},
-			{"command":"editor.fold","mac":"cmd+-","win":"ctrl+-","linux":"ctrl+-","when":"config.rscode.keymap == 'idea' && editorTextFocus && foldingEnabled"},
-			{"command":"editor.fold","mac":"cmd+numpad_subtract","win":"ctrl+numpad_subtract","linux":"ctrl+numpad_subtract","when":"config.rscode.keymap == 'idea' && editorTextFocus && foldingEnabled"},
-			{"command":"editor.toggleFold","mac":"cmd+.","win":"ctrl+.","linux":"ctrl+.","when":"config.rscode.keymap == 'idea' && editorTextFocus && foldingEnabled"},
-			{"command":"editor.createFoldingRangeFromSelection","mac":"cmd+.","win":"ctrl+.","linux":"ctrl+.","when":"config.rscode.keymap == 'idea' && editorTextFocus && foldingEnabled && editorHasSelection"},
+			{"command":"editor.fold","win":"ctrl+-","linux":"ctrl+-","when":"config.rscode.keymap == 'idea' && editorTextFocus && foldingEnabled"},
+			{"command":"editor.fold","win":"ctrl+numpad_subtract","linux":"ctrl+numpad_subtract","when":"config.rscode.keymap == 'idea' && editorTextFocus && foldingEnabled"},
+			{"command":"editor.toggleFold","win":"ctrl+.","linux":"ctrl+.","when":"config.rscode.keymap == 'idea' && editorTextFocus && foldingEnabled"},
+			{"command":"editor.createFoldingRangeFromSelection","win":"ctrl+.","linux":"ctrl+.","when":"config.rscode.keymap == 'idea' && editorTextFocus && foldingEnabled && editorHasSelection"},
 			{"command":"runCommands","mac":"alt+cmd+numpad_multiply numpad1","win":"ctrl+shift+numpad_multiply numpad1","linux":"ctrl+shift+numpad_multiply numpad1","when":"config.rscode.keymap == 'idea' && editorTextFocus && foldingEnabled","args":{"commands":["editor.unfoldAll","editor.foldLevel2"]}},
 			{"command":"runCommands","mac":"alt+cmd+numpad_multiply 1","win":"ctrl+shift+numpad_multiply 1","linux":"ctrl+shift+numpad_multiply 1","when":"config.rscode.keymap == 'idea' && editorTextFocus && foldingEnabled","args":{"commands":["editor.unfoldAll","editor.foldLevel2"]}},
 			{"command":"runCommands","mac":"alt+cmd+numpad_multiply numpad2","win":"ctrl+shift+numpad_multiply numpad2","linux":"ctrl+shift+numpad_multiply numpad2","when":"config.rscode.keymap == 'idea' && editorTextFocus && foldingEnabled","args":{"commands":["editor.unfoldAll","editor.foldLevel3"]}},
@@ -646,7 +646,13 @@
 			{"command":"workbench.action.selectTheme","mac":"ctrl+`","win":"ctrl+`","linux":"ctrl+`","when":"config.rscode.keymap == 'idea' && !terminalFocus"},
 			{"command":"editor.action.fontZoomIn","mac":"ctrl+shift+.","win":"shift+alt+.","linux":"shift+alt+.","when":"config.rscode.keymap == 'idea' && editorTextFocus"},
 			{"command":"editor.action.fontZoomOut","mac":"ctrl+shift+,","win":"shift+alt+,","linux":"shift+alt+,","when":"config.rscode.keymap == 'idea' && editorTextFocus"},
-			{"command":"islecode.toolWindow.agents","mac":"cmd+8","win":"alt+8","linux":"alt+8","when":"config.rscode.keymap == 'idea'"}
+			{"command":"islecode.toolWindow.agents","mac":"cmd+8","win":"alt+8","linux":"alt+8","when":"config.rscode.keymap == 'idea'"},
+			{"command":"editor.fold","mac":"cmd+,","when":"config.rscode.keymap == 'idea' && editorTextFocus && foldingEnabled"},
+			{"command":"editor.unfold","mac":"cmd+.","when":"config.rscode.keymap == 'idea' && editorTextFocus && foldingEnabled"},
+			{"command":"editor.action.fontZoomOut","mac":"cmd+numpad_subtract","when":"config.rscode.keymap == 'idea' && editorTextFocus"},
+			{"command":"editor.action.fontZoomOut","mac":"cmd+-","when":"config.rscode.keymap == 'idea' && editorTextFocus"},
+			{"command":"editor.action.fontZoomIn","mac":"cmd+numpad_add","when":"config.rscode.keymap == 'idea' && editorTextFocus"},
+			{"command":"editor.action.fontZoomIn","mac":"cmd+=","when":"config.rscode.keymap == 'idea' && editorTextFocus"}
 		]
 	}
 }
