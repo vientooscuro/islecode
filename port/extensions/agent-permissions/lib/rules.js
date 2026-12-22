@@ -102,7 +102,18 @@ function where(spec) {
 		return 'anywhere in this project';
 	}
 	// `//` is the file system root; a single `/` is the folder of the settings file's project.
-	return spec.startsWith('//') ? `under ${SHOW(spec.slice(1))}` : `matching ${SHOW(spec)}`;
+	if (spec.startsWith('//')) {
+		return `under ${SHOW(spec.slice(1))}`;
+	}
+	return spec.startsWith('/') ? `matching ${SHOW(spec)} inside the folder of its settings` : `matching ${SHOW(spec)}`;
+}
+
+/** A single `/` starts at the settings' own folder, so a rule that reads like an absolute path is not one. */
+const looksAbsolute = rule => ['Read', 'Edit'].includes(rule.tool) && /^\/(Users|home|root|tmp|private|var|etc|opt|usr|Volumes)(\/|$)/.test(rule.spec ?? '');
+
+function fetchWords(spec) {
+	const domain = spec.replace(/^domain:/, '');
+	return domain.startsWith('*.') ? `Fetch pages from subdomains of ${SHOW(domain.slice(2))}, not that domain itself` : `Fetch pages from ${SHOW(domain)}`;
 }
 
 /** The rule as a person would say it. */
@@ -120,11 +131,14 @@ function words(rule) {
 		case 'Read': return spec === undefined ? 'Read any file' : `Read files ${where(spec)}`;
 		case 'Edit': return spec === undefined ? 'Edit any file' : `Edit files ${where(spec)}`;
 		case 'Write': return spec === undefined ? 'Create or overwrite any file' : `Write files ${where(spec)}`;
-		case 'WebFetch': return spec === undefined ? 'Fetch any web page' : `Fetch pages from ${SHOW(spec.replace(/^domain:/, ''))}`;
+		case 'WebFetch': return spec === undefined ? 'Fetch any web page' : fetchWords(spec);
 		case 'WebSearch': return 'Search the web';
 		default: return spec === undefined ? `Use ${SHOW(tool)}` : `Use ${SHOW(tool)} for ${SHOW(spec)}`;
 	}
 }
+
+// Reasons the documentation states; the others are inferred from the rule syntax.
+const DOCUMENTED = new Set(['an allow rule needs the server name before the wildcard', ':* is a wildcard only at the end']);
 
 /** Why `rule` may never take effect by itself, or undefined. */
 function mayNeverMatch(rule, list) {
@@ -136,7 +150,9 @@ function mayNeverMatch(rule, list) {
 		if (spec !== undefined) {
 			return 'MCP rules take no parentheses';
 		}
-		return list === 'allow' && tool.includes('*') && !/^mcp__[^*]+__[^*]*\*?$/.test(tool) ? 'an allow rule needs the server name before the wildcard' : undefined;
+		const separator = tool.indexOf('__', 6);
+		const star = tool.indexOf('*');
+		return list === 'allow' && star >= 0 && (separator < 0 || star < separator || star !== tool.length - 1) ? 'an allow rule needs the server name before the wildcard' : undefined;
 	}
 	if (/^[a-z]/.test(tool)) {
 		return 'tool names are case sensitive';
@@ -184,4 +200,4 @@ function opensArgv(pattern) {
 	}));
 }
 
-module.exports = { parseRule, commandMatches, covers, words, mayNeverMatch, opens, opensArgv, whole };
+module.exports = { parseRule, commandMatches, covers, words, mayNeverMatch, DOCUMENTED, looksAbsolute, opens, opensArgv, whole };

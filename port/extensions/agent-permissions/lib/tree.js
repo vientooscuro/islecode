@@ -33,7 +33,7 @@ function findingRow(finding, key) {
 	const children = finding.entries.slice(0, MAX_ROWS).map((item, i) => {
 		const allow = item.row?.agent === 'claude' || item.dead?.list === 'allow';
 		return {
-			id: `${key}/${finding.id}/${i}`, label: short(item.rule), icon: 'circle-small',
+			id: `${key}/${finding.level}/${finding.id}/${i}`, label: short(item.rule), icon: 'circle-small',
 			description: [item.label, item.note].filter(Boolean).join(' · '),
 			tooltip: { title: finding.title, lines: [item.note, item.path], code: redact(visible(item.rule)) },
 			open: { path: item.path, line: item.line },
@@ -42,7 +42,7 @@ function findingRow(finding, key) {
 	});
 	const only = children.length === 1 ? children[0] : undefined;
 	return {
-		id: `${key}/${finding.id}`, label: finding.title, icon: finding.severity === 'error' ? 'error' : 'warning',
+		id: `${key}/${finding.level}/${finding.id}`, label: finding.title, icon: finding.severity === 'error' ? 'error' : 'warning',
 		color: finding.severity === 'error' ? 'list.errorForeground' : 'list.warningForeground',
 		description: only ? only.label : '',
 		tooltip: { title: finding.title, lines: [finding.detail, ...children.slice(0, 10).map(child => `${child.label} (${child.description})`)] },
@@ -61,19 +61,21 @@ function repoRow(item, seen, key) {
 		icon: state ? 'circle-filled' : ICONS[item.kind] ?? 'file', color: state ? 'list.warningForeground' : undefined,
 		tooltip: {
 			title: visible(item.title),
-			lines: [state && `${state} since you last marked this list as seen`, item.file, item.scripts.length ? `Runs files of this repository: ${item.scripts.map(visible).join(', ')}` : ''],
+			lines: [state && `${state} since you last marked this list as seen`, item.file, item.scripts.length ? `Runs files of this repository: ${item.scripts.map(visible).join(', ')}` : '', item.note],
 			code: clip(item.detail.split('\n').map(visible).join('\n'), 4000),
 		},
 		open: { path: item.path, line: item.line }, context: 'entry',
 	};
 }
 
-function runRow(row, i, key) {
+function runRow(row, i, key, trusted) {
 	const except = row.except?.length ? `except ${row.except.slice(0, 3).join(', ')}${row.except.length > 3 ? '…' : ''}` : '';
 	const source = row.sources[0];
+	// The repository's allow rules and extra directories wait for trust; its commands do not.
+	const waits = trusted === false && (row.list === 'allow' || row.detail?.startsWith('additionalDirectories')) && row.sources.every(item => item.scope === 'project' || item.scope === 'local');
 	return {
 		id: `${key}/${row.agent}/${i}`, label: row.title,
-		description: [sourceNames(row.sources), except].filter(Boolean).join(' · '),
+		description: [sourceNames(row.sources), waits ? 'after you trust the folder' : '', except].filter(Boolean).join(' · '),
 		icon: row.opening ? 'warning' : 'check', color: row.opening ? 'list.warningForeground' : undefined,
 		tooltip: {
 			title: row.title,
@@ -94,11 +96,11 @@ const GROUPS = [
 	['Other Tools', 'tools', () => true],
 ];
 
-function agentRow(id, label, runs, description, key, tooltip) {
+function agentRow(id, label, runs, description, key, tooltip, trusted) {
 	// The dangerous ones and the repository's own first: a long list is read from the top.
 	const sorted = [...runs].sort((a, b) => Number(Boolean(b.opening)) - Number(Boolean(a.opening)) || Number(a.list !== 'other') - Number(b.list !== 'other') ||
 		(RANK[a.sources[0].scope] ?? 9) - (RANK[b.sources[0].scope] ?? 9));
-	let children = sorted.slice(0, MAX_ROWS).map((row, i) => runRow(row, i, key));
+	let children = sorted.slice(0, MAX_ROWS).map((row, i) => runRow(row, i, key, trusted));
 	if (sorted.length > FLAT) {
 		const groups = new Map();
 		const top = [];
@@ -119,33 +121,52 @@ function agentRow(id, label, runs, description, key, tooltip) {
 		children.push({ id: `${key}/${id}/more`, label: `${sorted.length - MAX_ROWS} more rules not shown`, icon: 'ellipsis', children: [] });
 	}
 	if (!children.length) {
-		children = [{ id: `${key}/${id}/none`, label: 'Asks before everything it can ask about', icon: 'pass', children: [] }];
+		children = [{ id: `${key}/${id}/none`, label: 'No allow rules', icon: 'pass', children: [] }];
 	}
 	return { id: `${key}/${id}`, label, icon: 'hubot', description, tooltip: { title: label, lines: tooltip }, children, expanded: true };
 }
 
-function sections(model, seen, key) {
+/** With several folders, what the person's own settings cause is listed once, not under each. */
+function split(models) {
+	if (models.length < 2) {
+		return { shared: [], own: models.map(model => model.findings) };
+	}
+	const shared = new Map();
+	for (const finding of models.flatMap(model => model.findings).filter(item => item.level === 'user')) {
+		const known = shared.get(finding.id);
+		if (!known) {
+			shared.set(finding.id, finding);
+			continue;
+		}
+		const entries = new Map([...known.entries, ...finding.entries].map(item => [`${item.path}:${item.line}:${item.rule}`, item]));
+		// Folders may see different subsets: the title follows the fullest one.
+		shared.set(finding.id, { ...(finding.entries.length > known.entries.length ? finding : known), entries: [...entries.values()] });
+	}
+	return { shared: [...shared.values()], own: models.map(model => model.findings.filter(item => item.level !== 'user')) };
+}
+
+function sections(model, findings, seen, key) {
 	const { claude, codex } = model;
 	const agents = [];
 	if (claude.present) {
-		agents.push(agentRow('claude', 'Claude Code', claude.runs, claude.mode ? `${visible(claude.mode.value)} mode` : 'default mode', key, [
-			claude.trusted ? 'This folder is trusted' : 'This folder is not marked as trusted: the repository\'s rules and hooks may wait until you accept it',
+		agents.push(agentRow('claude', 'Claude Code', claude.runs, claude.mode ? `${visible(claude.mode.value)} mode` : 'mode not set', key, [
+			claude.trusted ? 'This folder is trusted' : 'This folder is not marked as trusted: the repository\'s allow rules and extra directories wait for trust, its hooks, env and helper commands can run before it',
 			'Read-only commands run without asking in every mode',
-			'Command line flags and managed policies can change this list',
-		]));
+			'Command line flags override these files; remote managed policy is not read',
+		], claude.trusted));
 	}
 	if (codex.present) {
 		agents.push(agentRow('codex', 'Codex', codex.runs, codex.trust ? `${visible(codex.trust)} folder` : 'folder not trusted', key,
-			['Command line flags can change this list', codex.trust === 'trusted' ? '' : 'The repository\'s .codex folder is ignored until the folder is trusted']));
+			['Precedence between flags, a profile, the project and your file may differ from this list', codex.trust === 'trusted' ? '' : 'The repository\'s .codex folder is ignored until the folder is trusted']));
 	}
 	const result = [];
-	if (!agents.length && !model.repo.length && !model.findings.length) {
+	if (!agents.length && !model.repo.length && !findings.length) {
 		return result;
 	}
 	const fresh = unseen(model.repo, seen).length;
 	result.push({
-		id: `${key}/findings`, label: 'Findings', icon: 'shield', description: model.findings.length ? String(model.findings.length) : 'none',
-		children: model.findings.map(finding => findingRow(finding, key)), expanded: model.findings.length > 0,
+		id: `${key}/findings`, label: 'Findings', icon: 'shield', description: findings.length ? String(findings.length) : 'none',
+		children: findings.map(finding => findingRow(finding, key)), expanded: findings.length > 0,
 	});
 	result.push({
 		id: `${key}/comes`, label: 'Comes With This Repository', icon: 'repo', context: fresh ? 'unseen' : '',
@@ -157,11 +178,13 @@ function sections(model, seen, key) {
 }
 
 function tree(models, seen) {
+	const { shared, own } = split(models);
 	if (models.length === 1) {
-		return sections(models[0], seen[models[0].root], 'f0');
+		return sections(models[0], own[0], seen[models[0].root], 'f0');
 	}
-	return models.map((model, i) => ({ id: `f${i}`, label: path.basename(model.root), icon: 'folder', children: sections(model, seen[model.root], `f${i}`), expanded: true }))
+	const folders = models.map((model, i) => ({ id: `f${i}`, label: path.basename(model.root), icon: 'folder', children: sections(model, own[i], seen[model.root], `f${i}`), expanded: true }))
 		.filter(row => row.children.length);
+	return shared.length ? [{ id: 'user', label: 'Your Settings', icon: 'account', children: shared.map(finding => findingRow(finding, 'user')), expanded: true }, ...folders] : folders;
 }
 
 /** Inline code that nothing inside can close. */
@@ -173,14 +196,17 @@ function quote(text) {
 
 function report(models, seen) {
 	const lines = ['# Agent Permissions'];
-	for (const model of models) {
+	const { shared, own } = split(models);
+	const listed = findings => findings.flatMap(finding => [`- ${finding.title}. ${finding.detail}`,
+		...finding.entries.slice(0, 50).map(item => `  - ${quote(item.rule)} (${[item.label, item.note].filter(Boolean).join(', ')})`)]);
+	if (shared.length) {
+		lines.push('', '## Your Settings', '', ...listed(shared));
+	}
+	for (const [i, model] of models.entries()) {
 		if (models.length > 1) {
 			lines.push('', `## ${visible(path.basename(model.root))}`);
 		}
-		lines.push('', '## Findings', '', ...(model.findings.length ? [] : ['None.']));
-		for (const finding of model.findings) {
-			lines.push(`- ${finding.title}. ${finding.detail}`, ...finding.entries.slice(0, 50).map(item => `  - ${quote(item.rule)} (${[item.label, item.note].filter(Boolean).join(', ')})`));
-		}
+		lines.push('', '## Findings', '', ...(own[i].length ? listed(own[i]) : ['None.']));
 		lines.push('', '## Comes With This Repository', '', ...(model.repo.length ? [] : ['Nothing that runs.']));
 		for (const item of model.repo) {
 			const state = change(item, seen[model.root]);

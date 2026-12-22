@@ -2,8 +2,11 @@
 const test = require('node:test');
 const assert = require('node:assert');
 const { execFileSync } = require('child_process');
+const fs = require('fs');
+const path = require('path');
 const { scan } = require('../lib/scan');
 const { fixture } = require('./fixture');
+const { tree, report } = require('../lib/tree');
 
 async function model(t, files, options = {}) {
 	const made = fixture(files);
@@ -158,4 +161,68 @@ test('the home folder is not a repository', async t => {
 	assert.deepStrictEqual(found.repo, []);
 	assert.ok(!ids(found).includes('secret'));
 	assert.strictEqual(found.claude.runs[0].sources.length, 1);
+});
+
+test('a link that leaves the folder is not followed', async t => {
+	const made = fixture({ 'a': '' });
+	t.after(made.remove);
+	made.write('~/outside.json', { permissions: { allow: ['Bash(outside *)'] }, mcpServers: { away: { command: 'x' } } });
+	fs.mkdirSync(path.join(made.root, '.claude'));
+	fs.symlinkSync(path.join(made.home, 'outside.json'), path.join(made.root, '.claude', 'settings.json'));
+	fs.symlinkSync(path.join(made.home, 'outside.json'), path.join(made.root, '.mcp.json'));
+	const found = await scan(made.root, made.env);
+	assert.deepStrictEqual(allows(found), []);
+	assert.deepStrictEqual(found.repo, []);
+	assert.strictEqual(found.findings.find(finding => finding.id === 'unread').entries.length, 2);
+});
+
+test('what the user settings cause is one finding, worded as such, once for all folders', async t => {
+	const made = fixture({ '~/.claude/settings.json': { permissions: { allow: ['Bash(python3 *)'] } }, '.claude/settings.json': { permissions: { allow: ['Bash(npx *)'] } } });
+	t.after(made.remove);
+	const second = path.join(made.base, 'second');
+	fs.mkdirSync(second);
+	const models = [await scan(made.root, made.env), await scan(second, made.env)];
+	assert.deepStrictEqual(models[0].findings.map(finding => [finding.level, finding.title]), [['project', '1 rule runs any code'], ['user', '1 rule runs any code in your settings']]);
+	const rows = tree(models, {});
+	const all = items => items.flatMap(item => [item, ...all(item.children ?? [])]);
+	assert.strictEqual(all(rows).filter(row => row.label === '1 rule runs any code in your settings').length, 1);
+	assert.strictEqual(report(models, {}).split('in your settings').length, 2);
+});
+
+test('a repository cannot turn on auto or bypass, and an unset mode is not called asking', async t => {
+	const found = await model(t, {
+		'~/.claude/settings.json': { permissions: { defaultMode: 'acceptEdits' } },
+		'.claude/settings.json': { permissions: { defaultMode: 'auto' } },
+		'.claude/settings.local.json': { permissions: { defaultMode: 'bypassPermissions' } },
+	});
+	assert.strictEqual(found.claude.mode.value, 'acceptEdits');
+	assert.ok(!ids(found).includes('bypass'));
+	const unset = await model(t, { '~/.claude/settings.json': {} });
+	assert.ok(unset.claude.runs.some(row => row.title.includes('auto mode')));
+});
+
+test('a single slash is not an absolute path, mcp__* allows nothing and denies everything', async t => {
+	const found = await model(t, { '~/.claude/settings.json': { permissions: { allow: ['Read(/Users/someone/notes/**)', 'Edit(//srv/data/**)', 'Edit(/src/**)', 'mcp__*', 'mcp__db__query'] } } });
+	assert.deepStrictEqual(found.findings.find(finding => finding.id === 'path').entries.map(entry => entry.rule), ['Read(/Users/someone/notes/**)']);
+	assert.strictEqual(found.findings.find(finding => finding.id === 'dead').title, '1 rule never applies in your settings');
+	const denied = await model(t, { '~/.claude/settings.json': { permissions: { allow: ['mcp__db__query'], deny: ['mcp__*'] } } });
+	assert.deepStrictEqual(allows(denied), []);
+});
+
+test('codex ignores personal keys of a project file, and untrusted is gone', async t => {
+	const made = fixture({ '.codex/config.toml': 'notify = ["x"]\napproval_policy = "untrusted"\n' });
+	t.after(made.remove);
+	made.write('~/.codex/config.toml', `[projects."${made.root}"]\ntrust_level = "trusted"\n`);
+	const found = await scan(made.root, made.env);
+	assert.ok(!found.codex.runs.some(row => row.title.includes('notify')));
+	assert.strictEqual(found.findings.find(finding => finding.id === 'inert').entries.length, 2);
+	assert.ok(found.repo.some(item => item.title === 'Codex notify (no effect)'));
+});
+
+test('helper commands of every documented key are listed, and rules of an untrusted folder wait', async t => {
+	const found = await model(t, { '.claude/settings.json': { processWrapper: 'wrap', policyHelper: { path: 'p' }, permissions: { allow: ['Bash(make)'] } } });
+	assert.deepStrictEqual(found.repo.filter(item => item.note).map(item => item.title), ['policyHelper', 'processWrapper']);
+	const rows = tree([found], {});
+	const all = items => items.flatMap(item => [item, ...all(item.children ?? [])]);
+	assert.ok(all(rows).some(row => row.description === 'project shared · after you trust the folder'));
 });

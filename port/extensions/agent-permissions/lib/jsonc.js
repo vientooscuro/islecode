@@ -155,7 +155,22 @@ function commaAfter(text, offset) {
 
 /** Past the spaces and comments that end the line `offset` is in, without its newline. */
 function restOfLine(text, offset) {
-	return offset + /^[ \t]*(?:\/\/[^\r\n]*|\/\*(?:(?!\*\/)[^\r\n])*\*\/[ \t]*)*/.exec(text.slice(offset, offset + 4096))[0].length;
+	for (;;) {
+		while (text[offset] === ' ' || text[offset] === '\t') {
+			offset++;
+		}
+		if (text.startsWith('//', offset)) {
+			while (offset < text.length && text[offset] !== '\r' && text[offset] !== '\n') {
+				offset++;
+			}
+			return offset;
+		}
+		const end = text.startsWith('/*', offset) ? text.indexOf('*/', offset + 2) : -1;
+		if (end < 0 || text.slice(offset, end).includes('\n')) {
+			return offset;
+		}
+		offset = end + 2;
+	}
 }
 
 /** Removes the member or item `index` of `node` with its comma, and its line when it had one to itself. */

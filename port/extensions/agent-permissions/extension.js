@@ -1,5 +1,4 @@
 'use strict';
-const vscode = require('vscode');
 const fs = require('fs/promises');
 const os = require('os');
 const path = require('path');
@@ -8,6 +7,7 @@ const { collect } = require('./lib/repo');
 const { tree, report, unseen } = require('./lib/tree');
 const { removeRule, replaceRule } = require('./lib/edit');
 const { words, parseRule } = require('./lib/rules');
+const { inside } = require('./lib/files');
 const { codeBlock, escapeMarkdown, visible } = require('./lib/text');
 
 const VIEW = 'rscode.agentPermissions.view';
@@ -17,9 +17,13 @@ const WATCHED = '{.claude/**,.codex/**,.cursor/*.json,.vscode/{tasks,settings,mc
 const MANAGED = process.platform === 'darwin' ? '/Library/Application Support/ClaudeCode/managed-settings.json'
 	: process.platform === 'win32' ? 'C:\\Program Files\\ClaudeCode\\managed-settings.json' : '/etc/claude-code/managed-settings.json';
 
+// Set by activate: tests hand in their own, the host has `require`.
+let vscode;
+let host;
+
 const environment = () => ({
-	home: os.homedir(), managed: MANAGED, trusted: vscode.workspace.isTrusted,
-	claudeHome: process.env.CLAUDE_CONFIG_DIR || undefined, codexHome: process.env.CODEX_HOME || undefined,
+	home: host.home ?? os.homedir(), managed: host.managed ?? MANAGED, trusted: vscode.workspace.isTrusted,
+	claudeHome: (host.env ?? process.env).CLAUDE_CONFIG_DIR || undefined, codexHome: (host.env ?? process.env).CODEX_HOME || undefined,
 });
 
 const folders = () => (vscode.workspace.workspaceFolders ?? []).filter(folder => folder.uri.scheme === 'file').map(folder => folder.uri.fsPath);
@@ -54,7 +58,13 @@ async function replaceFile(file, text) {
 }
 
 async function edit(files, change) {
+	const roots = await Promise.all(folders().map(root => fs.realpath(root)));
 	for (const file of files) {
+		// A link may have appeared since the scan.
+		const root = roots.find(folder => inside(folder, file));
+		if (root && !inside(root, await fs.realpath(file))) {
+			throw new Error(`${file} is a link that leaves the folder. It was not changed.`);
+		}
 		if (vscode.workspace.textDocuments.some(document => document.isDirty && document.uri.fsPath === file)) {
 			throw new Error(`${file} has unsaved changes. Save or revert it first.`);
 		}
@@ -66,7 +76,9 @@ async function edit(files, change) {
 	}
 }
 
-function activate(context) {
+function activate(context, injected = {}) {
+	host = injected;
+	vscode = injected.vscode ?? require('vscode');
 	const changed = new vscode.EventEmitter();
 	let rows = [];
 	let models = [];

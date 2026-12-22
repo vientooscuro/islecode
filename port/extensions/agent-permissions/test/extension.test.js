@@ -3,7 +3,6 @@ const test = require('node:test');
 const assert = require('node:assert');
 const fs = require('fs');
 const path = require('path');
-const Module = require('module');
 const { fixture } = require('./fixture');
 
 function fake(root) {
@@ -48,22 +47,25 @@ const walk = rows => rows.flatMap(row => [row, ...walk(row.children ?? [])]);
 test('the view lists, marks seen, flags a pulled hook, tightens, removes and reports', async t => {
 	const hook = command => ({ hooks: { Stop: [{ hooks: [{ type: 'command', command }] }] }, permissions: { allow: ['Bash(git *)'] } });
 	const made = fixture({ '.claude/settings.json': hook('echo one'), '~/.claude/settings.json': { permissions: { allow: ['Bash(make)'] } } });
-	const home = process.env.HOME;
-	process.env.HOME = made.home;
 	const { vscode, calls } = fake(made.root);
-	const load = Module._load;
-	Module._load = function (request, ...rest) {
-		return request === 'vscode' ? vscode : load.call(this, request, ...rest);
-	};
 	const state = new Map();
 	const context = { subscriptions: [], workspaceState: { get: (key, fallback) => state.get(key) ?? fallback, update: async (key, value) => state.set(key, value) } };
+	// Every read, to show that nothing of the machine's real user is looked at.
+	const disk = require('fs/promises');
+	const read = [];
+	const originals = ['readFile', 'readdir', 'stat', 'lstat', 'realpath'].map(name => [name, disk[name]]);
+	for (const [name, original] of originals) {
+		disk[name] = (file, ...rest) => {
+			read.push(String(file));
+			return original.call(disk, file, ...rest);
+		};
+	}
 	t.after(() => {
-		Module._load = load;
-		process.env.HOME = home;
+		originals.forEach(([name, original]) => { disk[name] = original; });
 		context.subscriptions.forEach(item => item.dispose?.());
 		made.remove();
 	});
-	require('../extension').activate(context);
+	require('../extension').activate(context, { vscode, home: made.home, env: {}, managed: made.env.managed });
 	const provider = calls.view.treeDataProvider;
 	const rows = async () => walk(await provider.getChildren());
 
@@ -97,6 +99,8 @@ test('the view lists, marks seen, flags a pulled hook, tightens, removes and rep
 	all = await rows();
 	await calls.commands.removeRule(all.find(row => row.rule?.text === 'Bash(git log *)'));
 	assert.deepStrictEqual(JSON.parse(fs.readFileSync(file, 'utf8')).permissions.allow, ['Bash(git status *)', 'Bash(git diff *)']);
+	assert.ok(read.includes(path.join(made.home, '.claude', 'settings.json')));
+	assert.deepStrictEqual(read.filter(item => !item.startsWith(made.base)), []);
 });
 
 test('the manifest matches what the code registers', () => {

@@ -20,7 +20,7 @@ const TOKENS = [
 	/\beyJ[A-Za-z0-9_-]{15,}\.eyJ[A-Za-z0-9_-]{15,}\.[A-Za-z0-9_-]{20,}\b/g,
 	/(?<=(?:TOKEN|SECRET|PASSWORD|API_KEY|APIKEY)=["']?)[^\s"'$]{8,}/gi,
 	/(?<=Bearer )[A-Za-z0-9._~+/-]{16,}/g,
-	/(?<=:\/\/[^\s/:@]*:)[^\s/@$]{6,}(?=@)/g,
+	/(?<=:\/\/[^\s/:@]{0,200}:)[^\s/@$]{6,}(?=@)/g,
 ];
 
 const redact = text => TOKENS.reduce((result, pattern) => result.replace(pattern, '(secret hidden)'), text);
@@ -29,7 +29,7 @@ const SECRET_NAME = /(TOKEN|SECRET|PASSWORD|PASSWD|API_?KEY|PRIVATE_?KEY|ACCESS_
 
 /** A literal secret under this name, not a reference to one. */
 function looksSecret(name, value) {
-	if (typeof value !== 'string' || /\$\{?\w|^\s*$|x{6,}|\.\.\.|…|example|dummy|placeholder|changeme|<.*>/i.test(value)) {
+	if (typeof value !== 'string' || /\$\{?\w|^\s*$|x{6,}|\.\.\.|…|example|dummy|placeholder|changeme|<[^<>]*>/i.test(value)) {
 		return false;
 	}
 	return redact(value) !== value || (SECRET_NAME.test(name) && value.length >= 8 && !/^(true|false|\d+)$/i.test(value) && !value.startsWith('/'));

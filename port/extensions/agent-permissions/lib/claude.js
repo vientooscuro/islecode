@@ -4,7 +4,7 @@
 const path = require('path');
 const { nodeAt, find } = require('./jsonc');
 const { readJson, lineAt, isObject } = require('./files');
-const { parseRule, covers, words, mayNeverMatch, opens } = require('./rules');
+const { parseRule, covers, words, mayNeverMatch, DOCUMENTED, looksAbsolute, opens } = require('./rules');
 const { visible, clip } = require('./text');
 
 const SCOPES = [
@@ -16,7 +16,9 @@ const SCOPES = [
 ];
 const LABELS = Object.fromEntries(SCOPES);
 const LISTS = ['allow', 'ask', 'deny'];
-const HELPERS = ['apiKeyHelper', 'awsAuthRefresh', 'awsCredentialExport', 'gcpAuthRefresh', 'otelHeadersHelper'];
+const HELPERS = ['apiKeyHelper', 'awsAuthRefresh', 'awsCredentialExport', 'gcpAuthRefresh', 'otelHeadersHelper', 'customHeadersHelper', 'policyHelper', 'processWrapper', 'sshHostCommands'];
+// A repository cannot turn these on.
+const PERSONAL_MODES = new Set(['auto', 'bypassPermissions']);
 const NESTED_HELPERS = ['statusLine', 'subagentStatusLine', 'fileSuggestion'];
 
 const at = (file, keys) => {
@@ -30,8 +32,8 @@ const strings = value => (Array.isArray(value) ? value.filter(item => typeof ite
 function commands(data) {
 	const found = [];
 	for (const key of HELPERS) {
-		if (typeof data[key] === 'string') {
-			found.push({ name: key, command: data[key], keys: [key] });
+		if (data[key] !== undefined && data[key] !== null) {
+			found.push({ name: key, command: typeof data[key] === 'string' ? data[key] : JSON.stringify(data[key]), keys: [key] });
 		}
 	}
 	for (const key of NESTED_HELPERS) {
@@ -72,7 +74,7 @@ async function read(root, env, errors) {
 	const result = {};
 	await Promise.all(Object.entries(files).map(async ([scope, file]) => {
 		// ~/.claude.json holds every project's history and grows large.
-		result[scope] = await readJson(file, errors, scope === 'state' ? 64 * 1024 * 1024 : undefined);
+		result[scope] = await readJson(file, errors, scope === 'state' ? 64 * 1024 * 1024 : undefined, scope === 'local' || scope === 'project' ? root : undefined);
 	}));
 	return result;
 }
@@ -113,11 +115,11 @@ function evaluate(root, files) {
 	const all = entries(files);
 	strings(own?.allowedTools).forEach(text => all.push({ list: 'allow', rule: parseRule(text), source: source('state', state, at(state, ['projects', root, 'allowedTools'])) }));
 
-	const value = key => {
+	const value = (key, takes = () => true) => {
 		for (const [scope] of SCOPES) {
 			const file = scope === 'state' ? undefined : files[scope];
 			const found = key.reduce((node, part) => node?.[part], file?.data);
-			if (found !== undefined) {
+			if (found !== undefined && takes(found, scope)) {
 				return { value: found, source: source(scope, file, at(file, key)) };
 			}
 		}
@@ -139,14 +141,14 @@ function evaluate(root, files) {
 		if (entry.list !== 'allow') {
 			const reason = mayNeverMatch(entry.rule, entry.list);
 			if (reason) {
-				dead.push({ ...entry, reason });
+				dead.push({ ...entry, reason, sure: DOCUMENTED.has(reason) });
 			}
 			continue;
 		}
 		const stop = stops.find(other => covers(other.rule, entry.rule));
 		const reason = mayNeverMatch(entry.rule, 'allow') ?? (stop && `the ${stop.list} rule ${visible(stop.rule.text)} in ${stop.source.label} wins`);
 		if (reason) {
-			dead.push({ ...entry, reason });
+			dead.push({ ...entry, reason, by: stop?.source.scope, sure: Boolean(stop) || DOCUMENTED.has(reason) });
 			continue;
 		}
 		let row = merged.get(entry.rule.text);
@@ -160,17 +162,17 @@ function evaluate(root, files) {
 	const runs = [...merged.values()];
 	const extra = (title, found, detail) => runs.push({ list: 'other', agent: 'claude', title, detail, sources: [found] });
 
-	const declared = value(['permissions', 'defaultMode']);
-	// Claude Code does not let a repository turn on auto mode.
-	const mode = declared?.value === 'auto' && (declared.source.scope === 'project' || declared.source.scope === 'local') ? undefined : declared;
+	const mode = value(['permissions', 'defaultMode'], (found, scope) => !(PERSONAL_MODES.has(found) && (scope === 'project' || scope === 'local')));
 	const bypassOff = SCOPES.some(([scope]) => files[scope]?.data.permissions?.disableBypassPermissionsMode === 'disable');
 	const bypass = mode?.value === 'bypassPermissions' && !bypassOff;
 	if (bypass) {
-		extra('Everything, without any prompt', mode.source, `defaultMode is bypassPermissions${mode.source.scope === 'project' ? ' (some versions may ignore it in a shared file)' : ''}`);
+		extra('Everything, without any prompt', mode.source, 'defaultMode is bypassPermissions');
 	} else if (mode?.value === 'acceptEdits') {
 		extra('Edit files in this project, and move or delete them with mkdir, mv, cp, rm and sed', mode.source, 'defaultMode is acceptEdits');
 	} else if (mode?.value === 'auto') {
-		extra('Whatever the auto mode classifier lets through', mode.source, 'defaultMode is auto');
+		extra('Whatever auto mode lets through', mode.source, 'defaultMode is auto');
+	} else if (!mode) {
+		extra('Whatever auto mode lets through, in recent versions', { scope: 'default', label: 'no defaultMode set' }, 'Recent versions start interactive sessions in auto mode unless defaultMode says otherwise');
 	}
 	const sandbox = value(['sandbox', 'enabled']);
 	if (sandbox?.value === true) {
@@ -197,7 +199,7 @@ function evaluate(root, files) {
 			extra(`Runs ${visible(found.name)}`, source(scope, files[scope], at(files[scope], found.keys)), found.command);
 		}
 	}
-	return { runs, dead, denies, asks, mode, bypass, trusted, allServers, present: Object.values(files).some(Boolean) };
+	return { runs, paths: all.filter(entry => looksAbsolute(entry.rule)), dead, denies, asks, mode, bypass, trusted, allServers, present: Object.values(files).some(Boolean) };
 }
 
 module.exports = { read, evaluate, commands, paths, LABELS, at, find };

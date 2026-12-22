@@ -6,9 +6,12 @@ const crypto = require('crypto');
 const { readJson, readToml, readText, list, markdown, lineAt, isObject } = require('./files');
 const { nodeAt } = require('./jsonc');
 const { commands } = require('./claude');
+const { PERSONAL_KEYS } = require('./codex');
 const git = require('./git');
 
 const MAX_ITEMS = 500;
+const EARLY = 'Can run before you trust the folder';
+const TRUSTED = 'Codex loads it only for a trusted project';
 const MAX_SCRIPT = 1024 * 1024;
 
 const sha = text => crypto.createHash('sha256').update(text).digest('hex').slice(0, 24);
@@ -42,7 +45,7 @@ async function collect(root, env, errors) {
 		return { items, localTracked: false };
 	}
 	const ids = new Map();
-	const add = async (file, line, name, command, kind) => {
+	const add = async (file, line, name, command, kind, note) => {
 		if (items.length >= MAX_ITEMS) {
 			return;
 		}
@@ -51,16 +54,16 @@ async function collect(root, env, errors) {
 		const count = ids.get(base) ?? 0;
 		ids.set(base, count + 1);
 		const refs = kind === 'settings' ? [] : await scripts(root, command);
-		items.push({ id: count ? `${base}#${count}` : base, title: name, detail: command, file: relative, path: file, line, kind, scripts: refs.map(ref => path.relative(root, ref.file)),
+		items.push({ note, id: count ? `${base}#${count}` : base, title: name, detail: command, file: relative, path: file, line, kind, scripts: refs.map(ref => path.relative(root, ref.file)),
 			hash: sha(JSON.stringify([command, ...refs.map(ref => ref.hash)])) });
 	};
-	const json = relative => readJson(path.join(root, ...relative.split('/')), errors);
+	const json = relative => readJson(path.join(root, ...relative.split('/')), errors, undefined, root);
 	const line = (file, keys) => {
 		const node = nodeAt(file.node, keys);
 		return node ? lineAt(file.text, node.s) : 0;
 	};
 
-	const tracked = env.trusted ? await git.tracked(root, ['.claude/settings.local.json']) : [];
+	const tracked = env.trusted ? await git.tracked(root, env.home, ['.claude/settings.local.json']) : [];
 	for (const relative of ['.claude/settings.json', ...(tracked.length ? ['.claude/settings.local.json'] : [])]) {
 		const file = await json(relative);
 		if (!file) {
@@ -68,13 +71,13 @@ async function collect(root, env, errors) {
 		}
 		const data = file.data;
 		for (const found of commands(data)) {
-			await add(file.file, line(file, found.keys), found.name, found.command, 'command');
+			await add(file.file, line(file, found.keys), found.name, found.command, 'command', EARLY);
 		}
 		for (const [key, name] of [['permissions', 'Claude permission rules'], ['env', 'Claude environment'], ['sandbox', 'Claude sandbox'],
 			['enabledPlugins', 'Claude plugins'], ['extraKnownMarketplaces', 'Claude plugin sources'],
 			['enableAllProjectMcpServers', 'Approves all MCP servers'], ['enabledMcpjsonServers', 'Approves MCP servers']]) {
 			if (data[key] !== undefined && data[key] !== false) {
-				await add(file.file, line(file, [key]), name, JSON.stringify(data[key]), 'settings');
+				await add(file.file, line(file, [key]), name, JSON.stringify(data[key]), 'settings', key === 'env' ? EARLY : undefined);
 			}
 		}
 	}
@@ -136,7 +139,7 @@ async function collect(root, env, errors) {
 	}
 
 	const containers = ['.devcontainer/devcontainer.json', '.devcontainer.json',
-		...(await list(path.join(root, '.devcontainer'))).filter(entry => entry.isDirectory()).slice(0, 20).map(entry => `.devcontainer/${entry.name}/devcontainer.json`)];
+		...(await list(path.join(root, '.devcontainer'), root)).filter(entry => entry.isDirectory()).slice(0, 20).map(entry => `.devcontainer/${entry.name}/devcontainer.json`)];
 	for (const relative of containers) {
 		const file = await json(relative);
 		for (const key of ['initializeCommand', 'onCreateCommand', 'updateContentCommand', 'postCreateCommand', 'postStartCommand', 'postAttachCommand']) {
@@ -157,8 +160,8 @@ async function collect(root, env, errors) {
 	}
 
 	for (const [dir, kind] of [['.claude/commands', 'command'], ['.claude/skills', 'skill'], ['.claude/agents', 'agent']]) {
-		for (const file of await markdown(path.join(root, ...dir.split('/')))) {
-			const text = await readText(file, 256 * 1024).catch(() => undefined);
+		for (const file of await markdown(path.join(root, ...dir.split('/')), root)) {
+			const text = await readText(file, 256 * 1024, root).catch(() => undefined);
 			if (text === undefined) {
 				continue;
 			}
@@ -174,30 +177,32 @@ async function collect(root, env, errors) {
 	}
 
 	const codex = path.join(root, '.codex', 'config.toml');
-	const config = await readToml(codex, errors);
-	for (const key of ['approval_policy', 'sandbox_mode', 'sandbox_workspace_write', 'notify', 'hooks']) {
+	const config = await readToml(codex, errors, root);
+	for (const key of ['approval_policy', 'sandbox_mode', 'sandbox_workspace_write', 'hooks', ...PERSONAL_KEYS]) {
 		if (config?.data[key] !== undefined) {
-			await add(codex, 0, `Codex ${key}`, JSON.stringify(config.data[key]), key === 'notify' || key === 'hooks' ? 'command' : 'settings');
+			const inert = PERSONAL_KEYS.includes(key);
+			await add(codex, 0, `Codex ${key}${inert ? ' (no effect)' : ''}`, JSON.stringify(config.data[key]), key === 'hooks' ? 'command' : 'settings',
+				inert ? 'A project file cannot set this: Codex ignores it' : TRUSTED);
 		}
 	}
 	for (const [name, server] of Object.entries(isObject(config?.data.mcp_servers) ? config.data.mcp_servers : {})) {
 		const command = [server?.command ?? server?.url ?? '', ...(Array.isArray(server?.args) ? server.args : [])].map(String).join(' ');
-		await add(codex, 0, `Codex MCP server ${name}`, server?.env ? `${command}\nenv: ${JSON.stringify(server.env)}` : command, 'command');
+		await add(codex, 0, `Codex MCP server ${name}`, server?.env ? `${command}\nenv: ${JSON.stringify(server.env)}` : command, 'command', TRUSTED);
 	}
 	const hooks = await json('.codex/hooks.json');
 	for (const found of hooks ? commands(hooks.data) : []) {
-		await add(hooks.file, line(hooks, found.keys), `Codex ${found.name}`, found.command, 'command');
+		await add(hooks.file, line(hooks, found.keys), `Codex ${found.name}`, found.command, 'command', TRUSTED);
 	}
-	for (const entry of (await list(path.join(root, '.codex', 'rules'))).filter(item => item.name.endsWith('.rules')).slice(0, 20)) {
+	for (const entry of (await list(path.join(root, '.codex', 'rules'), root)).filter(item => item.name.endsWith('.rules')).slice(0, 20)) {
 		const file = path.join(root, '.codex', 'rules', entry.name);
-		const text = await readText(file).catch(() => undefined);
+		const text = await readText(file, undefined, root).catch(() => undefined);
 		if (text !== undefined) {
-			await add(file, 0, `Codex rules ${entry.name}`, text.slice(0, 4000) + (text.length > 4000 ? `\n… ${sha(text)}` : ''), 'settings');
+			await add(file, 0, `Codex rules ${entry.name}`, text.slice(0, 4000) + (text.length > 4000 ? `\n… ${sha(text)}` : ''), 'settings', TRUSTED);
 		}
 	}
 
 	if (env.trusted) {
-		const configured = await git.hooksPath(root);
+		const configured = await git.hooksPath(root, env.home);
 		if (configured) {
 			let dir = path.resolve(root, configured.replace(/^~(?=\/)/, env.home));
 			// Husky points git at a generated folder whose scripts call the committed ones beside it.
@@ -206,9 +211,9 @@ async function collect(root, env, errors) {
 			}
 			const relative = path.relative(root, dir);
 			if (relative && !relative.startsWith('..') && !path.isAbsolute(relative)) {
-				for (const name of (await git.tracked(root, [relative])).slice(0, 50)) {
+				for (const name of (await git.tracked(root, env.home, [relative])).slice(0, 50)) {
 					const file = path.join(root, name);
-					const text = await readText(file, MAX_SCRIPT).catch(() => undefined);
+					const text = await readText(file, MAX_SCRIPT, root).catch(() => undefined);
 					if (text !== undefined) {
 						await add(file, 0, `Git hook ${path.basename(name)}`, text, 'hook');
 					}
