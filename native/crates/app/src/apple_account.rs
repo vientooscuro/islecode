@@ -246,7 +246,12 @@ impl AppleAccount {
             return Err(Error::SessionExpired.into());
         }
         let session = work.session.as_mut().ok_or(Failure::SignedOut)?;
+        let before = session.account().email.clone();
         let result = call(session);
+        if !session.account().email.eq_ignore_ascii_case(&before) {
+            // The Apple ID was renamed, and no sign-out would find the password of the old one.
+            let _ = self.0.passwords.delete(&before);
+        }
         work.expired = matches!(result, Err(Error::SessionExpired));
         self.keep(&work);
         Ok(result?)

@@ -161,7 +161,7 @@ The app cannot tell which extension calls a command (`port/notes.md`), so any ma
 | Command | Answers |
 |---|---|
 | `_rscode.xcode.signingSource` | `account` or `none` |
-| `_rscode.xcode.teams` | IDs and names of the active developer teams, the number of accounts, and whether all answered. Never an Apple ID. The answer is kept for five minutes, or until the accounts change. |
+| `_rscode.xcode.teams` | IDs and names of the active developer teams, the number of accounts, and whether all answered. Never an Apple ID. The answer is kept for five minutes, one with a failure for one minute, or until the accounts change. All who ask meanwhile share one read. |
 | `_rscode.xcode.openAccounts` | Nothing. It opens the Apple Accounts page. |
 | Any of the next two after an error | That it failed. The app shows why, as the reason can name teams and what Apple said. |
 | `_rscode.xcode.prepareSigning` | Team, certificate hash and profile UUIDs, after the questions |
@@ -169,7 +169,7 @@ The app cannot tell which extension calls a command (`port/notes.md`), so any ma
 | `_rscode.xcode.distributionProgress` | Bytes and the output of the export, without the private path |
 | `_rscode.xcode.cancelDistribution` | Nothing |
 
-**Invariant:** a request needs a trusted workspace, one runs at a time, and a No ends it. A question says only what the app read or checked itself, with foreign names in quotes, and Return answers Cancel. No tool's output gets into a question. After a No further requests rest for one to eight seconds. What was read before a question is not read again after it. All calls of one request use the account that was chosen for its team, with the same Apple ID.
+**Invariant:** a request needs a trusted workspace, one runs at a time, and a No ends it. A question says only what the app read or checked itself, with foreign names in quotes, and Return answers Cancel. No tool's output gets into a question. After a No further requests rest for one to eight seconds. What was read before a question is not read again after it. All calls of one request use the account that was chosen for its team, with the same Apple ID. So does the creation of an API key: its question names the account.
 
 ## Check a change
 

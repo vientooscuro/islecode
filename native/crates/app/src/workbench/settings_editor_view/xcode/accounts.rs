@@ -233,6 +233,15 @@ impl Workbench {
         self.apple_accounts.places()[self.account_place()].clone()
     }
 
+    /// The state for the cards. A form that has not signed in yet shows no code of another window at the same place.
+    fn account_state(&self) -> State {
+        let page = &self.settings_editor.xcode.accounts;
+        match self.shown_account().state() {
+            State::NeedsCode(_) if page.form == Some(Form::SignIn) && page.signing_in.is_none() => State::SignedOut,
+            state => state,
+        }
+    }
+
     pub(super) fn load_apple_accounts(&mut self, cx: &mut Context<Self>) {
         let accounts = self.apple_accounts.clone();
         let page = &mut self.settings_editor.xcode.accounts;
@@ -310,7 +319,7 @@ impl Workbench {
     }
 
     pub(in crate::workbench) fn edit_account_field(&mut self, field: AccountField, edit: impl FnOnce(&mut InputBox), cx: &mut Context<Self>) {
-        let length = match self.shown_account().state() {
+        let length = match self.account_state() {
             State::NeedsCode(request) => request.length,
             _ => usize::MAX,
         };
@@ -325,7 +334,7 @@ impl Workbench {
 
     /// The fields that show, in their order.
     fn account_fields(&self) -> &'static [AccountField] {
-        match (&self.settings_editor.xcode.accounts.form, self.shown_account().state()) {
+        match (&self.settings_editor.xcode.accounts.form, self.account_state()) {
             _ if self.settings_editor.xcode.shown != Some(XcodePage::Accounts) => &[],
             (Some(Form::SignIn) | None, State::NeedsCode(_)) => &[AccountField::Code],
             (None, _) => &[],
@@ -387,7 +396,7 @@ impl Workbench {
             }
             Press::SignIn => {
                 let place = self.account_place();
-                let email = if let State::Expired(account) = self.shown_account().state() { account.email.clone() } else { String::new() };
+                let email = if let State::Expired(account) = self.account_state() { account.email.clone() } else { String::new() };
                 let field = if email.is_empty() { AccountField::AppleId } else { AccountField::Password };
                 self.open_account_form(Form::SignIn, [(AccountField::AppleId, email)], field, window, cx);
                 self.settings_editor.xcode.accounts.current = place;
@@ -395,13 +404,14 @@ impl Workbench {
             Press::Cancel => {
                 let (form, account) = (page.form.clone(), self.shown_account());
                 self.close_account_form();
-                if form.is_none_or(|form| form == Form::SignIn) {
+                // The form ended its own.
+                if form.is_none() {
                     // Also a sign-in of another window, whose code shows here.
                     account.cancel_sign_in();
                 }
                 window.focus(&self.settings_editor.tree_focus.clone(), cx);
             }
-            Press::Submit => match (page.form.clone(), self.shown_account().state()) {
+            Press::Submit => match (page.form.clone(), self.account_state()) {
                 (Some(Form::SignIn) | None, State::NeedsCode(request)) => self.submit_account_code(&request, window, cx),
                 (Some(Form::SignIn), _) => self.submit_sign_in(window, cx),
                 (Some(Form::CreateKey), State::SignedIn(account)) => self.confirm_api_key(&account, window, cx),
@@ -409,13 +419,13 @@ impl Workbench {
                 _ => {}
             },
             Press::ResendCode => {
-                if let State::NeedsCode(request) = self.shown_account().state() && let Some(target) = request.target {
+                if let State::NeedsCode(request) = self.account_state() && let Some(target) = request.target {
                     self.send_account_code(target, window, cx);
                 }
             }
             Press::SendCode(target) => self.send_account_code(target, window, cx),
             Press::Team(id) => {
-                if !matches!(self.shown_account().state(), State::SignedIn(account) if account.teams.iter().any(|team| team.id == id && team.selected)) {
+                if !matches!(self.account_state(), State::SignedIn(account) if account.teams.iter().any(|team| team.id == id && team.selected)) {
                     self.run_account("Switching the team...", window, cx, move |account| account.with_session(|session| session.select_team(id)), |_, _, _, _| {});
                 }
             }
@@ -509,12 +519,15 @@ impl Workbench {
         if self.settings_editor.xcode.accounts.round != round {
             return;
         }
-        match self.shown_account().state() {
+        if result == Err(Failure::Busy) || !matches!(self.shown_account().state(), State::NeedsCode(_)) {
+            // Over, or never begun: what runs at this place now is not from here.
+            self.settings_editor.xcode.accounts.signing_in = None;
+        }
+        match self.account_state() {
             State::NeedsCode(_) => self.focus_account_field(AccountField::Code, window, cx),
-            State::SignedIn(_) => {
-                // Nothing is left to cancel or to go back to.
-                let page = &mut self.settings_editor.xcode.accounts;
-                (page.signing_in, page.previous) = (None, None);
+            State::SignedIn(_) if result.is_ok() => {
+                // Nothing is left to go back to.
+                self.settings_editor.xcode.accounts.previous = None;
                 self.close_account_form();
                 self.aria_status("Signed in to your Apple Account");
                 window.focus(&self.settings_editor.tree_focus.clone(), cx);
@@ -567,29 +580,30 @@ impl Workbench {
         let Some(team) = account.teams.iter().find(|team| team.selected) else {
             return self.account_error("Select a team first.", AccountField::KeyName, window, cx);
         };
-        let (team_id, round) = (team.id, page.round);
-        let mut detail = format!("The role of the key is {}. It works for every app of the team until somebody revokes it in App Store Connect. {} saves it on this Mac and uses it to sign and upload.", key_role_label(role), product_name());
+        let (team_id, round, place, owner) = (team.id, page.round, self.shown_account(), account.email.clone());
+        let mut detail = format!("Apple Account: {owner}\n\nThe role of the key is {}. It works for every app of the team until somebody revokes it in App Store Connect. {} saves it on this Mac and uses it to sign and upload.", key_role_label(role), product_name());
         let old = self.api_key();
         if !old.is_empty() {
             detail.push_str(&format!(" It replaces the key {} in the settings, whose file stays.", old.id));
         }
         self.confirm_xcode(&format!("Create the API key \"{name}\" in the team {}?", team.name), &detail, "Create", window, cx, move |workbench, window, cx| {
             if workbench.settings_editor.xcode.accounts.round == round {
-                workbench.create_api_key(team_id, name, role, window, cx);
+                workbench.create_api_key(place, owner, team_id, name, role, window, cx);
             }
         });
     }
 
     /// The key is written where it arrives, before anything else can go wrong: Apple serves it once.
-    fn create_api_key(&mut self, team: i64, name: String, role: KeyRole, window: &mut Window, cx: &mut Context<Self>) {
+    fn create_api_key(&mut self, place: AppleAccount, owner: String, team: i64, name: String, role: KeyRole, window: &mut Window, cx: &mut Context<Self>) {
         let home = self.settings_editor.xcode.home.clone();
         let round = self.settings_editor.xcode.accounts.round;
-        let create = move |account: &AppleAccount| {
+        let create = move |_: &AppleAccount| {
             let folder = match key_folder(&home) {
                 Ok(folder) => folder,
                 Err(error) => return Ok(Err(format!("The folder for the key cannot be made: {error}"))),
             };
-            let key = account.with_session(|session| session.create_api_key(team, &name, role))?;
+            // The question named this account.
+            let key = place.with_session(|session| if session.account().email == owner { session.create_api_key(team, &name, role) } else { Err(apple_id::Error::OtherAccount) })?;
             let written = write_key(&folder, &key.id, &key.private_key);
             Ok(match written {
                 Ok(path) => Ok(ApiKeyFile { path: path.to_string_lossy().into_owned(), id: key.id, issuer: key.issuer_id }),
@@ -711,7 +725,7 @@ impl Workbench {
         };
         let add = self.apple_accounts.free().map(|_| Press::AddAccount);
         let listed = self.listed_accounts();
-        match (&page.form, self.shown_account().state()) {
+        match (&page.form, self.account_state()) {
             (Some(Form::SignIn) | None, State::NeedsCode(request)) => {
                 if !busy {
                     presses.extend(request.phones.iter().flat_map(|phone| [Delivery::Text, Delivery::Call].map(|delivery| Press::SendCode(CodeTarget::Phone { id: phone.id, delivery }))));
@@ -748,7 +762,7 @@ impl Workbench {
             key.push(Press::AddKey);
             key.extend((!self.api_key().is_empty()).then_some(Press::RemoveKey));
         }
-        let teams_card = matches!(self.shown_account().state(), State::SignedIn(_));
+        let teams_card = matches!(self.account_state(), State::SignedIn(_));
         let place = |card: usize, presses: Vec<Press>| presses.into_iter().map(move |press| (card, Control::Account(press)));
         let first = usize::from(!listed.is_empty());
         let list = listed.into_iter().filter(|_| !busy).map(|(index, ..)| Press::Account(index)).collect();
@@ -762,7 +776,7 @@ impl Workbench {
         if !listed.is_empty() {
             cards.push(self.accounts_card(&listed, framed, cx));
         }
-        match (&page.form, self.shown_account().state()) {
+        match (&page.form, self.account_state()) {
             (Some(Form::SignIn) | None, State::NeedsCode(request)) => cards.push(self.code_card(&request, framed, window, cx)),
             (Some(Form::SignIn), _) => cards.push(self.sign_in_card(framed, window, cx)),
             (_, State::Unread) => cards.push(self.unread_card(framed, cx)),
@@ -776,7 +790,7 @@ impl Workbench {
 
     /// The accounts of the list, which shows when there is something to choose. A sign-in form stands alone.
     fn listed_accounts(&self) -> Vec<(usize, std::sync::Arc<Account>, bool)> {
-        if self.settings_editor.xcode.accounts.form == Some(Form::SignIn) || matches!(self.shown_account().state(), State::NeedsCode(_)) {
+        if self.settings_editor.xcode.accounts.form == Some(Form::SignIn) || matches!(self.account_state(), State::NeedsCode(_)) {
             return Vec::new();
         }
         let known: Vec<_> = self.apple_accounts.known().collect();
@@ -881,7 +895,7 @@ impl Workbench {
     }
 
     fn invitation(&self, framed: Option<&Control>, cx: &mut Context<Self>) -> AnyElement {
-        let elsewhere = self.shown_account().state() == State::SigningIn;
+        let elsewhere = self.account_state() == State::SigningIn;
         let own = self.settings_editor.xcode.accounts.form.is_none();
         let card = self.xcode_card("account-card-signed-out").child(self.account_head("Sign in to your Apple Account".into(), "Sign apps, run them on your devices, and upload builds to App Store Connect.".into()));
         let button = match elsewhere || self.settings_editor.xcode.accounts.busy.is_some() {

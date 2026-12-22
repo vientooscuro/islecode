@@ -524,3 +524,14 @@ fn the_team_decides_which_account_signs() {
     assert!(choose(&both[..1], expired(), None).unwrap_err().starts_with("e: "));
     assert!(choose(&both[3..], None, None).unwrap_err().contains("no active team"));
 }
+
+#[test]
+fn a_renamed_apple_id_leaves_no_password() {
+    let memories = [Memory::of("old@example.com")];
+    let (apples, passwords, accounts) = several(&memories);
+    accounts.load().unwrap();
+    accounts.places()[0].keep_app_password("old@example.com", &Secret::new("abcd-efgh-ijkl-mnop".into())).unwrap();
+    apples[0].session(&[]);
+    accounts.places()[0].with_session(|session| session.check()).unwrap();
+    assert_eq!((emails(&accounts), passwords.saved.lock().unwrap().len()), (vec![(0, "dev@example.com".into())], 0));
+}

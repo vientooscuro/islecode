@@ -785,3 +785,40 @@ fn the_teams_of_all_accounts_are_listed_without_an_apple_id(cx: &mut TestAppCont
     let after = fixture.start(TEAMS, Value::Null).unwrap();
     assert_eq!(done(after)["teams"], json!([{ "id": TEAM, "name": "Example \"Team\"" }]), "a sign-out counts at once");
 }
+
+/// An extension may ask in a loop, also while an account does not answer.
+#[gpui::test]
+fn the_teams_are_read_once_for_all_who_ask(cx: &mut TestAppContext) {
+    let mut fixture = fixture("teams-once", cx);
+    let other = fixture.joined("other@example.com", "OTHER12345", "ADMIN");
+    let places = fixture.workbench.read_with(fixture.cx, |workbench, _| workbench.apple_accounts.clone());
+    let _ = places.places()[0].with_session(|_| Err::<(), _>(Error::SessionExpired));
+    let outcomes: Vec<Outcome> = (0..3).map(|_| fixture.workbench.update_in(fixture.cx, |workbench, window, cx| workbench.execute_command(TEAMS, vec![], window, cx))).collect();
+    fixture.cx.run_until_parked();
+    for outcome in outcomes {
+        let Outcome::Pending(answer) = outcome else { panic!("the answer comes later") };
+        assert_eq!(done(answer), json!({ "teams": [{ "id": TEAM, "name": "Example \"Team\"" }], "accounts": 2, "complete": false }));
+    }
+    let again = fixture.start(TEAMS, Value::Null).unwrap();
+    assert_eq!(done(again)["complete"], json!(false));
+    assert_eq!((fixture.apple.0.lock().unwrap().calls, other.0.lock().unwrap().calls), (1, 0));
+}
+
+/// Signed in again as an alias, the account of the upload is at another place.
+#[gpui::test]
+fn try_again_finds_the_account_where_it_is_now(cx: &mut TestAppContext) {
+    let fixture = fixture("moved", cx);
+    let moved = AppleAccount::new(Arc::new(fixture.apple.clone()), Box::new(Memory::default()), Arc::new(fixture.password.clone()));
+    let vault = Memory::with_session(&["DEVELOPER"]);
+    vault.broken.store(true, std::sync::atomic::Ordering::Relaxed);
+    let later = AppleAccount::new(Arc::new(fixture.apple.clone()), Box::new(vault.clone()), Arc::new(fixture.password.clone()));
+    let first = account(&fixture.apple, &fixture.password);
+    first.load().unwrap();
+    let places = AppleAccounts::new(vec![first, moved, later]);
+    let job = Job { workbench: fixture.workbench.downgrade(), kit: fixture.workbench.read_with(fixture.cx, |workbench, _| workbench.xcode_signing.clone()), accounts: places.clone(), chosen: Mutex::new(Some((places.places()[0].clone(), "dev@example.com".into()))), developer: Developer::Selected, _busy: fixture.workbench.read_with(fixture.cx, |workbench, _| workbench.xcode_signing.begin().unwrap()) };
+    let _ = places.places()[0].sign_out(false);
+    assert_eq!(job.owner().unwrap().0.state(), State::SignedOut);
+    vault.broken.store(false, std::sync::atomic::Ordering::Relaxed);
+    places.places()[2].load().unwrap();
+    assert!(matches!(job.owner().unwrap().0.state(), State::SignedIn(_)));
+}

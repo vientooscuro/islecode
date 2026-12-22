@@ -6,6 +6,7 @@ use std::time::{Duration, Instant};
 
 use apple_id::portal::PortalTeam;
 use apple_id::{Account, Secret};
+use futures::channel::oneshot;
 
 use super::{AppleAccount, Failure, State};
 
@@ -14,22 +15,27 @@ use super::{AppleAccount, Failure, State};
 const PLACES: usize = 10;
 /// How long the teams answer a list without asking Apple again.
 const TEAMS_LAST: Duration = Duration::from_secs(300);
+/// The same while an account or the Keychain did not answer.
+const FAILURE_LASTS: Duration = Duration::from_secs(60);
 
 #[derive(Clone)]
 pub struct AppleAccounts(Arc<Inner>);
 
 struct Inner {
     places: Vec<AppleAccount>,
-    teams: Mutex<Option<Teams>>,
+    kept: Mutex<Option<(Vec<(String, bool)>, Instant, Teams)>>,
+    waiting: Mutex<Vec<oneshot::Sender<Teams>>>,
     /// Held while one sign-in takes an Apple ID over from another place.
     settling: Mutex<()>,
 }
 
-struct Teams {
-    /// The accounts they belong to.
-    of: Vec<String>,
-    read: Instant,
-    teams: Vec<PortalTeam>,
+/// The active teams by name, each once.
+#[derive(Clone)]
+pub struct Teams {
+    pub teams: Vec<PortalTeam>,
+    pub accounts: usize,
+    /// Whether every account named its own.
+    pub complete: bool,
 }
 
 /// A developer team with the account that is in it.
@@ -69,7 +75,7 @@ impl AppleAccounts {
     }
 
     pub fn new(places: Vec<AppleAccount>) -> Self {
-        AppleAccounts(Arc::new(Inner { places, teams: Mutex::default(), settling: Mutex::default() }))
+        AppleAccounts(Arc::new(Inner { places, kept: Mutex::default(), waiting: Mutex::default(), settling: Mutex::default() }))
     }
 
     pub fn places(&self) -> &[AppleAccount] {
@@ -85,19 +91,24 @@ impl AppleAccounts {
         })
     }
 
+    /// The place of the account with this Apple ID, which a new sign-in can have moved.
+    pub fn of(&self, apple_id: &str) -> Option<AppleAccount> {
+        self.known().find(|(_, account, _)| account.email.eq_ignore_ascii_case(apple_id)).map(|(index, ..)| self.places()[index].clone())
+    }
+
     /// The place of the next account.
     pub fn free(&self) -> Option<usize> {
         self.places().iter().position(|place| place.state() == State::SignedOut)
     }
 
-    /// Where `apple_id` signs in: its own expired place, else `wanted`, unless that is the one of another account.
+    /// Where `apple_id` signs in: its own expired place, else `wanted`, unless another account or window has it by now.
     pub fn place_for(&self, apple_id: &str, wanted: usize) -> Result<usize, &'static str> {
         if let Some((index, _, expired)) = self.known().find(|(_, account, _)| account.email.eq_ignore_ascii_case(apple_id)) {
             return if expired { Ok(index) } else { Err("This Apple Account is signed in already.") };
         }
         match self.places()[wanted].state() {
-            State::Expired(_) => self.free().ok_or("Sign out of another Apple Account first."),
-            _ => Ok(wanted),
+            State::SignedOut | State::Unread => Ok(wanted),
+            _ => self.free().ok_or("Sign out of another Apple Account first."),
         }
     }
 
@@ -154,23 +165,57 @@ impl AppleAccounts {
         Ok(members)
     }
 
-    /// The active teams of all accounts by name, each once, and whether every account named its own. Blocking.
-    pub fn teams(&self) -> Result<(Vec<PortalTeam>, bool), Failure> {
-        self.load()?;
-        let of: Vec<String> = self.known().map(|(_, account, _)| account.email.clone()).collect();
-        let kept = self.0.teams.lock().unwrap_or_else(PoisonError::into_inner).as_ref().filter(|kept| kept.of == of && kept.read.elapsed() < TEAMS_LAST).map(|kept| kept.teams.clone());
-        if let Some(teams) = kept {
-            return Ok((teams, true));
+    /// The active teams of all accounts. Any extension may ask in a loop, so one read serves all who wait for it.
+    pub fn teams(&self, executor: &gpui::BackgroundExecutor) -> oneshot::Receiver<Teams> {
+        let (reply, receiver) = oneshot::channel();
+        let mut waiting = self.0.waiting.lock().unwrap_or_else(PoisonError::into_inner);
+        waiting.push(reply);
+        if waiting.len() == 1 {
+            let accounts = self.clone();
+            executor
+                .spawn(async move {
+                    let teams = accounts.read_teams();
+                    let waiting = std::mem::take(&mut *accounts.0.waiting.lock().unwrap_or_else(PoisonError::into_inner));
+                    waiting.into_iter().for_each(|reply| drop(reply.send(teams.clone())));
+                })
+                .detach();
         }
-        let members = self.members()?;
-        let mut teams: Vec<PortalTeam> = members.found.into_iter().map(|member| member.team).filter(|team| team.active).collect();
+        receiver
+    }
+
+    /// The accounts with whether each expired: what a kept answer belongs to.
+    fn signature(&self) -> Vec<(String, bool)> {
+        self.known().map(|(_, account, expired)| (account.email.clone(), expired)).collect()
+    }
+
+    /// A failure is kept too, or each look at the list would ask Apple and the Keychain again. Blocking.
+    fn read_teams(&self) -> Teams {
+        let kept = |of: &[(String, bool)]| {
+            let kept = self.0.kept.lock().unwrap_or_else(PoisonError::into_inner);
+            kept.as_ref().filter(|(known, read, teams)| known == of && read.elapsed() < if teams.complete { TEAMS_LAST } else { FAILURE_LASTS }).map(|(.., teams)| teams.clone())
+        };
+        if let Some(teams) = kept(&self.signature()) {
+            return teams;
+        }
+        let loaded = self.load();
+        let before = self.signature();
+        if let Some(teams) = kept(&before) {
+            return teams;
+        }
+        let (members, complete) = match loaded.and_then(|()| self.members()) {
+            Ok(members) => (members.found, members.failure.is_none()),
+            Err(failure) => (Vec::new(), failure == Failure::SignedOut),
+        };
+        let mut teams: Vec<PortalTeam> = members.into_iter().map(|member| member.team).filter(|team| team.active).collect();
         teams.sort_by(|a, b| (a.name.to_lowercase(), &a.id).cmp(&(b.name.to_lowercase(), &b.id)));
         teams.dedup_by(|a, b| a.id == b.id);
-        let complete = members.failure.is_none();
-        if complete {
-            *self.0.teams.lock().unwrap_or_else(PoisonError::into_inner) = Some(Teams { of, read: Instant::now(), teams: teams.clone() });
+        let after = self.signature();
+        let teams = Teams { teams, accounts: after.len(), complete };
+        // Not when somebody came or went meanwhile. An account that turned out to be expired is still the same.
+        if before.iter().map(|(email, _)| email).eq(after.iter().map(|(email, _)| email)) {
+            *self.0.kept.lock().unwrap_or_else(PoisonError::into_inner) = Some((after, Instant::now(), teams.clone()));
         }
-        Ok((teams, complete))
+        teams
     }
 }
 

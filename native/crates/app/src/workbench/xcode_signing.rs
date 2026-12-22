@@ -95,16 +95,13 @@ impl Workbench {
             if !workbench.workspace_trust.is_trusted() {
                 return Outcome::Ready(Ok(json!({ "teams": [], "accounts": 0, "complete": true })));
             }
-            let accounts = workbench.apple_accounts.clone();
+            let listed = workbench.apple_accounts.teams(cx.background_executor());
             let (reply, receiver) = oneshot::channel();
             cx.background_executor()
                 .spawn(async move {
-                    let (teams, complete) = match accounts.teams() {
-                        Ok(teams) => teams,
-                        Err(failure) => (Vec::new(), failure == Failure::SignedOut),
-                    };
-                    let teams: Vec<Value> = teams.iter().map(|team| json!({ "id": team.id, "name": team.name })).collect();
-                    let _ = reply.send(Ok(json!({ "teams": teams, "accounts": accounts.known().count(), "complete": complete })));
+                    let Ok(listed) = listed.await else { return };
+                    let teams: Vec<Value> = listed.teams.iter().map(|team| json!({ "id": team.id, "name": team.name })).collect();
+                    let _ = reply.send(Ok(json!({ "teams": teams, "accounts": listed.accounts, "complete": listed.complete })));
                 })
                 .detach();
             Outcome::Pending(receiver)
@@ -187,14 +184,20 @@ impl Job {
 
     /// A call to Apple.
     pub(super) async fn apple<T: Send + 'static>(&self, cx: &AsyncWindowContext, call: impl FnOnce(&mut Session) -> apple_id::Result<T> + Send + 'static) -> Result<T, Failure> {
-        let (account, owner) = self.chosen.lock().unwrap().clone().ok_or(Failure::SignedOut)?;
+        let (account, owner) = self.owner()?;
         let checked = move |session: &mut Session| if session.account().email == owner { call(session) } else { Err(Error::OtherAccount) };
         account.run(cx.background_executor(), checked).await
     }
 
     /// The account of this request. A call before [`Self::choose`] finds none.
     pub(super) fn account(&self) -> Result<AppleAccount, Stop> {
-        Ok(self.chosen.lock().unwrap().as_ref().map(|(account, _)| account.clone()).ok_or(Failure::SignedOut)?)
+        Ok(self.owner()?.0)
+    }
+
+    /// The chosen account where it is now, with its Apple ID: after a session expired it can sign in at another place.
+    fn owner(&self) -> Result<(AppleAccount, String), Failure> {
+        let (account, owner) = self.chosen.lock().unwrap().clone().ok_or(Failure::SignedOut)?;
+        Ok((self.accounts.of(&owner).unwrap_or(account), owner))
     }
 
     /// Finds the account that signs for the team `wanted`, or for the only one there is.

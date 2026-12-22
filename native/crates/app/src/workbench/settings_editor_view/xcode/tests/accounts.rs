@@ -337,7 +337,7 @@ fn a_created_key_is_saved_for_the_builds(cx: &mut TestAppContext) {
     page.apple.finish();
     page.click("account-submit");
     let detail = page.workbench.read_with(page.cx, |workbench, _| workbench.dialog_texts().unwrap().1);
-    assert!(detail.starts_with("The role of the key is App Manager."), "{detail}");
+    assert!(detail.starts_with("Apple Account: dev@example.com\n\nThe role of the key is App Manager."), "{detail}");
     answer(&page.workbench, question, 1, page.cx);
     assert!(page.apple.finish().is_empty(), "Cancel creates nothing");
     new_key(&page.apple, 200);
@@ -445,4 +445,61 @@ fn a_second_account_is_added_chosen_and_signed_out(cx: &mut TestAppContext) {
     answer(&page.workbench, "Sign out of dev@example.com?", 0, page.cx);
     assert_eq!(places.known().map(|(_, account, _)| account.email.clone()).collect::<Vec<_>>(), ["first@example.com"]);
     assert!(page.shows("account-card-signed-in") && !page.shows("account-card-list") && page.shows("account-add"));
+}
+
+/// Both windows press Add Account and get the same place. The other one is faster.
+#[gpui::test]
+fn another_window_takes_the_free_place_first(cx: &mut TestAppContext) {
+    let folder = Folder::new("account-race");
+    let mut page = page(&folder, &Memory::of("first@example.com"), |_| {}, cx);
+    let (second, place) = account(&Memory::default());
+    let (third, last) = account(&Memory::default());
+    let places = page.workbench.update(page.cx, |workbench, cx| {
+        let accounts = AppleAccounts::new(vec![workbench.apple_accounts.places()[0].clone(), place, last]);
+        workbench.apple_accounts = accounts.clone();
+        workbench.load_apple_accounts(cx);
+        accounts
+    });
+    page.cx.run_until_parked();
+    page.click("account-add");
+    second.asks_for_code();
+    places.sign_in(1, "other@example.com", apple_id::Secret::new(PASSWORD.into())).unwrap();
+    page.cx.run_until_parked();
+    assert!(page.shows("account-card-sign-in") && !page.shows("account-card-code"), "the code of the other window is not asked for here");
+    page.keys("escape");
+    assert!(matches!(places.places()[1].state(), State::NeedsCode(_)), "and Escape ends nothing there");
+
+    page.click("account-add");
+    third.password_check(200, json!({}));
+    third.session(&["ADMIN"]);
+    page.cx.simulate_input("dev@example.com");
+    page.keys("tab");
+    page.cx.simulate_input(PASSWORD);
+    page.keys("enter");
+    assert!(matches!(places.places()[2].state(), State::SignedIn(_)) && page.shows("account-card-signed-in"));
+}
+
+/// Both accounts are in the team, and the one of the question signs out in another window.
+#[gpui::test]
+fn a_key_is_made_by_the_account_of_the_question_or_not_at_all(cx: &mut TestAppContext) {
+    let folder = Folder::new("account-key-owner");
+    let mut page = page(&folder, &Memory::with_session(&["ADMIN"]), |apple| apple.session(&["ADMIN"]), cx);
+    let other = Memory::with_session(&["ADMIN"]);
+    let renamed = other.saved.lock().unwrap().as_ref().unwrap().replace("dev@", "other@");
+    *other.saved.lock().unwrap() = Some(renamed);
+    let (second, place) = account(&other);
+    let places = page.workbench.update(page.cx, |workbench, cx| {
+        let accounts = AppleAccounts::new(vec![workbench.apple_accounts.places()[0].clone(), place]);
+        workbench.apple_accounts = accounts.clone();
+        accounts.load().unwrap();
+        cx.notify();
+        accounts
+    });
+    page.cx.run_until_parked();
+    page.click("account-create-key");
+    page.click("account-submit");
+    let _ = places.sign_out(0);
+    page.cx.run_until_parked();
+    answer(&page.workbench, &format!("Create the API key \"{}\" in the team Example Team?", config::product::name_long()), 0, page.cx);
+    assert_eq!((page.error().as_str(), second.finish().len()), ("No Apple Account is signed in.", 0));
 }
