@@ -12,7 +12,8 @@ const at = minutes => new Date(Date.UTC(2026, 0, 1, 12, minutes)).toISOString();
 function fixture() {
 	const dir = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), 'provenance-')));
 	const repo = path.join(dir, 'app');
-	const homes = { claude: path.join(dir, 'claude', 'projects'), codex: path.join(dir, 'codex') };
+	// Laid out as a home folder, so that activate can be given `dir` as one.
+	const homes = { claude: path.join(dir, '.claude', 'projects'), codex: path.join(dir, '.codex') };
 	fs.mkdirSync(repo, { recursive: true });
 	const git = (args, minutes = 60) =>
 		childProcess.execFileSync('git', args, {

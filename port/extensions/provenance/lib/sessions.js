@@ -8,9 +8,10 @@ const { check } = require('./scan');
 
 const UUID = /([0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12})\.jsonl$/;
 
-const logHomes = (env = process.env) => ({
-	claude: path.join(env.CLAUDE_CONFIG_DIR || path.join(os.homedir(), '.claude'), 'projects'),
-	codex: path.join(env.CODEX_HOME || path.join(os.homedir(), '.codex')),
+// Bun's os.homedir() does not follow a HOME changed inside the process, so tests pass the home.
+const logHomes = (env = process.env, home = os.homedir()) => ({
+	claude: path.join(env.CLAUDE_CONFIG_DIR || path.join(home, '.claude'), 'projects'),
+	codex: env.CODEX_HOME || path.join(home, '.codex'),
 });
 
 const inside = (child, parent) => child === parent || child.startsWith(parent.endsWith(path.sep) ? parent : parent + path.sep);

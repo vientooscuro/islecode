@@ -3,7 +3,7 @@
 const path = require('path');
 const { contains, check } = require('./scan');
 const { Indexes, opsOf, readRecord, nameNeedle } = require('./index');
-const { findSessions, logHomes, rootOf } = require('./sessions');
+const { findSessions, rootOf } = require('./sessions');
 const { blame, relative, repository } = require('./git');
 const { agentText, claudeEdits, claudePrompt, codexEdits, codexPrompt, resolveFile } = require('./records');
 const { EXACT, NONE, better, lineCounts, matchBlock } = require('./match');
@@ -28,7 +28,7 @@ async function editsOf(session, index, op) {
 }
 
 class Finder {
-	constructor(homes = logHomes()) {
+	constructor(homes) {
 		this.homes = homes;
 		this.indexes = new Indexes();
 		this.heads = new Map();

@@ -4,7 +4,8 @@ const test = require('node:test');
 const assert = require('node:assert');
 const fs = require('node:fs');
 const path = require('node:path');
-const Module = require('node:module');
+const { activate } = require('../extension');
+const { logHomes } = require('../lib/sessions');
 const { fixture, claude } = require('./logs');
 
 test('the command opens a card at the line and its actions copy', async t => {
@@ -14,8 +15,6 @@ test('the command opens a card at the line and its actions copy', async t => {
 	const file = f.write('price.js', text);
 	const log = claude(1, f.repo);
 	f.jsonl(f.claudeFile(1), [log.ask(1, 'Add [tax](command:x)'), ...log.use(2, 'Write', { file_path: file, content: text })]);
-	process.env.CLAUDE_CONFIG_DIR = path.dirname(f.homes.claude);
-	process.env.CODEX_HOME = f.homes.codex;
 
 	const commands = new Map();
 	const threads = [];
@@ -64,11 +63,11 @@ test('the command opens a card at the line and its actions copy', async t => {
 		},
 		workspace: { onDidSaveTextDocument: () => none, registerTextDocumentContentProvider: () => none },
 	};
-	const load = Module._load;
-	Module._load = (request, ...rest) => (request === 'vscode' ? vscode : load(request, ...rest));
-	t.after(() => (Module._load = load));
 	const context = { subscriptions: [] };
-	require('../extension').activate(context);
+	// Never the real ~/.claude or ~/.codex: the home is the scratch folder and no variable points elsewhere.
+	const homes = logHomes({}, f.dir);
+	assert.deepStrictEqual(homes, f.homes);
+	activate(context, vscode, homes);
 	t.after(() => context.subscriptions.forEach(entry => entry.dispose()));
 
 	const manifest = require('../package.json');
