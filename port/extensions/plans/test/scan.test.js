@@ -59,6 +59,7 @@ test('evidence, existing names, ignored files and other worktrees', async () => 
 		assert.deepStrictEqual(plan.tasks.map(task => task.evidence?.length), [undefined, undefined, undefined]);
 		assert.deepStrictEqual(plan.tasks.map(task => task.shown.files), [['src/new.js', 'src/old.js'], ['src/old.js'], []]);
 		assert.deepStrictEqual(plan.elsewhere, { done: 1, total: 3, branch: 'agent/login' });
+		assert.strictEqual(plan.group, 'progress');
 		write('src/old.js', '3');
 		commit('change old');
 		const again = (await scan(root)).plans[0];

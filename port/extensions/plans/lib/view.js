@@ -115,7 +115,7 @@ class PlanProvider {
 			const result = item(section.title || 'Untitled', next && inSection(plan, next, node.index) ? Expanded : Collapsed);
 			result.id = `${plan.rel}\0${section.line}\0${section.title}`;
 			result.description = `${section.done} of ${section.total}`;
-			result.iconPath = section.done === section.total ? icon('pass', 'charts.green') : icon('symbol-string');
+			result.iconPath = section.done === section.total ? icon('pass', 'charts.green') : icon('list-unordered');
 			return open(result, plan, section.line);
 		}
 		if (node.type === 'task') {
@@ -135,6 +135,8 @@ class PlanProvider {
 				}
 			}
 			result.tooltip = tooltip;
+			// The description is cut in a narrow side bar; the icon is not.
+			result.iconPath = task.evidence ? icon('git-commit', 'list.warningForeground') : undefined;
 			result.contextValue = 'task';
 			return open(result, plan, task.line);
 		}

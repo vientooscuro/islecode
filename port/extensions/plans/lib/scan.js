@@ -101,6 +101,12 @@ async function scan(folder, { cache = new Cache(), exclude, listFiles = async ()
 	if (tracked !== undefined && plans.length) {
 		await evidence(root, plans, options);
 		await elsewhere(root, plans, cache, options);
+		// Ticked in another worktree means someone is on it.
+		for (const plan of plans) {
+			if (plan.elsewhere && plan.group === 'notStarted') {
+				plan.group = 'progress';
+			}
+		}
 	}
 	return { plans, omitted: Math.max(0, listed.length - MAX_FILES), root };
 }
