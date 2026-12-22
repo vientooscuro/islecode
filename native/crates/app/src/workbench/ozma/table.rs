@@ -9,6 +9,7 @@ use super::colors::Tint;
 use super::design::{self, Typeset};
 use super::{Model, PageQuery, View, Workbench, model::label, pages::PageMove};
 use crate::workbench::hover::HoverOptions;
+use crate::theme::make_opaque;
 use gpui::{AnyElement, ClickEvent, Context, ListAlignment, ListState, Role, ScrollHandle, TextAlign, Window, div, list, prelude::*, px};
 
 use indexmap::IndexSet;
@@ -86,9 +87,16 @@ enum Total {
 }
 
 impl Total {
-    fn label(&self) -> String {
+    fn label(&self, model: &Model, col: usize) -> String {
         match self {
-            Self::Sum(v) => format!("Σ {}", (v * 1000000.).round() / 1000000.),
+            Self::Sum(v) => {
+                let style = model.column_attr(col, "number_format").and_then(Value::as_str).unwrap_or_default().to_ascii_lowercase();
+                if matches!(style.as_str(), "auto" | "ru" | "en") {
+                    let digits = model.column_attr(col, "fraction_digits").and_then(Value::as_u64);
+                    return format!("Σ {}", super::model::number(*v, style == "ru", digits, false));
+                }
+                format!("Σ {}", (v * 1000000.).round() / 1000000.)
+            }
             Self::Count(n) => n.to_string(),
         }
     }
@@ -220,8 +228,8 @@ impl Grid {
         self.can_delete_selected = false;
     }
 
-    pub(super) fn footer_label(&self, col: usize) -> String {
-        self.totals[col].as_ref().map(Total::label).unwrap_or_default()
+    pub(super) fn footer_label(&self, model: &Model, col: usize) -> String {
+        self.totals[col].as_ref().map(|total| total.label(model, col)).unwrap_or_default()
     }
 
     fn refresh_totals(&mut self, model: &Model) {
@@ -818,15 +826,15 @@ impl Workbench {
                     .items_center()
                     .justify_center()
                     .border_1()
-                    .border_color(if selected { p.accent } else { p.control })
+                    .border_color(if selected { p.check } else { p.control })
                     .when(selected, |el| {
-                        el.bg(p.accent).child(self.icon(if partly { "dash" } else { "check" }, 14., 13., p.on_accent))
+                        el.bg(p.check).child(self.icon(if partly { "dash" } else { "check" }, 14., 13., p.on_check))
                     }),
             )
             .into_any_element()
     }
 
-    fn ozma_table_cell(&self, view: &View, model: &Model, row: Option<usize>, projection: &Rc<Projection>, column: &Column, footer: bool, highlight: Option<bool>, window: &Window, cx: &mut Context<Self>) -> AnyElement {
+    fn ozma_table_cell(&self, view: &View, model: &Model, row: Option<usize>, projection: &Rc<Projection>, column: &Column, footer: bool, around: &Tint, highlight: Option<bool>, window: &Window, cx: &mut Context<Self>) -> AnyElement {
         let p = self.ozma_palette();
         let col = column.index;
         let w = column.width;
@@ -852,13 +860,20 @@ impl Workbench {
             .when(align == TextAlign::Right, |el| el.justify_end().font_features(tabular()))
             .when(align == TextAlign::Center, |el| el.justify_center());
         if footer {
-            return base.child(view.grid_at(model.scope).footer_label(col)).into_any_element();
+            return base.child(view.grid_at(model.scope).footer_label(model, col)).into_any_element();
         }
         if let Some(row) = row {
             let cell = &model.rows[row][col];
             let tint = self.ozma_cell_tint(model, row, col);
             let selected = view.grid_at(model.scope).selected.contains(&row);
-            let background = if selected { tint.selected } else { tint.fill };
+            // The row already has the color its cells inherit. A cell without a color stays plain in a colored row.
+            let (background, hover) = if tint.fill == around.fill {
+                (None, None)
+            } else if tint.fill.is_none() {
+                (Some(if selected { make_opaque(p.selected, p.surface) } else { p.surface }), Some(p.surface.blend(p.hover)))
+            } else {
+                (if selected { tint.selected } else { tint.fill }, tint.hover)
+            };
             let attr = |name: &str| model.row_attr(row, name);
             let vertical = attr("vertical_alignment").as_str();
             let padding = attr("vertical_padding").as_f64().map_or(if view.compact { 1. } else { 3. }, |v| v.clamp(0., 64.) as f32);
@@ -867,7 +882,7 @@ impl Workbench {
                 .when(vertical == Some("top"), |d| d.items_start())
                 .when(vertical == Some("bottom"), |d| d.items_end())
                 .when_some(background, |el, color| el.bg(color))
-                .when_some(tint.hover.filter(|_| !selected), |el, color| el.group_hover("ozma-row", move |el| el.bg(color)))
+                .when_some(hover.filter(|_| !selected), |el, color| el.group_hover("ozma-row", move |el| el.bg(color)))
                 .map(|el| tint.text(el))
                 .when(view.grid_at(model.scope).changed.contains(&(row, col)), |el| el.bg(p.selected).border_b_2().border_color(p.link))
                 .when(cell.dirty, |el| el.border_b_2().border_color(p.accent))
@@ -907,7 +922,7 @@ impl Workbench {
                     .when(lines == 1, |el| {
                         el.truncate().child(div().absolute().inset_0().child(self.cut_off_text_hover(("ozma-heading", col), caption.clone().into(), HoverOptions::mouse())))
                     })
-                    .when(lines > 1, |el| el.line_clamp(lines.min(14) as usize))
+                    .when(lines > 1, |el| el.line_clamp(lines.min(14) as usize).text_ellipsis())
                     .child(caption),
             )
             .when(!compact_cell(view, w) && view.grid_at(scope).order.is_none_or(|(i, _)| i != col), |el| {
@@ -933,7 +948,7 @@ impl Workbench {
         } else if row.is_none() {
             p.header
         } else if selected {
-            p.selected
+            make_opaque(p.selected, p.surface)
         } else {
             p.surface
         };
@@ -1025,7 +1040,7 @@ impl Workbench {
                 continue;
             }
             let highlight = range.and_then(|range| range.highlight(index?, visual));
-            let cell = self.ozma_table_cell(view, model, row, projection, column, footer, highlight, window, cx);
+            let cell = self.ozma_table_cell(view, model, row, projection, column, footer, &tint, highlight, window, cx);
             if column.pinned {
                 fixed = fixed.child(cell);
             } else {
@@ -1070,7 +1085,7 @@ impl Workbench {
         let Some(row) = row else { return line.into_any_element() };
         let selector = model.ui_id(format!("ozma-table-row-{row}"));
         // A selected row stays marked where its cells have colors of their own.
-        let line = line.when(selected, |el| el.child(div().absolute().left_0().top_0().bottom_0().w(px(3.)).bg(p.accent)));
+        let line = line.when(selected, |el| el.child(div().absolute().left_0().top_0().bottom_0().w(px(3.)).bg(p.link)));
         div()
             .id(("ozma-table-row", row))
             .group("ozma-row")
@@ -1082,7 +1097,7 @@ impl Workbench {
     }
 
     fn ozma_flexible_table(&self, view: &View) -> bool {
-        view.design.native() && !self.theme.kind.is_high_contrast() && self.islands_design()
+        view.design.native() && self.islands_design()
     }
 
     pub(super) fn ozma_table(&self, view: &View, model: &Model, window: &Window, cx: &mut Context<Self>) -> AnyElement {

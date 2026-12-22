@@ -76,6 +76,8 @@ fn cell_color_takes_css_or_a_variant_and_every_level_colors_the_row(cx: &mut gpu
             assert_eq!(wb.ozma_cell_tint(&model, 0, 1), of(wb, "warning"));
             model.rows[0][0].attrs["cell_color"] = "danger".into();
             assert_eq!(tint(wb, &model), of(wb, "danger"));
+            // The slots around the cells follow the row, not a single column.
+            assert_eq!(wb.ozma_row_tint(&model, 0), of(wb, "warning"));
             // A variant wins over a color, even when the color is nearer to the cell.
             model.attrs["cell_variant"] = "amount_out".into();
             assert_eq!(tint(wb, &model), of(wb, "amount_out"));

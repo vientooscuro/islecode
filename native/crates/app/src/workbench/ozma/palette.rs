@@ -86,6 +86,9 @@ pub(super) struct Palette {
     pub link: Rgba,
     pub on_accent: Rgba,
     pub selected: Rgba,
+    /// A checked box. The web client's is not its brand color.
+    pub check: Rgba,
+    pub on_check: Rgba,
 }
 
 impl Palette {
@@ -167,6 +170,8 @@ impl Workbench {
                 link: self.foreground_or("textLink.foreground"),
                 on_accent: self.foreground_or("button.foreground"),
                 selected: self.color("list.inactiveSelectionBackground"),
+                check: self.color("button.background"),
+                on_check: self.foreground_or("button.foreground"),
             };
         }
         let light = self.theme.kind.is_light();
@@ -177,6 +182,7 @@ impl Workbench {
             .as_ref()
             .is_some_and(|v| matches!(v.layout, super::Layout::Table | super::Layout::Menu) && v.detail.is_none());
         let accent = if table { c(0x4b58c7, 0xaebcff) } else { c(0x15635a, 0x5ee0cb) };
+        let on_accent = if table { c(0xffffff, 0x151a34) } else { c(0xfdfdfb, 0x0f1012) };
         let palette = Palette {
             page: c(0xf7f7f4, 0x0f1012),
             surface,
@@ -191,8 +197,10 @@ impl Workbench {
             muted: c(0x6b6b66, 0xa5a6ae),
             accent,
             link: accent,
-            on_accent: if table { c(0xffffff, 0x151a34) } else { c(0xfdfdfb, 0x0f1012) },
+            on_accent,
             selected: color_mix(accent, 0.07, surface),
+            check: accent,
+            on_check: on_accent,
         };
         match self.ozma.as_ref().and_then(|v| v.colors.as_ref()).filter(|_| web) {
             Some(theme) => palette.themed(theme, light),

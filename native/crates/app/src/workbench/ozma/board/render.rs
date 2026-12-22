@@ -403,12 +403,13 @@ impl Workbench {
         }
         let inset = if native { 8. } else { 12. };
         let tools_top = if native { 10. } else { 4. };
+        let reserve = if detail { 28. } else { 0. } + if overlay { 28. } else { 0. };
         let mut body = div()
             .id(("ozma-board-content", row))
             .min_h(px(MIN_CARD_HEIGHT))
             .py(px(12.))
             .pl(px(inset))
-            .pr(px(inset + if detail { 28. } else { 0. } + if overlay { 28. } else { 0. }))
+            .pr(px(inset))
             .flex()
             .flex_col()
             .gap(px(8.));
@@ -428,6 +429,7 @@ impl Workbench {
                     .debug_selector(move || format!("ozma-board-fallback-{row}"))
                     .px(px(4.))
                     .h(px(24.))
+                    .mr(px(reserve))
                     .font_weight(FontWeight::SEMIBOLD)
                     .truncate()
                     .child(label),
@@ -437,10 +439,11 @@ impl Workbench {
             let cell = &model.rows[row][col];
             let variant_attr = model.attr(row, col, "cell_variant");
             let color = model.attr(row, col, "cell_color");
+            let tint = self.ozma_cell_tint(model, row, col);
             let line = if hc || (variant_attr.is_null() && color.is_null()) {
                 if line_index > 0 { Colors { fg: secondary, ..colors } } else { colors }
             } else {
-                colors.resolve(self.ozma_cell_tint(model, row, col), true)
+                colors.resolve(tint, tint.fill.is_some())
             };
             let mut field = div()
                 .id(("ozma-board-cell", col))
@@ -451,7 +454,9 @@ impl Workbench {
                 .px(px(4.))
                 .h(px(24.))
                 .rounded(px(design::PANEL_RADIUS))
-                .when(line_index == 0, |d| d.font_weight(FontWeight::SEMIBOLD))
+                // The tools of a card stand beside its first line only.
+                .when(line_index == 0, |d| d.font_weight(FontWeight::SEMIBOLD).mr(px(reserve)))
+                .when(tint.fill.is_some(), |d| d.self_start().max_w_full())
                 .when(line_index > 0, |d| d.text_size(px(if native { 13. } else { 14. })))
                 .text_color(line.fg)
                 .bg(line.bg);

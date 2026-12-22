@@ -86,7 +86,7 @@ impl Workbench {
         }
         let p = self.ozma_palette();
         let long = cell.rich.is_some() || cell.kind["type"] == "array" || cell.display.len() > 48;
-        let always = self.theme.kind.is_high_contrast() || long;
+        let always = self.theme.kind.is_high_contrast() && form || long;
         // Preserve four digits and a 5px selection gutter by taking up to 4px from the compact action.
         let compact = width.filter(|&w| super::table::compact_cell(view, w));
         let narrow = compact.is_some();
@@ -117,7 +117,8 @@ impl Workbench {
                     .when(!right_aligned, |el| el.right(inset))
             })
             .aria_description(format!("{} · Alt+Enter", model.field_caption(Some(row), col)))
-            .when(!always, |button| button.opacity(0.).group_hover("ozma-field", |el| el.opacity(1.)))
+            // A cell shows its full text on hover, so a table needs no button in every row.
+            .when(!always || !form && native, |button| button.opacity(0.).group_hover("ozma-field", |el| el.opacity(1.)))
             .focus_visible(move |el| el.opacity(1.).border_1().border_color(p.focus))
             .child(self.hover_target("ozma-inspect-tip", HoverContent::Text("Show Full Value (Alt+Enter)".into()), HoverOptions::mouse()));
         div()

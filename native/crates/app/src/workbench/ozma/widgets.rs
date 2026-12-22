@@ -365,7 +365,7 @@ impl Workbench {
             .min_w_0()
             .when(wrap, |e| {
                 let lines = if multiline { 14 } else { 2 };
-                e.line_height(px(16.)).whitespace_normal().line_clamp(lines).max_h(px(lines as f32 * 16.)).overflow_hidden()
+                e.line_height(px(16.)).whitespace_normal().text_ellipsis().line_clamp(lines).max_h(px(lines as f32 * 16.)).overflow_hidden()
             })
             .when(!multi && !wrap, |e| e.truncate())
             .when(form || linked || wrap || table_actions, |e| e.flex_1())
@@ -424,11 +424,11 @@ impl Workbench {
                     .flex_none()
                     .rounded(px(4.))
                     .border_1()
-                    .border_color(if value == true { p.accent } else { p.control })
+                    .border_color(if value == true { p.check } else { p.control })
                     .flex()
                     .items_center()
                     .justify_center()
-                    .when(value == true, |e| e.bg(p.accent).child(self.icon("check", 14., 13., p.on_accent)))
+                    .when(value == true, |e| e.bg(p.check).child(self.icon("check", 14., 13., p.on_check)))
                     .when(value.is_null(), |el| el.child(self.icon("dash", 14., 10., p.muted)));
                 content = content.child(check);
                 if form {
@@ -450,6 +450,7 @@ impl Workbench {
                         .gap(px(3.))
                         .when_some(neutral.fill, |el, color| el.bg(color))
                         .when_some(neutral.ink, |el, color| el.text_color(color))
+                        .when(self.theme.kind.is_high_contrast(), |el| el.border_1().border_color(p.control))
                         .rounded(px(FIELD_RADIUS))
                         .px(px(SMALL))
                         .h(px(CHIP_HEIGHT))
@@ -489,7 +490,9 @@ impl Workbench {
             {
                 let option = model.mapped(col, "option_variant", value).unwrap_or_else(|| attr("option_variant"));
                 let chip = self.ozma_chip(option, tone);
-                let dot = view.design.cards() && attr("status_dot") != false;
+                // The web client marks a status with a dot, a plain option only with its color.
+                let status = tone.is_some() || attr("status_dot") == true;
+                let dot = view.design.cards() && attr("status_dot") != false && (status || !self.ozma_web_look());
                 content = content.child(
                     div()
                         .flex()
@@ -502,7 +505,7 @@ impl Workbench {
                         .type_size(CAPTION)
                         .font_weight(FontWeight::MEDIUM)
                         .when_some(chip.fill, |el, color| el.bg(color))
-                        .when_some(chip.edge.filter(|_| self.ozma_web_look() || option.as_str().is_some_and(|name| name.starts_with("outline-"))), |el, color| el.border_1().border_color(color))
+                        .when_some(chip.edge.filter(|_| self.ozma_web_look() || self.theme.kind.is_high_contrast() || option.as_str().is_some_and(|name| name.starts_with("outline-"))), |el, color| el.border_1().border_color(color))
                         .map(|el| chip.text(el))
                         .when(dot, |el| el.child(div().flex_none().size(px(6.)).rounded_full().when_some(chip.ink, |el, color| el.bg(color))))
                         .child(div().min_w_0().truncate().child(display.into_owned())),

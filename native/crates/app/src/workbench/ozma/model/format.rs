@@ -83,7 +83,7 @@ pub fn mapping<'a>(info: &'a Value, name: &str, raw: &Value) -> Option<&'a Value
         .or_else(|| map.get("default"))
 }
 
-fn number(value: f64, ru: bool, precision: Option<u64>, signed: bool) -> String {
+pub(in crate::workbench::ozma) fn number(value: f64, ru: bool, precision: Option<u64>, signed: bool) -> String {
     let digits = precision.unwrap_or(3).min(20) as usize;
     let absolute = format!("{:.*}", digits, value.abs());
     let (int, frac) = absolute.split_once('.').unwrap_or((&absolute, ""));

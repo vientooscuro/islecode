@@ -176,7 +176,11 @@ fn finish(raw: Tint, p: &Palette, web: bool) -> Tint {
     let surface = fill.unwrap_or(p.surface);
     let ink = match painted(raw.ink) {
         Some(ink) => Some(readable(ink, surface, p.text)),
-        None => fill.filter(|fill| contrast_ratio(p.text, *fill) < READABLE).map(|fill| readable(p.text, fill, p.text)),
+        // utils_colors.ts::darkenOrLighten.
+        None => fill.filter(|fill| contrast_ratio(p.text, *fill) < READABLE).map(|fill| {
+            let best = [rgb(0x000000), rgb(0xffffff)].into_iter().max_by(|a, b| contrast_ratio(*a, fill).total_cmp(&contrast_ratio(*b, fill))).unwrap();
+            readable(color_mix(best, 0.8, fill), fill, best)
+        }),
     };
     let edge = if web {
         painted(raw.edge).map(|c| make_opaque(c, surface)).or_else(|| fill.map(|fill| color_mix(rgb(0x000000), 0.06, fill)))
@@ -188,7 +192,7 @@ fn finish(raw: Tint, p: &Palette, web: bool) -> Tint {
         ink,
         edge,
         hover: fill.map(|fill| color_mix(p.text, 0.06, fill)),
-        selected: fill.map(|fill| color_mix(p.link, 0.18, fill)),
+        selected: fill.map(|fill| color_mix(p.link, 0.12, fill)),
         link: fill.map(|fill| readable(p.link, fill, ink.unwrap_or(p.text))),
         ..raw
     }
@@ -218,7 +222,8 @@ fn chip(raw: Tint, tone: Option<&str>, p: &Palette, web: bool, light: bool) -> T
         Tint { fill: Some(fill), ink: Some(rgb(ink)), edge: Some(edge), ..Default::default() }
     } else if web {
         let tint = finish(raw, p, true);
-        Tint { fill: tint.fill.or(Some(p.surface)), ink: tint.ink.or(Some(p.text)), edge: tint.edge.or(Some(p.border)), ..tint }
+        let fill = tint.fill.unwrap_or_else(|| color_mix(p.text, 0.07, p.surface));
+        Tint { fill: Some(fill), ink: tint.ink.or(Some(p.text)), edge: tint.edge.or(Some(color_mix(p.text, 0.10, fill))), ..tint }
     } else {
         let hue = hued(raw.fill).or_else(|| hued(raw.edge)).or_else(|| painted(raw.ink));
         let ink = hue.map_or(p.link, |color| {
@@ -298,6 +303,7 @@ impl Palette {
         let border = painted(default.edge).map_or_else(|| color_mix(text, 0.12, surface), |edge| make_opaque(edge, surface));
         let link = readable(rgb(0x007bff), surface, text);
         // A translucent primary is meant for a chip. Its own color is the accent.
+        let check = painted(get("global-checkbox-background").fill).map_or(link, |color| make_opaque(color, surface));
         let accent = painted(get("primary").fill).map_or(link, |color| Rgba { a: 1., ..color });
         let page = painted(get("pageBackground").fill);
         Self {
@@ -316,6 +322,8 @@ impl Palette {
             link,
             on_accent: readable(get("primary").ink.unwrap_or(text), accent, text),
             selected: color_mix(link, 0.10, surface),
+            check,
+            on_check: readable(get("global-checkbox-foreground").fill.unwrap_or(surface), check, surface),
         }
     }
 }
@@ -457,9 +465,13 @@ impl Workbench {
     /// Whole rows: the attributes of the row or the view, which every cell inherits. `row_variant` and `row_color` are IsleCode's own.
     pub(super) fn ozma_row_tint(&self, model: &Model, row: usize) -> Tint {
         let attr = |key: &str| model.row_attrs[row].get(key).unwrap_or(&model.attrs[key]);
-        match attr("row_variant") {
-            Value::Null => self.ozma_tint(Rule::Color, attr("row_color")),
-            variant => self.ozma_tint(Rule::Variant, variant),
+        // A cell color on the row or the view also covers the slots around the cells.
+        for (rule, key) in [(Rule::Variant, "row_variant"), (Rule::Color, "row_color"), (Rule::Variant, "cell_variant"), (Rule::Color, "cell_color"), (Rule::Color, "background_color"), (Rule::Color, "background")] {
+            let value = attr(key);
+            if value.is_object() || value.as_str().is_some_and(|s| !s.is_empty()) {
+                return self.ozma_tint(rule, value);
+            }
         }
+        Tint::default()
     }
 }

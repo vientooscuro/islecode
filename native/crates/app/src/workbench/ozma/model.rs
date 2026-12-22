@@ -9,7 +9,7 @@ mod group;
 mod patch;
 mod values;
 pub(super) use values::{interval_text, parse_value};
-pub(super) use format::{CalendarFormat, calendar_value, mapping, markdown, preview, table_preview};
+pub(super) use format::{CalendarFormat, calendar_value, mapping, markdown, number, preview, table_preview};
 pub(super) mod records;
 pub(super) mod references;
 

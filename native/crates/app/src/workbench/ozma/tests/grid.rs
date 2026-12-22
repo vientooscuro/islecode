@@ -827,9 +827,10 @@ fn denied_cells_are_excluded_from_numeric_totals_and_sort_as_captions(cx: &mut g
     for order in [[4, 2, 1, 0, 3, 5], [5, 3, 0, 1, 2, 4]] {
         click(cx, "ozma-column-0");
         wb.read_with(cx, |wb, _| {
-            let grid = &wb.ozma.as_ref().unwrap().grid;
-            assert_eq!(grid.footer_label(0), "Σ 12");
-            assert_eq!(grid.footer_label(1), "2");
+            let view = wb.ozma.as_ref().unwrap();
+            let (grid, model) = (&view.grid, view.model.as_ref().unwrap());
+            assert_eq!(grid.footer_label(model, 0), "Σ 12");
+            assert_eq!(grid.footer_label(model, 1), "2");
             assert_eq!(grid.rows, order);
         });
     }
