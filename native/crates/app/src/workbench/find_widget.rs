@@ -13,6 +13,7 @@ use gpui::{
 use serde_json::Value;
 
 use super::Workbench;
+use super::fields::Place;
 use super::hover::{HoverContent, HoverOptions};
 use super::editor_view::selected_columns;
 use super::input_box_view::{InputId, InputLook, InputView};
@@ -20,7 +21,7 @@ use crate::commands::Outcome;
 use crate::editor::find::controller::{AutoFindInSelection, FindController, FindOptions, FocusAction, QueryOptions, SeedFromSelection};
 use crate::editor::find::multicursor::{self, MultiCursorContext, SelectionHighlightOptions, SelectionHighlightQuery};
 use crate::editor::find::state::{MATCHES_LIMIT, NewFindState};
-use crate::editor::{ContentChanged, OpenEditor, Position, Selection, Viewport, expand_tabs, column_x, word_operations};
+use crate::editor::{ContentChanged, OpenEditor, Position, Selection, Viewport, expand_tabs, word_operations};
 use crate::history::HistoryNavigator;
 use crate::input_box::InputBox;
 use crate::main_thread_quick_open::Owner;
@@ -597,13 +598,13 @@ impl Workbench {
             }
     }
 
-    /// `_onFindInputKeyDown` and `_onReplaceInputKeyDown`: Tab moves between the inputs, Cmd+Down to the editor.
+    /// `_onFindInputKeyDown` and `_onReplaceInputKeyDown`: Tab moves between the inputs, Cmd/Ctrl+Down to the editor.
     pub(super) fn find_input_key(&mut self, id: InputId, keystroke: &Keystroke, window: &mut Window, cx: &mut Context<Self>) -> bool {
         let modifiers = keystroke.modifiers;
         match keystroke.key.as_str() {
-            "down" if modifiers.platform && !modifiers.shift && !modifiers.alt => window.focus(&self.editor_focus, cx),
-            "tab" if id == InputId::Find && !modifiers.shift && self.replace_visible() => self.focus_find_input(InputId::Replace, window, cx),
-            "tab" if id == InputId::Replace && modifiers.shift => self.focus_find_input(InputId::Find, window, cx),
+            "down" if crate::keybindings::only_ctrl_cmd(crate::keybindings::OS, modifiers) => window.focus(&self.editor_focus, cx),
+            "tab" if id == InputId::Find && !modifiers.shift && !modifiers.control && !modifiers.alt && !modifiers.platform && self.replace_visible() => self.focus_find_input(InputId::Replace, window, cx),
+            "tab" if id == InputId::Replace && modifiers.shift && !modifiers.control && !modifiers.alt && !modifiers.platform => self.focus_find_input(InputId::Find, window, cx),
             _ => return false,
         }
         true
@@ -723,8 +724,7 @@ impl Workbench {
         if start_top >= FIND_INPUT_AREA_HEIGHT {
             return false;
         }
-        let tab_size = editor.document().indentation.tab_size;
-        let left = |position: Position| column_x(&editor.document().lines[position.line], position.column, tab_size) * self.editors.viewport.char_width - editor.scroll.left;
+        let left = |position: Position| editor.column_x_of(position.line, position.column) * self.editors.viewport.char_width - editor.scroll.left;
         let widget_left = self.find.widget_left.get();
         end.line > start.line || left(start) > widget_left || left(end) > widget_left
     }
@@ -937,7 +937,7 @@ impl Workbench {
 
         let replace_part = replace.then(|| {
             div()
-                .mt(px(3.))
+                .mt(px(self.field_gap(3.)))
                 .ml(px(17.))
                 .mr(px(25.))
                 .h(px(replace_height + 2.))
@@ -1039,8 +1039,13 @@ impl Workbench {
     /// `ContextScopedFindInput`'s input box: 25px tall with a 1px border, the focused one outlined in `focusBorder`.
     fn find_input_box(&self, id: InputId, width: f32, placeholder: &str, window: &Window, cx: &mut Context<Self>) -> Div {
         let focused = !self.editor_groups.drawing_inactive && self.input_focus(id).is_focused(window);
-        let border = if focused { self.color("focusBorder") } else { self.color("input.border") };
+        let border = self.field_border(focused, None, self.color("input.border"));
         let controls_width = if id == InputId::Find { 66. } else { 22. };
+        let place = match id {
+            InputId::Find if self.replace_visible() => Place::First,
+            InputId::Find => Place::Alone,
+            _ => Place::Last,
+        };
         let (history, input) = match id {
             InputId::Find => (&self.find.find_history, &self.find.find_input),
             _ => (&self.find.replace_history, &self.find.replace_input),
@@ -1056,10 +1061,10 @@ impl Workbench {
             .w(px(width))
             .h(px(find_input_height(&input.value) + 2.))
             .flex()
-            .bg(self.color("input.background"))
+            .bg(self.field_fill(focused))
             .border_1()
             .border_color(border)
-            .rounded(px(self.ui_radius(4.)))
+            .map(|input| self.field_corners(input, place, 4.))
             .child(div().flex_1().h_full().ml(px(6.)).mr(px(controls_width)).flex().child(self.input_text(id, InputLook { password: false, placeholder: Some(placeholder), focused }, cx)))
     }
 
@@ -1331,7 +1336,6 @@ fn find_match_index(value: &str, matches_count: usize) -> Option<usize> {
     }
 }
 
-#[cfg(test)]
 #[test]
 fn go_to_match_parses_like_parse_int() {
     assert_eq!(find_match_index("2", 4), Some(1));

@@ -1173,9 +1173,9 @@ impl Workbench {
                     .px(px(4.))
                     .flex()
                     .when_some(style, |field, style| field.rounded(px(self.ui_radius(6.))).px(px(6.)).font_family(style.family).font_features(style.features.clone()).text_size(px(12.)))
-                    .bg(self.color("input.background"))
+                    .bg(self.field_fill(focused))
                     .border_1()
-                    .border_color(border)
+                    .border_color(self.field_border(focused, error.is_some().then_some(border), border))
                     .on_key_down(cx.listener(|workbench, event: &KeyDownEvent, window, cx| match event.keystroke.key.as_str() {
                         "enter" => workbench.accept_debug_view_input(window, cx),
                         "escape" => {

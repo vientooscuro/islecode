@@ -1207,7 +1207,7 @@ impl Workbench {
     fn keybindings_search(&self, window: &Window, cx: &mut Context<Self>) -> impl IntoElement + use<> {
         let editor = &self.keybindings_editor;
         let focused = editor.search_focus.is_focused(window);
-        let border = if focused { self.color("focusBorder") } else { self.theme.color("settings.textInputBorder").or(self.theme.color("input.border")).unwrap_or(transparent()) };
+        let border = self.field_border(focused, None, self.theme.color("settings.textInputBorder").or(self.theme.color("input.border")).unwrap_or(transparent()));
         let placeholder = if editor.recording { crate::nls::localize_key(Some("vs/workbench/contrib/preferences/browser/keybindingsEditor#SearchKeybindings.KeybindingsSearchPlaceholder"), "Recording Keys. Press Escape to exit").into_owned() } else { crate::nls::localize_key(Some("vs/workbench/contrib/preferences/browser/keybindingsEditor#SearchKeybindings.FullTextSearchPlaceholder"), "Type to search in keybindings").into_owned() };
         let has_value = !editor.search.value.is_empty();
         let foreground = self.foreground_or("icon.foreground");
@@ -1278,8 +1278,8 @@ impl Workbench {
             .relative()
             .h(px(30.))
             .flex()
-            .rounded(px(4.))
-            .bg(self.color("input.background"))
+            .rounded(px(self.ui_radius(4.)))
+            .bg(self.field_fill(focused))
             .border_1()
             .border_color(border)
             // The ibwrapper has no height, so the input is 4px padding, a 17px line and 4px tall at the box's top.
@@ -1573,9 +1573,9 @@ impl Workbench {
             .h(px(22.))
             .flex()
             .px(px(4.))
-            .bg(self.color("input.background"))
+            .bg(self.field_fill(focused))
             .border_1()
-            .border_color(if focused { self.color("focusBorder") } else { self.theme.color("input.border").unwrap_or(transparent()) })
+            .border_color(self.field_border(focused, None, self.theme.color("input.border").unwrap_or(transparent())))
             .font_family("Menlo")
             .text_size(px(13. * 0.9))
             .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
@@ -1629,7 +1629,7 @@ impl Workbench {
             }
             output = output.child(div().mx(px(4.)).flex().children(chord.key_caps().into_iter().map(|label| self.key_cap(&label, false))));
         }
-        let input_border = if focused { self.color("focusBorder") } else { self.theme.color("input.border").unwrap_or(transparent()) };
+        let input_border = self.field_border(focused, None, self.theme.color("input.border").unwrap_or(transparent()));
         // keybindingWidgets.ts: the widget's KeybindingsSearchWidget is a centered native input, so its caret blinks
         // after the recorded keys.
         let since_moved = cx.background_executor().now().saturating_duration_since(define.caret_moved);
@@ -1645,7 +1645,7 @@ impl Workbench {
             .items_center()
             .justify_center()
             .rounded(px(4.))
-            .bg(self.color("input.background"))
+            .bg(self.field_fill(focused))
             .border_1()
             .border_color(input_border)
             .text_color(foreground)

@@ -474,7 +474,7 @@ impl Workbench {
             if islands {
                 let controls = div().flex().items_center().gap(px(2.)).child(preserve_case).child(replace_all.size(px(20.)).role(gpui::Role::Button).aria_label("Replace All"));
                 let input = self.search_input_box(InputId::Search(SearchField::Replace), &crate::nls::localize_key(Some("vs/workbench/contrib/search/browser/searchWidget#search.replace.placeHolder"), "Replace"), 26., controls, window, cx);
-                return div().mt(px(6.)).child(input.debug_selector(|| "search-replace-box".into()));
+                return div().mt(px(self.field_gap(6.))).child(input.debug_selector(|| "search-replace-box".into()));
             }
             // searchWidget.ts `setWidth`: the replace input is 28px narrower than the query's at every width, which
             // holds the action bar: 4px before its 22px action and 2px after.
@@ -555,9 +555,15 @@ impl Workbench {
         let focused = view.input(field).focus.is_focused(window);
         let invalid = field == SearchField::Query && view.validation.is_some();
         let border = match (invalid, focused) {
-            (true, _) => self.color("inputValidation.errorBorder"),
-            (false, true) => self.color("focusBorder"),
-            (false, false) => self.theme.color(border_key).unwrap_or(self.color("input.background")),
+            (true, _) => self.field_border(focused, Some(self.color("inputValidation.errorBorder")), gpui::transparent_black().into()),
+            (false, _) => self.field_border(focused, None, self.theme.color(border_key).unwrap_or(self.color("input.background"))),
+        };
+        // Search and Replace read as one field with a seam.
+        let replacing = matches!(id, InputId::Search(_)) && self.search.replace_active;
+        let place = match field {
+            SearchField::Query if replacing => super::fields::Place::First,
+            SearchField::Replace => super::fields::Place::Last,
+            _ => super::fields::Place::Alone,
         };
         let message = view.validation.clone().filter(|_| invalid && focused).map(|message| {
             div()
@@ -589,7 +595,7 @@ impl Workbench {
             false => placeholder.to_string(),
         };
         let placeholder = Some(placeholder).filter(|_| focused || !pattern);
-        div()
+        self.field_corners(div(), place, 4.)
             .relative()
             .h(px(height))
             .flex()
@@ -597,8 +603,7 @@ impl Workbench {
             .pl(px(6.))
             .pr(px(2.))
             .border_1()
-            .rounded(px(self.ui_radius(4.)))
-            .bg(self.color("input.background"))
+            .bg(self.field_fill(focused))
             .border_color(border)
             .text_color(self.foreground_or("input.foreground"))
             .child(div().flex_1().h_full().flex().child(self.input_text(id, InputLook { password: false, placeholder, focused }, cx)))
@@ -667,7 +672,7 @@ impl Workbench {
         let sticky = self.tree_sticky_rows(ListId::Search, &depths);
         let sticky_rows = rows.clone();
         let horizontal = self.horizontal_scrolling(ListId::Search);
-        let widest = self.widest_search_row(&rows);
+        let widest = horizontal.then(|| self.widest_search_row(&rows));
         let list = uniform_list(
             "search-results-list",
             count,
@@ -677,7 +682,7 @@ impl Workbench {
             }),
         )
         .track_scroll(&self.search.scroll)
-        .when(horizontal, |list| list.with_horizontal_sizing_behavior(gpui::ListHorizontalSizingBehavior::Unconstrained).with_width_from_item(Some(widest)))
+        .when_some(widest, |list, widest| list.with_horizontal_sizing_behavior(gpui::ListHorizontalSizingBehavior::Unconstrained).with_width_from_item(Some(widest)))
         .size_full();
         let sticky_elements = sticky.iter().map(|row| self.search_row(&sticky_rows[row.index], row.index, tree_focused, true, cx)).collect();
         let sticky_container = self.tree_sticky_container(ListId::Search, &sticky, sticky_elements, cx);
@@ -738,6 +743,10 @@ impl Workbench {
             .on_click({
                 let key = key.clone();
                 cx.listener(move |workbench, event: &ClickEvent, window, cx| workbench.search_row_clicked(&key, event.click_count(), event.modifiers(), window, cx))
+            })
+            .on_mouse_up(MouseButton::Middle, {
+                let key = key.clone();
+                cx.listener(move |workbench, _: &gpui::MouseUpEvent, window, cx| workbench.search_row_middle_clicked(&key, window, cx))
             })
             .on_mouse_down(MouseButton::Right, cx.listener(move |workbench, event: &MouseDownEvent, window, cx| workbench.show_search_context_menu(&key, event.position, window, cx)));
         // A uniform list sizes its items to their content; the wrapper takes the list's width.
@@ -909,11 +918,10 @@ impl Workbench {
 
     /// The home folder as `~` (labelService `tildify`).
     pub(super) fn tildify(&self, path: &Path) -> String {
-        let text = path.to_string_lossy().into_owned();
-        match std::env::var("HOME") {
-            Ok(home) if !home.is_empty() && text.starts_with(&home) => format!("~{}", &text[home.len()..]),
-            _ => text,
+        if !cfg!(windows) && let Some(tail) = std::env::var_os("HOME").filter(|home| !home.is_empty()).and_then(|home| path.strip_prefix(home).ok()) {
+            return if tail.as_os_str().is_empty() { "~".into() } else { format!("~{}{tail}", std::path::MAIN_SEPARATOR, tail = tail.display()) };
         }
+        path.to_string_lossy().into_owned()
     }
 
     pub(super) fn collapse_results(&self) -> String {

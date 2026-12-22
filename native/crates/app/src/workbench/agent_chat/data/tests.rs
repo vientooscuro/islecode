@@ -168,7 +168,7 @@ fn a_private_failure_gives_the_agent_only_the_hint(cx: &mut TestAppContext) {
     let (wb, host, cx) = chat(&folder, cx);
     let turn = working(&wb, cx);
     let waiting = |cx: &mut VisualTestContext| wb.read_with(cx, |wb, _| wb.agent_chat.active().job.as_ref().unwrap().permission.is_some());
-    let steps = |cx: &mut VisualTestContext| wb.read_with(cx, |wb, _| wb.agent_chat.active().turns[0].actions.join("\n"));
+    let steps = |cx: &mut VisualTestContext| wb.read_with(cx, |wb, _| wb.agent_chat.active().turns[0].trail.text());
 
     let refused = send(&wb, &turn, query(json!({})), cx);
     respond(
@@ -210,7 +210,7 @@ fn a_private_failure_gives_the_agent_only_the_hint(cx: &mut TestAppContext) {
     wb.update(cx, |wb, cx| wb.agent_message(&turn.0, &turn.1, Message::Event(event), cx));
     respond(&host, "schema", json!({ "error": "secret-list" }), cx);
     assert_eq!(listed.try_recv().unwrap(), format!("Failed: {NO_HINT}"));
-    assert!(steps(cx).contains("Failed · secret-list"));
+    assert!(steps(cx).contains("Failed\nsecret-list"));
     assert_eq!(cards(&wb, cx), 0);
 }
 

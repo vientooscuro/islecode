@@ -64,12 +64,16 @@ impl Workbench {
             let tokens = Tokenization::new(self.languages.grammars.grammar(language));
             self.settings_editor.sample = Some(Sample { language, indent, lines, tokens });
         }
+        let colorization = crate::syntax::BracketPairColorization {
+            enabled: self.global_editor_option(&crate::workbench::editor_options::BRACKET_PAIR_COLORIZATION_ENABLED),
+            independent_color_pool_per_bracket_type: self.global_editor_option(&crate::workbench::editor_options::BRACKET_PAIR_COLORIZATION_INDEPENDENT_COLOR_POOL_PER_BRACKET_TYPE),
+        };
         let Some(sample) = &self.settings_editor.sample else { return div().into_any_element() };
         let whitespace = HighlightStyle { color: Some(Hsla::from(self.color("editorWhitespace.foreground"))), ..HighlightStyle::default() };
         let lines: Vec<AnyElement> = (0..sample.lines.len())
             .map(|index| {
                 let text = &sample.lines[index];
-                let mut highlights = sample.tokens.highlights(&self.theme, &self.languages, &sample.lines, index, 4);
+                let mut highlights = sample.tokens.highlights(&self.theme, &self.languages, &sample.lines, index, 4, colorization);
                 let Some(indent) = indent else { return StyledText::new(text.clone()).with_highlights(highlights).into_any_element() };
                 let hidden = text.len() - text.trim_start_matches(' ').len();
                 let (text, length) = visible_indent(text, indent);

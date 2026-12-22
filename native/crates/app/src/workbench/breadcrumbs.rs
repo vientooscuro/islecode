@@ -97,10 +97,11 @@ impl Workbench {
         });
     }
 
-    /// breadcrumbsControl.ts `update`: every editor with a resource has breadcrumbs but untitled and merge editors, and
-    /// the resources no file system provider serves (`_canShowBreadcrumbsFor`).
+    /// breadcrumbsControl.ts `update`: every editor with a resource has breadcrumbs but untitled ones and the resources
+    /// no file system provider serves (`_canShowBreadcrumbsFor`); a merge editor's resource is its result
+    /// (mergeEditorInput.ts).
     pub(super) fn breadcrumbs_possible(&self, editor: &crate::editor::OpenEditor) -> bool {
-        !matches!(editor.document().scheme.as_str(), "untitled" | super::terminal_editor::TERMINAL_EDITOR_SCHEME) && !editor.text_model().content_provided && self.editors.active_merge().is_none()
+        !matches!(editor.document().scheme.as_str(), "untitled" | super::terminal_editor::TERMINAL_EDITOR_SCHEME) && !editor.text_model().content_provided
     }
 
     pub(super) fn breadcrumbs_visible(&self, editor: &crate::editor::OpenEditor) -> bool {

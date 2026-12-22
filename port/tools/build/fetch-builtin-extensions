@@ -241,6 +241,13 @@ fetch_download() {
 }
 
 cd "$VSCODE_SRC"
+# The `main` and `browser` files the extension in <dir> names that it lacks; one with no extension, as tombi's ./dist/main,
+# is loaded with .js added.
+missing_entries() {
+  jq -r '.main, .browser | values' "$1/package.json" 2>/dev/null | tr -d '\r' | while read -r entry; do
+    [[ -f $1/$entry || -f $1/$entry.js ]] || echo "$entry"
+  done
+}
 # jq on Windows ends lines with CRLF, and the \r in the version made curl exit 3 (malformed URL).
 jq -r --arg target "$target" --arg platform "${target%%-*}" '(.builtInExtensions // []) + (.portBuiltInExtensions // []) | .[]
   | select(.platforms == null or (.platforms | index($platform)))
@@ -255,7 +262,8 @@ jq -r --arg target "$target" --arg platform "${target%%-*}" '(.builtInExtensions
   fi
   # What is in place, beside the extension's folder so that it does not ship. The version alone would accept any folder.
   record=$folder/.$name.sha256
-  if [[ "$(jq -r .version "$folder/$name/package.json" 2>/dev/null)" != "$version" || "$(cat "$record" 2>/dev/null)" != "$sha256 $download_sha256" ]]; then
+  # An extension missing its main file, as an extraction that dropped subfolders left it, is fetched again.
+  if [[ "$(jq -r .version "$folder/$name/package.json" 2>/dev/null)" != "$version" || "$(cat "$record" 2>/dev/null)" != "$sha256 $download_sha256" || -n "$(missing_entries "$folder/$name")" ]]; then
     rm -f "$record"
     publisher=${name%%.*}
     extension=${name#*.}
@@ -264,9 +272,10 @@ jq -r --arg target "$target" --arg platform "${target%%-*}" '(.builtInExtensions
     download_file "$vsix" "$url"
     check_sha256 "$name $version" "$vsix" "$sha256"
     unpacked=$(mktemp -d)
-    # Git Bash on the Windows runners has no unzip; 7-Zip is on their PATH.
+    # Git Bash on the Windows runners has no unzip; 7-Zip is on their PATH. Both extract the whole VSIX: in Git for
+    # Windows' unzip `*` matches no `/`, and `extension/*` dropped every subfolder (rscode#1187).
     if command -v unzip > /dev/null; then
-      unzip -q "$vsix" 'extension/*' -d "$unpacked"
+      unzip -q "$vsix" -d "$unpacked"
     else
       7z x -y -bso0 -o"$unpacked" "$vsix"
     fi
@@ -274,6 +283,11 @@ jq -r --arg target "$target" --arg platform "${target%%-*}" '(.builtInExtensions
     mv "$unpacked/extension" "$folder/$name"
     rm -rf "$vsix" "$unpacked"
     downloaded=true
+    missing=$(missing_entries "$folder/$name")
+    if [[ -n $missing ]]; then
+      echo "$name $version: package.json names ${missing//$'\n'/, }, which the VSIX does not hold" >&2
+      exit 1
+    fi
     echo "$name $version $target"
   fi
   case $name in

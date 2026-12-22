@@ -354,6 +354,7 @@ impl Workbench {
                 quote.into_any_element()
             }
             Block::Rule => div().h(px(2.)).border_b(px(2.)).border_color(self.color("foreground")).into_any_element(),
+            Block::Table { .. } => div().into_any_element(),
         }
     }
 
@@ -437,7 +438,7 @@ impl Workbench {
             runs.push(plain(inline.text.len() - offset));
         }
         let ranges: Vec<_> = links.iter().map(|(range, _)| range.clone()).collect();
-        let targets: Vec<String> = links.into_iter().map(|(_, target)| target).collect();
+        let targets: Vec<_> = links.into_iter().map(|(_, target)| target).collect();
         let workbench = cx.entity().downgrade();
         InteractiveText::new(id.to_owned(), StyledText::new(inline.text.clone()).with_runs(runs)).on_click(ranges, move |index, window, cx| {
             let target = targets[index].clone();
@@ -488,7 +489,7 @@ fn uppercase(inline: &Inline) -> Inline {
             _ => char,
         }
     });
-    Inline { text: text.collect(), spans: inline.spans.clone(), icons: inline.icons.clone(), labels: inline.labels }
+    Inline { text: text.collect(), spans: inline.spans.clone(), icons: inline.icons.clone(), icon_links: inline.icon_links.clone(), labels: inline.labels }
 }
 
 fn snippet_height(editor: &OpenEditor, line_height: f32) -> f32 {
@@ -527,7 +528,7 @@ fn block_margins(block: &Block) -> (f32, f32) {
         Block::Heading(3, _) => (20., 10.),
         Block::Heading(..) => (30., 10.),
         Block::Rule => (6.5, 6.5),
-        Block::Code { .. } => (0., 0.),
+        Block::Code { .. } | Block::Table { .. } => (0., 0.),
         Block::Quote(blocks) => (blocks.first().map_or(0., |block| block_margins(block).0), blocks.last().map_or(0., |block| block_margins(block).1)),
     }
 }
