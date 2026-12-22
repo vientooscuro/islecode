@@ -41,7 +41,8 @@ class XmlForm extends Form {
 			if (at > last.e && text[at - 1] === '\n' && !text.slice(last.e, at).trim()) return [{ start: at, end: at, text: body + eol }];
 			return [{ start: last.e, end: last.e, text: eol + body }];
 		}
-		return [{ start: parent.oe, end: parent.cs, text: `${eol}${body}${eol}${base}` }];
+		const contentEnd = text.slice(parent.oe, parent.cs).trimEnd().length + parent.oe;
+		return [{ start: contentEnd, end: parent.cs, text: `${eol}${body}${eol}${base}` }];
 	}
 	drop(el) { return xml.removeElement(this.xml, el); }
 	setAttr(el, name, value) { return value === undefined ? xml.removeAttr(this.xml, el, name) : xml.setAttr(this.xml, el, name, value); }

@@ -108,3 +108,40 @@ test('InitializeComponent is read in both styles of Visual Studio', async () => 
 	expect(at.files['/F.Designer.cs']).toContain('        button1.Location = new Point(8, 8);');
 	expect(at.files['/F.Designer.cs']).toContain('    private Button button1;');
 });
+
+test('renaming a button leaves another C# class in the same file alone', async () => {
+	const made = newForm('winforms', 'Main', 'app');
+	const other = 'class Other { Button button1; }';
+	const at = workspace('Main.Designer.cs', { ...made, 'Main.cs': made['Main.cs'].replace('InitializeComponent();', 'InitializeComponent(); this.button1.Focus();') + other });
+	await at.send({ type: 'ready' });
+	await at.send({ type: 'add', parent: at.view().root, cls: 'Button', rect: {} });
+	await at.send({ type: 'rename', id: 'button1', name: 'save' });
+	expect(at.files['Main.cs']).toContain('this.save.Focus();');
+	expect(at.files['Main.cs']).toContain(other);
+});
+
+test('adding the first child of an FXML container preserves comments', async () => {
+	const made = newForm('fxml', 'Main', 'app');
+	const path = 'Main.fxml';
+	const at = workspace(path, { [path]: made[path].replace('<children>', '<children>\n      <!-- keep -->') });
+	await at.send({ type: 'ready' });
+	await at.send({ type: 'add', parent: at.view().root, cls: 'Button', rect: {} });
+	expect(at.node('button1')).toBeDefined();
+	expect(at.files[path]).toContain('<!-- keep -->');
+});
+
+test('a form changed during code lookup does not receive a stale handler', async () => {
+	const path = 'Main.Designer.cs';
+	const at = workspace(path, newForm('winforms', 'Main', 'app'));
+	await at.send({ type: 'ready' });
+	await at.send({ type: 'add', parent: at.view().root, cls: 'Button', rect: {} });
+	const action = at.send({ type: 'openEvent', id: 'button1', event: 'Click' });
+	await Promise.resolve();
+	at.files[path] = at.files[path].replaceAll('Button', 'CheckBox');
+	at.state.version++;
+	at.session.documentChanged();
+	const before = structuredClone(at.files);
+	await action;
+	expect(at.files).toEqual(before);
+	expect(at.infos[0]).toContain('file changed');
+});

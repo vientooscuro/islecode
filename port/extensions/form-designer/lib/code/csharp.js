@@ -25,7 +25,7 @@ const language = (candidates, missing, qualify) => ({
 	add: () => [], remove: () => [],
 	rename(files, form, from, to) {
 		const unit = owner(files, form);
-		return unit ? renameIn(unit.text, from, to).map(edit => ({ path: unit.path, ...edit })) : [];
+		return unit ? renameIn(unit.text, from, to).filter(edit => edit.start > unit.body.open && edit.end < unit.body.close).map(edit => ({ path: unit.path, ...edit })) : [];
 	},
 	handler(files, form, node, { name, params = 'EventArgs' }) {
 		const unit = owner(files, form);

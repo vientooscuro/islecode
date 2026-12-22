@@ -156,7 +156,7 @@ function createSession(host) {
 			const name = m.handler ?? event.handler ?? form.handlerName(node, m.event);
 			if (!/^[A-Za-z_]\w{0,126}$/.test(name)) throw new FormError('The name of a handler has only letters, digits and underscores.');
 			const language = languageOf(form);
-			let files = await host.loadCode(form);
+			let files = await loadForEdit();
 			if (!files.length) return host.showInfo(language.missing);
 			const code = language.locate(files, form, name) ? [] : language.handler(files, form, node, { name, params: event.params, listener: event.listener });
 			if (!code.length && !language.locate(files, form, name)) return host.showInfo(language.missing);
@@ -181,9 +181,14 @@ function createSession(host) {
 
 	/** Commits the form with the declarations its code needs; a form without code changes alone. */
 	async function finish(edits, code) {
-		const at = form, files = await host.loadCode(form);
-		if (at !== form) throw new FormError('The file changed while it was edited. Try again.');
+		const files = await loadForEdit();
 		await commit(edits, files.length ? code(languageOf(form), files) : [], files);
+	}
+
+	async function loadForEdit() {
+		const at = form, files = await host.loadCode(form);
+		if (disposed || at !== form || version !== host.getVersion()) throw new FormError('The file changed while it was edited. Try again.');
+		return files;
 	}
 
 	async function run(message) {
