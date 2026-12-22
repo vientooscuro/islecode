@@ -42,6 +42,8 @@ pub trait MainThread: Send {
 #[derive(Default)]
 pub(crate) struct Waiting {
     pub busy: bool,
+    /// The host's requests get their answers also while `busy`: what the workbench waits for can ask the person first.
+    pub answers: bool,
     pub requests: VecDeque<(u32, u8, String, Vec<Arg>)>,
 }
 

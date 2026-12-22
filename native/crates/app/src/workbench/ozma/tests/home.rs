@@ -55,6 +55,21 @@ fn the_main_view_never_opens_over_work_or_takes_the_keyboard(cx: &mut gpui::Test
     cx.run_until_parked();
     assert!(matches!(command(&wb, cx, opening("a", ("user", "main"), "startup".into())), Outcome::Ready(Ok(Value::Null))));
     assert_eq!(tabs(&wb, cx), (1, None));
+
+    // The code of a server is restored before its connection is there, and waits for it.
+    let (wb, cx) = fixture(cx);
+    wb.update(cx, |wb, cx| {
+        let path = Path::new("/CRM/Actions/crm/notify.js");
+        let document = wb.waiting_document("islecode-ozma", path);
+        wb.editors.open(document, false);
+        wb.editors_changed(cx);
+    });
+    cx.run_until_parked();
+    assert!(matches!(command(&wb, cx, opening("a", ("user", "main"), "startup".into())), Outcome::Ready(Ok(Value::Null))));
+    assert_eq!(tabs(&wb, cx), (1, None));
+    // The person can still go there.
+    assert!(matches!(command(&wb, cx, opening("b", ("user", "main"), "show".into())), Outcome::Ready(Ok(op)) if op["type"] == "load"));
+    assert_eq!(tabs(&wb, cx).0, 2);
 }
 
 #[gpui::test]

@@ -101,13 +101,7 @@ function create(host, { profile, password, name }) {
 		clearTimeout(timer);
 		session.pending = undefined;
 		if (data.published) {
-			const item = session.catalog[task.index];
-			for (const document of vscode.workspace.textDocuments) {
-				const link = host.documents.get(document);
-				if (link?.profile === session.profile && sameItem(link.item, item) && link.revision === task.revision && document.getText() === task.text) {
-					link.revision = data.revision;
-				}
-			}
+			host.sources?.published(session.profile, session.catalog[task.index], task.revision, data.revision, task.text);
 		}
 		if (data.items) {
 			// Without a profile to add, the catalog is set in this same turn.
@@ -151,18 +145,9 @@ function create(host, { profile, password, name }) {
 					if (!live()) throw Error('Connection unavailable');
 					const item = session.catalog.find(entry => sameItem(entry, sourceItem));
 					if (!item || item.kind !== 'View') throw Error('Refresh the catalog');
-					const argumentsText = JSON.stringify(args, null, 2);
-					let document = vscode.workspace.textDocuments.find(doc => {
-						const link = host.documents.get(doc);
-						if (!link || link.profile !== session.profile || doc.isClosed || doc.languageId !== 'funql' || !sameItem(link.item, item)) return false;
-						return draft ? link.session === tab : !link.session;
-					});
-					if (!document) document = await vscode.workspace.openTextDocument({ language: 'funql', content: source });
+					const document = await host.sources.open(session.profile, item, { text: source, revision, argumentsText: JSON.stringify(args, null, 2), draft, tab });
 					if (!await canShow() || !live() || document.isClosed) throw Error('View changed');
 					await vscode.window.showTextDocument(document, vscode.ViewColumn.Active);
-					const link = host.documents.get(document) ?? { profile: session.profile, item, revision, session: draft ? tab : undefined };
-					link.argumentsText = argumentsText;
-					host.documents.set(document, link);
 					host.focus(session);
 				},
 				// Register before dispatch. A cached page can commit before open() resolves.

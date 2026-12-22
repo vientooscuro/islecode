@@ -90,6 +90,10 @@ pub(super) struct TextFiles {
     /// textFileEditorModel.ts `preferredLanguageId`: models whose language was picked, which `files.associations`
     /// leaves alone.
     pub preferred_languages: HashSet<(String, PathBuf)>,
+    /// The restored provider documents that were read, and whether the answer is still to come.
+    pub(super) asked_providers: HashMap<(String, PathBuf), bool>,
+    /// The version of each model a `$trySaveDocument` is writing through its provider.
+    pub(super) provider_saves: HashMap<(String, PathBuf), u32>,
     /// `TextFileEditorModelState.ORPHAN`: models whose file is gone.
     pub orphaned: HashSet<PathBuf>,
     /// textFileSaveErrorHandler.ts `messages`: the save error notification of each model by URI.
@@ -102,8 +106,8 @@ pub(super) struct TextFiles {
     next_watch: u64,
     /// Latest `reload_provider_model` generation per `(scheme, path)`, so an older in-flight
     /// `resolveTextContent` reply cannot overwrite a newer reload or a reopened model.
-    provider_reload_generations: HashMap<(String, PathBuf), u64>,
-    next_provider_reload: u64,
+    pub(super) provider_reload_generations: HashMap<(String, PathBuf), u64>,
+    pub(super) next_provider_reload: u64,
     /// The model the group's code editor showed at the last editors change (`onDidChangeModel`).
     shown_model: Option<u32>,
 }
@@ -177,8 +181,17 @@ impl Workbench {
         let document = TextDocument::untitled(&path, "", language.as_deref(), &self.languages, &self.settings.lock().unwrap());
         self.leave_locked_group("untitled", &path);
         self.editors.open(document, false);
+        self.set_preferred_untitled_language(&path, language.is_some());
         window.focus(&self.editor_focus, cx);
         self.editors_changed(cx);
+    }
+
+    /// untitledTextEditorModel.ts constructor: a preferred language is an explicit one (`hasLanguageSetExplicitly`),
+    /// so detection leaves it alone.
+    pub(super) fn set_preferred_untitled_language(&mut self, path: &Path, preferred: bool) {
+        if preferred {
+            self.text_files.preferred_languages.insert(("untitled".to_owned(), path.to_owned()));
+        }
     }
 
     /// untitledTextEditorService.ts `massageOptions` for a model without an associated file: `language`, else
@@ -835,7 +848,9 @@ impl Workbench {
             return Ok(());
         }
         if !on_disk(scheme) {
-            if let Some(model) = self.editors.model_mut(scheme, path) {
+            if self.lifecycle.backups.provider_schemes.contains(scheme) {
+                self.revert_provider_model(scheme, path, cx);
+            } else if let Some(model) = self.editors.model_mut(scheme, path) {
                 model.mark_saved();
             }
             return Ok(());
@@ -862,6 +877,45 @@ impl Workbench {
         self.close_save_error(&uri_string(scheme, path), cx);
         cx.notify();
         Ok(())
+    }
+
+    /// `revert` of an extension's file system provider: clean at once, as a close goes on without waiting, with the
+    /// provider's text once it is read. A model whose text cannot be read keeps its edits and is dirty again.
+    fn revert_provider_model(&mut self, scheme: &str, path: &Path, cx: &mut Context<Self>) {
+        let Some(model) = self.editors.model_mut(scheme, path) else { return };
+        let was_dirty = model.is_dirty();
+        let before = model.saved_alternative_version_id();
+        let version = model.alternative_version_id();
+        model.mark_saved();
+        let (scheme, path) = (scheme.to_owned(), path.to_owned());
+        let read = self.host.call("workbench", "resolveTextContent", vec![crate::editor::uri_value(&scheme, &path)]);
+        cx.spawn(async move |workbench, cx| {
+            let content = match read.await {
+                Ok(content) => content,
+                Err(_) => Err(json!({ "message": "Canceled" })),
+            };
+            let _ = workbench.update(cx, |workbench, cx| {
+                let Some(model) = workbench.editors.model_mut(&scheme, &path).filter(|model| model.alternative_version_id() == version) else { return };
+                let bytes = content.and_then(|content| serde_json::from_value::<Vec<u8>>(content).map_err(|error| json!({ "message": error.to_string() })));
+                match bytes {
+                    Ok(bytes) => {
+                        let text = encoding::decode(&bytes, &model.document().encoding);
+                        let sent = workbench.update_model(&scheme, &path, &text, true, cx);
+                        if was_dirty && !sent {
+                            let model = workbench.editors.model(&scheme, &path).expect("found above");
+                            workbench.host.send_dirty_state(&workbench.editors, model, false);
+                        }
+                        workbench.close_save_error(&uri_string(&scheme, &path), cx);
+                    }
+                    Err(error) => {
+                        model.mark_saved_at(before);
+                        workbench.notify_error(error["message"].as_str().unwrap_or_default().to_owned());
+                    }
+                }
+                cx.notify();
+            });
+        })
+        .detach();
     }
 
     /// untitledTextEditorModel.ts `revert`: the text is emptied and the model disposed, also for the extension host;
@@ -913,6 +967,7 @@ impl Workbench {
         self.text_files.orphaned.retain(|path| models.iter().any(|(scheme, open)| on_disk(scheme) && open == path));
         self.text_files.preferred_languages.retain(|key| models.contains(key));
         self.text_files.provider_reload_generations.retain(|key, _| models.contains(key));
+        self.text_files.asked_providers.retain(|key, _| models.contains(key));
         self.watch_visible_file();
         let shown = self.editors.active().map(|editor| editor.model_id);
         if shown != std::mem::replace(&mut self.text_files.shown_model, shown) {
@@ -1081,6 +1136,9 @@ impl Workbench {
     pub(crate) fn reload_provider_model(&mut self, uri: &Value, cx: &mut Context<Self>) {
         let Ok((scheme, path)) = super::host_requests::uri_parts(uri) else { return };
         if on_disk(scheme) || scheme == "untitled" {
+            return;
+        }
+        if self.retry_provider_document(scheme, &path, cx) {
             return;
         }
         let Some(model) = self.editors.model(scheme, &path) else { return };

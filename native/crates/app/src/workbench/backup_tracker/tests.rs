@@ -496,3 +496,115 @@ fn a_folder_registers_its_backups_by_its_uri(cx: &mut TestAppContext) {
     assert_eq!(home, user_data.join("Backups").join(exthost::session::workspace_id(&config::workspace::Workspace::open_uri(vfs))));
     std::fs::remove_dir_all(&dir).unwrap();
 }
+
+/// fileEditorHandler.ts: a clean document of a file system provider comes back in its tab. It waits while the provider has
+/// no text yet, shows why it cannot have it, and only a tab that shows is read.
+#[gpui::test]
+fn a_restored_provider_tab_waits_for_its_provider(cx: &mut TestAppContext) {
+    let dir = scratch();
+    let editor = |path: &str| json!({ "id": "workbench.editors.files.fileEditorInput", "value": json!({ "resourceJSON": crate::editor::uri_value("islecode-ozma", Path::new(path)) }).to_string() });
+    let group = json!({ "id": 0, "editors": [editor("/CRM/a.js"), editor("/CRM/b.js")], "mru": [0, 1] });
+    let state = json!({ "editorpart.state": { "serializedGrid": { "root": { "type": "branch", "data": [{ "type": "leaf", "data": group, "size": 100 }], "size": 100 }, "orientation": 1, "width": 100, "height": 100 }, "activeGroup": 0, "mostRecentActiveGroups": [0] } });
+    let (workbench, vcx) = open_with_editor_part(cx, &dir, "{}", Some(state.to_string()));
+    let path = PathBuf::from("/CRM/a.js");
+    let error = |cx: &mut VisualTestContext, path: &str| workbench.read_with(cx, |workbench, _| workbench.editors.model("islecode-ozma", Path::new(path)).unwrap().document().open_error.clone());
+    let (sender, receiver) = std::sync::mpsc::channel();
+    workbench.update(vcx, |workbench, cx| {
+        workbench.host = HostSync::new(sender);
+        workbench.text_files.asked_providers.clear();
+        let index = workbench.editors.editors.iter().position(|editor| editor.document().path == path).unwrap();
+        workbench.editors.activate(index);
+        workbench.editors_changed(cx);
+    });
+    assert_eq!(error(vcx, "/CRM/a.js"), Some(OpenError::Waiting("Opening a.js...".into())));
+    // Read only once the extension is active: the read would hold the thread its activation needs.
+    let activation = receiver.try_iter().inspect(|message| assert_ne!(message.method, "resolveTextContent")).find(|message| message.method == "$activateByEvent" && message.args[0] == "onFileSystem:islecode-ozma").unwrap();
+    answer(activation, Value::Null, vcx);
+    let refuse = |message: crate::host_sync::HostMessage, name: &str, detail: &str, cx: &mut VisualTestContext| {
+        message.reply.unwrap().send(Err(json!({ "name": name, "message": "cannot open", "detail": detail }))).unwrap();
+        cx.run_until_parked();
+    };
+    let changed = |cx: &mut VisualTestContext| {
+        workbench.update(cx, |workbench, cx| workbench.reload_provider_model(&crate::editor::uri_value("islecode-ozma", &path), cx));
+        cx.run_until_parked();
+    };
+    refuse(next_message(&receiver, "resolveTextContent"), "Unavailable", "Connecting to CRM...", vcx);
+    assert_eq!(error(vcx, "/CRM/a.js"), Some(OpenError::Waiting("Connecting to CRM...".into())));
+    workbench.update(vcx, |workbench, cx| workbench.editors_changed(cx));
+    assert!(receiver.try_iter().all(|message| message.method != "resolveTextContent"), "asked once, and not for the hidden tab");
+
+    changed(vcx);
+    refuse(next_message(&receiver, "resolveTextContent"), "Error", "Could not connect to CRM.", vcx);
+    assert_eq!(error(vcx, "/CRM/a.js"), Some(OpenError::Unavailable("Could not connect to CRM.".into())));
+    changed(vcx);
+    let stale = next_message(&receiver, "resolveTextContent");
+    changed(vcx);
+    answer(next_message(&receiver, "resolveTextContent"), json!(b"text".to_vec()), vcx);
+    refuse(stale, "Error", "too late", vcx);
+    let (dirty, text) = workbench.read_with(vcx, |workbench, _| {
+        let model = workbench.editors.model("islecode-ozma", &path).unwrap();
+        (model.is_dirty(), model.document().lines.join("\n"))
+    });
+    assert_eq!((error(vcx, "/CRM/a.js"), dirty, text), (None, false, "text".into()));
+    assert!(matches!(error(vcx, "/CRM/b.js"), Some(OpenError::Waiting(_))));
+    std::fs::remove_dir_all(&dir).unwrap();
+}
+
+/// The code of an Ozma server, as an extension's file system provider gives it: clean when opened, never auto saved,
+/// reverted to the provider's text, and kept over a quit also while its provider is gone.
+#[gpui::test]
+fn a_document_of_a_file_system_provider_survives_a_quit_and_reverts(cx: &mut TestAppContext) {
+    let dir = scratch();
+    let settings = r#"{ "files.autoSave": "afterDelay" }"#;
+    let (workbench, vcx) = open(cx, &dir, settings);
+    let path = PathBuf::from("/CRM/Actions/crm/notify me.js");
+    let uri = crate::editor::uri_value("islecode-ozma", &path);
+    let (sender, receiver) = std::sync::mpsc::channel();
+    workbench.update_in(vcx, |workbench, window, cx| {
+        workbench.host = HostSync::new(sender);
+        workbench.file_system_providers.insert("islecode-ozma".into(), false);
+        workbench.track_provider_backups("islecode-ozma");
+        workbench.try_open_document(&uri, &Value::Null, &json!(b"a".to_vec()), false, cx).unwrap();
+        workbench.try_show_text_document(&uri, &json!({ "pinned": true }), window, cx).unwrap();
+    });
+    vcx.run_until_parked();
+    let state = |workbench: &gpui::Entity<Workbench>, cx: &mut VisualTestContext| {
+        workbench.read_with(cx, |workbench, _| {
+            let model = workbench.editors.model("islecode-ozma", &path).unwrap();
+            (model.is_dirty(), model.document().lines.join("\n"))
+        })
+    };
+    assert_eq!(state(&workbench, vcx), (false, "a".into()));
+    type_x(&workbench, vcx);
+    vcx.executor().advance_clock(Duration::from_secs(5));
+    vcx.run_until_parked();
+    assert_eq!(state(&workbench, vcx), (true, "xa".into()));
+    assert!(receiver.try_iter().all(|message| message.files.is_none()), "an auto save would publish");
+
+    // The provider cannot give the text: the edits stay.
+    workbench.update(vcx, |workbench, cx| workbench.revert_text_file("islecode-ozma", &path, cx).unwrap());
+    let read = next_message(&receiver, "resolveTextContent");
+    read.reply.unwrap().send(Err(json!({ "message": "Connect first" }))).unwrap();
+    vcx.run_until_parked();
+    assert_eq!(state(&workbench, vcx), (true, "xa".into()));
+
+    workbench.update(vcx, |workbench, cx| {
+        workbench.file_system_providers.clear();
+        cx.notify();
+    });
+    workbench.update_in(vcx, |workbench, window, cx| workbench.shutdown(ShutdownReason::Quit, window, cx, |_, _, _| {}));
+    vcx.run_until_parked();
+    assert_eq!(backups_of(&workbench, vcx).len(), 1);
+
+    let (restored, vcx) = open(cx, &dir, settings);
+    assert_eq!(state(&restored, vcx), (true, "xa".into()));
+    let (sender, receiver) = std::sync::mpsc::channel();
+    restored.update(vcx, |workbench, cx| {
+        workbench.host = HostSync::new(sender);
+        workbench.revert_text_file("islecode-ozma", &path, cx).unwrap();
+    });
+    let read = next_message(&receiver, "resolveTextContent");
+    answer(read, json!(b"b".to_vec()), vcx);
+    assert_eq!(state(&restored, vcx), (false, "b".into()));
+    std::fs::remove_dir_all(&dir).unwrap();
+}

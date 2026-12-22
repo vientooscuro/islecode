@@ -163,6 +163,10 @@ impl Workbench {
         }
         let too_large = || serialized_error(&format!("cannot open {}. Detail: Files above 50MB cannot be synchronized with extensions.", uri_string(scheme, path)));
         let requested = options["encoding"].as_str();
+        // A restored tab that waits for its text has it now.
+        if !provider_content.is_null() {
+            self.fill_error_placeholder(uri, provider_content, cx);
+        }
         if let Some(model) = self.editors.model_mut(scheme, path) {
             if model.document().too_large_for_syncing {
                 return Err(too_large());
@@ -373,6 +377,7 @@ impl Workbench {
         let uri = document.uri();
         let index = self.editors.open_model(document);
         self.editors.models[index].text_model_mut().add_host_reference(Instant::now());
+        self.set_preferred_untitled_language(&path, language.is_some());
         self.editors_changed(cx);
         // mainThreadDocuments.ts `_doCreateUntitled` tells the host the new document is dirty, whatever the model says.
         self.host.send("ExtHostDocuments", "$acceptDirtyStateChanged", vec![uri.clone(), json!(true)]);
@@ -431,16 +436,20 @@ impl Workbench {
             Some(model) if !model.is_dirty() => return Ok(json!(true)),
             Some(_) => self.run_save_participants(scheme, path, SaveReason::Explicit, super::text_input::SavePhase::All, cx),
         }
-        Ok(json!(self.editors.model(scheme, path).expect("participants keep the model").saved_bytes()))
+        let model = self.editors.model(scheme, path).expect("participants keep the model");
+        self.text_files.provider_saves.insert((scheme.to_owned(), path.clone()), model.alternative_version_id());
+        Ok(json!(model.saved_bytes()))
     }
 
-    /// Second half: the provider wrote the bytes, so the model is clean.
+    /// Second half: the provider wrote the bytes, so the model is clean up to the version they were taken from.
     pub(crate) fn provider_saved(&mut self, uri: &Value, cx: &mut Context<Self>) -> HostResult {
         let (scheme, ref path) = uri_parts(uri)?;
+        let version = self.text_files.provider_saves.remove(&(scheme.to_owned(), path.clone()));
         let Some(model) = self.editors.model_mut(scheme, path) else { return Ok(json!(false)) };
-        model.mark_saved();
+        let version = version.unwrap_or_else(|| model.alternative_version_id());
+        model.mark_saved_at(version);
         let model = self.editors.model(scheme, path).expect("just saved");
-        self.host.send_saved(&self.editors, model, true);
+        self.host.send_saved(&self.editors, model, !model.is_dirty());
         cx.notify();
         Ok(json!(true))
     }

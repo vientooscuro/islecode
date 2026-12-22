@@ -1,7 +1,7 @@
 'use strict';
 
 const { parentPort, workerData } = require('node:worker_threads');
-const { randomUUID } = require('node:crypto');
+const { createHash } = require('node:crypto');
 const { connect, preview } = require('./drivers');
 const { secretsOf } = require('./vault');
 const { profile, password, ozmaPath } = workerData;
@@ -42,7 +42,8 @@ function remember(item, source) {
 	const key = keyOf(item);
 	let seen = originals.get(key);
 	if (!seen || seen.source !== source) {
-		seen = { source, revision: randomUUID() };
+		// Of the text, so that a document can outlive the login that read it.
+		seen = { source, revision: createHash('sha256').update(source).digest('hex') };
 		originals.set(key, seen);
 	}
 	return seen;
@@ -71,8 +72,9 @@ async function handle({ type, index, text, mode, argumentsText, revision }) {
 	const item = items[index];
 	if (type === 'source') return loadSource(item);
 	if (type === 'publish') {
-		const original = item && originals.get(keyOf(item));
-		if (!original || original.revision !== revision) throw Error('Reload the source and merge your edits before publishing.');
+		let original = item && originals.get(keyOf(item));
+		if (item && original?.revision !== revision) original = await loadSource(item);
+		if (!original || original.revision !== revision) throw Error('The server version changed. Copy your edits, revert the document to load it, and merge them.');
 		await db.publish(item, original.source, text);
 		return { published: true, revision: remember(item, text).revision };
 	}

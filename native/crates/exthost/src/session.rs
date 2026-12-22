@@ -619,7 +619,7 @@ impl Session {
             let asks = forward.asks.clone();
             // What the workbench queued before answering reaches the host first (a notebook editor before its id). Inside
             // a flush (a file system call of a queued message pumps) the rest of the queue is not sent yet: the answers wait.
-            if self.waiting.busy {
+            if self.waiting.busy && !self.waiting.answers {
                 let (asked, held) = answered.into_iter().partition(|(req, _)| asks.contains(req));
                 answered = asked;
                 self.forward.as_mut().expect("matched above").held = held;
@@ -796,6 +796,11 @@ impl Session {
     pub fn idle_timeout(&self) -> Duration {
         let polls = !self.waiting.requests.is_empty() || self.main_thread.as_ref().is_some_and(|main_thread| main_thread.polls());
         if polls { Duration::from_millis(20) } else { Duration::MAX }
+    }
+
+    /// Whether `pump` sends the workbench's answers inside a `MainThread` method too, for one that waits on the host.
+    pub fn send_answers_while_busy(&mut self, send: bool) {
+        self.waiting.answers = send;
     }
 
     /// Sends what the workbench queued for the host; host requests arriving meanwhile wait, as in `serve`.

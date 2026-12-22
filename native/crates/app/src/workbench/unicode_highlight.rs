@@ -13,7 +13,7 @@ use super::Workbench;
 use super::content_hover::{code_point_to_hex, format_code_point_markdown};
 use super::editor_status::{StatusPick, label_item};
 use crate::editor::OpenEditor;
-use crate::editor::unicode_highlighter::{CodePointHighlighter, HighlightReason, UnicodeHighlighterOptions, UnicodeHighlights, compute_unicode_highlights, is_invisible_character};
+use crate::editor::unicode_highlighter::{CodePointHighlighter, HighlightReason, UnicodeHighlighterOptions, UnicodeHighlights, compute_unicode_highlights, is_invisible_character, table_locale};
 use crate::quick_input::{Entry, Kind, QuickInput};
 use crate::workbench::editor_options::UNICODE_HIGHLIGHT_ALLOWED_CHARACTERS;
 
@@ -48,6 +48,7 @@ impl Workbench {
             None => default.iter().map(|key| key.to_string()).collect::<Vec<_>>(),
         };
         let non_basic_ascii = value("nonBasicASCII");
+        let allowed_locales = true_keys("allowedLocales", &["_os", "_vscode"]);
         let options = UnicodeHighlighterOptions {
             allow_cyrillic_words: !trusted && non_basic_ascii == "inUntrustedWorkspace",
             non_basic_ascii: resolved(non_basic_ascii),
@@ -56,8 +57,13 @@ impl Workbench {
             include_comments: resolved(value("includeComments")),
             include_strings: resolved(value("includeStrings")),
             allowed_code_points: true_keys("allowedCharacters", &[]).iter().filter_map(|key| key.chars().next()).collect(),
-            // `_os` (Intl's locale) and `_vscode` (platform.language) are both English: the port has no language packs.
-            allowed_locales: true_keys("allowedLocales", &["_os", "_vscode"]).into_iter().map(|locale| if locale.starts_with('_') { "en".into() } else { locale }).collect(),
+            // `_os` is Intl's locale, the first of the OS's languages, and `_vscode` platform.language.
+            familiar_locales: if allowed_locales.iter().any(|locale| locale == "_os") { familiar_locales() } else { &[] },
+            allowed_locales: allowed_locales.into_iter().map(|locale| match locale.as_str() {
+                "_os" => crate::nls::os_languages().first().map_or_else(|| "en".to_owned(), |language| table_locale(language)),
+                "_vscode" => table_locale(crate::nls::display_language()),
+                _ => locale,
+            }).collect(),
         };
         (options.non_basic_ascii || options.ambiguous_characters || options.invisible_characters).then_some(options)
     }
@@ -104,8 +110,8 @@ impl Workbench {
         for (start, end) in highlights.ranges[first..].iter().take_while(|(start, _)| start.line == line) {
             let offset = text.char_indices().nth(start.column).map_or(text.len(), |(offset, _)| offset);
             let hidden = match document.tokens.token_type_at(&document.lines, line, offset) {
-                StandardTokenType::Comment => !options.include_comments,
-                StandardTokenType::String => !options.include_strings || highlights.is_cyrillic_lookalike(*start),
+                StandardTokenType::Comment => !options.include_comments || highlights.is_cyrillic_prose(*start),
+                StandardTokenType::String => !options.include_strings || highlights.is_cyrillic_lookalike(*start) || highlights.is_cyrillic_prose(*start),
                 _ => false,
             };
             if hidden {
@@ -198,6 +204,12 @@ impl Workbench {
                 .child(div().flex().items_center().pl(px(6.)).pr(px(10.)).child(close)),
         )
     }
+}
+
+/// The OS's other languages, which `_os` leaves out upstream.
+fn familiar_locales() -> &'static [String] {
+    static LOCALES: std::sync::LazyLock<Vec<String>> = std::sync::LazyLock::new(|| crate::nls::os_languages().iter().skip(1).map(|language| table_locale(language)).collect());
+    &LOCALES
 }
 
 /// UnicodeHighlighterHoverParticipant `computeSync`'s reason text for one highlighted character.

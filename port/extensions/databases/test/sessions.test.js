@@ -352,6 +352,7 @@ test('two Ozma instances route realtime to the owner of the view and share token
 			},
 		},
 	};
+	require('./documents').withDocuments(vscode, vscode.workspace.textDocuments);
 	const dir = path.resolve(__dirname, '..');
 	const context = { extensionPath: path.join(dir, '../ozma'), subscriptions: [], workspaceState: { get: () => [], async update() {} } };
 	const module = { exports: {} };

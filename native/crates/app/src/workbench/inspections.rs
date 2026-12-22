@@ -155,6 +155,10 @@ impl Workbench {
         let selection = Range::from_dto(range)?;
         let mut actions = Vec::new();
         let mut add = |fix: &Value, diagnostic: Option<&Value>| {
+            if !fix["command"].is_null() {
+                actions.push(json!({ "title": fix["title"].as_str()?, "kind": "quickfix", "command": fix["command"] }));
+                return Some(());
+            }
             let edits = fix["edits"].as_array()?.iter().map(|edit| {
                 json!({ "resource": editor.document().uri(), "versionId": editor.text_model().version_id, "textEdit": edit })
             }).collect::<Vec<_>>();

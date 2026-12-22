@@ -1217,6 +1217,7 @@ mod tests {
             include_strings: true,
             allowed_code_points: Vec::new(),
             allowed_locales: vec!["en".into()],
+            familiar_locales: &[],
         };
         let frame = |editor: &crate::editor::OpenEditor, line: usize, column: usize| {
             let document = editor.document();

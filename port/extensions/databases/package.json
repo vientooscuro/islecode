@@ -20,7 +20,8 @@
     "onCommand:rscode.databases.openData",
     "onCommand:rscode.databases.ozmaEditor",
     "onCommand:_isle.databases.agent",
-    "onLanguage:funql"
+    "onLanguage:funql",
+    "onFileSystem:islecode-ozma"
   ],
   "contributes": {
     "commands": [

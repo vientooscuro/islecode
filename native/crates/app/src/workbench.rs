@@ -238,6 +238,7 @@ pub mod task_quick_pick;
 pub(crate) mod task_service;
 pub mod quick_access;
 mod quick_open;
+mod provider_editors;
 mod readonly;
 mod search_actions;
 mod side_bar;
@@ -1295,6 +1296,8 @@ impl Workbench {
         workbench.register_standalone_color_picker();
         workbench.register_inline_completions();
         workbench.register_language_detection();
+        #[cfg(target_os = "macos")]
+        workbench.register_proofread();
         workbench.register_rename();
         workbench.register_links();
         workbench.register_linked_editing();
@@ -1579,6 +1582,7 @@ impl Workbench {
         // Send notebook and document/editor deltas before language providers request data for the opened document.
         self.sync_webview_panels();
         self.text_files_editors_changed();
+        self.resolve_waiting_editors(cx);
         self.send_notebook_changes();
         self.send_host_changes();
         self.ensure_language_server(cx);

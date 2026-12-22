@@ -247,6 +247,32 @@ fn an_item_resolves_its_tooltip_on_hover_and_its_command_on_click(cx: &mut TestA
     assert!(ran.get(), "resolveCommand runs the command $resolve gave");
 }
 
+/// A tap can bring the pointer to a row and press it between two frames.
+#[gpui::test]
+fn a_move_and_a_click_within_one_frame_reach_the_row(cx: &mut TestAppContext) {
+    let mut command = item("a", None, 0);
+    command["command"] = json!({ "id": "test.clicked", "title": "Open" });
+    let roots = [(Value::Null, json!([[0, command, item("b", None, 0)]]))];
+    let (workbench, cx, _receiver) = shown_tree("tap", json!({}), &roots, false, cx);
+    let ran = std::rc::Rc::new(std::cell::Cell::new(0));
+    let count = ran.clone();
+    workbench.update(cx, |workbench, _| {
+        workbench.commands.register("test.clicked", move |_, _, _, _| {
+            count.set(count.get() + 1);
+            Outcome::done()
+        })
+    });
+    let position = cx.debug_bounds("tree-row-a").unwrap().center();
+    cx.update(|window, cx| {
+        let (button, modifiers) = (gpui::MouseButton::Left, gpui::Modifiers::none());
+        window.dispatch_event(gpui::PlatformInput::MouseMove(gpui::MouseMoveEvent { position, pressed_button: None, modifiers }), cx);
+        window.dispatch_event(gpui::PlatformInput::MouseDown(gpui::MouseDownEvent { button, position, modifiers, click_count: 1, first_mouse: false }), cx);
+        window.dispatch_event(gpui::PlatformInput::MouseUp(gpui::MouseUpEvent { button, position, modifiers, click_count: 1 }), cx);
+    });
+    cx.run_until_parked();
+    assert_eq!(ran.get(), 1);
+}
+
 /// treeView.ts `CustomTreeViewDragAndDrop`: a row dragged onto another asks the host for the drag's data
 /// (`$handleDrag`), then drops the tree's own type with the source items and that data on the target (`$handleDrop`).
 #[gpui::test]

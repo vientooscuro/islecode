@@ -2542,7 +2542,8 @@ impl Workbench {
                     for mark in marks {
                         let left = layout.x(mark.columns.start) * char_width;
                         let width = layout.x(mark.columns.end) * char_width - left;
-                        let color = self.color(if mark.grammar { "editorWarning.foreground" } else { "editorError.foreground" });
+                        // The compiler's errors and warnings keep their colors to themselves.
+                        let color = self.color("editorInfo.foreground");
                         content = content.child(super::diagnostics::squiggly_decoration(left, width, (Some(color), None, None)));
                     }
                 }

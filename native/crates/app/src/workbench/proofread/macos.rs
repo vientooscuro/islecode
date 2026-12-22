@@ -90,3 +90,8 @@ pub(super) fn guesses(word: &str) -> Vec<String> {
         suggestions
     })
 }
+
+/// Adds the word to the person's dictionary, which every app's spelling reads.
+pub(super) fn learn(word: &str) {
+    NSSpellChecker::sharedSpellChecker().learnWord(&NSString::from_str(word));
+}

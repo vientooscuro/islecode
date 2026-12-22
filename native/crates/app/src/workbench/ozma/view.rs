@@ -65,6 +65,11 @@ fn save_prompt(view: &View) -> Option<CustomDialog> {
 }
 
 impl View {
+    #[cfg(test)]
+    pub(in crate::workbench) fn first_shown_row(&self) -> usize {
+        self.grid.list.logical_scroll_top().item_ix
+    }
+
     // Keep the source field in place while a popover owns input. Mutations still check idle().
     pub(super) fn show_controls(&self) -> bool {
         self.idle_except_inspector() || self.picker.is_some() || self.live.inflight.is_some()
