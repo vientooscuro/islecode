@@ -202,6 +202,8 @@ pub struct KeyboardMapper {
     os: Os,
     is_us_standard: bool,
     map_alt_gr_to_ctrl_alt: bool,
+    /// False for Cyrillic, Greek or Hebrew layouts.
+    types_latin_letters: bool,
     /// The layout's characters per scan code, for `dump_debug_info`.
     code_info: HashMap<usize, KeyMapping>,
     /// `ScanCodeKeyCodeMapper`: scan code combo => key code combos and the inverse, most preferred first.
@@ -219,6 +221,7 @@ impl KeyboardMapper {
             os: OS,
             is_us_standard,
             map_alt_gr_to_ctrl_alt,
+            types_latin_letters: false,
             code_info: HashMap::new(),
             scan_code_to_key_code: HashMap::new(),
             key_code_to_scan_code: HashMap::new(),
@@ -248,6 +251,8 @@ impl KeyboardMapper {
                 produces_latin_letter[(letter as u8 - b'a') as usize] = true;
             }
         }
+
+        mapper.types_latin_letters = produces_latin_letter.contains(&true);
 
         let mut mappings: Vec<(usize, [u32; 4])> = Vec::new();
         for (scan_code, raw) in layout_codes {
@@ -393,34 +398,58 @@ impl KeyboardMapper {
             return vec![ScanCodeChord { ctrl: chord.ctrl, shift: chord.shift, alt: chord.alt, meta: chord.meta, scan_code: scan_code("Enter") }];
         }
         let combos = self.lookup_key_code_combo(encode(chord.ctrl, chord.shift, chord.alt, chord.key));
-        let mut resolved: Vec<_> = combos
+        combos
             .iter()
             .map(|combo| {
                 let (ctrl, shift, alt, scan_code) = decode(*combo);
                 ScanCodeChord { ctrl, shift, alt, meta: chord.meta, scan_code }
             })
-            .collect();
-        // On Cyrillic Mac layouts Cmd uses the Latin bracket positions. Keep the typed brackets too, including for user removals.
-        if self.os == Os::Macintosh && chord.meta && !chord.ctrl && !chord.shift && !chord.alt {
-            let scan_code = match KEY_CODES[chord.key].0 {
-                "[" => scan_code("BracketLeft"),
-                "]" => scan_code("BracketRight"),
-                _ => return resolved,
-            };
-            if let Some(letter @ '\u{0400}'..='\u{052f}') = self.code_info.get(&scan_code).and_then(|mapping| mapping.value.chars().next())
-                && letter.is_alphabetic()
-            {
-                resolved.push(ScanCodeChord { ctrl: false, shift: false, alt: false, meta: true, scan_code });
-            }
+            .collect()
+    }
+
+    /// The US scan code of a punctuation key pressed with Ctrl or Cmd on a layout without Latin letters, whose Ctrl and
+    /// Cmd layers are the US ones.
+    pub(crate) fn us_position(&self, chord: &Chord) -> Option<usize> {
+        if self.types_latin_letters || !(chord.ctrl || chord.meta) {
+            return None;
         }
-        resolved
+        let name = match KEY_CODES[chord.key].0 {
+            "," => "Comma",
+            "." => "Period",
+            "/" => "Slash",
+            ";" => "Semicolon",
+            "'" => "Quote",
+            "[" => "BracketLeft",
+            "]" => "BracketRight",
+            "\\" => "Backslash",
+            "`" => "Backquote",
+            "-" => "Minus",
+            "=" => "Equal",
+            _ => return None,
+        };
+        Some(scan_code(name)).filter(|scan_code| self.code_info.contains_key(scan_code))
     }
 
     /// `_resolveChord`: a `[code]` chord as written, a key code chord through the layout.
     pub fn resolve_chord(&self, chord: &Chord) -> Vec<ScanCodeChord> {
         match chord.scan_code {
             Some(scan_code) => vec![ScanCodeChord { ctrl: chord.ctrl, shift: chord.shift, alt: chord.alt, meta: chord.meta, scan_code }],
-            None => self.key_code_chord_to_scan_code_chords(chord),
+            None => {
+                let mut resolved = self.key_code_chord_to_scan_code_chords(chord);
+                self.push_us_position(chord, &mut resolved);
+                resolved
+            }
+        }
+    }
+
+    /// Upstream leaves punctuation to the typed character alone, so Cmd+б is not Cmd+,. The typed one stays first, for
+    /// labels.
+    fn push_us_position(&self, chord: &Chord, resolved: &mut Vec<ScanCodeChord>) {
+        let Some(scan_code) = self.us_position(chord) else { return };
+        let types_letter = self.code_info[&scan_code].value.chars().next().is_some_and(|letter| !letter.is_ascii() && letter.is_alphabetic());
+        let unused = || self.lookup_scan_code_combo(encode(chord.ctrl, chord.shift, chord.alt, scan_code)).is_empty();
+        if resolved.is_empty() || types_letter && unused() {
+            resolved.push(ScanCodeChord { ctrl: chord.ctrl, shift: chord.shift, alt: chord.alt, meta: chord.meta, scan_code });
         }
     }
 
