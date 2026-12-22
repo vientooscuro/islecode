@@ -193,6 +193,7 @@ mod zen_mode;
 mod activity;
 mod editor_progress;
 mod centered_layout;
+mod clean_build;
 pub mod output_actions;
 mod output_view;
 mod view_filter;
@@ -1346,6 +1347,7 @@ impl Workbench {
         workbench.register_testing_commands();
         workbench.register_pull_requests_commands();
         workbench.register_commit_commands();
+        workbench.register_clean_build_command();
         workbench.register_git_window();
         workbench.register_selection_history();
         workbench.register_testing_peek_commands();
@@ -3365,7 +3367,11 @@ mod tests {
             false => workbench.update_in(cx, |workbench, window, cx| drop(workbench.execute_command("editor.action.joinLines", Vec::new(), window, cx))),
         }
         assert_eq!(lines(cx), ["two", "one", "one three"], "editor.action.joinLines");
-        cx.simulate_keystrokes(&crate::keybindings::primary_keys("shift-secondary-k"));
+        // Clean Build Folder has the key on macOS (workbench/clean_build.rs).
+        match matches!(crate::keybindings::OS, crate::keybindings::Os::Macintosh) {
+            true => workbench.update_in(cx, |workbench, window, cx| drop(workbench.execute_command("editor.action.deleteLines", Vec::new(), window, cx))),
+            false => cx.simulate_keystrokes("ctrl-shift-k"),
+        }
         assert_eq!(lines(cx), ["two", "one"], "editor.action.deleteLines");
         cx.simulate_keystrokes(&crate::keybindings::primary_keys("secondary-]"));
         assert_eq!(lines(cx), ["two", "    one"], "editor.action.indentLines");

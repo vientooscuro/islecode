@@ -28,6 +28,11 @@ export const extraBindings: { command: string; mac?: string; win?: string; linux
 	{ command: 'islecode.toolWindow.agents', mac: 'cmd+8', win: 'alt+8', linux: 'alt+8' },
 ];
 
+/** The keys an action has here instead of IDEA's. Cmd+Shift+K is Clean Build Folder (workbench/clean_build.rs), as in Xcode. */
+export const moved: Record<string, { mac?: string[]; win?: string[]; linux?: string[] }> = {
+	'Vcs.Push': { mac: ['ctrl+shift+k'] },
+};
+
 /** No condition of its own. */
 const ANYWHERE = '';
 const EDITOR = 'editorTextFocus';

@@ -38,7 +38,7 @@ Use the buttons on the left or the default macOS shortcuts. **Project** (Cmd+1) 
 
 - **Git** (Cmd+9) opens Log, Console and Worktrees. Filter local branches, remotes and tags independently of the history search. Maximize the bottom panel for a larger graph, then restore the previous layout.
 - Select **Working Tree** in Log to review files by path or tree. Stage or unstage changes and commit the staged contents. A file with more edits on disk can appear in both lists. Select a commit to inspect its files and diff.
-- **Commit** (Cmd+K or Cmd+0) opens a separate view where checkboxes select files and hunks. Dock it in the side bar to review the diff in an editor. **Push** (Cmd+Shift+K) opens a preview. Source Control remains available from the Command Palette.
+- **Commit** (Cmd+K or Cmd+0) opens a separate view where checkboxes select files and hunks. Dock it in the side bar to review the diff in an editor. **Push** (Ctrl+Shift+K) opens a preview. Source Control remains available from the Command Palette.
 - In Islands, Cmd+K outside the terminal opens Commit even with the VS Code keymap. Use the Command Palette for commands that share this chord prefix, or bind them in `keybindings.json`. With the IDEA keymap, Escape in the Source Control message box returns to the editor and keeps the draft.
 
 ### Swift and Objective-C on macOS

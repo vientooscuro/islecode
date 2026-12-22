@@ -362,9 +362,53 @@ fn a_tool_window_key_closes_its_own_card() {
     let git = context("idea", &["listFocus", "panelFocus", "rscode.gitWindowFocus"]);
     assert_eq!(["cmd+r", "cmd+9", "shift+escape"].map(|key| press(&resolver, &git, key)), ["rscode.git.refresh", "rscode.toolWindow.git", "workbench.action.closePanel"]);
     let mut push = context("idea", EDITOR);
-    assert_eq!(press(&resolver, &push, "cmd+shift+k"), "git.push");
+    assert_eq!(press(&resolver, &push, "ctrl+shift+k"), "git.push");
     push.insert("config.rscode.design".into(), json!("islands"));
-    assert_eq!(press(&resolver, &push, "cmd+shift+k"), "rscode.git.push");
+    assert_eq!(press(&resolver, &push, "ctrl+shift+k"), "rscode.git.push");
+}
+
+/// The defaults of a window: the registry's, then the workbench's own.
+#[cfg(target_os = "macos")]
+#[test]
+fn cmd_shift_k_cleans_and_ctrl_shift_k_pushes_on_macos() {
+    use super::super::{clean_build, commit_view, debug_console};
+
+    let port = Path::new(concat!(env!("CARGO_MANIFEST_DIR"), "/../../../port/extensions"));
+    let mut defaults = default_keybindings_in(Os::Macintosh, &[keymap(), scan_extension(&port.join("xcode"), true).unwrap()]);
+    defaults.extend(commit_view::keybindings());
+    defaults.extend(clean_build::keybindings());
+    defaults.extend(debug_console::lldb_input_keys());
+    let press_in = |name: &str, design: &str, focus: &[&str], user: Vec<Item>| {
+        let selected = json!(name);
+        let resolver = Resolver::new(effective_defaults(&defaults, &selected), effective_overrides(user, &selected));
+        let mut context = context(name, focus);
+        context.extend([("config.rscode.design".to_owned(), json!(design)), ("config.rscode.xcode.keymap".to_owned(), json!("xcode")), ("rscode.xcode.active".to_owned(), json!(true))]);
+        ["cmd+shift+k", "ctrl+shift+k"].map(|key| press(&resolver, &context, key))
+    };
+    let clean = clean_build::CLEAN;
+    for (name, design, push, terminal) in [
+        ("vscode", "classic", "nothing", "nothing"),
+        ("vscode", "islands", "rscode.push.open", "nothing"),
+        ("idea", "classic", "git.push", "runCommands"),
+        ("idea", "islands", "rscode.push.open", "runCommands"),
+    ] {
+        for focus in [EDITOR, EXPLORER, FIND_INPUT, &[]] {
+            assert_eq!(press_in(name, design, focus, Vec::new()), [clean, push], "{name} {design} {focus:?}");
+        }
+        assert_eq!(press_in(name, design, TERMINAL, Vec::new()), ["nothing", terminal], "{name} {design} in a terminal");
+        assert_eq!(press_in(name, design, &["isleLLDBInputFocus", "inputFocus"], Vec::new())[0], "rscode.cleanBuildFolder", "{name} {design} in the LLDB prompt");
+        let user = |command: &str| vec![Item::new(parse_keybinding("cmd+shift+k"), command, None, None, false)];
+        assert_eq!(press_in(name, design, EDITOR, user("mine"))[0], "mine", "{name} {design}: the user's key wins");
+        assert_ne!(press_in(name, design, EDITOR, user("-rscode.cleanBuildFolder"))[0], clean, "{name} {design}: the user can take it away");
+    }
+}
+
+#[test]
+fn ctrl_shift_k_stays_push_or_delete_line_elsewhere() {
+    for os in [Os::Windows, Os::Linux] {
+        assert_keys(os, "idea", EDITOR, &[("ctrl+shift+k", "git.push")]);
+        assert_keys(os, "vscode", EDITOR, &[("ctrl+shift+k", "editor.action.deleteLines")]);
+    }
 }
 
 #[test]
