@@ -1446,7 +1446,7 @@ pub(crate) fn scan_system_extensions(app_root: &Path) -> anyhow::Result<Vec<Scan
 #[test]
 fn a_checkout_run_scans_the_port_extensions() {
     let ids: Vec<String> = scan_system_extensions(Path::new(env!("VSCODE_SRC"))).unwrap().into_iter().map(|extension| extension.id).collect();
-    for name in ["apache", "dotenv-intellisense", "islands", "idea-keymap", "databases", "ozma", "app-log", "frame-budget", "memory-graph", "xcode-catalogs", "xcode-storyboard", "xcode-coredata", "coreml-inspector"] {
+    for name in ["apache", "dotenv-intellisense", "islands", "idea-keymap", "databases", "ozma", "app-log", "frame-budget", "memory-graph", "xcode-catalogs", "xcode-storyboard", "xcode-coredata", "coreml-inspector", "form-designer"] {
         assert!(ids.contains(&format!("rscode.{name}")), "{name}: {ids:?}");
     }
     for name in ["xcode", "xcode-previews", "sim-camera", "render-compare", "ios-environment", "app-state", "metal-sandbox", "target-conditions"] {

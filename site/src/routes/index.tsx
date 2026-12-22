@@ -208,6 +208,10 @@ function Page() {
             apps on an iOS simulator.
           </p>
           <p>
+            The fork also has a visual designer for the forms of C++Builder, Qt, JavaFX, Swing, Windows
+            Forms and Avalonia. It edits the form and its code on every system.
+          </p>
+          <p>
             Its macOS settings manage Xcode's locations, simulator platforms and App Store Connect
             API keys. You can also sign in to one or more Apple Accounts to sign device builds and to export and
             upload apps. The sign-in uses Apple's private web protocol, so Apple can break it, and a

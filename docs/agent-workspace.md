@@ -342,6 +342,30 @@ The response opens beside the file, and you can compare it with the previous one
 
 Limits: scripts that handle responses are not run. WebSocket and gRPC are not supported. The workspace has to be trusted.
 
+### Form Designer
+
+The problem: a form is a long file of coordinates or markup, and the tool that draws it runs on another system or in another IDE.
+
+Open a `.dfm`, `.fmx`, `.ui`, `.fxml` or `.form` file and the designer opens. A `.Designer.cs` or `.axaml` file opens as text: choose **Open Form Designer** in its title bar or in the Explorer menu. **New Form...** makes an empty form with its code.
+
+| Toolkit | Files | Code |
+|---|---|---|
+| C++Builder VCL and FireMonkey | `.dfm`, `.fmx` | `.h`, `.cpp` |
+| Qt Widgets | `.ui` | `.h`, `.cpp` |
+| JavaFX | `.fxml` | the controller |
+| Swing, IntelliJ IDEA's GUI Designer | `.form` | the bound class |
+| Windows Forms | `.Designer.cs` | `.cs` |
+| Avalonia | `.axaml` | `.axaml.cs` |
+
+- Drag a component from the palette, or click it and then the form. Move and size components with the mouse or the arrow keys, and drop one on a panel to put it inside. In a layout the drop picks a cell or a place in the order.
+- Change properties on the right. **Events** makes a handler in the code and goes to it. A double-click on a component does it for its usual event.
+- A rename also changes the declaration and the uses in the class's own files.
+- Every change is one text edit, so Undo, Git and the text editor work as usual. The rest of the file keeps its formatting.
+
+A component of another vendor is drawn as the nearest standard control, found by its base class in your code or by its name. Choose another under **Draw As** in the properties. Only the picture changes: the file keeps the real component. `rscode.formDesigner.standIns` holds your choices.
+
+Limits: the picture is an estimate, not the toolkit's own drawing. Binary `.dfm` files, NetBeans `.form` files and menu contents are not edited here. A form that inherits another shows only what it adds or changes. Components cannot be added to a Swing panel with JGoodies FormLayout. The designer builds nothing: C++Builder and Windows Forms programs still run only on Windows.
+
 ### Secret Guard
 
 The problem: a key gets into a commit, and deleting it later does not remove it from the history.

@@ -49,6 +49,7 @@ The [guide to agents and data](docs/agent-workspace.md) covers each tool with an
 - **Agent Workspace** orders a change for review, tracks Markdown plans, and shows which worktrees are safe to remove and which would conflict. It also lists running services, setup problems, new dependencies and each agent's permissions, MCP servers and instructions.
 - **Agents: Show Agent Activity** lists the Claude Code and Codex sessions of the project, those that wait for you first. **Why This Line?** finds the request behind a line.
 - Run the tests a change affects, check SQL migrations for locks and data loss, open a GitHub Actions failure at its line, read JSON logs and send `.http` requests from the editor. Secret Guard warns before a key is committed or pushed, API Contract marks changes that break clients, and Already Exists finds code that an agent wrote twice.
+- Design forms for C++Builder, Qt, JavaFX, Swing, Windows Forms and Avalonia with a palette, properties and event handlers. See [Form Designer](docs/agent-workspace.md#form-designer).
 - Open CSV and JSON files as data, undo one turn of an agent, and compose a pull request description from facts.
 
 ### Swift and Objective-C on macOS
