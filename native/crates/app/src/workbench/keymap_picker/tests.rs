@@ -396,7 +396,7 @@ fn cmd_shift_k_cleans_and_ctrl_shift_k_pushes_on_macos() {
             assert_eq!(press_in(name, design, focus, Vec::new()), [clean, push], "{name} {design} {focus:?}");
         }
         assert_eq!(press_in(name, design, TERMINAL, Vec::new()), ["nothing", terminal], "{name} {design} in a terminal");
-        assert_eq!(press_in(name, design, &["isleLLDBInputFocus", "inputFocus"], Vec::new())[0], "editor.action.deleteLines", "{name} {design} in the LLDB prompt");
+        assert_eq!(press_in(name, design, &["isleLLDBInputFocus", "inputFocus"], Vec::new())[0], "rscode.cleanBuildFolder", "{name} {design} in the LLDB prompt");
         let user = |command: &str| vec![Item::new(parse_keybinding("cmd+shift+k"), command, None, None, false)];
         assert_eq!(press_in(name, design, EDITOR, user("mine"))[0], "mine", "{name} {design}: the user's key wins");
         assert_ne!(press_in(name, design, EDITOR, user("-rscode.cleanBuildFolder"))[0], clean, "{name} {design}: the user can take it away");
