@@ -1,0 +1,73 @@
+{
+	"name": "already-exists",
+	"displayName": "Already Exists",
+	"description": "Says when a function, constant or type the current change adds is already in the repository.",
+	"version": "1.0.0",
+	"publisher": "rscode",
+	"license": "LicenseRef-IsleCode-1.1",
+	"engines": {
+		"vscode": "^1.151.0"
+	},
+	"categories": [
+		"Linters"
+	],
+	"main": "./extension.js",
+	"activationEvents": [
+		"onLanguage:javascript",
+		"onLanguage:javascriptreact",
+		"onLanguage:typescript",
+		"onLanguage:typescriptreact",
+		"onLanguage:python",
+		"onLanguage:rust",
+		"onLanguage:go",
+		"onLanguage:swift",
+		"onLanguage:kotlin",
+		"onLanguage:java"
+	],
+	"capabilities": {
+		"untrustedWorkspaces": {
+			"supported": false,
+			"description": "Already Exists runs git in the workspace folder, which can run filters the repository configures."
+		},
+		"virtualWorkspaces": false
+	},
+	"contributes": {
+		"commands": [
+			{
+				"command": "rscode.alreadyExists.check",
+				"title": "Check for Existing Code"
+			},
+			{
+				"command": "rscode.alreadyExists.openSideBySide",
+				"title": "Open Side by Side",
+				"category": "Already Exists"
+			},
+			{
+				"command": "rscode.alreadyExists.copyRequest",
+				"title": "Copy Request for an Agent",
+				"category": "Already Exists"
+			},
+			{
+				"command": "rscode.alreadyExists.ignore",
+				"title": "Ignore",
+				"category": "Already Exists"
+			}
+		],
+		"menus": {
+			"commandPalette": [
+				{
+					"command": "rscode.alreadyExists.openSideBySide",
+					"when": "false"
+				},
+				{
+					"command": "rscode.alreadyExists.copyRequest",
+					"when": "false"
+				},
+				{
+					"command": "rscode.alreadyExists.ignore",
+					"when": "false"
+				}
+			]
+		}
+	}
+}
