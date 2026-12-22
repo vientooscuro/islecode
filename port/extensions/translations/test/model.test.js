@@ -95,7 +95,7 @@ test('prototype names survive the round trip', () => {
 test('a translation cannot drop escaping or a format, nor add a conversion', () => {
 	const differ = (source, target, syntax) => differences({ value: source }, { value: target }, syntax);
 	assert.strictEqual(differ('Hi {{name}}', 'Hallo {{- name}}', 'i18next'), 'missing {{name}}; unexpected {{- name}}');
-	assert.strictEqual(differ('{{v, number}}', '{{v}}', 'i18next'), 'missing {{v,number}}; unexpected {{v}}');
+	assert.strictEqual(differ('{{v, number}}', '{{v}}', 'i18next'), 'missing {{v, number}}; unexpected {{v}}');
 	assert.strictEqual(differ('%s', '%s %n', 'printf'), 'unexpected %2$n');
 	assert.strictEqual(differ('%s', '%s %C', 'printf'), 'unexpected %2$C');
 	assert.strictEqual(differ('%d', '%*d', 'printf'), 'missing %1$d; unexpected %1$*, %2$d');
@@ -113,4 +113,41 @@ test('a locale without a namespace file is one warning for that file', () => {
 	assert.deepStrictEqual(found.map(item => item.message), ['No b.json in de.']);
 	assert.strictEqual(lacking.has(groups[0].id), false);
 	assert.strictEqual(classify('locales/en/a\'); x.json').namespace, undefined);
+});
+
+test('i18next tokens are read whole, and any other opening refuses', () => {
+	const differ = (source, target) => differences({ value: source }, { value: target }, 'i18next');
+	assert.strictEqual(differ('{{ name }}', '{{name}}'), '');
+	assert.strictEqual(differ('{{v,number}}', '{{ v , number }}'), '');
+	const long = `{{ user.${'a'.repeat(300)} }}`;
+	assert.strictEqual(differ(long, long), '');
+	for (const bad of ['{{name}} {{', '{{name}} {{a-b}}', '{{name}} {{}}', '{{name}} {{ x y }}', `{{name}} {{${' '.repeat(200)}- other}}`, '{{{name}}', '{{ - name}}']) {
+		assert.notStrictEqual(differ('{{name}}', bad), '', bad);
+	}
+});
+
+test('printf specifications of any size, and lengths that differ', () => {
+	const differ = (source, target) => differences({ value: source }, { value: target }, 'printf');
+	for (const bad of ['%99999n', '%1000$n', '%------n', '%000000000k', '%123456', '%.99999!', '%1$', '% %n%s']) {
+		assert.notStrictEqual(differ('x', bad), '', bad);
+	}
+	assert.strictEqual(differ('%d', '%ld'), 'missing %1$d; unexpected %1$ld');
+	assert.notStrictEqual(differ('%lu', '%llu'), '');
+	assert.strictEqual(differ('%i %lf %qd', '%d %f %lld'), '');
+	assert.strictEqual(differ('50% more', '50 % mehr, 100%.'), '');
+	assert.strictEqual(differ('%% %5.2f', '%%%.1f'), '');
+	const plural = { value: '%ld files', forms: { one: '%ld file', other: '%ld files' } };
+	assert.strictEqual(differences(plural, { value: '%ld Dateien', forms: { one: 'eine Datei', other: '%ld Dateien' } }, 'printf'), '');
+	assert.notStrictEqual(differences(plural, { value: '%d', forms: { one: 'x', other: '%d' } }, 'printf'), '');
+	const many = '%'.repeat(100_001) + '-'.repeat(100_000);
+	const before = Date.now();
+	differ(many, many);
+	assert.ok(Date.now() - before < 1000);
+});
+
+test('completion offers only keys that can be written there', () => {
+	const { completable } = require('../lib/extract');
+	assert.deepStrictEqual(['ok_1', 'a.b', 'a-b', 'x()'].map(key => completable(key, 'arb')), [true, false, false, false]);
+	assert.strictEqual(completable('pay);x', 'android'), false);
+	assert.deepStrictEqual(['`', '\''].map(quote => completable('a.${b}', 'json', quote)), [false, true]);
 });

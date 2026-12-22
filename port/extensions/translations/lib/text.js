@@ -2,12 +2,112 @@
 // Placeholders and ICU plurals of a message.
 const { CATEGORIES, required } = require('./plural');
 
-// Position, name, width, precision, conversion; `*` and `*2$` take an argument of their own.
-const PRINTF = /%(?:(\d{1,3})\$)?(?:\(([\w.]{1,80})\))?[-+ #0']{0,5}(\*(?:\d{1,3}\$)?|\d{1,4})?(?:\.(\*(?:\d{1,3}\$)?|\d{0,4}))?(?:hh|ll|[hlLzjtq])?([@dDiuoxXfFeEgGcCsSpaAn%])/g;
-// Without the space flag, so that "50% more" stays text.
-const ANY_CONVERSION = /%(?:\d{1,3}\$)?(?:\([\w.]{1,80}\))?[-+#0']{0,5}(?:\*(?:\d{1,3}\$)?|\d{1,4})?(?:\.(?:\*(?:\d{1,3}\$)?|\d{0,4}))?(?:hh|ll|[hlLzjtq])?([A-Za-z%])/g;
-const KNOWN = /[@dDiuoxXfFeEgGcCsSpaAn%]/;
-const COUNT = /^(?:\{\{-? ?count[,}]|%\{count\}|\{count\}|%1:d$)/;
+const INTEGER = '(?:hh|h|ll|l|z|j|t)?[du]';
+const COUNT = new RegExp(`^(?:\\{\\{(?:- )?count(?:, [^}]*)?\\}\\}$|%\\{count\\}$|\\{count\\}$|%(?:1|count):${INTEGER}$)`);
+const CONVERSION = '@dDiuoxXfFeEgGcCsSpaAn';
+const FLAGS = '-+ #0\'';
+
+/** Each `{{…}}` as i18next reads it: the whole content, trimmed; a leading `-` leaves it unescaped. */
+function interpolations(text) {
+	const found = [];
+	for (let at = text.indexOf('{{'); at >= 0;) {
+		const end = text.indexOf('}}', at + 3);
+		if (end < 0) {
+			// Never closed: a token of its own, which no source has unless it says the same.
+			found.push(text.slice(at));
+			break;
+		}
+		let content = text.slice(at + 2, end);
+		const unescaped = content.startsWith('-');
+		content = (unescaped ? content.slice(1) : content).trim();
+		const comma = content.indexOf(',');
+		const name = comma < 0 ? content : `${content.slice(0, comma).trim()}, ${content.slice(comma + 1).trim()}`;
+		found.push(`{{${unescaped ? '- ' : ''}${name}}}`);
+		at = text.indexOf('{{', end + 2);
+	}
+	return found;
+}
+
+/**
+ * The arguments a printf format takes, one scan per `%`. What looks like a specification and is not a
+ * known one is returned as written, so that a translation holding it differs from its source.
+ */
+function printf(text) {
+	const found = [];
+	let next = 1;
+	let at = 0;
+	const run = accept => {
+		const from = at;
+		while (at < text.length && accept(text[at])) {
+			at++;
+		}
+		return text.slice(from, at);
+	};
+	const digit = char => char >= '0' && char <= '9';
+	const take = char => text[at] === char && ++at > 0;
+	/** `*` or `*2$`: the argument it takes, else ''. */
+	const star = () => {
+		if (!take('*')) {
+			run(digit);
+			return '';
+		}
+		const from = at;
+		const position = run(digit);
+		if (position && take('$')) {
+			return position;
+		}
+		at = from;
+		return String(next++);
+	};
+	for (let start = text.indexOf('%'); start >= 0; start = text.indexOf('%', at)) {
+		at = start + 1;
+		if (take('%')) {
+			continue;
+		}
+		let position = run(digit);
+		if (!position || !take('$')) {
+			position = '';
+			at = start + 1;
+		}
+		let name = '';
+		if (take('(')) {
+			name = run(char => char !== ')' && char !== '%');
+			take(')');
+		}
+		const flags = run(char => FLAGS.includes(char));
+		const before = next;
+		const stars = [];
+		const widthAt = at;
+		stars.push(star());
+		const width = at > widthAt;
+		const precision = take('.');
+		const precisionAt = at;
+		if (precision) {
+			stars.push(star());
+		}
+		const sized = at > precisionAt;
+		const length = ['hh', 'll', 'h', 'l', 'L', 'z', 'j', 't', 'q'].find(item => text.startsWith(item, at)) ?? '';
+		at += length.length;
+		const type = text[at] ?? '';
+		if (type && CONVERSION.includes(type)) {
+			at++;
+			found.push(...stars.filter(Boolean).map(item => `%${item}:*`));
+			// Only true equivalents: %i and %D are %d, %lf is %f, %q is %ll.
+			const conversion = type === 'i' || type === 'D' ? 'd' : type;
+			const size = length === 'q' ? 'll' : length === 'l' && 'fFeEgGaA'.includes(type) ? '' : length;
+			found.push(`%${name || position || next++}:${size}${conversion}`);
+			continue;
+		}
+		next = before;
+		// "50 % more" is text: spaces alone make no specification.
+		const marked = position || name || width || sized || [...flags].some(flag => flag !== ' ');
+		const letter = /[A-Za-z]/.test(type) && !flags;
+		if (marked || letter) {
+			found.push(text.slice(start, /[A-Za-z]/.test(type) ? at + 1 : at));
+		}
+	}
+	return found;
+}
 
 /** Walks `{name}` and `{name, plural, one {…} other {…}}`; returns the argument names and the plural branches. */
 function icu(text) {
@@ -54,10 +154,7 @@ function icu(text) {
 function placeholders(text, syntax) {
 	const found = new Set();
 	if (syntax === 'i18next') {
-		// The unescape mark and the format are part of the placeholder: losing either changes what is shown.
-		for (const match of text.matchAll(/\{\{(-?)[ \t]{0,8}([\w.]{1,80})([^{}]{0,80})\}\}/g)) {
-			found.add(`{{${match[1] && '- '}${match[2]}${match[3].replace(/\s+/g, '')}}}`);
-		}
+		interpolations(text).forEach(token => found.add(token));
 	} else if (syntax === 'ruby') {
 		for (const match of text.matchAll(/%\{([\w.]{1,80})\}/g)) {
 			found.add(`%{${match[1]}}`);
@@ -67,23 +164,7 @@ function placeholders(text, syntax) {
 			found.add(`{${name}}`);
 		}
 	} else {
-		let next = 1;
-		for (const [, position, name, width, precision, type] of text.matchAll(PRINTF)) {
-			if (type !== '%') {
-				for (const star of [width, precision]) {
-					if (star?.startsWith('*')) {
-						found.add(`%${star.slice(1, -1) || next++}:*`);
-					}
-				}
-				const at = name ?? position ?? String(next++);
-				found.add(`%${at}:${type === 'i' || type === 'D' ? 'd' : type}`);
-			}
-		}
-		for (const [, letter] of text.matchAll(ANY_CONVERSION)) {
-			if (!KNOWN.test(letter)) {
-				found.add(`%${letter}`);
-			}
-		}
+		printf(text).forEach(token => found.add(token));
 		for (const name of icu(text).names) {
 			found.add(`{${name}}`);
 		}
@@ -91,7 +172,7 @@ function placeholders(text, syntax) {
 	return found;
 }
 
-const shown = token => token.replace(/^%(\d+):(.)$/, '%$1$$$2').replace(/^%([^:{]+):(.)$/, '%($1)$2');
+const shown = token => token.replace(/^%(\d+):([^:]+)$/, '%$1$$$2').replace(/^%([^:{%]+):([^:]+)$/, '%($1)$2');
 
 const union = (entry, syntax) => {
 	const all = new Set();
