@@ -2012,10 +2012,25 @@ impl Workbench {
         // titlebarPart.ts `updateStyles`: an auxiliary title bar keeps `titleBar.border` under the modern UI.
         let border = self.theme.color("titleBar.border").filter(|_| auxiliary);
         let left = if islands {
-            // macOS: after the traffic lights, which full screen hides.
-            let mac = OS == Os::Macintosh;
-            let left = if mac { div().flex() } else { self.title_bar_left(auxiliary, foreground, global_context, None, window, cx) };
-            left.flex_1().min_w_0().overflow_hidden().pl(px(if mac && !window.is_fullscreen() { 86. } else { 8. })).child(self.islands_title_left(foreground, cx)).children(progress).h_full().opacity(opacity).into_any_element()
+            let projects = self.islands_title_left(foreground, cx);
+            if OS == Os::Macintosh {
+                // Full screen hides the traffic lights.
+                div().flex().flex_1().min_w_0().overflow_hidden().pl(px(if window.is_fullscreen() { 8. } else { 86. })).child(projects).children(progress).h_full().opacity(opacity).into_any_element()
+            } else {
+                // Fold menu titles into More before they displace the project controls or the progress ring.
+                let workbench = cx.entity();
+                let menu_context = context.into_inner();
+                let inset = px(8.);
+                let reserved = inset + px(islands::PROJECT_CONTROLS_MIN + if progress.is_some() { build_progress::MIN_WIDTH } else { 0. });
+                gpui::container_query(move |size, window, cx| {
+                    workbench.update(cx, |workbench, cx| {
+                        let width = (size.width - reserved).max(px(0.));
+                        workbench.title_bar_left(false, foreground, menu_context.as_ref(), Some(width), window, cx)
+                            .size_full().overflow_hidden().pl(inset).child(projects).children(progress).opacity(opacity)
+                    })
+                })
+                .flex_1().min_w_0().h_full().into_any_element()
+            }
         } else if OS == Os::Windows && !auxiliary && command_center_visible {
             let workbench = cx.entity();
             let min_width = self.title_bar_left_min_width(window);
