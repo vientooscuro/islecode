@@ -69,6 +69,12 @@ pub(super) fn query_text(query: &Query, sources: &[Source]) -> String {
     blocks(query, sources).into_iter().map(part).collect::<Vec<_>>().join("\n\n")
 }
 
+/// What a query reads, for a decision: the databases and the collection.
+pub(super) fn source_line(query: &Query, sources: &[Source]) -> String {
+    let item = query.item.as_ref().map(|item| format!(" · {item}")).unwrap_or_default();
+    source_names(sources) + &item
+}
+
 /// The people's names of the databases a query reads.
 pub(super) fn source_names(sources: &[Source]) -> String {
     sources.iter().map(|source| source.name.as_str()).collect::<Vec<_>>().join(" + ")
@@ -146,11 +152,11 @@ impl Workbench {
                 div()
                     .flex()
                     .items_center()
-                    .h(px(22.))
+                    .min_h(px(22.))
                     .px(px(2.))
                     .text_size(px(12.))
                     .text_color(muted)
-                    .child(div().flex_1().min_w_0().truncate().child(label))
+                    .child(div().flex_1().min_w_0().child(label))
                     .child(
                         div()
                             .id(("agents-query-copy", index))

@@ -2,7 +2,7 @@
 //! and the consent for each query. The worker only waits for a text, so every way out of here either answers
 //! or drops its sender.
 use super::card::{Card, Loaded, MAX_ROWS, one_line, release, release_over};
-use super::query_view::{blocks, query_text, source_names};
+use super::query_view::{blocks, query_text, source_line, source_names};
 use super::view::DETAIL;
 use super::*;
 use agent_runtime::{DataRequest, Query, Source};
@@ -623,9 +623,7 @@ impl Workbench {
     /// Reads a card's rows again. The press is the user's consent and the agent learns nothing of it.
     pub(super) fn run_agent_card(&mut self, id: u64, cx: &mut Context<Self>) -> Task<()> {
         let trusted = self.workspace_trust.is_trusted();
-        let Some((place, _)) = self.agent_card_mut(id) else { return Task::ready(()) };
-        let approved = self.card_approved(&place);
-        let Some((_, card)) = self.agent_card_mut(id).filter(|(_, card)| approved && !card.running) else {
+        let Some((place, card)) = self.agent_card_mut(id).filter(|(_, card)| card.approved && !card.running) else {
             return Task::ready(());
         };
         if !trusted {
@@ -764,8 +762,8 @@ impl Workbench {
                             .gap_2()
                             .text_size(px(12.))
                             .text_color(muted)
-                            .child(div().min_w_0().truncate().child(match (&pending.query.item, pending.sources.as_slice()) {
-                                (Some(item), sources) => format!("{} · {item}", source_names(sources)),
+                            .child(div().min_w_0().child(match (&pending.query.item, pending.sources.as_slice()) {
+                                (Some(_), sources) => source_line(&pending.query, sources),
                                 (None, [source]) => format!("{} · {} · Read-Only", source.name, source.engine_label()),
                                 (None, sources) => format!("{} · Read-Only, Joined on This Computer", source_names(sources)),
                             }))

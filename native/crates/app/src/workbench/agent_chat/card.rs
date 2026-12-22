@@ -98,6 +98,12 @@ pub(super) struct Card {
     pub missing: Option<Source>,
     /// Names the connection it waits for.
     pub connecting: Option<u64>,
+    /// The user agreed to this query here. A copy keeps the answer, and a board's file cannot give it.
+    pub approved: bool,
+    /// Its rows were read on this computer.
+    pub ran: bool,
+    /// Every source was found among the connections here. Until then nobody knows whether one is production.
+    pub resolved: bool,
     /// The order of the reads, not of the turns: a card run again is the newest.
     stamp: u64,
     pub scroll: UniformListScrollHandle,
@@ -519,6 +525,7 @@ impl Card {
         card.figure = loaded.figure.is_some();
         card.state = State::Ready(loaded);
         card.shared = shared;
+        (card.approved, card.ran, card.resolved) = (true, true, true);
         card
     }
 
@@ -535,6 +542,9 @@ impl Card {
             problem: None,
             missing: None,
             connecting: None,
+            approved: false,
+            ran: false,
+            resolved: false,
             stamp: id,
             scroll: Default::default(),
             edges: Default::default(),
@@ -550,9 +560,11 @@ impl Card {
         }
         card.figure = self.figure;
         card.shared = self.shared;
+        (card.approved, card.ran, card.resolved) = (self.approved, self.ran, self.resolved);
         card
     }
 
+    /// Whether one of its sources is known to be production. False says nothing before `resolved`.
     pub fn production(&self) -> bool {
         self.sources.iter().any(|source| source.production)
     }
@@ -570,6 +582,7 @@ impl Card {
 
     pub fn replace(&mut self, sources: Vec<Source>, loaded: Arc<Loaded>) {
         self.sources = sources;
+        (self.ran, self.resolved) = (true, true);
         self.figure = loaded.figure.is_some() && (self.figure || self.loaded().is_none_or(|old| old.figure.is_none()));
         self.state = State::Ready(loaded);
         self.shared = false;

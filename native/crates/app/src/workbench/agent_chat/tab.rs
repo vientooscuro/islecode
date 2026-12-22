@@ -128,8 +128,11 @@ impl Workbench {
 
     pub(super) fn open_agent_card(&mut self, id: u64, window: &mut Window, cx: &mut Context<Self>) {
         let Some((place, card)) = self.agent_card_mut(id) else { return };
-        if place == Place::Tab {
-            return;
+        // A tab runs its query without the board's question, so the question comes first.
+        match place {
+            Place::Tab => return,
+            Place::Board(path) if !card.approved => return self.refresh_board(&path, Some(id), cx),
+            _ => (),
         }
         let card = card.copy();
         let path = result_path(card.id);

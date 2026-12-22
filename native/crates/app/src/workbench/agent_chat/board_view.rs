@@ -5,7 +5,7 @@ use super::board::{self, Board, Entry, Listed, MAX_CARDS};
 use super::card::Card;
 use super::card_view::{Command, Look};
 use super::data::{Place, answer, resolve, resolve_all};
-use super::query_view::{blocks, source_names};
+use super::query_view::{blocks, source_line, source_names};
 use super::tab::measured;
 use super::*;
 use crate::notifications::{Notification, Severity};
@@ -54,6 +54,8 @@ pub(super) struct OpenBoard {
     refreshing: bool,
     /// Asks about its databases once they can answer, and whether it then reads them.
     check: Option<bool>,
+    /// The answers it still waits for.
+    checking: usize,
     selected: usize,
     /// The keyboard moves here, so the selected card shows.
     keyed: bool,
@@ -127,6 +129,7 @@ impl OpenBoard {
         self.board = Board::parse(&text);
         self.text = text;
         let mut cards = Vec::new();
+        let mut rebuilt = false;
         for entry in self.entries() {
             let same = |known: &Entry| known.same_look(entry) && known.fingerprint() == entry.fingerprint();
             let kept = before.iter().position(|(known, _)| same(known)).map(|index| before.swap_remove(index).1);
@@ -135,10 +138,16 @@ impl OpenBoard {
                     card.query = query;
                     card
                 }
-                _ => unread(entry),
+                _ => {
+                    rebuilt = true;
+                    unread(entry)
+                }
             });
         }
         self.cards = cards;
+        if rebuilt {
+            self.check = Some(self.check.unwrap_or(false));
+        }
         self.selected = self.selected.min(self.cards.len().saturating_sub(1));
         self.review = None;
         self.judge(approved);
@@ -150,6 +159,20 @@ impl OpenBoard {
             .filter(|(_, (entry, card))| !card.sources.is_empty() && !approved.contains(&entry.fingerprint()))
             .map(|(index, _)| index)
             .collect();
+        for (index, card) in self.cards.iter_mut().enumerate() {
+            card.approved = !card.sources.is_empty() && !self.unapproved.contains(&index);
+        }
+    }
+
+    fn pending(&self) -> bool {
+        self.check.is_some() || self.checking > 0
+    }
+
+    /// The queries to ask about. One whose database does not exist here could be production, and cannot run anyway,
+    /// so it waits for its connection.
+    fn reviewable(&self) -> Vec<usize> {
+        let known = |&&index: &&usize| self.pending() || self.cards[index].resolved;
+        self.unapproved.iter().filter(known).copied().collect()
     }
 }
 
@@ -203,6 +226,7 @@ impl Workbench {
                 notice: None,
                 refreshing: false,
                 check: Some(false),
+                checking: 0,
                 selected: 0,
                 keyed: false,
                 width: Default::default(),
@@ -488,7 +512,7 @@ impl Workbench {
         });
     }
 
-    /// The user ran this query already, so the board does not ask about it again.
+    /// The board does not ask again about a query the user ran.
     fn pin_to_board(&mut self, path: &Path, card: Card, cx: &mut Context<Self>) {
         let entry = match Entry::of(&card) {
             Ok(entry) => entry,
@@ -505,7 +529,10 @@ impl Workbench {
         });
         match state {
             Some(Ok(title)) => {
-                self.approve_queries(vec![entry.fingerprint()]);
+                // Only a query that ran here needs no question. Another keeps the answer it has.
+                if card.ran {
+                    self.approve_queries(vec![entry.fingerprint()]);
+                }
                 let name = card.query.show.title.clone();
                 self.edit_board(
                     path,
@@ -538,32 +565,39 @@ impl Workbench {
         let Some(run) = self.agent_chat.board_mut(path).and_then(|board| board.check.take()) else {
             return;
         };
+        if let Some(board) = self.agent_chat.board_mut(path) {
+            board.checking += 1;
+        }
         let sources = self.agent_sources(cx);
         let path = path.to_owned();
         cx.spawn(async move |wb, cx| {
             let sources = sources.await;
             let _ = wb.update(cx, |wb, cx| {
                 let Some(board) = wb.agent_chat.board_mut(&path) else { return };
+                board.checking = board.checking.saturating_sub(1);
                 let mut ready = Vec::new();
                 for card in board.cards.iter_mut().filter(|card| !card.sources.is_empty()) {
                     match resolve_all(&sources.connected, &card.sources) {
                         Ok(found) => {
                             card.sources = found;
                             card.missing = None;
-                            if card.loaded().is_none() && !card.production() {
+                            card.resolved = true;
+                            if card.approved && card.loaded().is_none() && !card.production() {
                                 ready.push(card.id);
                             }
                         }
                         Err(missing) => {
                             card.missing = Some(missing);
+                            card.resolved = true;
                             for source in &mut card.sources {
                                 let known = resolve(&sources.connected, source).or_else(|| resolve(&sources.saved, source));
+                                card.resolved &= known.is_some();
                                 source.production = known.is_some_and(|known| known.production);
                             }
                         }
                     }
                 }
-                if run && board.unapproved.is_empty() {
+                if run {
                     wb.read_board_cards(&path, ready, cx);
                 }
                 cx.notify();
@@ -573,17 +607,28 @@ impl Workbench {
     }
 
     pub(super) fn refresh_board(&mut self, path: &Path, only: Option<u64>, cx: &mut Context<Self>) {
+        let available = self.databases_available();
         let trusted = self.workspace_trust.is_trusted();
         let Some(board) = self.agent_chat.board_mut(path) else { return };
         board.notice = None;
         if !trusted {
             board.notice = Some("Trust the workspace to run the queries of this board.".into());
-        } else if !board.unapproved.is_empty() {
-            board.review = Some(Review::Approve(only));
+        } else if !available {
+            board.notice = Some("The Databases extension is not available.".into());
         } else {
-            let runs = |card: &&Card| !card.sources.is_empty() && only.is_none_or(|id| card.id == id);
-            let ids = board.cards.iter().filter(runs).map(|card| card.id).collect();
-            self.read_board_cards(path, ids, cx);
+            let asks = board.reviewable();
+            let asks = only.map_or(!asks.is_empty(), |id| asks.iter().any(|&index| board.cards[index].id == id));
+            if asks {
+                board.review = Some(Review::Approve(only));
+            } else {
+                let wanted = |card: &&Card| only.is_none_or(|id| card.id == id);
+                // A connection can have come since the last look.
+                if board.cards.iter().filter(wanted).any(|card| !card.approved && !card.sources.is_empty()) {
+                    board.check = Some(board.check.unwrap_or(false));
+                }
+                let ids = board.cards.iter().filter(wanted).filter(|card| card.approved).map(|card| card.id).collect();
+                self.read_board_cards(path, ids, cx);
+            }
         }
         cx.notify();
     }
@@ -626,14 +671,6 @@ impl Workbench {
         .detach();
     }
 
-    /// Whether a card may run at all: a board's only after its queries were approved.
-    pub(super) fn card_approved(&self, place: &Place) -> bool {
-        match place {
-            Place::Board(path) => self.agent_chat.board(path).is_some_and(|board| board.unapproved.is_empty()),
-            _ => true,
-        }
-    }
-
     pub(super) fn review_board_card(&mut self, path: &Path, id: u64) {
         if let Some(board) = self.agent_chat.board_mut(path) {
             board.review = Some(Review::Show(id));
@@ -642,8 +679,9 @@ impl Workbench {
 
     fn approve_board(&mut self, path: &Path, cx: &mut Context<Self>) {
         let Some(board) = self.agent_chat.board_mut(path) else { return };
-        let Some(Review::Approve(only)) = board.review.take() else { return };
-        let fingerprints = board.unapproved.iter().map(|&index| board.entries()[index].fingerprint()).collect();
+        let Some(Review::Approve(only)) = board.review.filter(|_| !board.pending()) else { return };
+        board.review = None;
+        let fingerprints = board.reviewable().iter().map(|&index| board.entries()[index].fingerprint()).collect();
         self.approve_queries(fingerprints);
         self.refresh_board(path, only, cx);
     }
@@ -717,11 +755,12 @@ impl Workbench {
                 ids.push(card.id);
             }
         }
-        if board.unapproved.is_empty() {
-            self.read_board_cards(path, ids, cx);
-        } else {
+        // The new login says whether it is production.
+        if board.cards.iter().any(|card| ids.contains(&card.id) && !card.approved) {
+            board.check = Some(board.check.unwrap_or(false));
             board.review = Some(Review::Approve(None));
         }
+        self.read_board_cards(path, ids, cx);
     }
 
     // Drawing.
@@ -844,8 +883,8 @@ impl Workbench {
         if let Some(notice) = &open.notice {
             page = page.child(self.agent_board_strip("agents-board-notice", "info", notice.clone()));
         }
-        if !open.unapproved.is_empty() {
-            let count = open.unapproved.len();
+        let count = open.reviewable().len();
+        if count > 0 {
             let text = if count == 1 {
                 "1 query of this board never ran on this computer.".to_owned()
             } else {
@@ -994,7 +1033,7 @@ impl Workbench {
         let muted = self.foreground_or("descriptionForeground");
         let (indices, title, text) = match review {
             Review::Approve(_) => (
-                open.unapproved.clone(),
+                open.reviewable(),
                 "Run These Queries?".to_owned(),
                 "They came with the board's file and never ran on this computer. They only read, and their rows stay here.",
             ),
@@ -1016,22 +1055,28 @@ impl Workbench {
                     .child(
                         div()
                             .flex()
+                            .flex_wrap()
                             .items_center()
-                            .gap_2()
+                            .gap_x_2()
                             .pb(px(4.))
-                            .child(div().min_w_0().truncate().font_weight(FontWeight::MEDIUM).child(card.query.show.title.clone()))
+                            .child(div().max_w_full().font_weight(FontWeight::MEDIUM).child(card.query.show.title.clone()))
                             .child(
+                                // A decision needs the whole name, so it wraps.
                                 div()
-                                    .min_w_0()
-                                    .truncate()
+                                    .debug_selector(|| "agents-board-review-source".into())
+                                    .max_w_full()
                                     .text_size(px(12.))
                                     .text_color(muted)
-                                    .child(source_names(&card.sources)),
+                                    .child(source_line(&card.query, &card.sources)),
                             )
                             .children(card.production().then(|| self.agent_production_label("agents-board-review-production"))),
                     )
                     .child(self.agent_query_blocks(REVIEW, &blocks(&card.query, &card.sources), window)),
             );
+        }
+        let approve = matches!(review, Review::Approve(_));
+        if indices.is_empty() && approve {
+            list = list.child(div().text_color(muted).child("No connection on this computer has the names these queries use."));
         }
         let list = self.text_selection_root(REVIEW, list, cx);
         let close = {
@@ -1043,7 +1088,6 @@ impl Workbench {
                 window.focus(&wb.agent_chat.page_focus.clone(), cx);
             }
         };
-        let approve = matches!(review, Review::Approve(_));
         let path = open.path.clone();
         let mut buttons = div()
             .flex()
@@ -1053,7 +1097,15 @@ impl Workbench {
             .py(px(10.))
             .border_t_1()
             .border_color(self.color("editorWidget.border"));
-        if approve {
+        if approve && open.pending() {
+            buttons = buttons.items_center().child(
+                div()
+                    .debug_selector(|| "agents-board-checking".into())
+                    .text_size(px(12.))
+                    .text_color(muted)
+                    .child("Checking connections…"),
+            );
+        } else if approve && !indices.is_empty() {
             buttons = buttons.child(
                 self.debug_chip("agents-board-approve", "Run Queries", true, cx, move |wb, _, cx| wb.approve_board(&path, cx))
                     .role(Role::Button)

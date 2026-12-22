@@ -360,3 +360,116 @@ fn the_first_screen_and_the_command_lead_to_a_board(cx: &mut TestAppContext) {
     cx.run_until_parked();
     assert!(wb.read_with(cx, |wb, _| wb.agent_chat.board(&path).is_some()));
 }
+
+fn changed(wb: &Entity<Workbench>, path: &Path, cx: &mut VisualTestContext) {
+    let change = Change {
+        path: path.to_owned(),
+        kind: ChangeType::Updated,
+    };
+    wb.update(cx, |wb, cx| wb.files_changed(vec![change], cx));
+}
+
+#[gpui::test]
+fn neither_a_tab_nor_a_pin_gets_around_the_approval(cx: &mut TestAppContext) {
+    let folder = Folder::new("agent-board-around");
+    let (wb, host, cx) = chat(&folder, cx);
+    installed(&wb, cx);
+    let path = file(&wb, &[entry("One", "Shop", "select 1")], cx);
+    open(&wb, &path, cx);
+    assert!(next(&host, cx).is_none());
+    let id = wb.read_with(cx, |wb, _| wb.agent_chat.board(&path).unwrap().cards[0].id);
+    wb.update_in(cx, |wb, window, cx| wb.agent_card_command(id, Command::Tab, window, cx));
+    cx.run_until_parked();
+    wb.read_with(cx, |wb, _| assert!(wb.agent_chat.tabs.is_empty()));
+    assert!(shown(cx, "agents-board-approve").is_some(), "the board asks instead");
+
+    // A copy made some other way still carries no approval.
+    let copy = wb.update(cx, |wb, cx| {
+        let copy = wb.agent_chat.board(&path).unwrap().cards[0].copy();
+        let id = copy.id;
+        wb.agent_chat.tabs.push(copy);
+        wb.run_agent_card(id, cx).detach();
+        wb.agent_chat.tabs.pop().unwrap()
+    });
+    assert!(next(&host, cx).is_none(), "the copy does not run");
+    wb.update(cx, |wb, cx| wb.pin_to_board(&path, copy, cx));
+    cx.run_until_parked();
+    wb.read_with(cx, |wb, _| {
+        assert!(wb.approved_queries().is_empty());
+        assert_eq!(wb.agent_chat.board(&path).unwrap().unapproved, [0, 1]);
+    });
+}
+
+#[gpui::test]
+fn the_review_shows_the_whole_source_and_its_collection(cx: &mut TestAppContext) {
+    let folder = Folder::new("agent-board-names");
+    let (wb, _host, cx) = chat(&folder, cx);
+    installed(&wb, cx);
+    let card = |name: &str, collection: &str| json!({ "title": "Docs", "source": name, "engine": "mongodb", "collection": collection, "query": "{}" });
+    let long = "a_collection_with_a_rather_long_name_".repeat(12);
+    let path = file(&wb, &[card("Shop", "orders"), card("Shop", &long)], cx);
+    open(&wb, &path, cx);
+    let height = |index: usize, cx: &mut VisualTestContext| {
+        wb.update(cx, |wb, cx| {
+            let id = wb.agent_chat.board(&path).unwrap().cards[index].id;
+            wb.review_board_card(&path, id);
+            cx.notify();
+        });
+        cx.run_until_parked();
+        let line = shown(cx, "agents-board-review-source").expect("the source shows");
+        let page = shown(cx, "agents-board").unwrap();
+        assert!(line.right() <= page.right(), "{line:?} in {page:?}");
+        f32::from(line.size.height)
+    };
+    let one = height(0, cx);
+    assert!(height(1, cx) >= one * 2., "a long name wraps");
+    wb.read_with(cx, |wb, _| {
+        let card = &wb.agent_chat.board(&path).unwrap().cards[1];
+        assert_eq!(super::super::query_view::source_line(&card.query, &card.sources), format!("Shop · {long}"));
+    });
+}
+
+#[gpui::test]
+fn no_approval_before_production_is_known(cx: &mut TestAppContext) {
+    let folder = Folder::new("agent-board-unknown");
+    let (wb, host, cx) = chat(&folder, cx);
+    installed(&wb, cx);
+    let path = file(&wb, &[entry("One", "Shop", "select 1")], cx);
+    open(&wb, &path, cx);
+    assert!(next(&host, cx).is_none());
+
+    // Another branch brings a query on production and one on a database nobody has here.
+    let cards = [
+        entry("One", "Shop", "select 1"),
+        entry("Pay", "Payroll", "select 2"),
+        entry("Gone", "Nowhere", "select 3"),
+    ];
+    std::fs::write(&path, stored(&cards)).unwrap();
+    changed(&wb, &path, cx);
+    wb.update(cx, |wb, cx| wb.refresh_board(&path, None, cx));
+    cx.run_until_parked();
+    assert!(shown(cx, "agents-board-approve").is_none(), "the connections did not answer yet");
+    wb.update(cx, |wb, cx| wb.approve_board(&path, cx));
+    assert!(wb.read_with(cx, |wb, _| wb.approved_queries().is_empty()));
+
+    let mut known = connected();
+    known["saved"] = json!([{ "id": "s3", "name": "Payroll", "engine": "sqlite", "production": true }]);
+    let mut queries = Vec::new();
+    let mut settle = |cx: &mut VisualTestContext| {
+        cx.run_until_parked();
+        while let Some((request, reply)) = asked(&host) {
+            let answer = if request["type"] == "sources" { known.clone() } else { rows() };
+            if request["type"] != "sources" {
+                queries.push(request["text"].as_str().unwrap().to_owned());
+            }
+            let _ = reply.send(Ok(answer));
+            cx.run_until_parked();
+        }
+    };
+    settle(cx);
+    assert!(shown(cx, "agents-board-review-production").is_some());
+    click("agents-board-approve", cx);
+    settle(cx);
+    assert_eq!(queries, ["select 1"], "Payroll is not connected, Nowhere was not approved");
+    wb.read_with(cx, |wb, _| assert_eq!(wb.agent_chat.board(&path).unwrap().unapproved, [2]));
+}
