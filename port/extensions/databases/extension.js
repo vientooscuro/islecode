@@ -64,6 +64,8 @@ function activate(context, standalone = false) {
 	let catalog = [];
 	const state = context.workspaceState;
 	let panel, panelId, worker, pending, active, timer, requested, asking;
+	// `login` is set once a connection's catalog is loaded, and names that connection to agents.
+	let login, agents;
 	let trusted = true, checking;
 	const allowed = () => trusted && vscode.workspace.isTrusted;
 	const profiles = () => state.get('connections', []);
@@ -76,9 +78,13 @@ function activate(context, standalone = false) {
 		asking?.cancel?.();
 		asking = undefined;
 		opening.clear();
+		const busy = agents?.reset(allowed() ? 'The database was disconnected.' : 'Workspace trust was removed.');
+		login = undefined;
 		for (const view of userViews) view.dispose();
 		userViews.clear();
-		worker?.terminate();
+		// A worker with agent queries gets a moment to stop them on the server.
+		if (busy) setTimeout(current => current.terminate(), 1000, worker);
+		else worker?.terminate();
 		if (active) requested = undefined;
 		worker = pending = active = undefined;
 		catalog = [];
@@ -206,6 +212,7 @@ function activate(context, standalone = false) {
 			if (task.save) await state.update('connections', [...profiles(), session]);
 			if (active !== session) return;
 			catalog = data.items;
+			login ??= randomUUID();
 			if (session.engine === 'ozma') updateCatalog(catalog);
 		}
 		// A UserView can keep the worker alive after the catalog has closed.
@@ -255,7 +262,9 @@ function activate(context, standalone = false) {
 				home('Database session ended. Reconnect to continue.');
 			};
 			current.on('error', fail).on('exit', fail).on('message', data => {
-				if (worker === current && !data.session && !data.invalidate) receive(data).catch(fail);
+				if (worker !== current || data.session || data.invalidate) return;
+				if (data.agentId) agents?.reply(data);
+				else receive(data).catch(fail);
 			});
 			request({ type: 'catalog', connecting: true, save: !message.id && message.save === true });
 		} finally {
@@ -369,6 +378,13 @@ function activate(context, standalone = false) {
 	}));
 	const register = (id, handler) => context.subscriptions.push(vscode.commands.registerCommand(id, handler));
 	register('_isle.databases.checkTrust', () => verifyTrust());
+	register('_isle.databases.agent', request => {
+		agents ??= require(path.join(__dirname, 'agent-host.js')).create({
+			current: () => login ? { login, worker, profile: active, items: catalog } : undefined,
+			canDispatch,
+		});
+		return agents.handle(request);
+	});
 	if (ozma) register('_isle.ozma.watch', async (routingKey, tokens) => {
 		if (typeof routingKey !== 'string' || !await canDispatch()) return;
 		for (const view of userViews) {

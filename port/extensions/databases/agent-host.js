@@ -1,0 +1,100 @@
+'use strict';
+
+// The extension host's side of _isle.databases.agent. Requests travel to the worker beside the
+// panel's single pending request, under their own ids and timers.
+
+const { randomUUID } = require('node:crypto');
+
+const timeout = 45000;
+
+// `current` returns the connection whose catalog is loaded, or undefined.
+function create({ current, canDispatch }) {
+	const pending = new Map();
+
+	function settle(agentId, reply) {
+		const request = pending.get(agentId);
+		if (!request) return;
+		pending.delete(agentId);
+		clearTimeout(request.timer);
+		request.resolve(reply);
+	}
+
+	function abandon(agentId, error, worker) {
+		settle(agentId, { error });
+		worker.postMessage({ type: 'agentCancel', agentId });
+	}
+
+	function dispatch(worker, request, id) {
+		const agentId = randomUUID();
+		return new Promise(resolve => {
+			const timer = setTimeout(() => abandon(agentId, 'Time limit exceeded.', worker), timeout);
+			pending.set(agentId, { resolve, timer, id, worker });
+			worker.postMessage({ type: 'agent', agentId, request });
+		});
+	}
+
+	// Only what the catalog lists can be named.
+	function object(items, wanted) {
+		const name = typeof wanted === 'string' ? wanted : wanted?.name;
+		const schema = wanted?.schema || undefined;
+		const found = items.filter(i => i.name === name && (!schema || i.schema === schema));
+		const item = found.find(i => i.schema === 'public') ?? found[0];
+		if (!item) throw Error('Unknown object ' + (schema ? schema + '.' : '') + name + '. List the objects first.');
+		return item.schema ? { schema: item.schema, name: item.name } : { name: item.name };
+	}
+
+	async function handle(request) {
+		const { type } = request ?? {};
+		if (!await canDispatch()) return type === 'sources' ? { sources: [] } : { error: 'Trust this workspace to open databases.' };
+		const session = current();
+		if (type === 'sources') {
+			if (!session) return { sources: [] };
+			const { login, profile: { engine, name, host } } = session;
+			// An unnamed Ozma connection is named after its host, which an agent must not learn.
+			return { sources: [{ id: login, name: engine === 'ozma' && name === host ? 'Ozma' : name, engine }] };
+		}
+		if (!session || request.source !== session.login) return { error: 'This data source is no longer connected. Add it again.' };
+		const { worker, profile: { engine } } = session;
+		// Ozma also lists views and code, which cannot be queried.
+		const items = engine === 'ozma' ? session.items.filter(i => i.kind === 'Entity') : session.items;
+		if (type === 'schema') {
+			const filter = String(request.filter ?? '').toLowerCase();
+			const found = items.filter(i => ((i.schema ? i.schema + '.' : '') + i.name).toLowerCase().includes(filter));
+			return {
+				items: found.slice(0, 400).map(({ schema, name, kind }) => schema ? { schema, name, kind } : { name, kind }),
+				truncated: found.length > 400,
+			};
+		}
+		if (type === 'describe') {
+			if (!Array.isArray(request.items) || !request.items.length || request.items.length > 20) return { error: 'Name 1 to 20 objects.' };
+			return dispatch(worker, { type, items: request.items.map(wanted => object(items, wanted)) });
+		}
+		if (type === 'query') {
+			const { text, args, id } = request;
+			if (typeof text !== 'string' || !text.trim()) return { error: 'Enter a query.' };
+			const item = engine === 'mongodb' && request.item ? object(items, request.item) : undefined;
+			const limit = Number.isInteger(request.limit) && request.limit > 0 ? Math.min(request.limit, 1000) : 1000;
+			return dispatch(worker, { type, text, item, args, limit }, id);
+		}
+		if (type === 'cancel') {
+			for (const [agentId, waiting] of pending) {
+				if (request.id !== undefined && waiting.id === request.id) abandon(agentId, 'Cancelled.', worker);
+			}
+			return {};
+		}
+		return { error: 'Unknown request.' };
+	}
+
+	return {
+		handle: request => handle(request).catch(error => ({ error: error.message })),
+		reply: ({ agentId, ...reply }) => settle(agentId, reply),
+		// Returns whether the worker still has queries to stop.
+		reset(error) {
+			const busy = pending.size > 0;
+			for (const [agentId, { worker }] of pending) abandon(agentId, error, worker);
+			return busy;
+		},
+	};
+}
+
+module.exports = { create };

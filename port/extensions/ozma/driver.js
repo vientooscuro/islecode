@@ -42,6 +42,12 @@ function permissionKey({ schema, name }) {
 	return part(schema) + '.' + part(name);
 }
 
+function typeName(type) {
+	if (type?.type !== 'array') return type?.type;
+	const item = typeName(type.subtype);
+	return item && item + '[]';
+}
+
 function optionColumns(columns) {
 	const names = columns.map(c => c.name);
 	const value = names.includes('value') ? 'value' : 'id';
@@ -655,6 +661,46 @@ async function connect({ host, user, database }, password = '') {
 		return entries({ query: text, limit, render: true, args });
 	}
 
+	// The entity information of /entities is filtered by the role, unlike the public tables.
+	async function describe(item) {
+		const { columnFields, computedFields } = await request('/entities/' + refPath(item) + '/info', undefined, 'GET');
+		const columns = [{ name: 'id', type: 'int', nullable: false, key: true }];
+		for (const [name, field] of Object.entries(columnFields ?? {})) {
+			if (field.access?.select === false) continue;
+			const type = field.fieldType ?? field.valueType;
+			const target = (type?.type === 'array' ? type.subtype : type)?.entity;
+			columns.push({ name, type: typeName(type) ?? 'unknown',
+				...(typeof field.isNullable === 'boolean' && { nullable: field.isNullable }),
+				...(target && { references: target.schema + '.' + target.name + '.id' }) });
+		}
+		for (const name of Object.keys(computedFields ?? {})) columns.push({ name, type: 'computed' });
+		return columns;
+	}
+
+	// A FunQL SELECT for an agent: column names rather than captions, and the value types.
+	async function select(text, args, limit) {
+		let response;
+		try {
+			response = await request('/views/anonymous/entries', { query: text, args: args ?? {}, chunk: { limit } });
+		} catch (error) {
+			// The entries endpoint does not say what is wrong with a query.
+			if (!error.message.startsWith('Ozma HTTP 400.')) throw error;
+			const check = await request('/introspection/funql/validate', { query: text }).catch(() => {});
+			const issue = check?.errors?.[0]?.message;
+			throw issue ? Error('FunQL: ' + issue) : error;
+		}
+		const { info, result } = response;
+		const rows = result.rows.slice(0, limit);
+		return {
+			// A reference shown by its name is no longer a number.
+			columns: info.columns.map((column, i) => {
+				const type = rows.some(row => row.values[i].pun != null) ? undefined : typeName(column.valueType);
+				return type ? { name: column.name, type } : { name: column.name };
+			}),
+			rows: rows.map(row => row.values.map(cell => cell.pun ?? cell.value ?? null)),
+		};
+	}
+
 	async function publish(item, original, text) {
 		const [table, identity, field] = metadata.get(item?.kind) ?? [];
 		if (!field || !Number.isSafeInteger(item.id) || typeof original !== 'string') throw Error('Load the source before publishing.');
@@ -1200,6 +1246,7 @@ async function connect({ host, user, database }, password = '') {
 	return {
 		catalog: checked(catalog), source: checked(source), preview, query: checked(query),
 		userView: checked(runUserView), watch: live.watch,
+		describe: checked(describe), select: checked(select),
 		onInvalidate(listener) { onInvalidate = listener; },
 		publish: (...args) => writing(() => publish(...args)),
 		close: () => { live.close(); invalidate(true); depths.clear(); controller.abort(); },

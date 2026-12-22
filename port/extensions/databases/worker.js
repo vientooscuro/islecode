@@ -5,15 +5,15 @@ const { randomUUID } = require('node:crypto');
 const { connect, preview } = require('./drivers');
 const { profile, password, ozmaPath } = workerData;
 const limit = 250;
-let db, items, generation = 0;
+let db, items, agent, generation = 0;
 const originals = new Map();
 
-function display(result) {
+function display(result, max = limit) {
 	let remaining = 2_000_000;
 	const columns = result.columns.slice(0, 200);
 	const rows = [];
 	let clipped = columns.length !== result.columns.length;
-	for (const row of result.rows.slice(0, limit)) {
+	for (const row of result.rows.slice(0, max)) {
 		if (remaining <= 0) break;
 		rows.push(row.slice(0, columns.length).map(value => {
 			if (value === null) return null;
@@ -95,6 +95,12 @@ function exportError(error) {
 }
 
 parentPort.on('message', async message => {
+	if (message.type === 'agent') {
+		agent ??= require('./agent').create({ profile, password, ozmaPath, display });
+		parentPort.postMessage(await agent.handle(message));
+		return;
+	}
+	if (message.type === 'agentCancel') return agent?.cancel(message.agentId);
 	if (message.type === 'watch') {
 		const { session, tokens } = message;
 		db?.watch?.(session, tokens, realtime => parentPort.postMessage({ session, realtime }));
