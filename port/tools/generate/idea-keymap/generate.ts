@@ -177,7 +177,7 @@ export function keybindings(shortcuts: Shortcuts): Keybinding[] {
 	return result.map((entry, written) => ({ ...entry, written }))
 		.sort((a, b) => order.get(a.slot)! - order.get(b.slot)! || (a.slot.startsWith('remove/') ? 0 : index(a.slot) - index(b.slot) || position(b.slot) - position(a.slot)) || a.written - b.written)
 		.map(entry => entry.rule)
-		.concat(extraBindings.map(rule => ({ ...rule, when: IDEA })));
+		.concat(extraBindings.map(rule => ({ ...rule, when: and(IDEA, rule.when) })));
 }
 
 const matches = (pattern: string, action: string) => new RegExp(`^${pattern.split('*').map(part => part.replace(/[.$+-]/g, '\\$&')).join('.*')}$`).test(action);

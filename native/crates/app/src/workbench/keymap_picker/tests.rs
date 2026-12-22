@@ -187,6 +187,20 @@ fn swift_definition_shortcut_keeps_existing_user_removals() {
 }
 
 #[test]
+fn control_b_builds_on_macos() {
+    let idea = resolver(Os::Macintosh, "idea", &[], Vec::new());
+    let build = |focus: &[&str]| press(&idea, &context("idea", focus), "ctrl+b");
+    for focus in [EDITOR, EXPLORER, &[]] {
+        assert_eq!(build(focus), "workbench.action.tasks.build");
+        assert_eq!(build(&[focus, &["rscode.xcode.active"]].concat()), "rscode.xcode.build");
+    }
+    for focus in [TERMINAL, FIND_INPUT, QUICK_PICK] {
+        assert_eq!(build(&[focus, &["rscode.xcode.active"]].concat()), "nothing");
+    }
+    assert_keys(Os::Macintosh, "vscode", EDITOR, &[("ctrl+b", "cursorLeft")]);
+}
+
+#[test]
 fn macos_keys_in_the_editor_are_ideas() {
     assert_keys(Os::Macintosh, "idea", EDITOR, &[
         ("shift shift", "workbench.action.quickOpen"),
@@ -761,7 +775,9 @@ fn function_keys_send_step_in_next_and_continue_to_the_stopped_thread(cx: &mut T
 #[gpui::test]
 fn every_command_exists(cx: &mut TestAppContext) {
     let (_folder, workbench, cx) = window("commands", cx);
-    let builtins = ["git", "references-view"].map(|name| scan_extension(&Path::new(env!("VSCODE_SRC")).join("extensions").join(name), true).unwrap());
+    let port = Path::new(concat!(env!("CARGO_MANIFEST_DIR"), "/../../../port/extensions"));
+    let upstream = Path::new(env!("VSCODE_SRC")).join("extensions");
+    let builtins = [upstream.join("git"), upstream.join("references-view"), port.join("xcode")].map(|path| scan_extension(&path, true).unwrap());
     let contributed = builtins.iter().flat_map(|extension| extension.description["contributes"]["commands"].as_array().unwrap()).map(|command| command["command"].as_str().unwrap().to_owned());
     let mut known: HashSet<String> = contributed.collect();
     workbench.update(cx, |workbench, _| {

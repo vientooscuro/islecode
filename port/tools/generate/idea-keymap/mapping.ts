@@ -17,8 +17,14 @@ export interface Rule {
 	primaryKey?: string;
 }
 
-/** Product shortcuts without an IDEA action. */
-export const extraBindings = [
+/** Ctrl+letter edits text in macOS's own fields and belongs to the shell in the terminal. */
+const CTRL_LETTER = '!terminalFocus && (editorTextFocus || !inputFocus)';
+
+/** Product shortcuts without an IDEA action, or beside its keys. */
+export const extraBindings: { command: string; mac?: string; win?: string; linux?: string; when?: string }[] = [
+	{ command: 'workbench.action.tasks.build', mac: 'ctrl+b', when: `taskCommandsRegistered && ${CTRL_LETTER}` },
+	// An Xcode project builds through its extension, which has no tasks.
+	{ command: 'rscode.xcode.build', mac: 'ctrl+b', when: `rscode.xcode.active && ${CTRL_LETTER}` },
 	{ command: 'islecode.toolWindow.agents', mac: 'cmd+8', win: 'alt+8', linux: 'alt+8' },
 ];
 
