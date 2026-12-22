@@ -525,7 +525,7 @@ impl Workbench {
             .debug_selector(|| "ozma-unavailable".into())
             .role(Role::Status)
             .child(self.icon("warning", 28., 22., p.muted))
-            .child(div().font_weight(FontWeight::SEMIBOLD).text_size(px(15.)).child(label("View Unavailable")))
+            .child(div().type_size(design::SUBTITLE).font_weight(design::STRONG).child(label("View Unavailable")))
             .when(!view.status.is_empty(), |d| {
                 d.child(
                     div()
@@ -572,7 +572,7 @@ impl Workbench {
                     .gap(px(7.))
                     .text_center()
                     .child(self.icon(icon, 30., 24., p.muted))
-                    .child(div().font_weight(FontWeight::SEMIBOLD).text_size(px(15.)).child(label(text)))
+                    .child(div().type_size(design::SUBTITLE).font_weight(design::STRONG).child(label(text)))
                     .when(searched, |d| d.child(div().text_color(p.muted).child(label("Change or clear the search.")))),
             )
     }

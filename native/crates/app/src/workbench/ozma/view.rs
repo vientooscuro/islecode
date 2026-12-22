@@ -2,7 +2,7 @@ use super::{
     Action, AfterSave, Design, Layout, Phase, View, Workbench,
     links::Origin,
     model::{self, Model},
-    design,
+    design::{self, States},
 };
 use crate::main_thread_quick_open::Owner;
 use crate::quick_input::{Entry, Event, Item, Kind, QuickInput};
@@ -319,6 +319,7 @@ impl Workbench {
                 el.border_1().border_color(tint.edge.unwrap_or(p.control)).bg(tint.fill.unwrap_or(p.surface)).map(|el| tint.text(el))
             })
             .hover(|el| el.bg(if primary { crate::theme::color_mix(p.accent, 0.9, p.text) } else { tint.and_then(|t| t.hover).unwrap_or(p.selected) }))
+            .active(move |el| el.bg(if primary { crate::theme::color_mix(p.accent, 0.8, p.text) } else { p.pressed() }))
     }
 
     pub(super) fn ozma_selected_actions(&self, view: &View, model: &Model, cx: &mut Context<Self>) -> Div {
@@ -386,9 +387,8 @@ impl Workbench {
             .justify_center()
             .size(px(28.))
             .rounded(px(6.))
-            .cursor_pointer()
-            .hover(|d| d.bg(p.selected))
-            .when(self.ozma.as_ref().is_some_and(|v| v.design.native()), |el| el.focus_visible(move |d| d.border_1().border_color(p.focus)))
+            .pressable(&p)
+            .focus_ring(&p)
             .child(self.icon(icon, 16., 15., p.muted))
     }
 

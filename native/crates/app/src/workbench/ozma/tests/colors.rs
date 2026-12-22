@@ -262,7 +262,12 @@ fn a_required_empty_cell_is_marked_until_it_has_a_value(cx: &mut gpui::TestAppCo
     themed(&wb, cx);
     let mut model = Model::parse(&page).unwrap();
     wb.update(cx, |wb, _| {
-        assert_eq!(wb.ozma_cell_tint(&model, 0, 0), wb.ozma_tint(Rule::Variant, &"warning".into()));
+        let marked = wb.ozma_cell_tint(&model, 0, 0);
+        assert_eq!(marked, wb.ozma_tint(Rule::Variant, &"warning".into()));
+        wb.ozma_set_web_colors(true);
+        assert!(wb.ozma_cell_tint(&model, 0, 0).fill.is_some());
+        assert_ne!(wb.ozma_cell_tint(&model, 0, 0), wb.ozma_tint(Rule::Variant, &"warning".into()), "quieter than the warning itself");
+        wb.ozma_set_web_colors(false);
         model.edit(0, 0, Some("Named")).unwrap();
         assert_eq!(wb.ozma_cell_tint(&model, 0, 0), wb.ozma_tint(Rule::Color, &"amount_in".into()));
     });

@@ -184,8 +184,6 @@ impl Workbench {
         answer
     }
 
-    /// Return in the dialog that was just asked for presses its Cancel.
-    #[cfg_attr(not(target_os = "macos"), allow(dead_code, reason = "Only the signing of macOS asks this way"))]
     /// Colors the buttons of the dialog that was just shown.
     pub(super) fn tint_dialog_buttons(&mut self, tints: Vec<Option<[gpui::Rgba; 3]>>) {
         self.dialogs.last_mut().expect("just pushed").tints = tints;
@@ -196,6 +194,8 @@ impl Workbench {
         &self.dialogs.last().unwrap().tints
     }
 
+    /// Return in the dialog that was just asked for presses its Cancel.
+    #[cfg_attr(not(target_os = "macos"), allow(dead_code, reason = "Only the signing of macOS asks this way"))]
     pub(crate) fn focus_dialog_cancel(&mut self) {
         if let Some(shown) = self.dialogs.last_mut() {
             shown.focused = shown.dialog.cancel.unwrap_or(0);

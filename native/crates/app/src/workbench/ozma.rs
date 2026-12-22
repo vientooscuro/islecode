@@ -7,7 +7,6 @@ mod cache;
 mod chrome;
 mod colors;
 mod delimited;
-#[allow(dead_code, reason = "a scale is complete before every step of it has a user")]
 mod design;
 mod edit;
 mod export;
