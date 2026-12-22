@@ -11,7 +11,7 @@ const MAX_WINDOWS: usize = 8;
 pub(in crate::workbench::ozma) struct Modal {
     parent: usize,
     caption: String,
-    generation: u64,
+    rights: u64,
 }
 
 /// The visible part of the table a window was opened from. Its page moves to the cache or goes
@@ -124,7 +124,7 @@ impl View {
             let backdrop = self.model.as_ref().filter(|_| parent == self.history.len() && !self.cache.stale).map(|m| Backdrop::of(self, m, &caption));
             self.cache.set_backdrop(backdrop);
         }
-        self.modals.push(Modal { parent, caption, generation: self.cache.generation });
+        self.modals.push(Modal { parent, caption, rights: self.cache.rights });
     }
 
     pub(in crate::workbench::ozma) fn modal_path(&self) -> String {
@@ -133,7 +133,7 @@ impl View {
             if !path.is_empty() {
                 path.push_str("  ›  ");
             }
-            path.push_str(if frame.generation == self.cache.generation { &frame.caption } else { "UserView" });
+            path.push_str(if frame.rights == self.cache.rights { &frame.caption } else { "UserView" });
         }
         path
     }

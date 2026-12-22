@@ -468,6 +468,10 @@ fn a_window_expands_into_its_tab_with_the_draft_and_the_way_back(cx: &mut gpui::
     cx.simulate_resize(size(px(1420.), px(900.)));
     let mut request = changed_window(&wb, cx);
     answer(&wb, cx, 2);
+    wb.read_with(cx, |wb, _| {
+        let name = wb.editor_name(wb.editors.active_tab().unwrap());
+        assert!(name.contains("Projects"), "the tab names the page behind the window: {name}");
+    });
     // A record of one field does not stretch over the page behind it.
     let window = cx.debug_bounds("ozma-modal").unwrap();
     assert!(window.size.height < px(260.) && window.size.width < px(900.), "{window:?}");

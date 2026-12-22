@@ -131,7 +131,7 @@ impl Workbench {
             .occlude()
             .on_click(|_, _, cx| cx.stop_propagation())
             .flex().flex_col().min_w_0().min_h_0().w_full().max_w(px(wanted)).overflow_hidden().bg(p.page)
-            .map(|d| if fits { d.flex_initial() } else if view.model.is_none() && native { d.h(px(320.)).flex_initial() } else { d.flex_1() })
+            .map(|d| if fits { d.flex_initial() } else if view.model.is_none() && native { d.h(px(260.)).flex_initial() } else { d.flex_1() })
             .when(wide, |d| d.rounded(px(islands::CARD_RADIUS)).border_1().border_color(p.card_border).shadow_lg())
             .children(header).child(body).children(self.ozma_window_footer(view, cx));
         let scrim = gpui::rgba(if self.theme.kind.is_light() { 0x1018202e } else { 0x0000006b });
@@ -171,6 +171,7 @@ impl Workbench {
         } else {
             div().flex_none().min_w(px(72.)).text_center().py(px(design::TIGHT)).px(px(design::EDGE))
                 .rounded(px(self.button_radius(design::FIELD_RADIUS))).bg(p.accent).text_color(p.on_accent).font_weight(FontWeight::MEDIUM)
+                .when(p.accent.a == 0., |d| d.border_1().border_color(p.control))
                 .opacity(design::DISABLED_OPACITY).child(title).into_any_element()
         };
         Some(div().flex().flex_none().items_center().gap(px(design::SMALL)).px(px(design::EDGE)).py(px(design::SMALL))
@@ -491,9 +492,9 @@ impl Workbench {
             .role(Role::Status)
             .max_h(px(86.))
             .overflow_y_scroll()
-            .p(px(9.))
+            .px(px(design::EDGE)).py(px(design::SMALL))
             .bg(p.surface)
-            .rounded(px(7.))
+            .rounded(px(design::PANEL_RADIUS))
             .child(status.to_owned());
         // A failed search can leave an appendable old page on screen. In that
         // case the footer cannot retry the new query using the old boundary.

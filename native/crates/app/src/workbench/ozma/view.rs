@@ -307,6 +307,7 @@ impl Workbench {
             })
             .text_color(if primary { p.on_accent } else { p.text })
             .when(primary, |el| el.bg(p.accent))
+            .when(primary && p.accent.a == 0., |el| el.border_1().border_color(p.control))
             .when(native, |el| el.focus_visible(move |d| d.border_1().border_color(p.focus)))
             .hover(|el| el.bg(if primary { crate::theme::color_mix(p.accent, 0.9, p.text) } else { p.selected }))
     }
@@ -542,6 +543,9 @@ impl Workbench {
             if !view.catalog.is_empty() {
                 toolbar = toolbar.child(self.ozma_button("ozma-run", "Run Action…", false, cx, |wb, w, cx| wb.ozma_picker(w, cx)));
             }
+            if view.route.metadata_only() && view.saves_in_footer() {
+                return toolbar;
+            }
             toolbar = toolbar.child(self.ozma_button("ozma-done", "Back to View", false, cx, |wb, _, cx| {
                 if let Some(view) = wb.ozma.as_mut() {
                     view.detail = None;
@@ -710,7 +714,7 @@ impl Workbench {
                     .focus_visible(move |d| d.border_color(focus))
                     .flex()
                     .items_center()
-                    .gap(px(5.))
+                    .gap(px(design::TIGHT))
                     .px(px(10.))
                     .py(px(3.))
                     .text_color(if selected { p.text } else { p.muted })

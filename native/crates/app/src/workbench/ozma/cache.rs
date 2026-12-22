@@ -35,6 +35,8 @@ pub(super) struct Cache {
     // takes back the right to a page takes them along.
     backdrop: Option<Backdrop>,
     pub generation: u64,
+    // Advances with every revocation. Captions and pictures of other pages belong to one value.
+    pub rights: u64,
     context_generation: u64,
     pub stale: bool,
     pub(super) discard_reply: bool,
@@ -60,6 +62,7 @@ impl Cache {
 
     // Access, account or schema may have changed, or nobody can tell anymore.
     pub fn clear(&mut self) {
+        self.rights += 1;
         self.pages.clear();
         self.backdrop = None;
     }

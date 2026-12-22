@@ -19,7 +19,7 @@ impl Workbench {
 
     fn ozma_form_skeleton(&self) -> Div {
         let p = self.ozma_palette();
-        div().w_full().flex().flex_col().gap(px(TIGHT)).px(px(EDGE)).py(px(SMALL)).card_look(&p).children(PARTS.map(|part| {
+        div().w_full().flex().flex_col().gap(px(self.field_gap(TIGHT))).px(px(EDGE)).py(px(SMALL)).card_look(&p).children(PARTS.map(|part| {
             div().flex().items_center().gap(px(LOOSE)).h(px(CONTROL))
                 .child(div().w(relative(0.3)).child(self.ozma_bar(part)))
                 .child(div().flex_1().h_full().rounded(px(FIELD_RADIUS)).bg(p.skeleton()))

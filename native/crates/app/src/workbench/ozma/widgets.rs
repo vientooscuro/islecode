@@ -256,7 +256,13 @@ impl Workbench {
                 let link = Value::from(href);
                 return self.ozma_button(id, "Open Image", false, cx, move |wb, w, cx| wb.ozma_link_at(scope, link.clone(), None, w, cx));
             }
-            return content.overflow_hidden().child(media.render(h)).into_any_element();
+            let media = media.render(h);
+            // Pictures start where the other values of the form do, with air above and below.
+            return if native && form {
+                content.overflow_hidden().py(px(TIGHT)).child(div().flex_none().child(media)).into_any_element()
+            } else {
+                content.overflow_hidden().child(media).into_any_element()
+            };
         }
         let link = attr("link");
         let link_enabled = enabled && enabled_link(link) && (form || link["display"] != "mobile");
@@ -287,7 +293,7 @@ impl Workbench {
         if check {
             // Only the glyph takes the click. The label next to it is not a part of this control.
             content = content.w_auto().min_h(px(CONTROL)).gap(px(TIGHT)).rounded(px(FIELD_RADIUS)).border_1().border_color(gpui::transparent_black());
-        } else if single || form && !static_text && (!inline || show_editor) {
+        } else if single || form && !static_text && (native || !inline || show_editor) {
             let border = if cell.dirty && !native {
                 p.accent
             } else if native && view.attempted && cell.required && value.is_null() {
@@ -431,7 +437,7 @@ impl Workbench {
                 .flex_none()
                 .rounded(px(4.))
                 .border_1()
-                .border_color(if value == true { p.accent } else { p.control })
+                .border_color(if value == true { p.checked_line() } else { p.control })
                 .flex()
                 .items_center()
                 .justify_center()

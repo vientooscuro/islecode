@@ -396,7 +396,7 @@ fn review_tab_names_distinguish_duplicates_and_follow_navigation_without_argumen
         let names: Vec<_> = wb.editors.editors.iter().map(|editor| wb.editor_name(editor)).collect();
         assert_ne!(names[0], names[1]);
         assert!(names.iter().all(|name| name.contains("Balance") && name.contains("Draft")));
-        wb.ozma_link(json!({"ref":{"name":"details"},"args":{"other":"private"}}), None, w, cx);
+        wb.ozma_link(json!({"ref":{"name":"details"},"args":{"other":"private"},"target":"root"}), None, w, cx);
     });
     assert_eq!(sent(&mut second)["target"]["name"], "details");
     let _details = load(&wb, cx, "second", model::tests::response());

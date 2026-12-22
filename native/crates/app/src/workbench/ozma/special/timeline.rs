@@ -386,7 +386,7 @@ impl Workbench {
                     .when(native, |el| el.h(px(if writable { 36. } else { 20. })))
                     .when(!native, |el| el.h(px(if writable { 48. } else { 36. })))
                     .when(writable || !native, |el| {
-                        el.px(px(if native { 10. } else { 12. }))
+                        el.px(px(if native { super::super::design::EDGE } else { 12. }))
                             .rounded(px(if native { 6. } else { 8. }))
                             .border_1()
                             .bg(if native { p.header } else { color_mix(p.control, 0.16, p.page) })

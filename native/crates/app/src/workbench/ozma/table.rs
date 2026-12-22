@@ -794,7 +794,7 @@ impl Workbench {
                     .items_center()
                     .justify_center()
                     .border_1()
-                    .border_color(if selected { p.accent } else { p.control })
+                    .border_color(if selected { p.checked_line() } else { p.control })
                     .when(selected, |el| {
                         el.bg(p.accent).child(self.icon(if partly { "dash" } else { "check" }, 14., 13., p.on_accent))
                     }),
@@ -809,7 +809,7 @@ impl Workbench {
         let align = column.align;
         // Leave the leading gutter for range selection, even at the 50px minimum.
         let (left, right) = if !compact_cell(view, w) {
-            (12., 12.)
+            (super::design::EDGE, super::design::EDGE)
         } else if view.design.native() {
             ((w - 49.).clamp(5., 6.), ((w - 60.) * 0.5).clamp(1., 6.))
         } else {
@@ -1016,7 +1016,7 @@ impl Workbench {
                 .justify_end()
                 .block_mouse_except_scroll()
                 .w(px(projection.tools))
-                .pr(px(5.))
+                .pr(px(super::design::TIGHT))
                 .absolute()
                 .top_0()
                 .bottom_0()
@@ -1064,7 +1064,7 @@ impl Workbench {
             } else {
                 table.child(
                     div()
-                        .p(px(20.))
+                        .p(px(super::design::EDGE))
                         .text_color(p.muted)
                         .child(if model.rows.is_empty() { "No records" } else { "No matching rows" }),
                 )

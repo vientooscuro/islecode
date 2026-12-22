@@ -175,13 +175,15 @@ impl Workbench {
             .flex_col()
             .gap(px(8.))
             .when(!editorial, |card| card.bg(p.surface).border_1().border_color(p.border).rounded(px(5.)).p(px(12.)));
+        // The header of the window already says what a new record is, and its footer how to leave it.
+        let creating = native && scope == 0 && view.saves_in_footer() && view.route.metadata_only() && model.rows.len() == 1;
         let single_child = scope != 0
             && model.rows.len() == 1
             && view.layout_at(scope) == super::Layout::Form
             && !model.deleted(row)
             && !model.is_new(row)
             && super::model::label(&model.row_attrs[row]["title"]).is_none();
-        if !single_child && (scope != 0 || model.rows.len() > 1 || model.deleted(row) || model.is_new(row) || view.detail_at(scope).is_some() || !editorial) {
+        if !single_child && !creating && (scope != 0 || model.rows.len() > 1 || model.deleted(row) || model.is_new(row) || view.detail_at(scope).is_some() || !editorial) {
             card = card.child(
                 div()
                     .flex()
