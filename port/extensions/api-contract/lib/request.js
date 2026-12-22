@@ -5,34 +5,50 @@ const { get, text, toValue } = require('./yaml');
 const clean = value => String(value).replace(/[\r\n{}]+/g, ' ').trim().slice(0, 100);
 const variable = name => String(name).replace(/[^A-Za-z0-9_.-]/g, '_').slice(0, 60);
 
-/** A value that fits the schema, from its example when it has one. */
-function sample(bundle, node, file, depth = 0) {
+// The client reads `{{name}}` anywhere in a request, also `{{$dotenv KEY}}`. Text of the description must
+// never be one. In JSON the escaped brace is the same value, and only strings can hold two braces in a row.
+const literal = json => json.replace(/\{(?=\{)/g, '{\\u007b');
+
+/**
+ * A value that fits the schema, from its example when it has one. The budget is one for the whole value,
+ * and a schema that holds itself ends where it comes back.
+ */
+function sample(bundle, node, file, state = { left: 500, path: new Set() }) {
 	const schema = bundle.effective(node, file);
-	if (!schema.at) {
+	if (--state.left < 0 || !schema.at || state.path.has(schema.at) || state.path.size > 5) {
 		return null;
 	}
 	const given = get(schema.at, 'example') ?? get(schema.at, 'default');
 	if (given) {
-		return toValue(given, { left: 500 });
+		return toValue(given, state);
 	}
 	if (schema.enum) {
 		return JSON.parse(schema.enum.keys().next().value ?? 'null');
 	}
-	if (schema.variants && depth < 5) {
-		return sample(bundle, schema.variants[0]?.node, schema.variants[0]?.file, depth + 1);
+	const inner = (node, file) => {
+		state.path.add(schema.at);
+		const value = sample(bundle, node, file, state);
+		state.path.delete(schema.at);
+		return value;
+	};
+	if (schema.variants) {
+		return inner(schema.variants[0]?.node, schema.variants[0]?.file);
 	}
 	const type = schema.types?.values().next().value ?? (schema.properties.size ? 'object' : undefined);
 	if (type === 'object') {
 		const out = [];
-		for (const [name, property] of depth < 5 ? schema.properties : []) {
-			if (get(bundle.deref(property.node, property.file)?.node, 'readOnly')?.value !== true && out.length < 40) {
-				out.push([name, sample(bundle, property.node, property.file, depth + 1)]);
+		for (const [name, property] of schema.properties) {
+			if (state.left <= 0 || out.length >= 40) {
+				break;
+			}
+			if (get(bundle.deref(property.node, property.file)?.node, 'readOnly')?.value !== true) {
+				out.push([name, inner(property.node, property.file)]);
 			}
 		}
 		return Object.fromEntries(out);
 	}
 	if (type === 'array') {
-		return depth < 5 && schema.items ? [sample(bundle, schema.items.node, schema.items.file, depth + 1)] : [];
+		return schema.items ? [inner(schema.items.node, schema.items.file)] : [];
 	}
 	return type === 'integer' || type === 'number' ? 0 : type === 'boolean' ? false : type === 'string' ? '' : null;
 }
@@ -50,7 +66,8 @@ function baseUrl(bundle) {
 function requestText(bundle, operation) {
 	const variables = new Set();
 	const use = name => (variables.add(variable(name)), `{{${variable(name)}}}`);
-	let url = operation.route.replace(/\s/g, '%20').replace(/\{([^}/]*)\}/g, (all, name) => use(name));
+	// Odd parts are the parameters; a brace left over in the others is text.
+	let url = operation.route.replace(/\s/g, '%20').split(/\{([^{}/]*)\}/).map((part, i) => i % 2 ? use(part) : part.replace(/\{/g, '%7B').replace(/\}/g, '%7D')).join('');
 	const query = [];
 	const headers = [];
 	for (const parameter of bundle.parameters(operation).values()) {
@@ -71,7 +88,7 @@ function requestText(bundle, operation) {
 			const given = get(content.node, 'example');
 			const value = given ? toValue(given, { left: 2000 }) : sample(bundle, content.schema, body.file);
 			// A line starting with ### would begin another request; JSON strings keep theirs inside quotes.
-			payload = `\n${JSON.stringify(value, null, 2)}\n`;
+			payload = `\n${literal(JSON.stringify(value, null, 2) ?? 'null')}\n`;
 		}
 	}
 	const summary = clean(text(operation.node, 'summary') ?? `${operation.method.toUpperCase()} ${operation.route}`);

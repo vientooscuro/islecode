@@ -3,6 +3,7 @@
 // parameters nobody declares and examples that contradict their schema.
 const { get, text, toValue } = require('./yaml');
 const { refsOf } = require('./spec');
+const { flat } = require('./safe');
 
 const MAX_PROBLEMS = 200;
 const short = value => JSON.stringify(value)?.slice(0, 40) ?? 'nothing';
@@ -71,7 +72,7 @@ function lint(bundle) {
 	const problems = [];
 	const add = (file, at, message, severity = 'warning') => {
 		if (problems.length < MAX_PROBLEMS) {
-			problems.push({ file, at, message, severity });
+			problems.push({ file, at, message: flat(message, 300), severity });
 		}
 	};
 	for (const [file, { root, error }] of bundle.files) {

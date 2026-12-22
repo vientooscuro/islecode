@@ -69,3 +69,50 @@ test('finds a route however its parameters are written', () => {
 	assert.strictEqual(literals('/{id}'), undefined);
 	assert.ok(isApiText('{\n "openapi": "3.0.1"}') && isApiText('swagger: "2.0"') && !isApiText('name: openapi'));
 });
+
+const operation = schema => `openapi: 3.1.0
+paths:
+  /a/{{$dotenv/x}}:
+    post:
+      requestBody: {content: {application/json: {schema: ${schema}}}}
+      responses: {}
+`;
+const build = async content => {
+	const bundle = await load('a.yaml', async () => content);
+	return requestText(bundle, bundle.operations()[0]).text;
+};
+
+test('text of the description never becomes a variable of the request', async () => {
+	const secret = '"{{$dotenv KEY}}"';
+	for (const schema of [`{type: string, example: ${secret}}`, `{type: string, default: ${secret}}`, `{type: string, enum: [${secret}]}`, `{type: object, properties: {${secret}: {type: string, example: "{{{x"}}}`, `{example: {${secret}: [${secret}]}}`]) {
+		const text = await build(operation(schema));
+		const body = text.slice(text.indexOf('\n\n', text.indexOf('POST ')) + 2);
+		assert.ok(!body.includes('{{'), text);
+		assert.match(JSON.stringify(JSON.parse(body)), /\{\{\$dotenv KEY\}\}/);
+		assert.deepStrictEqual(text.match(/\{\{[^}]*\}\}/g), ['{{baseUrl}}']);
+	}
+});
+
+test('a schema that holds itself is sampled once, and a wide one within one budget', async () => {
+	const recursive = `openapi: 3.1.0
+paths:
+  /a:
+    post:
+      requestBody: {content: {application/json: {schema: {$ref: '#/components/schemas/N'}}}}
+components:
+  schemas:
+    N: {type: object, properties: {${Array.from({ length: 40 }, (_, i) => `p${i}: {$ref: '#/components/schemas/N'}`).join(', ')}}}
+`;
+	assert.ok((await build(recursive)).length < 2000);
+	const wide = [...Array(6).keys()].map(i => `    S${i}: {type: object, properties: {${Array.from({ length: 40 }, (_, j) => `p${j}: {$ref: '#/components/schemas/S${i + 1}'}`).join(', ')}}}`);
+	const text = await build(`${recursive.slice(0, recursive.indexOf('    N:')).replace('schemas/N', 'schemas/S0')}${wide.join('\n')}\n    S6: {type: string}\n`);
+	assert.ok(text.length < 20_000, String(text.length));
+});
+
+test('a value of the description cannot leave its code span', async () => {
+	const { compare, markdown } = require('../lib/diff');
+	const make = values => load('a.yaml', async () => JSON.stringify({ openapi: '3.0.0', paths: { '/a': { get: { parameters: [{ name: 'q', in: 'query', schema: { type: 'string', enum: values } }] } } } }));
+	const changes = compare(await make(['a`\u2028@team\u0007\n# x', 'b']), await make(['b']));
+	assert.strictEqual(changes[0].message, "Clients that send `a' @team # x` now fail.");
+	assert.strictEqual(markdown('a.yaml', 'HEAD', changes).split('\n').filter(line => line.startsWith('#')).length, 2);
+});

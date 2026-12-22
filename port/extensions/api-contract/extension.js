@@ -8,7 +8,8 @@ const { lint } = require('./lib/lint');
 const { requestText, nameOf } = require('./lib/request');
 const { literals, find } = require('./lib/usage');
 const { get, text } = require('./lib/yaml');
-const { baseOf, show } = require('./lib/git');
+const { baseOf, show, changed: changedFiles, configure } = require('./lib/git');
+const { flat } = require('./lib/safe');
 
 const CMD = name => `rscode.apiContract.${name}`;
 const SCHEME = 'islecode-api-contract';
@@ -18,6 +19,10 @@ const SOURCES = '**/*.{js,jsx,ts,tsx,mjs,cjs,vue,svelte,py,rb,go,rs,java,kt,swif
 const MAX_SPEC = 8 * 1024 * 1024;
 const MAX_SOURCE = 512 * 1024;
 const MAX_SOURCES = 4000;
+const SPECS = '**/*.{yaml,yml,json}';
+// Descriptions that are not open and are kept in Problems.
+const MAX_CLOSED = 20;
+const skipped = new RegExp(`(^|/)(node_modules|\\.git|dist|build|out|target|vendor|Pods|\\.next|coverage)/`);
 
 const posix = file => file.split(path.sep).join('/');
 const inside = (root, file) => {
@@ -77,6 +82,7 @@ exports.activate = (context, vscode = require('vscode')) => {
 			return cached.base;
 		}
 		const branch = vscode.workspace.getConfiguration('rscode.apiContract').get('baseBranch', '');
+		configure(vscode.workspace.getConfiguration('git').get('path'));
 		const base = baseOf(root, branch);
 		bases.set(root, { base, time: Date.now() });
 		return base;
@@ -146,7 +152,7 @@ exports.activate = (context, vscode = require('vscode')) => {
 			for (const change of changes ?? []) {
 				if (change.level === 'breaking') {
 					const more = change.operations.length > 1 ? ` and ${change.operations.length - 1} more` : '';
-					add(path.join(folder, change.file), change.at, `${change.message.replace(/`/g, '"')} Breaking ${change.direction} change in ${change.operations[0]}${more}.`, severities.warning);
+					add(path.join(folder, change.file), change.at, `${change.message.replace(/`/g, '"')} Breaking ${change.direction} change in ${flat(change.operations[0])}${more}.`, severities.warning);
 				}
 			}
 		}
@@ -213,9 +219,137 @@ exports.activate = (context, vscode = require('vscode')) => {
 		clearTimeout(timers.get(key));
 		analyses.delete(key);
 		usages.delete(key);
+		// What it breaks stays listed, now as the file on disk says it.
 		if (shown.delete(key)) {
 			publish();
+			later(document.uri);
 		}
+	}
+
+	const openDocument = file => vscode.workspace.textDocuments.find(document => !document.isClosed && document.uri.fsPath === file);
+	const specText = async uri => {
+		const content = await readBounded(rootOf(uri).root, uri.fsPath, MAX_SPEC);
+		return content !== undefined && isApiText(content);
+	};
+
+	/** Puts what a description that is not open breaks into Problems; lint waits until it is opened. */
+	async function check(uri) {
+		const key = uri.fsPath;
+		if (openDocument(key)) {
+			return analysisOf(openDocument(key));
+		}
+		const result = await specText(uri) ? await analyze(uri) : undefined;
+		if (openDocument(key)) {
+			return result;
+		}
+		const known = shown.delete(key);
+		if (result?.changes?.length) {
+			shown.set(key, { ...result, problems: [], closed: true });
+			const closed = [...shown].filter(([, entry]) => entry.closed);
+			if (closed.length > MAX_CLOSED) {
+				shown.delete(closed[0][0]);
+			}
+		}
+		if (known || shown.has(key)) {
+			publish();
+		}
+		return result;
+	}
+
+	const pending = new Map();
+	function later(uri) {
+		pending.set(uri.fsPath, uri);
+		clearTimeout(timers.get(''));
+		timers.set('', setTimeout(async () => {
+			const batch = [...pending.values()].slice(0, 50);
+			pending.clear();
+			for (const uri of batch) {
+				await check(uri).catch(error => console.error(`API Contract: ${error.stack ?? error}`));
+			}
+		}, 500));
+	}
+
+	/** A json or yaml file changed on disk, open or not: an agent may have written it. */
+	function onDisk(uri) {
+		if (skipped.test(posix(vscode.workspace.asRelativePath(uri))) || openDocument(uri.fsPath)) {
+			return;
+		}
+		let owned = false;
+		for (const [key, result] of shown) {
+			if ([...result.bundle.files.keys()].some(file => path.join(result.folder, file) === uri.fsPath)) {
+				analyses.delete(key);
+				later(result.uri);
+				owned = true;
+			}
+		}
+		if (!owned) {
+			later(uri);
+		}
+	}
+
+	async function specFiles(signal) {
+		const found = [];
+		for (const uri of await vscode.workspace.findFiles(SPECS, EXCLUDE, 2000)) {
+			signal?.throwIfAborted();
+			if (await specText(uri)) {
+				found.push(uri);
+			}
+		}
+		return found;
+	}
+
+	/** The descriptions under a folder that differ from the base, themselves or a file they read. */
+	async function changedSpecs(folder, signal) {
+		const { root } = rootOf(vscode.Uri.file(folder));
+		const base = vscode.workspace.isTrusted && await baseFor(root);
+		if (!base) {
+			return [];
+		}
+		const changed = (await changedFiles(root, base.base, signal)).filter(file => !skipped.test(file)).slice(0, 200);
+		const found = new Map();
+		const fragments = new Set();
+		for (const relative of changed) {
+			const uri = vscode.Uri.file(path.join(folder, relative));
+			if (await specText(uri)) {
+				found.set(uri.fsPath, uri);
+			} else {
+				fragments.add(uri.fsPath);
+			}
+		}
+		// Schemas are often files of their own: find the descriptions that read a changed one.
+		for (const uri of fragments.size ? await specFiles(signal) : []) {
+			if (!found.has(uri.fsPath) && inside(folder, uri.fsPath)) {
+				const at = rootOf(uri);
+				const bundle = await load(posix(path.relative(at.folder, uri.fsPath)), readWorking(at.folder, at.root));
+				if ([...bundle.files.keys()].some(file => fragments.has(path.join(at.folder, file)))) {
+					found.set(uri.fsPath, uri);
+				}
+			}
+		}
+		return [...found.values()];
+	}
+
+	/** Read-only facts for Pull Request Brief: the breaking changes by the file that makes them. */
+	async function brief(folder, { signal } = {}) {
+		const files = new Map();
+		const seen = new Set();
+		for (const uri of await changedSpecs(folder, signal)) {
+			signal?.throwIfAborted();
+			const result = await analyze(uri);
+			for (const change of result.changes ?? []) {
+				const file = posix(path.relative(folder, path.join(result.folder, change.file)));
+				const key = `${file}:${change.at.line}:${change.direction}:${change.message}`;
+				if (change.level !== 'breaking' || seen.has(key)) {
+					continue;
+				}
+				seen.add(key);
+				if (!files.has(file)) {
+					files.set(file, []);
+				}
+				files.get(file).push({ rule: 'breaking-api-change', severity: 'error', line: change.at.line + 1, title: `Breaking ${change.direction} change in ${flat(change.operations[0])}`, message: change.message.replace(/`/g, '"') });
+			}
+		}
+		return { files: [...files].map(([file, findings]) => ({ path: file, findings })) };
 	}
 
 	/** One pass over the sources for every route of a description: route → `[{ file, line }]`. */
@@ -345,13 +479,21 @@ exports.activate = (context, vscode = require('vscode')) => {
 		if (active && isApi(active)) {
 			return active.uri;
 		}
-		const found = [];
-		for (const uri of await vscode.workspace.findFiles('**/*.{yaml,yml,json}', EXCLUDE, 2000)) {
-			const content = await readBounded(rootOf(uri).root, uri.fsPath, MAX_SPEC);
-			if (content !== undefined && isApiText(content)) {
-				found.push({ label: vscode.workspace.asRelativePath(uri), uri });
+		let uris = [];
+		if (vscode.workspace.isTrusted) {
+			bases = new Map();
+			for (const folder of vscode.workspace.workspaceFolders ?? []) {
+				uris.push(...await changedSpecs(folder.uri.fsPath));
+			}
+			// All of them go to Problems, without being opened.
+			for (const uri of uris.slice(0, MAX_CLOSED)) {
+				await check(uri);
 			}
 		}
+		if (!uris.length) {
+			uris = await specFiles();
+		}
+		const found = uris.map(uri => ({ label: vscode.workspace.asRelativePath(uri), uri }));
 		if (!found.length) {
 			vscode.window.showInformationMessage('No OpenAPI or Swagger file was found in the folder.');
 			return;
@@ -370,7 +512,7 @@ exports.activate = (context, vscode = require('vscode')) => {
 		}
 		bases = new Map();
 		analyses.delete(uri.fsPath);
-		const result = await analysisOf(await vscode.workspace.openTextDocument(uri));
+		const result = openDocument(uri.fsPath) ? await analysisOf(openDocument(uri.fsPath)) : await analyze(uri);
 		if (!result.changes) {
 			vscode.window.showInformationMessage(result.note ?? 'This file is not an OpenAPI or Swagger description.');
 			return;
@@ -463,7 +605,12 @@ exports.activate = (context, vscode = require('vscode')) => {
 		});
 	}
 
+	const watcher = vscode.workspace.createFileSystemWatcher(SPECS);
 	context.subscriptions.push(
+		watcher,
+		watcher.onDidChange(onDisk),
+		watcher.onDidCreate(onDisk),
+		watcher.onDidDelete(onDisk),
 		diagnostics,
 		lensesChanged,
 		reportChanged,
@@ -491,4 +638,5 @@ exports.activate = (context, vscode = require('vscode')) => {
 		}),
 	);
 	vscode.workspace.textDocuments.forEach(document => changed(document, 100));
+	return { brief };
 };

@@ -1483,7 +1483,9 @@ Known limits: an ignored plan, for example under a `.claude` folder the reposito
 
 Compared with: oasdiff (the same split by severity and by request or response; it has far more rules and runs on two files from the command line, not at the line in the editor) and Spectral (rule sets for style and correctness; only the few checks that break a generator or a reader are here, so nothing needs configuring). The YAML parser is `port/extensions/api-contract/lib/yaml.js`, a subset with positions written for this, because the repository ships no parser an extension may depend on; what it cannot read is reported and not compared.
 
-Known limits: GraphQL SDL is not read; only open files are analyzed, so a change an agent writes into a closed description shows when the file is opened; a renamed description is treated as new; `discriminator`, `not`, links and callbacks are not compared; a file over 8 MB is not read. Checks: `bun test port/extensions/api-contract`.
+Its `brief` export (`port/extensions/api-contract/extension.js`) gives Pull Request Brief the breaking changes by file, read-only.
+
+Known limits: GraphQL SDL is not read; a description never opened is checked when its file changes on disk while the extension is active, or by Compare API with Base, and a change of a schema file no checked description reads is seen only by the command; a renamed description is treated as new; `discriminator`, `not`, links and callbacks are not compared; a file over 8 MB is not read. Checks: `bun test port/extensions/api-contract`.
 
 ## Dependency Guard (built-in `rscode.dependency-guard`)
 

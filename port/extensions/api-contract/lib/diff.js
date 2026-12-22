@@ -2,9 +2,9 @@
 // What a change of the description does to the clients of the previous one. A request is what a client
 // sends, a response what it reads: tightening the first breaks it, and so does loosening the second.
 const { get, text } = require('./yaml');
+const { flat, code, word } = require('./safe');
 
 const MAX_CHANGES = 2000;
-const code = value => `\`${String(value).replace(/`/g, "'").slice(0, 80)}\``;
 const enumText = key => code(key.startsWith('"') ? JSON.parse(key) : key);
 
 const change = (level, direction, message, where, path = '') => ({ level, direction, message, at: where.at, file: where.file, path });
@@ -61,7 +61,7 @@ function compare(before, after) {
 		if (a.types && b.types) {
 			const lost = request ? wider(a.types, b.types) : wider(b.types, a.types);
 			const where = b.typeAt ?? here;
-			const types = set => [...set].join(' or ');
+			const types = set => [...set].map(word).join(' or ');
 			if (lost.length) {
 				push('breaking', request ? `Clients that send ${types(new Set(lost))} now fail: the type is ${types(b.types)}.` : `Clients that expect ${types(a.types)} can now get ${types(new Set(lost))}.`, where);
 			} else if (types(a.types) !== types(b.types)) {
@@ -230,7 +230,7 @@ function compare(before, after) {
 		const newSecurity = secured(after, next.node);
 		const open = set => !set.size || set.has('');
 		if (!open(newSecurity) && (open(oldSecurity) || [...oldSecurity].some(scheme => !newSecurity.has(scheme)))) {
-			push('breaking', 'request', `Clients must now authenticate with ${[...newSecurity].map(code).join(' or ')}.`, here);
+			push('breaking', 'request', `Clients must now authenticate with ${[...newSecurity].map(name => code(name)).join(' or ')}.`, here);
 		}
 
 		// Path parameters are matched by their place in the route.
@@ -244,14 +244,14 @@ function compare(before, after) {
 		for (const [name, parameter] of oldParameters) {
 			const other = newParameters.get(name);
 			if (!other) {
-				push('risky', 'request', `The ${parameter.in} parameter ${code(parameter.name)} is removed: it may be ignored or rejected.`, here);
+				push('risky', 'request', `The ${word(parameter.in)} parameter ${code(parameter.name)} is removed: it may be ignored or rejected.`, here);
 				continue;
 			}
 			const where = { at: other.at, file: next.file };
 			if (other.required && !parameter.required) {
-				push('breaking', 'request', `Clients that send no ${code(other.name)} now fail: the ${other.in} parameter is required.`, where);
+				push('breaking', 'request', `Clients that send no ${code(other.name)} now fail: the ${word(other.in)} parameter is required.`, where);
 			} else if (parameter.required && !other.required) {
-				push('compatible', 'request', `The ${other.in} parameter ${code(other.name)} is now optional.`, where);
+				push('compatible', 'request', `The ${word(other.in)} parameter ${code(other.name)} is now optional.`, where);
 			}
 			for (const entry of schema(schemaOf(before, parameter), parameter.file, schemaOf(after, other), other.file, 'request')) {
 				add(operation, { ...entry, path: `${other.in} ${other.name}${entry.path ? ` ${entry.path}` : ''}` });
@@ -259,7 +259,7 @@ function compare(before, after) {
 		}
 		for (const [name, parameter] of newParameters) {
 			if (!oldParameters.has(name)) {
-				push(parameter.required ? 'breaking' : 'compatible', 'request', parameter.required ? `Clients that send no ${code(parameter.name)} now fail: the ${parameter.in} parameter is new and required.` : `The optional ${parameter.in} parameter ${code(parameter.name)} is new.`, { at: parameter.at, file: next.file });
+				push(parameter.required ? 'breaking' : 'compatible', 'request', parameter.required ? `Clients that send no ${code(parameter.name)} now fail: the ${word(parameter.in)} parameter is new and required.` : `The optional ${word(parameter.in)} parameter ${code(parameter.name)} is new.`, { at: parameter.at, file: next.file });
 			}
 		}
 
@@ -283,7 +283,7 @@ function compare(before, after) {
 		for (const [status, response] of oldResponses) {
 			const other = newResponses.get(status);
 			if (!other) {
-				push(success(status) ? 'breaking' : 'risky', 'response', success(status) ? `Clients that expect ${status} no longer get it.` : `The ${status} response is no longer described.`, responsesAt);
+				push(success(status) ? 'breaking' : 'risky', 'response', success(status) ? `Clients that expect ${word(status)} no longer get it.` : `The ${word(status)} response is no longer described.`, responsesAt);
 				continue;
 			}
 			const where = { at: other.at, file: next.file };
@@ -298,7 +298,7 @@ function compare(before, after) {
 		}
 		for (const [status, response] of newResponses) {
 			if (!oldResponses.has(status)) {
-				push(success(status) ? 'risky' : 'compatible', 'response', success(status) ? `Clients can now get ${status}, which they may not handle.` : `The ${status} response is new.`, { at: response.at, file: next.file });
+				push(success(status) ? 'risky' : 'compatible', 'response', success(status) ? `Clients can now get ${word(status)}, which they may not handle.` : `The ${word(status)} response is new.`, { at: response.at, file: next.file });
 			}
 		}
 	}
@@ -322,7 +322,7 @@ function headline(changes) {
 	return parts.join(' · ') || 'No API changes';
 }
 
-const escape = value => value.replace(/[\\*_[\]<>#|]/g, '\\$&').replace(/[\r\n]+/g, ' ');
+const escape = value => flat(value, 500).replace(/[\\`*_[\]<>#|~&@]/g, '\\$&');
 
 /** The sentence keeps its code spans, the rest of the data is escaped. */
 const sentence = message => message.split(/(`[^`]*`)/).map((part, i) => i % 2 ? part : escape(part)).join('');
@@ -336,9 +336,9 @@ function markdown(file, label, changes) {
 		}
 		lines.push('', `## ${title}`, '');
 		for (const entry of list) {
-			const names = entry.operations.slice(0, 4).map(name => `\`${name.replace(/`/g, "'")}\``).join(', ');
+			const names = entry.operations.slice(0, 4).map(name => code(name)).join(', ');
 			const more = entry.operations.length > 4 ? ` and ${entry.operations.length - 4} more` : '';
-			const where = entry.path ? ` \`${entry.path.replace(/`/g, "'")}\`` : '';
+			const where = entry.path ? ` ${code(entry.path, 160)}` : '';
 			lines.push(`- ${names}${more}, ${entry.direction}${where}: ${sentence(entry.message)}`);
 		}
 	}
