@@ -22,7 +22,7 @@ The settings pages, `apple_account` and the key exist on macOS only. The command
 
 | Project | What happens |
 |---|---|
-| SwiftPM, Cargo, Gradle, Maven, .NET, Go, Flutter, Mix, CMake, Ninja | The tool's own clean runs as a task in the terminal, without a question. Gradle and Maven use the project's wrapper when there is one. CMake cleans only build folders whose cache names this project. |
+| SwiftPM, Cargo, Gradle, Maven, .NET, Go, Flutter, Mix, CMake, Ninja | The tool's own clean runs as a task in the terminal, without a question, except when Cargo's target is not surely its own. Gradle and Maven use the project's wrapper when there is one. CMake cleans only build folders whose cache names this project. |
 | Make | `make clean`, only when the makefile itself has that target. |
 | Xcode | The extension's `rscode.xcode.cleanBuildFolder` asks, waits for running builds, then deletes the project's derived data. macOS only. |
 | JavaScript, Python | Known output folders and files are deleted after a question. `node_modules` and virtual environments stay. |
@@ -32,7 +32,10 @@ The command refuses, and says why, when it cannot know that a folder is build ou
 
 - JavaScript and Python output goes only when git ignores all of it and tracks nothing in it. Without a repository it stays, and it stays when git ignores the project's own marker file. Zig's two names go without a repository, but never when git tracks something in them.
 - A folder that holds another git repository, or that cannot be read to its end, stays.
-- A symbolic link is not followed and not deleted.
+- A symbolic link is not followed and not deleted. A tool whose output folder is a link, in the project or in a module right below it, does not run: it would empty the target.
+- `cargo metadata` names the folder `cargo clean` deletes, after every configuration file. One outside of the workspace folder, or without the `CACHEDIR.TAG` cargo writes, needs a question that names its path. Without an answer from cargo nothing runs.
+- A project whose path has `${` runs no tool: a task would read it as a variable.
+- git runs with `core.fsmonitor=false`, because the repository can name a program there.
 - A file name that a shell could read as code is not passed to a tool.
 - An untrusted workspace runs nothing. Trust, git's answer and the derived data are checked again after the question, because the question takes time.
 - A derived data folder stays when its `info.plist` names another project or cannot be read, when it holds a project or a repository, or when it is or contains the workspace, the project, the home folder or the DerivedData folder of every project. A folder the user configured without an `info.plist` needs both `Build` and `Index.noindex`.
@@ -83,8 +86,7 @@ An account without a team of the Apple Developer Program, such as a free persona
 | What | Where |
 |---|---|
 | Password, derived key, SRP secret | Memory only, wiped after use. |
-| Session: cookies, name, email, teams | The login Keychain, an item of its own that no extension can name. |
-| Name, email, teams | The profile's storage under `rscode.appleAccount`, to show before the Keychain answers. Sign Out deletes it. |
+| Session: cookies, name, email, teams | The login Keychain, an item of its own that no extension can name. No other place has the name or the email. |
 | A created API key | `~/.appstoreconnect/private_keys/AuthKey_<id>.p8`, folder 0700, file 0600. A taken name gets a number, never an overwrite. |
 | Path, key ID and issuer ID of the key in use | The user settings `rscode.xcode.distribution.apiKeyPath`, `apiKeyId` and `apiKeyIssuerId`. |
 
@@ -107,6 +109,7 @@ Sign Out forgets the session here first and then ends it at Apple. API keys and 
 - The verification code counts once. After a lost connection `submit` goes on behind it.
 - App Store Connect names the roles of the selected team only, and another copy of the session may have switched the team. `Session::confirm_team` asks again before anything is created.
 - Apple serves a new private key once. It is written to disk before anything else can fail, and `apple_id/src/error.rs::Error::KeyLost` tells the user to revoke a key that did not arrive.
+- An extension can bind any key, let it through with `^` and so record what is typed. `app/src/workbench/keyboard.rs::private_key` takes the keys of a password or a code before any keybinding resolves. A new input for a secret goes into `app/src/workbench/input_box_view.rs::keys_are_private`.
 - Secure event input counts for the whole system. `app/src/secure_input.rs::SecureInput` holds it only while the password has the keyboard of the active window.
 
 ## Signing, export and upload with the account
