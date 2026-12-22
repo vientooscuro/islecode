@@ -153,6 +153,8 @@ mod workbench;
 mod workspace_trust;
 #[cfg(target_os = "linux")]
 mod x11;
+#[cfg(target_os = "macos")]
+mod xcode_settings;
 
 /// The display server GPUI's Linux platform picks before it connects: Wayland, then X11, else headless
 /// (gpui_platform_linux `current_platform` and `select_backend`), as gpui's `guess_compositor` did before gpui-fast dropped it.
