@@ -4,6 +4,8 @@
 // panel's single pending request, under their own ids and timers.
 
 const { randomUUID } = require('node:crypto');
+const { refusal } = require('./readonly');
+const { sourceName } = require('./shared');
 
 const timeout = 45000;
 
@@ -49,9 +51,8 @@ function create({ current, canDispatch }) {
 		const session = current();
 		if (type === 'sources') {
 			if (!session) return { sources: [] };
-			const { login, profile: { engine, name, host } } = session;
-			// An unnamed Ozma connection is named after its host, which an agent must not learn.
-			return { sources: [{ id: login, name: engine === 'ozma' && name === host ? 'Ozma' : name, engine }] };
+			const { login, profile } = session;
+			return { sources: [{ id: login, name: sourceName(profile), engine: profile.engine, ...(profile.production && { production: true }) }] };
 		}
 		if (!session || request.source !== session.login) return { error: 'This data source is no longer connected. Add it again.' };
 		const { worker, profile: { engine } } = session;
@@ -68,6 +69,16 @@ function create({ current, canDispatch }) {
 		if (type === 'describe') {
 			if (!Array.isArray(request.items) || !request.items.length || request.items.length > 20) return { error: 'Name 1 to 20 objects.' };
 			return dispatch(worker, { type, items: request.items.map(wanted => object(items, wanted)) });
+		}
+		if (type === 'check') {
+			const { text, item } = request;
+			if (typeof text !== 'string' || !text.trim()) return { error: 'Enter a query.' };
+			if (engine === 'mongodb') {
+				if (!item) return { error: 'Choose a collection first.' };
+				object(items, item);
+			}
+			const error = refusal(text, engine);
+			return error ? { error } : {};
 		}
 		if (type === 'query') {
 			const { text, args, id } = request;

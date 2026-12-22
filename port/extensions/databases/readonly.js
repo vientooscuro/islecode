@@ -168,4 +168,17 @@ function checkFilter(value) {
 	}
 }
 
-module.exports = { checkStatement, checkFilter };
+// The same gate for any query text, MongoDB's EJSON filter included. Returns the refusal, if any.
+function refusal(text, engine) {
+	try {
+		if (engine !== 'mongodb') return checkStatement(text, engine);
+		let filter;
+		try { filter = JSON.parse(text); } catch {}
+		if (!filter || typeof filter !== 'object' || Array.isArray(filter)) refuse('Expected a JSON object.');
+		checkFilter(filter);
+	} catch (error) {
+		return error.message;
+	}
+}
+
+module.exports = { checkStatement, checkFilter, refusal };
