@@ -54,7 +54,7 @@ pub fn info_plist(file: &File) -> Result<Vec<u8>, String> {
     for entry in &entries {
         let parts: Vec<&str> = entry.name.trim_end_matches('/').split('/').collect();
         if entry.name.starts_with('/') || entry.name.contains(['\\', '\0']) || parts.iter().any(|part| matches!(*part, "" | "." | "..")) {
-            return refuse("it has a file with an unsafe name");
+            return refuse("it has a file with an forbidden name");
         }
         let name = parts.join("/");
         if !names.insert(folded(&name)) {
@@ -227,11 +227,11 @@ mod tests {
             ("payload/B.app/Info.plist", "Payload"),
             ("Payload/B.app/Info.plist", "exactly one app"),
             ("Payload/notes.txt", "exactly one app"),
-            ("Payload/A.app/x/../Info.plist", "unsafe name"),
-            ("Payload/A.app//Info.plist", "unsafe name"),
-            ("Payload/A.app/./Info.plist", "unsafe name"),
-            ("/Payload/A.app/Info.plist", "unsafe name"),
-            ("Payload\\A.app\\Info.plist", "unsafe name"),
+            ("Payload/A.app/x/../Info.plist", "forbidden name"),
+            ("Payload/A.app//Info.plist", "forbidden name"),
+            ("Payload/A.app/./Info.plist", "forbidden name"),
+            ("/Payload/A.app/Info.plist", "forbidden name"),
+            ("Payload\\A.app\\Info.plist", "forbidden name"),
         ] {
             for files in [[INFO, (other, b"wrong")], [(other, b"wrong"), INFO]] {
                 assert!(read(&files, |_| {}).unwrap_err().contains(reason), "{other}");
