@@ -30,6 +30,8 @@ pub(super) struct ContentHover {
     /// `_reactToEditorMouseMoveRunner` and the `_mouseMoveEvent` it reacts to.
     reschedule: Option<Task<()>>,
     last_move: Option<MouseMove>,
+    /// The modal editor part was open at the last render.
+    under_modal: bool,
     /// The model line and visible column under the mouse, set by the line's row before the text area reacts.
     pub(super) row_target: Option<(usize, f32)>,
     /// The hover's editor drew it since the last render began; set on a new result, which it draws next.
@@ -379,6 +381,15 @@ impl Workbench {
     /// and `_onEditorScrollChanged` hide the hover. The widget takes the focus `showAt` gives it, and `hide` gives
     /// the focus the widget held back to the editor.
     pub(super) fn follow_content_hover_editor(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        // The modal editor part covers the text area, which gets no mouse leave, while the hovers draw above the modal.
+        let under_modal = self.modal_group_open();
+        if under_modal && !self.content_hover.under_modal {
+            self.content_hover.reschedule = None;
+            self.content_hover.last_move = None;
+            self.hide_content_hover(cx);
+            self.hide_debug_hover_widget(window, cx);
+        }
+        self.content_hover.under_modal = under_modal;
         if let Some(shown) = &self.content_hover.shown {
             // The editor part kept its frame: the hover it drew still shows.
             let drawn = self.content_hover.drawn.replace(false) || !self.part_drew(super::part_view::CachedPart::Grid(super::layout::Part::Editor));

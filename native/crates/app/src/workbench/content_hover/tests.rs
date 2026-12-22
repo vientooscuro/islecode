@@ -121,6 +121,43 @@ fn show_markdown(workbench: &gpui::Entity<Workbench>, cx: &mut gpui::VisualTestC
     }
 }
 
+/// The modal editor part covers the hover's editor, which then gets no mouse leave: the hover on screen goes, and the
+/// one still waiting for its provider never shows its "Loading..." over the modal.
+#[gpui::test]
+fn opening_the_settings_modal_hides_the_hover_under_it(cx: &mut TestAppContext) {
+    let (workbench, cx, dir, _messages) = open(cx, "modal");
+    let settings = |cx: &mut gpui::VisualTestContext| {
+        workbench.update_in(cx, |workbench, window, cx| workbench.open_settings_editor(None, None, window, cx));
+        cx.run_until_parked();
+        assert!(workbench.read_with(cx, |workbench, _| workbench.modal_group_open()));
+    };
+    let redraw = |cx: &mut gpui::VisualTestContext| {
+        cx.update(|window, _| window.refresh());
+        cx.run_until_parked();
+    };
+    show_markdown(&workbench, cx, "Loading...");
+    assert!(cx.debug_bounds("content-hover").is_some(), "the hover draws before the modal opens");
+    settings(cx);
+    redraw(cx);
+    assert!(workbench.read_with(cx, |workbench, _| workbench.content_hover.shown.is_none()), "the modal hides the hover");
+    assert!(cx.debug_bounds("content-hover").is_none(), "nothing of the hover stays over the modal");
+
+    workbench.update_in(cx, |workbench, window, cx| workbench.close_modal_group(window, cx));
+    cx.run_until_parked();
+    redraw(cx);
+    workbench.update(cx, |workbench, cx| {
+        let anchor = Anchor { model_id: workbench.editors.active().unwrap().model_id, line: 0, start: 0, end: 4 };
+        workbench.start_hover_operation(anchor, Mode::Delayed, HoverSource::Mouse, false, false, None, cx);
+        // A provider that does not answer.
+        workbench.content_hover.operation.as_mut().unwrap().pending_providers = 1;
+    });
+    settings(cx);
+    cx.executor().advance_clock(Duration::from_secs(5));
+    redraw(cx);
+    assert!(workbench.read_with(cx, |workbench, _| workbench.content_hover.operation.is_none() && workbench.content_hover.shown.is_none()), "the modal stops the hover that was on its way");
+    std::fs::remove_dir_all(dir).unwrap();
+}
+
 /// resizableContentWidget.ts: below the line the east and south sashes resize the hover, within its contents'
 /// width (`minSize`); the size holds until a new result lays the hover out again, and stays `_lastDimensions`.
 #[gpui::test]
