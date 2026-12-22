@@ -1,7 +1,7 @@
 'use strict';
 // Changes that need no reading: layout only, import order only, whole declarations moved, generated files.
 const { layoutTokens } = require('./code');
-const { extension, family, indentSensitive, isGeneratedPath } = require('./paths');
+const { extension, family, indentSensitive, isGeneratedPath, stopsRunning } = require('./paths');
 
 const oldSide = hunk => hunk.lines.filter(line => line[0] !== '+').map(line => line.slice(1));
 const newSide = hunk => hunk.lines.filter(line => line[0] !== '-').map(line => line.slice(1));
@@ -184,6 +184,10 @@ function movedLines(files) {
 			}
 			let best;
 			for (const start of starts.get(trimmed[i]) ?? []) {
+				// Tests that land where no runner looks did not merely move.
+				if (stopsRunning(start.run.path, run.path)) {
+					continue;
+				}
 				let n = 0;
 				while (i + n < trimmed.length && start.i + n < start.run.trimmed.length && !run.used.has(i + n) && !start.run.used.has(start.i + n) && trimmed[i + n] === start.run.trimmed[start.i + n]) {
 					n++;

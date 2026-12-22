@@ -4,6 +4,7 @@ const { detect, SIGNALS } = require('./signals');
 const mechanical = require('./mechanical');
 const { baseName, isTest, isDoc, isLockfile } = require('./paths');
 const { isEntryName } = require('./entry');
+const { ranges } = require('./coverage');
 
 const GROUPS = [
 	{ id: 'read', label: 'Read Closely' },
@@ -61,7 +62,7 @@ function estimate(group, lines) {
  * `entries`: `{ path, oldPath?, status, submodule?, binary?, similarity? }` from git; `patches`: path to parsed patch.
  * Returns the entries with group, signals, note, hunks, size, seconds; in display order.
  */
-function classify(entries, patches, importedBy = new Map(), { generated = new Set(), isPublic = isEntryName } = {}) {
+function classify(entries, patches, importedBy = new Map(), { generated = new Set(), isPublic = isEntryName, coverage = new Map() } = {}) {
 	const moved = mechanical.movedLines(new Map([...patches].filter(([path]) => !isLockfile(path))));
 	const testText = new Set();
 	for (const [path, file] of patches) {
@@ -98,10 +99,10 @@ function classify(entries, patches, importedBy = new Map(), { generated = new Se
 			}
 			isMechanical = note !== undefined;
 		}
-		let signals = detect({ path, status, file: binary ? undefined : file, moved: moved.get(path), entryPoint: isPublic(path) });
+		let signals = detect({ path, oldPath: entry.oldPath, status, file: binary ? undefined : file, moved: moved.get(path), entryPoint: isPublic(path) });
 		if (isMechanical) {
 			// Only a secret outweighs the file being mechanical; in moved code, so does what a line that stayed raised.
-			signals = signals.filter(signal => signal.id === 'secret' || (note === 'Moved code' && !signal.byPath));
+			signals = signals.filter(signal => signal.id === 'secret' || signal.disabled || (note === 'Moved code' && !signal.byPath));
 		}
 		const size = (file?.added ?? 0) + (file?.removed ?? 0) - (moved.get(path)?.size ?? 0);
 		if (!isMechanical && !test && !doc && !binary && status === 'M' && file) {
@@ -109,6 +110,11 @@ function classify(entries, patches, importedBy = new Map(), { generated = new Se
 			if (largest && largest.lines >= LARGE && !testText.has(stem(path)) && !testText.has(largest.name.toLowerCase())) {
 				signals.push({ id: 'untested', label: SIGNALS.untested[0], line: largest.line, detail: `${largest.name}: ${largest.lines} changed lines` });
 			}
+		}
+		const report = coverage.get(path);
+		if (report?.missed.length && !isMechanical && !test && !doc) {
+			const short = `${report.missed.length} of ${report.total} changed lines not covered`;
+			signals.push({ id: 'uncovered', label: SIGNALS.uncovered[0], line: report.missed[0], short, detail: `${short}: ${ranges(report.missed)}` });
 		}
 		if (!isMechanical && !binary && mechanical.markedGenerated(path, file)) {
 			note = 'Marked Generated';

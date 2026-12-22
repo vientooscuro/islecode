@@ -30,7 +30,7 @@ function fileDescription(file, state) {
 	const parts = [
 		state === 'changed' ? 'Changed since you reviewed it' : '',
 		// The reasons come first: the row is cut at its end.
-		file.signals.map(signal => SIGNALS[signal.id][2]).join(', ') || file.note || '',
+		file.signals.map(signal => signal.short ?? SIGNALS[signal.id][2]).join(', ') || file.note || '',
 		file.binary ? '' : file.note === 'Renamed' ? '' : `+${file.added} −${file.removed}`,
 		directory === '.' ? '' : directory,
 	];

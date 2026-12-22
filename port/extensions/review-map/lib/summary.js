@@ -30,7 +30,7 @@ function summary(change) {
 			continue;
 		}
 		for (const file of files.slice(0, LIMIT)) {
-			const why = file.signals.map(signal => `${signal.label} (line ${signal.line})`).join('; ')
+			const why = file.signals.map(signal => (signal.short ? signal.detail : `${signal.label} (line ${signal.line})`)).join('; ')
 				|| [file.note, file.importedBy ? `imported by ${file.importedBy} files` : ''].filter(Boolean).join(', ');
 			out.push(`- ${code(file.path)} ${counts(file)}${why ? `: ${why}` : ''}`);
 		}

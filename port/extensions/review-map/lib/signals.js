@@ -1,7 +1,7 @@
 'use strict';
 // Risk signals of one file, from its path and from the lines the change adds and removes. Deterministic.
 const { scanner, words, tokens } = require('./code');
-const { baseName, extension, family, isTest, isDoc } = require('./paths');
+const { baseName, extension, family, isTest, isDoc, stopsRunning } = require('./paths');
 
 // The weight orders "Read Closely": the higher, the sooner. The short name fits a tree row.
 const SIGNALS = {
@@ -19,6 +19,7 @@ const SIGNALS = {
 	api: ['Public API or schema change', 35, 'API'],
 	concurrency: ['Concurrency', 30, 'Concurrency'],
 	untested: ['Large change without a test change', 25, 'No test'],
+	uncovered: ['Changed lines not covered', 20, 'Not covered'],
 };
 
 const AUTH_PATH = new Set(['auth', 'authn', 'authz', 'authentication', 'authorization', 'login', 'logout', 'signin', 'session', 'sessions', 'permission', 'permissions', 'acl', 'rbac', 'oauth', 'jwt', 'password', 'passwords', 'credential', 'credentials', 'crypto', 'security']);
@@ -99,7 +100,7 @@ function changes(path, file, moved) {
  * The signals of one changed file: `[{ id, label, line, detail }]`, one per id, at the first line that raised it.
  * `status` is git's letter; `file` the parsed patch (may be absent for a binary or mode change).
  */
-function detect({ path, status, file, moved, entryPoint = false }) {
+function detect({ path, oldPath, status, file, moved, entryPoint = false }) {
 	const found = new Map();
 	// `byPath`: the file's name raised it, no changed line. A line that raises the same takes its place.
 	const add = (id, line = 1, detail = '', byPath = false) => {
@@ -114,6 +115,10 @@ function detect({ path, status, file, moved, entryPoint = false }) {
 	}
 	if (SECRET_FILE.test(path) && status !== 'D') {
 		add('secret', 1, baseName(path), true);
+	}
+	if (status === 'R' && oldPath && stopsRunning(oldPath, path)) {
+		add('testsRemoved', 1, `No longer runs as a test, was ${oldPath}`, true);
+		found.get('testsRemoved').disabled = true;
 	}
 	const scanned = file ? changes(path, file, moved) : { added: [], removed: [], allAdded: [], allRemoved: [] };
 	// A known token format is a secret wherever it stands, comments and documentation included.

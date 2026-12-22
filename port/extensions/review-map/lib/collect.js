@@ -7,6 +7,7 @@ const { git, gitLines } = require('./git');
 const { PatchParser, LIMITS } = require('./patch');
 const { classify } = require('./classify');
 const { publicModules } = require('./entry');
+const { coverageOf } = require('./coverage');
 const { baseName, isTest, isDoc, isLockfile } = require('./paths');
 
 const MAX_FILES = 1500;
@@ -260,6 +261,31 @@ async function generatedByAttributes(root, base, paths, signal) {
 	return found;
 }
 
+/** The new line numbers each file adds, with when it was last written; only files read in full. */
+function addedLines(entries, patches) {
+	const wanted = new Map();
+	for (const { path: file, mtime, truncated } of entries) {
+		const patch = patches.get(file);
+		if (!patch || patch.truncated || truncated || mtime === undefined) {
+			continue;
+		}
+		const lines = [];
+		for (const hunk of patch.hunks) {
+			let at = hunk.newStart;
+			for (const line of hunk.lines) {
+				if (line[0] === '+') {
+					lines.push(at);
+				}
+				at += line[0] !== '-' ? 1 : 0;
+			}
+		}
+		if (lines.length) {
+			wanted.set(file, { lines, mtime });
+		}
+	}
+	return wanted;
+}
+
 const GENERIC = new Set(['index', 'mod', 'lib', 'main', '__init__', 'init']);
 
 /** How many files of the repository import each changed one, found by one bounded search for the changed names. */
@@ -359,7 +385,8 @@ async function collect(folder, { mode = 'uncommitted', baseBranch = '', signal }
 	list = pairMoves(list, parser.files);
 	const counts = await importers(root, list, signal);
 	const generated = await generatedByAttributes(root, base, list.map(entry => entry.path), signal);
-	const files = classify(list, parser.files, counts, { generated, isPublic: publicModules(root) });
+	const coverage = await coverageOf(root, addedLines(list, parser.files), { signal });
+	const files = classify(list, parser.files, counts, { generated, isPublic: publicModules(root), coverage });
 	for (const file of files) {
 		file.hash = `${file.oldSha}:${file.newSha}:${file.oldPath ?? ''}:${file.status}:${file.newMode ?? ''}`;
 	}

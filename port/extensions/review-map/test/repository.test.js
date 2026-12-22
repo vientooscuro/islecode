@@ -192,3 +192,22 @@ test('package.json declares the public modules', async t => {
 	const api = file => files.get(file).signals.some(signal => signal.id === 'api');
 	assert.deepStrictEqual(['src/entry.js', 'src/x/y.js', 'src/other.js'].map(api), [true, true, false]);
 });
+
+test('changed lines a fresh coverage file shows unrun are a signal', async t => {
+	const { root, write, commit } = scratch(t);
+	write('src/a.js', 'one();\n');
+	write('.gitignore', 'coverage/\n');
+	commit();
+	write('src/a.js', 'one();\ntwo();\nthree();\n');
+	const past = new Date(Date.now() - 60_000);
+	fs.utimesSync(path.join(root, 'src/a.js'), past, past);
+	write('coverage/lcov.info', 'SF:src/a.js\nDA:1,1\nDA:2,0\nDA:3,1\nend_of_record\n');
+	const file = byPath(await collect(root)).get('src/a.js');
+	assert.strictEqual(file.group, 'read');
+	assert.deepStrictEqual(file.signals.map(signal => [signal.id, signal.line, signal.short]), [['uncovered', 2, '1 of 2 changed lines not covered']]);
+	assert.match(summary(await collect(root)), /1 of 2 changed lines not covered: 2/);
+	write('src/a.js', 'one();\ntwo();\nfour();\n');
+	const future = new Date(Date.now() + 60_000);
+	fs.utimesSync(path.join(root, 'src/a.js'), future, future);
+	assert.deepStrictEqual(byPath(await collect(root)).get('src/a.js').signals, []);
+});
