@@ -18,7 +18,7 @@ components:
 
 ## Overview
 
-The layout of poo's landing page (github.com/morajabi/poo, commit `1893c39`, MIT, credited in `NOTICE.txt`), the owner's choice. One left-indented column in `src/routes/index.tsx`: the app icon, the tagline as the one `h1` with a one-sentence summary, a download button per platform, an availability line, then `Desktop` in `src/desktop.tsx`, then three paragraphs from the README, the footer links and the legal line.
+The layout of poo's landing page (github.com/morajabi/poo, commit `1893c39`, MIT, credited in `NOTICE.txt`), the owner's choice. One left-indented column in `src/routes/index.tsx`: the app icon, the tagline as the one `h1` with a one-sentence summary, a download button per platform, an availability line, then `Desktop` in `src/desktop.tsx`, then a few paragraphs from the README, the footer links and the legal line.
 
 `Desktop` is a Mac desktop: macOS 27's Golden Gate dynamic wallpaper (the first frame of Apple's aerial videos `GG_LM_H` and `GG_DM_H`, from the wallpaper manifest in `~/Library/Application Support/com.apple.wallpaper/aerials`, scaled to 2000 px as `src/images/wallpaper-light.webp` and `wallpaper-dark.webp`, the owner's choice), a menu bar with RSCode's menus, the editor screenshot as the window, and a benchmark panel with two metrics from the README. The panel hides below the `sm` breakpoint.
 
