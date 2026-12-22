@@ -144,8 +144,10 @@
 		const pieces = [...text.matchAll(/(?<![\p{L}\p{N}_])(?:'([^'\n]*)'|"([^"\n]*)")(?![\p{L}\p{N}_])/gu)];
 		if (!/=\(|contains \(/.test(text) && pieces.length * 2 === single + double && pieces.every(m => query.includes(m[1] ?? m[2]))) return error;
 		const last = Math.max(text.lastIndexOf('\''), text.lastIndexOf('"'), text.lastIndexOf(')'));
-		// A quote without a partner means the value may run past the last one.
-		const rest = single % 2 || double % 2 || last <= from ? '' : error.slice(last + 1);
+		// The value may run past the last mark: a quote without a partner, one inside a word, or a
+		// message the worker cut at its length limit.
+		const open = single % 2 || double % 2 || last <= from || /^[\p{L}\p{N}_]/u.test(text.slice(last + 1)) || error.length >= 1000;
+		const rest = open ? '' : error.slice(last + 1);
 		return error.slice(0, from) + '…' + rest;
 	}
 

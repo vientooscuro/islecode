@@ -72,6 +72,7 @@ test('an error keeps its fixed part and loses row values, however they are quote
 		['unterminated quoted string at or near "\'secret', 'unterminated quoted string at or near …'],
 		["Incorrect integer value: 'it's secret", 'Incorrect integer value: …'],
 		["Truncated value: 'secret' at row 1", 'Truncated value: … at row 1'],
+		["Truncated value: 'x' " + 'secret '.repeat(150), 'Truncated value: …'],
 	]) {
 		assert.equal(shown(error), kept);
 		assert.doesNotMatch(shown(error), /secret/);
