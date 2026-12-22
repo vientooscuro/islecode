@@ -77,6 +77,8 @@ pub enum InputId {
     Dialog(usize),
     /// UserView search or value editor. The flag selects multiline layout.
     Ozma(super::ozma::TabId, bool),
+    /// An input of a Databases page.
+    Database(super::database_page::PageId, super::database_page::DatabaseField),
 }
 
 impl InputId {
@@ -505,6 +507,14 @@ impl InputView {
         (text.lines.len(), text.agent_has_content)
     }
 
+    pub(super) fn blinks(&self) -> bool {
+        self.blink.is_some()
+    }
+
+    pub(super) fn stop_blink(&mut self) {
+        self.blink = None;
+    }
+
     pub(super) fn reveal_caret(&mut self) -> bool {
         std::mem::take(&mut self.text.borrow_mut().wheel_scrolled)
     }
@@ -623,6 +633,7 @@ impl Workbench {
             InputId::BreakpointFilter => &self.debug_view.navigator.filter.view,
             InputId::Symbolic(index) => self.debug_view.navigator.form.as_ref().and_then(|f| f.fields.get(index)).map_or(&self.rename.view, |field| &field.view),
             InputId::Ozma(tab, _) => self.ozma.get(tab).map_or(&self.rename.view, |v| &v.input.view),
+            InputId::Database(page, field) => self.database_pages.get(page).map_or(&self.rename.view, |page| &page.input(field).view),
             #[cfg(target_os = "macos")]
             InputId::Account(field) => &self.settings_editor.account_input(field).view,
             InputId::Dialog(index) => self.dialog_input(index).map_or(&self.rename.view, |input| &input.view),
@@ -684,6 +695,10 @@ impl Workbench {
                 Some(view) => &mut view.input.view,
                 None => &mut self.rename.view,
             },
+            InputId::Database(page, field) => match self.database_pages.get_mut(page) {
+                Some(page) => &mut page.input_mut(field).view,
+                None => &mut self.rename.view,
+            },
             #[cfg(target_os = "macos")]
             InputId::Account(field) => &mut self.settings_editor.account_input_mut(field).view,
             InputId::Dialog(index) => match self.dialogs.first_mut().and_then(|shown| shown.inputs.get_mut(index)) {
@@ -739,6 +754,7 @@ impl Workbench {
             InputId::BreakpointFilter => &self.debug_view.navigator.filter.focus,
             InputId::Symbolic(index) => self.debug_view.navigator.form.as_ref().and_then(|f| f.fields.get(index)).map_or(&self.rename.focus, |field| &field.focus),
             InputId::Ozma(tab, _) => self.ozma.get(tab).map_or(&self.rename.focus, |v| &v.input.focus),
+            InputId::Database(page, field) => self.database_pages.get(page).map_or(&self.rename.focus, |page| &page.input(field).focus),
             #[cfg(target_os = "macos")]
             InputId::Account(field) => &self.settings_editor.account_input(field).focus,
             InputId::Dialog(index) => self.dialog_input(index).map_or(&self.rename.focus, |input| &input.focus),
@@ -791,6 +807,7 @@ impl Workbench {
             InputId::BreakpointFilter => Some(&self.debug_view.navigator.filter.input),
             InputId::Symbolic(index) => self.debug_view.navigator.form.as_ref().and_then(|f| f.fields.get(index)).map(|field| &field.input),
             InputId::Ozma(tab, _) => self.ozma.get(tab).map(|v| &v.input.input),
+            InputId::Database(page, field) => self.database_pages.get(page).map(|page| &page.input(field).input),
             #[cfg(target_os = "macos")]
             InputId::Account(field) => Some(&self.settings_editor.account_input(field).input),
             InputId::Dialog(index) => self.dialog_input(index).map(|input| &input.input),
@@ -839,15 +856,17 @@ impl Workbench {
             .chain((0..dialog_inputs).map(InputId::Dialog))
             .chain((0..symbols).map(InputId::Symbolic))
             .chain(self.ozma.as_ref().filter(|view| self.workspace_trust.is_trusted() && view.visible() && self.ozma.selected(view.tab)).map(|v| v.input_id()))
+            .chain(self.database_pages.input_ids())
     }
 
-    fn stale_ozma_input(&self, id: InputId) -> bool {
-        matches!(id, InputId::Ozma(tab, _) if self.ozma.draining() || !self.ozma.selected(tab) || !self.workspace_trust.is_trusted() || self.ozma.get(tab).is_none_or(|view| !view.visible() || view.input_id() != id))
+    /// The element is not on the screen any more, or takes no text now.
+    fn stale_input(&self, id: InputId) -> bool {
+        self.stale_database_input(id) || matches!(id, InputId::Ozma(tab, _) if self.ozma.draining() || !self.ozma.selected(tab) || !self.workspace_trust.is_trusted() || self.ozma.get(tab).is_none_or(|view| !view.visible() || view.input_id() != id))
     }
 
     /// Runs `edit` on the element's value and restarts the caret blink.
     pub(super) fn edit_input_box(&mut self, id: InputId, window: &mut Window, cx: &mut Context<Self>, edit: impl FnOnce(&mut InputBox)) -> Outcome {
-        if self.stale_ozma_input(id) {
+        if self.stale_input(id) {
             return Outcome::done();
         }
         self.input_view_mut(id).caret_moved = cx.background_executor().now();
@@ -1030,6 +1049,10 @@ impl Workbench {
                 self.edit_ozma_input(edit, cx);
                 Outcome::done()
             }
+            InputId::Database(page, field) => {
+                self.edit_database_input(page, field, edit, cx);
+                Outcome::done()
+            }
             #[cfg(target_os = "macos")]
             InputId::Account(field) => {
                 self.edit_account_field(field, edit, cx);
@@ -1135,7 +1158,7 @@ impl Workbench {
 
     /// Keys of the input element that no keybinding took: caret moves and deletes.
     fn input_key_down(&mut self, id: InputId, event: &KeyDownEvent, window: &mut Window, cx: &mut Context<Self>) {
-        if self.stale_ozma_input(id) {
+        if self.stale_input(id) {
             return;
         }
         let keystroke = &event.keystroke;
@@ -1242,6 +1265,12 @@ impl Workbench {
             cx.stop_propagation();
             return;
         }
+        if let InputId::Database(page, field) = id
+            && self.database_input_key(page, field, keystroke, window, cx)
+        {
+            cx.stop_propagation();
+            return;
+        }
         let extend = modifiers.shift;
         let row_edge = match keystroke.key.as_str() {
             "home" => Some(false),
@@ -1289,7 +1318,7 @@ impl Workbench {
 
     /// A press in the input text puts the caret there; a double press selects the word, a triple one all.
     fn input_mouse_down(&mut self, id: InputId, event: &MouseDownEvent, window: &mut Window, cx: &mut Context<Self>) {
-        if self.stale_ozma_input(id) {
+        if self.stale_input(id) {
             return;
         }
         window.focus(&self.input_focus(id).clone(), cx);
@@ -1326,7 +1355,7 @@ impl Workbench {
     }
 
     fn input_mouse_move(&mut self, id: InputId, event: &MouseMoveEvent, window: &mut Window, cx: &mut Context<Self>) {
-        if self.stale_ozma_input(id) {
+        if self.stale_input(id) {
             return;
         }
         if !self.input_view(id).selecting || event.pressed_button != Some(MouseButton::Left) {
@@ -1443,7 +1472,7 @@ impl Workbench {
 
     /// Typed text and IME composition; marked text replaces the previous marked text and stays marked.
     pub(super) fn input_replace(&mut self, id: InputId, range: Option<Range<usize>>, text: &str, mark: bool, window: &mut Window, cx: &mut Context<Self>) {
-        if self.stale_ozma_input(id) {
+        if self.stale_input(id) {
             return;
         }
         let Some(input) = self.input_box(id) else { return };
@@ -1565,6 +1594,7 @@ impl Workbench {
                 InputId::BreakpointFilter => "isle-breakpoint-filter".into(),
                 InputId::Symbolic(index) => ("isle-symbol-text", index).into(),
                 InputId::Ozma(..) => "ozma-input-text".into(),
+                InputId::Database(_, field) => ("database-input-text", field as usize).into(),
                 #[cfg(target_os = "macos")]
                 InputId::Account(field) => ("account-input-text", field as usize).into(),
                 InputId::Dialog(index) => ("dialog-input-text", index).into(),

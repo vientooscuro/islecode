@@ -77,7 +77,6 @@ impl InputBox {
 
     /// The input of a password: no undo, and each value is wiped when an edit replaces it. Its owner calls
     /// [`Self::take`] or [`Self::wipe`] when it is done.
-    #[cfg_attr(not(target_os = "macos"), allow(dead_code, reason = "only the Apple Accounts page has a password of its own"))]
     pub fn secret() -> InputBox {
         InputBox { secret: true, ..InputBox::default() }
     }
@@ -87,13 +86,11 @@ impl InputBox {
     }
 
     /// The value itself, not a copy. The input is empty after it.
-    #[cfg_attr(not(target_os = "macos"), allow(dead_code, reason = "only the Apple Accounts page has a password of its own"))]
     pub fn take(&mut self) -> String {
         self.selection = (0, 0);
         std::mem::take(&mut self.value)
     }
 
-    #[cfg_attr(not(target_os = "macos"), allow(dead_code, reason = "only the Apple Accounts page has a password of its own"))]
     pub fn wipe(&mut self) {
         self.take().zeroize();
     }

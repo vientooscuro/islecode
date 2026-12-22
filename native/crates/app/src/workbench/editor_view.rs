@@ -152,7 +152,10 @@ impl Workbench {
                 None if matches!(editor.document().scheme.as_str(), super::extension_editor::EXTENSION_EDITOR_SCHEME | super::welcome_page::WALKTHROUGH_SCHEME | super::ozma::SCHEME | super::disassembly_view::DISASSEMBLY_SCHEME | super::agent_activity::SCHEME) => part,
                 None if super::agent_chat::page_scheme(&editor.document().scheme) => part,
                 // A restored webview whose extension is unavailable shows its error (webview_panels.rs).
-                None if self.shows_webview(editor) && editor.document().open_error.is_none() => part.child(self.webview_editor_body(editor)),
+                None if self.shows_webview(editor) && editor.document().open_error.is_none() => part.child(match self.database_page_of(editor) {
+                    Some(page) => self.database_page_body(page, window, cx),
+                    None => self.webview_editor_body(editor).into_any_element(),
+                }),
                 None if self.editors.active_tab().is_some_and(|tab| tab.document().scheme == crate::notebook::NOTEBOOK_EDITOR_SCHEME) => part.child(self.notebook_editor_body(window, cx)),
                 None if self.editors.active_multi_diff().is_some() => part,
                 None if editor.document().scheme == TERMINAL_EDITOR_SCHEME => part.child(self.terminal_editor_body(editor, window, cx)),

@@ -59,6 +59,7 @@ mod xcode_navigation;
 #[cfg(target_os = "macos")]
 mod xcode_signing;
 mod disassembly_view;
+mod database_page;
 mod ozma;
 mod testing_continuous;
 mod testing_filter;
@@ -548,6 +549,7 @@ pub struct Workbench {
     debug_hover: debug_hover::DebugHover,
     disassembly_view: disassembly_view::DisassemblyView,
     ozma: ozma::Tabs,
+    database_pages: database_page::Pages,
     color_detector: color_detector::ColorDetector,
     inline_completions: inline_completions::InlineCompletions,
     language_detection: language_detection::LanguageDetection,
@@ -1055,6 +1057,7 @@ impl Workbench {
             debug_hover: debug_hover::DebugHover::new(cx),
             disassembly_view: disassembly_view::DisassemblyView::new(cx),
             ozma: Default::default(),
+            database_pages: Default::default(),
             color_detector: Default::default(),
             inline_completions: Default::default(),
             language_detection: Default::default(),
