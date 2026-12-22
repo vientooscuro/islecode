@@ -12,7 +12,7 @@ pub enum Error {
     AccountLocked,
     /// Apple holds the sign-in until the user accepts terms or a privacy notice in a browser.
     TermsToAccept,
-    /// Apple refuses the first sign-in of some accounts and accepts the next one of the same [`crate::SignIn`].
+    /// Apple refused the start of the sign-in twice, before the password check.
     RepeatSignIn,
     WrongCode,
     /// Too many wrong codes. This sign-in is over.
@@ -26,6 +26,7 @@ pub enum Error {
     UnsupportedVerification,
     NoAppStoreConnectAccess,
     SessionExpired,
+    /// The session is on another team than the one asked for, or the account left it.
     UnknownTeam,
     /// The member may not list or create team API keys.
     CannotManageKeys,
@@ -68,7 +69,7 @@ impl fmt::Display for Error {
             Error::UnsupportedVerification => "This Apple Account verifies sign-ins in a way RSCode does not support. Turn on two-factor authentication, or add an API key instead.",
             Error::NoAppStoreConnectAccess => "This Apple Account has no access to App Store Connect. It needs a team of the Apple Developer Program.",
             Error::SessionExpired => "The session expired. Sign in again.",
-            Error::UnknownTeam => "This Apple Account is no longer a member of the team.",
+            Error::UnknownTeam => "The session is not on this team now. Select the team again.",
             Error::CannotManageKeys => "Only the Account Holder or an Admin of the team can manage its API keys, after the Account Holder requested API access in App Store Connect.",
             Error::KeyLost { key_id: Some(id) } => {
                 return write!(f, "Apple created the API key {id}, but its private key did not arrive and cannot be downloaded again. Revoke the key in App Store Connect, then create another.");

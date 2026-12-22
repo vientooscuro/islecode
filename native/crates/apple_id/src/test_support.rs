@@ -128,6 +128,13 @@ pub(crate) fn olympus() -> Step {
     ("GET", format!("{CONNECT}/olympus/v1/session"), body(200, answer).with("Set-Cookie", "itctx=secret-cookie; Path=/; Secure"))
 }
 
+/// The session of [`olympus`] after a switch to its other team.
+pub(crate) fn other_team() -> Step {
+    let providers = json!([{ "providerId": 4321, "name": "Example" }, { "providerId": 99, "name": "Other" }]);
+    let answer = json!({ "provider": { "providerId": 99, "publicProviderId": "99999999-1234-1234-1234-123456789012", "name": "Other" }, "availableProviders": providers });
+    ("GET", format!("{CONNECT}/olympus/v1/session"), body(200, answer))
+}
+
 /// A signed-in session, with an empty script.
 pub(crate) fn session() -> (Arc<Script>, Session) {
     let script = Script::new(vec![olympus()]);

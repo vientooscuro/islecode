@@ -53,6 +53,20 @@ impl Saved {
     }
 }
 
+/// A writer that only counts.
+struct Length(usize);
+
+impl std::io::Write for Length {
+    fn write(&mut self, bytes: &[u8]) -> std::io::Result<usize> {
+        self.0 += bytes.len();
+        Ok(bytes.len())
+    }
+
+    fn flush(&mut self) -> std::io::Result<()> {
+        Ok(())
+    }
+}
+
 #[derive(Deserialize)]
 #[serde(rename_all = "camelCase")]
 struct Olympus {
@@ -100,7 +114,12 @@ impl Session {
     /// The session for the Keychain. Apple renews its cookies, so save it again after each call.
     pub fn save(&self) -> Secret {
         let saved = Saved { version: 1, account: self.account.clone(), cookies: self.client.cookies.clone() };
-        Secret::new(serde_json::to_string(&saved).expect("a session is JSON"))
+        // Measured first: a growing buffer leaves copies of the cookies behind.
+        let mut length = Length(0);
+        serde_json::to_writer(&mut length, &saved).expect("a session is JSON");
+        let mut text = Vec::with_capacity(length.0);
+        serde_json::to_writer(&mut text, &saved).expect("a session is JSON");
+        Secret::new(String::from_utf8(text).expect("JSON is UTF-8"))
     }
 
     pub fn account(&self) -> &Account {
@@ -150,6 +169,8 @@ impl Session {
         if !self.account.teams.iter().any(|team| team.id == id) {
             return Err(Error::UnknownTeam);
         }
+        // Apple may switch without an answer arriving, so until the next read no team counts as selected.
+        self.account.teams.iter_mut().for_each(|team| team.selected = false);
         let request = connect_request("POST", "/olympus/v1/session").json(&json!({ "provider": { "providerId": id } }));
         let answer = self.client.send(SWITCH, request)?;
         match answer.status {
@@ -163,6 +184,13 @@ impl Session {
             return Err(Error::ProtocolChanged { step: SWITCH, status: Some(answer.status) });
         }
         Ok(())
+    }
+
+    /// Asks Apple which team is selected, since another copy of this session may have switched it, and goes on only with
+    /// the one the user confirmed.
+    pub(crate) fn confirm_team(&mut self, id: i64) -> Result<&Team> {
+        self.check()?;
+        self.team().filter(|team| team.id == id).ok_or(Error::UnknownTeam)
     }
 
     /// Ends the session at Apple, as App Store Connect's Sign Out does. It is forgotten here in any case.
@@ -187,9 +215,10 @@ pub(crate) fn connect_request(method: &'static str, path: &str) -> Request {
         .header("X-CSRF-ITC", "[asc-ui]")
 }
 
+/// Nothing of the account: a log must not name the user.
 impl fmt::Debug for Session {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        f.debug_struct("Session").field("account", &self.account).finish_non_exhaustive()
+        f.write_str("Session(..)")
     }
 }
 
@@ -227,6 +256,17 @@ mod tests {
         script.push(("POST", URL.to_owned(), body(200, json!({}))));
         script.push(olympus());
         assert_eq!(session.select_team(99).unwrap_err(), Error::ProtocolChanged { step: SWITCH, status: Some(200) });
+    }
+
+    #[test]
+    fn a_switch_without_an_answer_selects_no_team() {
+        let (script, mut session) = session();
+        script.push(("POST", URL.to_owned(), body(200, json!({}))));
+        assert_eq!(session.select_team(99).unwrap_err(), Error::Offline);
+        assert_eq!(session.team(), None);
+        script.fail(crate::TransportError::Interrupted);
+        assert_eq!(session.select_team(4321).unwrap_err(), Error::Interrupted);
+        assert_eq!(session.team(), None);
     }
 
     #[test]
@@ -284,9 +324,18 @@ mod tests {
     }
 
     #[test]
-    fn a_session_prints_no_cookie() {
+    fn a_saved_session_is_written_once() {
+        let saved = session().1.save();
+        assert_eq!(saved.capacity(), saved.expose().len());
+    }
+
+    #[test]
+    fn a_session_prints_nobody_and_no_cookie() {
         let (_, session) = session();
         assert!(session.save().expose().contains("secret-cookie"));
-        assert!(!format!("{session:?} {:?}", session.save()).contains("secret-cookie"));
+        let printed = format!("{session:?} {:?} {:?}", session.save(), crate::Progress::SignedIn(self::session().1));
+        for private in ["secret-cookie", "Dev Example", "dev@example.com", "Other", "ADMIN"] {
+            assert!(!printed.contains(private), "{printed}");
+        }
     }
 }

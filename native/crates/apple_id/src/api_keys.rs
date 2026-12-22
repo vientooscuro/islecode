@@ -83,8 +83,9 @@ struct Attributes {
 }
 
 impl Session {
-    /// The API keys of the selected team.
-    pub fn api_keys(&mut self) -> Result<Vec<ApiKey>> {
+    /// The API keys of the team, which has to be the selected one.
+    pub fn api_keys(&mut self, team_id: i64) -> Result<Vec<ApiKey>> {
+        self.confirm_team(team_id)?;
         let mut keys = Vec::new();
         let mut path = PATH.to_owned();
         for _ in 0..MAX_PAGES {
@@ -106,10 +107,11 @@ impl Session {
         Err(Error::ProtocolChanged { step: LIST, status: None })
     }
 
-    /// Creates a key for all apps of the selected team and downloads its private key. Neither request is repeated.
-    pub fn create_api_key(&mut self, name: &str, role: KeyRole) -> Result<NewApiKey> {
+    /// Creates a key for all apps of the team the user confirmed, which has to be the selected one, and downloads its
+    /// private key. Neither request is repeated.
+    pub fn create_api_key(&mut self, team_id: i64, name: &str, role: KeyRole) -> Result<NewApiKey> {
         // A key without its issuer signs nothing, so this comes before the creation.
-        let issuer_id = self.team().and_then(|team| team.public_id.clone()).ok_or(Error::ProtocolChanged { step: CREATE, status: None })?;
+        let issuer_id = self.confirm_team(team_id)?.public_id.clone().ok_or(Error::ProtocolChanged { step: CREATE, status: None })?;
         let attributes = json!({ "nickname": name, "roles": [role.name()], "allAppsVisible": true, "keyType": "PUBLIC_API" });
         let request = connect_request("POST", PATH).json(&json!({ "data": { "type": "apiKeys", "attributes": attributes } }));
         let lost = |key_id: Option<&str>| Error::KeyLost { key_id: key_id.map(str::to_owned) };
@@ -118,7 +120,8 @@ impl Session {
             return Err(lost(None));
         }
         let created: Document = accepted(&answer, CREATE)?.json(CREATE).map_err(|_| lost(None))?;
-        let id = created.data.id;
+        // The id becomes the name of the key's file.
+        let id = Some(created.data.id).filter(|id| is_key_id(id)).ok_or_else(|| lost(None))?;
 
         let path = format!("{PATH}/{}?{}=privateKey", encode(&id), encode("fields[apiKeys]"));
         let answer = self.client.send(CREATE, connect_request("GET", &path)).map_err(|_| lost(Some(&id)))?;
@@ -126,6 +129,10 @@ impl Session {
         let private_key = private_key.filter(|key| key.data.id == id).and_then(|key| pem(&key.data.attributes.private_key?));
         Ok(NewApiKey { private_key: private_key.ok_or_else(|| lost(Some(&id)))?, id, issuer_id })
     }
+}
+
+fn is_key_id(id: &str) -> bool {
+    (1..=32).contains(&id.len()) && id.bytes().all(|byte| byte.is_ascii_alphanumeric())
 }
 
 fn accepted<'a>(answer: &'a Response, step: &'static str) -> Result<&'a Response> {
@@ -138,7 +145,8 @@ fn accepted<'a>(answer: &'a Response, step: &'static str) -> Result<&'a Response
     }
 }
 
-/// The PEM of a P-256 key: Apple sends it in base64, at times as a JSON string inside.
+/// The PEM of a P-256 key: Apple sends it in base64, at times as a JSON string inside. Each buffer has its full size
+/// from the start, as a growing one leaves copies behind. serde_json's scratch copy of an escaped string remains.
 fn pem(value: &str) -> Option<Secret> {
     let value = value.trim();
     let mut text = if value.contains("PRIVATE KEY") {
@@ -152,11 +160,18 @@ fn pem(value: &str) -> Option<Secret> {
     }
     let text = text.trim();
     let body = text.strip_prefix("-----BEGIN PRIVATE KEY-----")?.strip_suffix("-----END PRIVATE KEY-----")?;
-    let base64: Zeroizing<String> = Zeroizing::new(body.split_ascii_whitespace().collect());
+    let base64 = joined(body.split_ascii_whitespace(), body.len());
     let der = Zeroizing::new(BASE64_STANDARD.decode(base64.as_bytes()).ok()?);
     // The object id of the curve P-256.
     let p256 = [0x2a, 0x86, 0x48, 0xce, 0x3d, 0x03, 0x01, 0x07];
-    der.windows(p256.len()).any(|part| part == p256).then(|| Secret::new(format!("{text}\n")))
+    der.windows(p256.len()).any(|part| part == p256).then(|| Secret::from(joined([text, "\n"].into_iter(), text.len() + 1)))
+}
+
+/// `length` is at least the length of all parts.
+fn joined<'a>(parts: impl Iterator<Item = &'a str>, length: usize) -> Zeroizing<String> {
+    let mut text = Zeroizing::new(String::with_capacity(length));
+    parts.for_each(|part| text.push_str(part));
+    text
 }
 
 #[cfg(test)]
@@ -165,9 +180,11 @@ mod tests {
 
     use super::*;
     use crate::TransportError;
-    use crate::test_support::{body, session};
+    use crate::test_support::{Script, body, olympus, other_team, session};
 
     const URL: &str = "https://appstoreconnect.apple.com/iris/v1/apiKeys";
+
+    const TEAM: i64 = 4321;
 
     /// No key: the head of a PKCS#8 P-256 key and zeros.
     fn test_pem() -> String {
@@ -195,16 +212,18 @@ mod tests {
         let page = |id: &str, next: Option<&str>| {
             body(200, json!({ "data": [{ "id": id, "attributes": { "nickname": "CI", "roles": ["DEVELOPER"], "isActive": false } }], "links": { "next": next } }))
         };
+        script.push(olympus());
         script.push(("GET", URL.to_owned(), page("A", Some(&format!("{URL}?cursor=2")))));
         script.push(("GET", format!("{URL}?cursor=2"), page("B", None)));
-        let keys = session.api_keys().unwrap();
+        let keys = session.api_keys(TEAM).unwrap();
         assert_eq!(keys[0], ApiKey { id: "A".to_owned(), name: "CI".to_owned(), roles: vec!["DEVELOPER".to_owned()], active: false });
         assert_eq!(keys[1].id, "B");
-        assert_eq!(script.finish()[0].header("X-CSRF-ITC"), Some("[asc-ui]"));
+        assert_eq!(script.finish()[1].header("X-CSRF-ITC"), Some("[asc-ui]"));
 
         for next in ["https://example.com/iris/v1/apiKeys", "https://appstoreconnect.apple.com/iris/v1/users", "https://appstoreconnect.apple.com@example.com/iris/v1/apiKeys"] {
+            script.push(olympus());
             script.push(("GET", URL.to_owned(), page("A", Some(next))));
-            assert_eq!(session.api_keys().unwrap_err(), Error::ProtocolChanged { step: LIST, status: Some(200) });
+            assert_eq!(session.api_keys(TEAM).unwrap_err(), Error::ProtocolChanged { step: LIST, status: Some(200) });
             script.finish();
         }
     }
@@ -215,14 +234,15 @@ mod tests {
         let quoted = BASE64_STANDARD.encode(json!(pem).to_string());
         for sent in [pem.clone(), BASE64_STANDARD.encode(&pem), quoted] {
             let (script, mut session) = session();
+            script.push(olympus());
             script.push(created());
             script.push(download(body(200, key("2X9R4HXF34", &sent))));
-            let key = session.create_api_key("RSCode", KeyRole::AppManager).unwrap();
+            let key = session.create_api_key(TEAM, "RSCode", KeyRole::AppManager).unwrap();
             assert_eq!(key.private_key.expose(), format!("{pem}\n"));
             assert_eq!((key.id.as_str(), key.issuer_id.as_str()), ("2X9R4HXF34", "12345678-1234-1234-1234-123456789012"));
             assert!(!format!("{key:?}").contains("PRIVATE KEY"));
             let attributes = json!({ "nickname": "RSCode", "roles": ["APP_MANAGER"], "allAppsVisible": true, "keyType": "PUBLIC_API" });
-            assert_eq!(script.finish()[0].json(), json!({ "data": { "type": "apiKeys", "attributes": attributes } }));
+            assert_eq!(script.finish()[1].json(), json!({ "data": { "type": "apiKeys", "attributes": attributes } }));
         }
     }
 
@@ -231,23 +251,81 @@ mod tests {
         let lost = Error::KeyLost { key_id: Some("2X9R4HXF34".to_owned()) };
         for answer in [body(404, json!({})), body(200, key("OTHER", &test_pem())), body(200, key("2X9R4HXF34", "bm8=")), body(200, json!({}))] {
             let (script, mut session) = session();
+            script.push(olympus());
             script.push(created());
             script.push(download(answer));
-            assert_eq!(session.create_api_key("RSCode", KeyRole::Developer).unwrap_err(), lost);
+            assert_eq!(session.create_api_key(TEAM, "RSCode", KeyRole::Developer).unwrap_err(), lost);
             script.finish();
         }
         assert!(lost.to_string().contains("2X9R4HXF34"));
     }
 
     #[test]
+    fn a_key_is_never_made_in_another_team_than_the_confirmed_one() {
+        // The switch reached Apple, and the read after it did not.
+        let (script, mut session) = session();
+        script.push(("POST", format!("{CONNECT}/olympus/v1/session"), body(200, json!({}))));
+        assert_eq!(session.select_team(99).unwrap_err(), Error::Offline);
+        script.finish();
+        assert_eq!(session.create_api_key(TEAM, "RSCode", KeyRole::Developer).unwrap_err(), Error::Offline);
+        script.push(other_team());
+        assert_eq!(session.create_api_key(TEAM, "RSCode", KeyRole::Developer).unwrap_err(), Error::UnknownTeam);
+        assert_eq!(script.finish().len(), 1);
+
+        // Two copies of one session, of which the other one switched.
+        let saved = self::session().1.save();
+        let restore = || {
+            let script = Script::new(vec![]);
+            (script.clone(), Session::restore(script, &saved).unwrap())
+        };
+        let ((first_script, mut first), (second_script, mut second)) = (restore(), restore());
+        first_script.push(("POST", format!("{CONNECT}/olympus/v1/session"), body(200, json!({}))));
+        first_script.push(other_team());
+        first.select_team(99).unwrap();
+        assert_eq!(second.team().unwrap().id, TEAM);
+        second_script.push(other_team());
+        assert_eq!(second.create_api_key(TEAM, "RSCode", KeyRole::Developer).unwrap_err(), Error::UnknownTeam);
+        second_script.push(other_team());
+        assert_eq!(second.api_keys(TEAM).unwrap_err(), Error::UnknownTeam);
+        assert_eq!(second_script.finish().len(), 2);
+
+        // For the confirmed team the issuer is the one Apple names now.
+        second_script.push(other_team());
+        second_script.push(created());
+        second_script.push(download(body(200, key("2X9R4HXF34", &test_pem()))));
+        assert_eq!(second.create_api_key(99, "RSCode", KeyRole::Developer).unwrap().issuer_id, "99999999-1234-1234-1234-123456789012");
+    }
+
+    #[test]
+    fn a_key_id_that_is_no_file_name_is_not_repeated() {
+        for id in ["../../evil", "", "A.p8", "A B", &"A".repeat(33)] {
+            let (script, mut session) = session();
+            script.push(olympus());
+            script.push(("POST", URL.to_owned(), body(201, json!({ "data": { "id": id } }))));
+            assert_eq!(session.create_api_key(TEAM, "RSCode", KeyRole::Developer).unwrap_err(), Error::KeyLost { key_id: None });
+            assert_eq!(script.finish().len(), 2);
+        }
+    }
+
+    #[test]
+    fn the_buffers_of_a_private_key_never_grow() {
+        let pem = test_pem();
+        let key = super::pem(&pem).unwrap();
+        assert_eq!(key.capacity(), key.expose().len());
+        assert_eq!(joined(pem.split_ascii_whitespace(), pem.len()).capacity(), pem.len());
+    }
+
+    #[test]
     fn an_answer_that_did_not_arrive_may_have_made_a_key() {
         let (script, mut session) = session();
+        script.push(olympus());
         script.fail(TransportError::Interrupted);
-        assert_eq!(session.create_api_key("RSCode", KeyRole::Developer).unwrap_err(), Error::KeyLost { key_id: None });
+        assert_eq!(session.create_api_key(TEAM, "RSCode", KeyRole::Developer).unwrap_err(), Error::KeyLost { key_id: None });
+        script.push(olympus());
         script.push(("POST", URL.to_owned(), body(502, json!({}))));
-        assert_eq!(session.create_api_key("RSCode", KeyRole::Developer).unwrap_err(), Error::KeyLost { key_id: None });
+        assert_eq!(session.create_api_key(TEAM, "RSCode", KeyRole::Developer).unwrap_err(), Error::KeyLost { key_id: None });
         script.fail(TransportError::Unreachable);
-        assert_eq!(session.create_api_key("RSCode", KeyRole::Developer).unwrap_err(), Error::Offline);
+        assert_eq!(session.create_api_key(TEAM, "RSCode", KeyRole::Developer).unwrap_err(), Error::Offline);
     }
 
     #[test]
@@ -259,8 +337,9 @@ mod tests {
             (body(409, json!({})), Error::ProtocolChanged { step: CREATE, status: Some(409) }),
         ] {
             let (script, mut session) = session();
+            script.push(olympus());
             script.push(("POST", URL.to_owned(), answer));
-            assert_eq!(session.create_api_key("RSCode", KeyRole::Developer).unwrap_err(), expected);
+            assert_eq!(session.create_api_key(TEAM, "RSCode", KeyRole::Developer).unwrap_err(), expected);
             script.finish();
         }
     }
