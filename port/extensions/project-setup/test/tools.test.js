@@ -70,7 +70,7 @@ test('a program inside the workspace is never found or run', async () => {
 	fs.chmodSync(path.join(root, 'node_modules/.bin/node'), 0o755);
 	fs.chmodSync(path.join(outside, 'bin/node'), 0o755);
 	const PATH = [path.join(root, 'node_modules/.bin'), '.', path.join(outside, 'bin')].join(path.delimiter);
-	const probe = await createToolchain({ env: { PATH } }).probe('node', root);
+	const probe = await createToolchain({ env: { PATH }, home: repo.home }).probe('node', root);
 	assert.strictEqual(probe.path, path.join(outside, 'bin/node'));
 	assert.deepStrictEqual(probe.version, [18, 0, 0]);
 	assert.ok(!fs.existsSync(path.join(root, 'ran')));

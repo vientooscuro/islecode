@@ -11,7 +11,7 @@ const { run, createGit } = require('./run');
 
 const SEVERITY = { error: 0, warning: 1, info: 2 };
 
-async function runChecks({ root, trusted, signal, env = process.env, runner = run, git = createGit(runner, env), toolchain = createToolchain({ env, runner }) }) {
+async function runChecks({ root, trusted, signal, env = process.env, home, runner = run, git = createGit(runner, env), toolchain = createToolchain({ env, home, runner }) }) {
 	const compose = await readCompose(root);
 	const context = { root, trusted, signal, env, runner, git, toolchain, compose, composeNames: compose?.services.flatMap(service => service.env) };
 	const failed = [];

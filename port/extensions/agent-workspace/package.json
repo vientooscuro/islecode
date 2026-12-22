@@ -42,6 +42,13 @@
 					"visibility": "collapsed"
 				},
 				{
+					"id": "rscode.projectSetup.view",
+					"name": "Project Setup",
+					"when": "workspaceFolderCount > 0 && !rscode.projectSetup.clean",
+					"icon": "$(tools)",
+					"visibility": "collapsed"
+				},
+				{
 					"id": "rscode.agentPermissions.view",
 					"name": "Permissions",
 					"icon": "$(shield)",

@@ -1,12 +1,12 @@
 'use strict';
 // Project Setup: what keeps this folder from running, as a short list in the Agent Workspace. Checks run when the view
 // or the command is used, and again when a file they read changes while the view shows.
-const vscode = require('vscode');
+const os = require('os');
 const path = require('path');
 const { runChecks } = require('./lib/checks');
 const { missingFiles, copyFiles } = require('./lib/worktree');
 const { addToEnv } = require('./lib/variables');
-const { createGit } = require('./lib/run');
+const { createGit, run: runner } = require('./lib/run');
 const { report } = require('./lib/report');
 
 const VIEW = 'rscode.projectSetup.view';
@@ -16,7 +16,7 @@ const DISMISSED = 'dismissed';
 const WATCHED = /^(?:\.env(?:\..*)?|env\.example|example\.env|\.nvmrc|\.node-version|\.python-version|\.ruby-version|\.java-version|\.xcode-version|\.tool-versions|\.?mise\.toml|rust-toolchain(?:\.toml)?|go\.mod|global\.json|Gemfile|package\.json|package-lock\.json|npm-shrinkwrap\.json|pnpm-lock\.yaml|yarn\.lock|bun\.lockb?|pyproject\.toml|requirements\.txt|uv\.lock|Podfile(?:\.lock)?|composer\.(?:json|lock)|Package\.(?:swift|resolved)|Cargo\.toml|(?:docker-)?compose\.ya?ml|Dockerfile.*|node_modules|\.venv|venv|vendor|Pods|\.build)$/;
 const ICONS = { error: ['error', 'problemsErrorIcon.foreground'], warning: ['warning', 'problemsWarningIcon.foreground'], info: ['info', 'descriptionForeground'] };
 
-function treeItem(node) {
+function treeItem(vscode, node) {
 	const { finding, item } = node;
 	if (item) {
 		const row = new vscode.TreeItem(item.label);
@@ -46,9 +46,10 @@ function treeItem(node) {
 	return row;
 }
 
-exports.activate = context => {
+// The API, the environment and the home folder are parameters so a test never reads the machine's own.
+exports.activate = (context, vscode = require('vscode'), { env = process.env, home = os.homedir() } = {}) => {
 	const changed = new vscode.EventEmitter();
-	const git = createGit();
+	const git = createGit(runner, env);
 	const contexts = context.subscriptions;
 	let findings = [];
 	let checked = false;
@@ -72,7 +73,7 @@ exports.activate = context => {
 		showCollapseAll: false,
 		treeDataProvider: {
 			onDidChangeTreeData: changed.event,
-			getTreeItem: treeItem,
+			getTreeItem: node => treeItem(vscode, node),
 			getChildren: node => node ? node.finding.items?.map(item => ({ finding: node.finding, item })) ?? [] : shown().map(finding => ({ finding })),
 		},
 	});
@@ -107,7 +108,7 @@ exports.activate = context => {
 		dirty = false;
 		const abort = new AbortController();
 		const promise = vscode.window.withProgress({ location: { viewId: VIEW } }, async () => {
-			const result = await runChecks({ root, trusted: vscode.workspace.isTrusted, signal: abort.signal });
+			const result = await runChecks({ root, trusted: vscode.workspace.isTrusted, signal: abort.signal, env, home });
 			if (abort.signal.aborted) {
 				return;
 			}
@@ -245,7 +246,7 @@ exports.activate = context => {
 		restoreDismissed: restore,
 	};
 	contexts.push(view, changed,
-		...Object.entries(commands).map(([name, run]) => vscode.commands.registerCommand(CMD(name), run)),
+		...Object.entries(commands).map(([name, handler]) => vscode.commands.registerCommand(CMD(name), handler)),
 		view.onDidChangeVisibility(event => {
 			if (event.visible && (!checked && !running || dirty)) {
 				void check();

@@ -11,7 +11,7 @@ const { report } = require('../lib/report');
 const repo = require('./repo');
 
 test.after(repo.clean);
-const git = createGit();
+const git = createGit(undefined, repo.env);
 const ids = list => list.map(f => f.id.split(':').slice(0, 2).join(':'));
 
 test('dependencies: absent, behind the lockfile, two lockfiles', async () => {

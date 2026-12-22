@@ -2,7 +2,6 @@
 // activate against a small fake of the API, on a real folder.
 const test = require('node:test');
 const assert = require('node:assert');
-const Module = require('node:module');
 const repo = require('./repo');
 
 const state = { commands: new Map(), context: new Map(), sent: [], clipboard: '', folder: '', visibility: undefined, view: undefined, memory: new Map() };
@@ -37,18 +36,12 @@ const api = {
 	env: { clipboard: { writeText: async text => { state.clipboard = text; } } },
 };
 
-if (process.versions.bun) {
-	require('bun:test').mock.module('vscode', () => api);
-} else {
-	const load = Module._load;
-	Module._load = function (request, ...rest) { return request === 'vscode' ? api : load.call(this, request, ...rest); };
-}
-
 const settled = () => new Promise(resolve => setTimeout(resolve, 20));
 const activate = async files => {
 	state.folder = repo.repository(files);
 	state.context.clear();
-	require('../extension').activate({ subscriptions: [], workspaceState: { get: (key, fallback) => state.memory.get(key) ?? fallback, update: async (key, value) => { state.memory.set(key, value); } } });
+	const context = { subscriptions: [], workspaceState: { get: (key, fallback) => state.memory.get(key) ?? fallback, update: async (key, value) => { state.memory.set(key, value); } } };
+	require('../extension').activate(context, api, { env: repo.env, home: repo.home });
 };
 const rows = () => state.view.options.treeDataProvider.getChildren();
 const show = async () => {

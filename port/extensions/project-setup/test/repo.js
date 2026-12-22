@@ -6,6 +6,10 @@ const os = require('node:os');
 const path = require('node:path');
 
 const scratch = [];
+// Git and the checks see an empty home, never the machine's.
+const home = fs.mkdtempSync(path.join(os.tmpdir(), 'project-setup-home-'));
+const env = { PATH: process.env.PATH, HOME: home, USERPROFILE: home, XDG_CONFIG_HOME: home, GIT_CONFIG_NOSYSTEM: '1' };
+process.on('exit', () => fs.rmSync(home, { recursive: true, force: true }));
 
 function folder(files = {}) {
 	const root = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), 'project-setup-')));
@@ -21,7 +25,7 @@ function write(root, files) {
 	}
 }
 
-const git = (cwd, ...args) => childProcess.execFileSync('git', ['-c', 'user.name=t', '-c', 'user.email=t@example.invalid', '-c', 'commit.gpgsign=false', ...args], { cwd, stdio: 'pipe' });
+const git = (cwd, ...args) => childProcess.execFileSync('git', ['-c', 'user.name=t', '-c', 'user.email=t@example.invalid', '-c', 'commit.gpgsign=false', ...args], { cwd, env, stdio: 'pipe' });
 
 function repository(files) {
 	const root = folder(files);
@@ -54,4 +58,4 @@ function toolchain(versions = {}, { managers = [], lists = {}, platform = 'darwi
 	};
 }
 
-module.exports = { folder, write, repository, git, clean, toolchain };
+module.exports = { home, env, folder, write, repository, git, clean, toolchain };

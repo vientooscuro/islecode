@@ -79,16 +79,6 @@
 				"icon": "$(close)"
 			}
 		],
-		"views": {
-			"islecode-agent-workspace": [
-				{
-					"id": "rscode.projectSetup.view",
-					"name": "Project Setup",
-					"when": "workspaceFolderCount > 0 && !rscode.projectSetup.clean",
-					"icon": "$(tools)"
-				}
-			]
-		},
 		"viewsWelcome": [
 			{
 				"view": "rscode.projectSetup.view",
