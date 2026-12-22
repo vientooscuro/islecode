@@ -159,7 +159,7 @@ mod tests {
         super::load(std::path::Path::new(env!("VSCODE_SRC")), false);
         let release = super::get("release").as_u64().expect("port/product.json has release");
         assert!(release > 0);
-        assert_eq!(super::display_version(), super::get("displayVersion"));
+        assert_eq!(super::display_version(), super::get("displayVersion").as_str().unwrap());
     }
 
     #[test]
