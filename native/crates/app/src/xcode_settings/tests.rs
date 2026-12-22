@@ -139,8 +139,8 @@ fn custom_locations_come_from_the_preferences() {
     set("IDECustomCompilationCacheSize", "40\n");
     set("IDEBuildLocationStyle", "Shared\n");
     set("IDESharedBuildFolderName", "Build\n");
-    set("IDEApplicationwideBuildSettings", r#"{"VENDOR":"/a b","ART":"/art"}"#);
-    set("IDESourceTreeDisplayNames", r#"{"VENDOR":"Vendor Code"}"#);
+    set("IDEApplicationwideBuildSettings", "{\n    ART = \"/art\";\n    VENDOR = \"/a b\";\n}\n");
+    set("IDESourceTreeDisplayNames", "{\n    VENDOR = \"Vendor Code\";\n}\n");
     let locations = Locations::load(&tools, Path::new("/nobody"), None).unwrap();
     assert_eq!((locations.derived_data.kind, locations.derived_data.path.as_str()), (PlaceKind::Custom, "/Volumes/Build Disk/Derived"));
     assert_eq!(locations.archives.kind, PlaceKind::Default, "an empty value is none");
@@ -190,19 +190,32 @@ fn custom_paths_survive_defaults() {
         SystemTools.run(&call).unwrap()
     };
     let read = || {
-        let input = run(Call::new("/usr/bin/defaults", ["read", DOMAIN, "IDEApplicationwideBuildSettings"]));
-        SystemTools.run(&Call { input, ..Call::new("/usr/bin/plutil", ["-convert", "json", "-o", "-", "--", "-"]) }).unwrap()
+        let mut entries = locations::old_dictionary(&run(Call::new("/usr/bin/defaults", ["read", DOMAIN, "IDEApplicationwideBuildSettings"]))).unwrap();
+        entries.sort();
+        entries
     };
-    let odd = "/a \"b\"\\c, {d} = (e);";
+    let entry = |name: &str, path: &str| (name.to_owned(), path.to_owned());
+    let odd = "/a \"b\"\\c, {d} = (e); Код 😀";
     for call in [add_path("ODD", Path::new(odd)), add_path("PLAIN", Path::new("/plain"))].concat() {
         run(call);
     }
-    assert_eq!(json(&read()).unwrap(), serde_json::json!({ "ODD": odd, "PLAIN": "/plain" }));
+    assert_eq!(read(), [entry("ODD", odd), entry("PLAIN", "/plain")]);
     let paths = [("ODD", odd), ("PLAIN", "/plain")].map(|(name, path)| locations::CustomPath { name: name.into(), display_name: name.into(), path: path.into() });
     remove_path(&paths, "PLAIN").into_iter().for_each(|call| drop(run(call)));
-    assert_eq!(json(&read()).unwrap(), serde_json::json!({ "ODD": odd }));
+    assert_eq!(read(), [entry("ODD", odd)]);
     assert_eq!(remove_path(&paths[..1], "ODD").iter().map(args).collect::<Vec<_>>(), [["delete", DOMAIN, "IDEApplicationwideBuildSettings"], ["delete", DOMAIN, "IDESourceTreeDisplayNames"]]);
     let _ = std::fs::remove_file(&file);
+}
+
+#[test]
+fn the_old_property_list_format_keeps_strings_and_skips_other_values() {
+    let text = "{\n ARR = ( a, \"b ) c\", { x = 1; } );\n NUM = 5;\n DATA = <0fbf>;\n \"A B\" = \"\\U041a\\\\U043e\\Ud83d\\Ude00\\t\\\"\\\\\";\n}\n";
+    let strings = |text| locations::old_dictionary(text).map(|entries| entries.into_iter().map(|(name, value)| format!("{name}={value}")).collect::<Vec<_>>());
+    assert_eq!(strings(text).unwrap(), ["NUM=5", "A B=Ко😀\t\"\\"]);
+    assert_eq!(strings("{\n}\n").unwrap(), Vec::<String>::new());
+    for broken in ["", "{", "{ A = ", "{ A = \"x }", "{ A = 1 }", "{ A = 1; } x", "{ A = ( 1; }", "{ A = \"\\U04\"; "] {
+        assert_eq!(strings(broken), None, "{broken}");
+    }
 }
 
 #[test]

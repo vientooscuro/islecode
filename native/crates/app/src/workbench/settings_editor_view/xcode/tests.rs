@@ -80,7 +80,7 @@ fn the_pages_stay_in_the_tree_the_search_and_the_history(cx: &mut TestAppContext
 fn the_keyboard_reaches_every_control(cx: &mut TestAppContext) {
     let folder = Folder::new("xcode-keyboard");
     let tools = Arc::new(FakeTools::new());
-    tools.answer("defaults read com.apple.dt.Xcode IDEApplicationwideBuildSettings", Ok(r#"{"VENDOR":"/vendor"}"#));
+    tools.answer("defaults read com.apple.dt.Xcode IDEApplicationwideBuildSettings", Ok(r#"{ VENDOR = "/vendor"; }"#));
     let (workbench, cx) = open(&folder, tools.clone(), "build/xcode/locations", cx);
     cx.simulate_resize(gpui::size(px(1400.), px(1600.)));
     for (page, count) in [("build/xcode/accounts", 2), ("build/xcode/locations", 9), ("build/xcode/components", 6)] {
@@ -187,7 +187,7 @@ fn custom_paths_are_added_and_removed(cx: &mut TestAppContext) {
     cx.simulate_input("VENDOR");
     cx.simulate_keystrokes("enter");
     cx.run_until_parked();
-    tools.answer("defaults read com.apple.dt.Xcode IDEApplicationwideBuildSettings", Ok(r#"{"VENDOR":"/a b"}"#));
+    tools.answer("defaults read com.apple.dt.Xcode IDEApplicationwideBuildSettings", Ok(r#"{ VENDOR = "/a b"; }"#));
     cx.simulate_path_prompt_response(|_| Some(vec!["/a b".into()]));
     cx.run_until_parked();
     assert_eq!(changes(&tools), ["defaults write com.apple.dt.Xcode IDEApplicationwideBuildSettings -dict-add VENDOR -string /a b", "defaults write com.apple.dt.Xcode IDESourceTreeDisplayNames -dict-add VENDOR -string VENDOR"]);

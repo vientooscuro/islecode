@@ -5,9 +5,8 @@
 
 use std::path::{Path, PathBuf};
 
-use serde_json::Value;
 
-use super::{Call, Developer, Problem, Tools, Xcode, application_of, json, selected_developer_dir};
+use super::{Call, Developer, Problem, Tools, Xcode, application_of, selected_developer_dir};
 
 /// The domain also holds accounts: read single keys, never all of it.
 const DOMAIN: &str = "com.apple.dt.Xcode";
@@ -194,13 +193,84 @@ fn string(tools: &dyn Tools, key: &str) -> Result<Option<String>, String> {
     Ok(read(tools, key)?.map(|value| value.trim_end_matches('\n').to_owned()))
 }
 
-/// The strings of a dictionary by name. `defaults` prints the old property list format, which plutil reads.
+/// The strings of a dictionary by name.
 fn dictionary(tools: &dyn Tools, key: &str) -> Result<Vec<(String, String)>, String> {
     let Some(text) = read(tools, key)? else { return Ok(Vec::new()) };
-    let value = json(&tools.run(&Call { input: text, ..Call::new("/usr/bin/plutil", ["-convert", "json", "-o", "-", "--", "-"]) })?)?;
-    let mut entries: Vec<(String, String)> = value.as_object().into_iter().flatten().filter_map(|(name, value)| Some((name.clone(), Value::as_str(value)?.to_owned()))).collect();
+    let mut entries = old_dictionary(&text).ok_or_else(|| format!("The preference {key} could not be read."))?;
     entries.sort();
     Ok(entries)
+}
+
+/// The strings of a dictionary in the old property list format, which `defaults read` prints and plutil of macOS 26 rejects.
+pub fn old_dictionary(text: &str) -> Option<Vec<(String, String)>> {
+    let mut rest = text.trim().strip_prefix('{')?;
+    let mut entries = Vec::new();
+    loop {
+        rest = rest.trim_start();
+        if let Some(end) = rest.strip_prefix('}') {
+            return end.trim().is_empty().then_some(entries);
+        }
+        let name = old_string(&mut rest)?;
+        rest = rest.trim_start().strip_prefix('=')?.trim_start();
+        if rest.starts_with(['{', '(', '<']) {
+            skip_old_value(&mut rest)?;
+        } else {
+            entries.push((name, old_string(&mut rest)?));
+        }
+        rest = rest.trim_start().strip_prefix(';')?;
+    }
+}
+
+/// A bare word or a quoted string. Characters outside ASCII are UTF-16 units: `\U041a`, or `\\U041a` from older systems.
+fn old_string(rest: &mut &str) -> Option<String> {
+    let Some(mut left) = rest.strip_prefix('"') else {
+        let end = rest.find(|c: char| c.is_whitespace() || "=;,(){}<>\"".contains(c))?;
+        let (word, tail) = rest.split_at(end);
+        *rest = tail;
+        return (!word.is_empty()).then(|| word.into());
+    };
+    let unit = |text: &str| u16::from_str_radix(text.strip_prefix("\\\\U").or_else(|| text.strip_prefix("\\U"))?.get(..4)?, 16).ok();
+    let mut value = String::new();
+    loop {
+        let mut units = Vec::new();
+        while let Some(code) = unit(left) {
+            units.push(code);
+            left = &left[left.find('U')? + 5..];
+        }
+        value.push_str(&String::from_utf16_lossy(&units));
+        let mut chars = left.chars();
+        match chars.next()? {
+            '"' => {
+                *rest = chars.as_str();
+                return Some(value);
+            }
+            '\\' => value.push(match chars.next()? {
+                'n' => '\n',
+                't' => '\t',
+                'r' => '\r',
+                other => other,
+            }),
+            other => value.push(other),
+        }
+        left = chars.as_str();
+    }
+}
+
+fn skip_old_value(rest: &mut &str) -> Option<()> {
+    let mut depth = 0;
+    loop {
+        match rest.chars().next()? {
+            '"' => drop(old_string(rest)?),
+            open @ ('{' | '(' | '<' | '}' | ')' | '>') => {
+                depth += if "{(<".contains(open) { 1 } else { -1 };
+                *rest = &rest[1..];
+                if depth == 0 {
+                    return Some(());
+                }
+            }
+            other => *rest = &rest[other.len_utf8()..],
+        }
+    }
 }
 
 fn write(key: &str, value: &str) -> Call {
