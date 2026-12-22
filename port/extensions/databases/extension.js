@@ -520,7 +520,7 @@ function activate(context, standalone = false) {
 
 	// Chats of a database project have its databases from the start.
 	function offerSources() {
-		void vscode.commands.executeCommand('_isle.agents.projectSources', { sources: live().map(session => ({ ...source(session), key: vaults.addressOf(session.profile) })) }).then(undefined, () => {});
+		void vscode.commands.executeCommand('_isle.agents.projectSources', { sources: live().map(session => ({ ...source(session), key: vaults.addressOf(session.profile), place: location(session.profile) })) }).then(undefined, () => {});
 	}
 
 	async function agentRequest(request) {

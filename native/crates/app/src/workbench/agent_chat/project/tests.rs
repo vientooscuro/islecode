@@ -5,7 +5,7 @@ use gpui::{Entity, TestAppContext, VisualTestContext};
 use std::sync::mpsc::{Receiver, channel};
 
 fn login(id: &str, production: bool) -> Value {
-    json!({ "sources": [{ "id": id, "name": "Shop", "engine": "sqlite", "production": production, "key": "address-1" }] })
+    json!({ "sources": [{ "id": id, "name": "Shop", "engine": "sqlite", "production": production, "key": "address-1", "place": "/data/shop.db" }] })
 }
 
 fn project<'a>(folder: &Folder, production: bool, cx: &'a mut TestAppContext) -> (Entity<Workbench>, Host, &'a mut VisualTestContext) {
@@ -134,7 +134,15 @@ fn a_publish_shows_the_difference(cx: &mut TestAppContext) {
     let (wb, host, cx) = project(&folder, false, cx);
     let turn = working(&wb, cx);
     let publish = |old: &str| DataRequest::Publish { source: "login-1".into(), item: json!({ "schema": "crm", "name": "people" }), old: old.into(), new: "phone".into() };
+    let unread = send(&wb, &turn, publish("mail"), cx);
+    assert_eq!(unread.try_recv().unwrap(), "Read the source of this object first.");
+    assert!(asked(&host).is_none(), "a refusal would tell something about the code");
+    let shared = send(&wb, &turn, DataRequest::Source { source: "login-1".into(), item: json!({ "schema": "crm", "name": "people" }) }, cx);
+    assert!(asked(&host).is_none(), "code is asked for like rows");
+    click("agents-change-apply", cx);
     let current = json!({ "text": "select\n  name,\n  mail\nfrom crm.people", "revision": "r1" });
+    respond(&host, "source", current.clone(), cx);
+    assert!(shared.try_recv().unwrap().contains("from crm.people"));
     let missing = send(&wb, &turn, publish("fax"), cx);
     respond(&host, "source", current.clone(), cx);
     assert!(missing.try_recv().unwrap().contains("not in the current source"));
@@ -154,4 +162,45 @@ fn a_dangerous_statement_is_marked() {
     assert!(marked("delete from people") && marked("UPDATE people SET a = 1") && marked("drop table people") && marked("alter table people drop column a"));
     assert!(!marked("delete from people where id = 1") && !marked("insert into people values (1)") && !marked("alter table people add column a int"));
     assert!(marked("delete from people -- where id = 1"), "a comment is no condition");
+    assert!(marked("with x as (select 1 where true) delete from people"), "another statement's WHERE is no condition");
+    assert!(marked("with gone as (delete from people returning id) select * from gone where id = 1"));
+    assert!(!marked("with x as (select 1 as id) update people set a = 1 where id in (select id from x)"));
+    assert!(!marked("insert into people values (1) on conflict (id) do update set a = 2"));
+    assert!(!marked("create table orders (person int references people(id) on delete cascade)"));
+    assert!(marked("do $$ begin null; end $$") && marked("vacuum"));
+}
+
+#[gpui::test]
+fn a_chat_keeps_its_own_database_and_the_users_choice(cx: &mut TestAppContext) {
+    let folder = Folder::new("agent-project-identity");
+    let (wb, _host, cx) = project(&folder, false, cx);
+    wb.update(cx, |wb, cx| {
+        wb.agent_chat.sources.open = Some(("login-1".into(), "people".into()));
+        assert_eq!(wb.agent_open_object().as_deref(), Some("db1:people"));
+        wb.agent_chat.sources.open = Some(("other".into(), "salaries".into()));
+        assert_eq!(wb.agent_open_object(), None, "a database the chat does not have stays unnamed");
+
+        // Another address under the same name is another database.
+        wb.agent_chat.active_mut().turns.push(Turn::default());
+        let mut other = login("login-2", false);
+        other["sources"][0]["key"] = json!("address-2");
+        wb.agent_project_sources(&other, cx);
+        assert_eq!(wb.agent_chat.active().sources[0].id, "login-1");
+
+        // A removed database does not come back with the next login.
+        assert!(wb.agent_chat.add(Provider::Claude));
+        assert_eq!(wb.agent_chat.active().sources[0].id, "login-2");
+        wb.remove_agent_source("login-2");
+        other["sources"][0]["id"] = json!("login-3");
+        wb.agent_project_sources(&other, cx);
+        assert!(wb.agent_chat.active().sources.is_empty());
+
+        // The mark of the project's entry counts, not the one a chat still holds.
+        let attached = wb.agent_chat.project[0].source.clone();
+        wb.set_agent_reads(std::slice::from_ref(&attached), true);
+        assert!(wb.agent_reads_granted(std::slice::from_ref(&attached)));
+        other["sources"][0]["production"] = json!(true);
+        wb.agent_project_sources(&other, cx);
+        assert!(!wb.agent_reads_granted(&[attached]));
+    });
 }

@@ -530,8 +530,22 @@ fn runs_code(value: &Value) -> bool {
     }
 }
 
+/// `statement_words` with the depth of the parentheses around each.
+pub(in crate::workbench) fn nested_words(text: &str, engine: &str) -> Result<Vec<(String, usize)>, String> {
+    let (mut words, mut depth) = (Vec::new(), 0usize);
+    for piece in super::sql::pieces(text, engine)? {
+        match piece.kind {
+            Kind::Mark('(') => depth += 1,
+            Kind::Mark(')') => depth = depth.saturating_sub(1),
+            Kind::Word { qualified: false } => words.push((text[piece.range].to_uppercase(), depth)),
+            _ => (),
+        }
+    }
+    Ok(words)
+}
+
 /// The bare words of one statement in upper case, without comments, literals, quoted names and qualified names.
-pub(in crate::workbench) fn statement_words(text: &str, engine: &str) -> Result<Vec<String>, String> {
+fn statement_words(text: &str, engine: &str) -> Result<Vec<String>, String> {
     let mut words = Vec::new();
     let mut ended = false;
     for piece in super::sql::pieces(text, engine)? {

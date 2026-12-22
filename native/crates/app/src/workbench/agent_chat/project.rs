@@ -20,6 +20,8 @@ pub(super) struct Known {
     source: Source,
     /// Names what the login reaches, so a grant ends when the connection is edited to reach something else.
     key: String,
+    /// The address, for the user only.
+    place: String,
 }
 
 enum Act {
@@ -43,16 +45,26 @@ pub(super) struct Change {
     reply: Sender<String>,
 }
 
-/// Why a statement deserves a second look.
+/// Why a statement deserves a second look. What is not recognized as a bounded write gets a warning too.
 fn warning(text: &str, engine: &str) -> Option<String> {
-    let words = agent_runtime::statement_words(text, engine).ok()?;
-    let has = |word: &str| words.iter().any(|known| known == word);
-    let first = words.first()?;
-    match first.as_str() {
-        "DELETE" | "UPDATE" if !has("WHERE") => Some("This statement has no WHERE. It changes every row.".into()),
-        "DROP" | "TRUNCATE" => Some("This deletes data for good.".into()),
-        "ALTER" if has("DROP") => Some("This deletes data for good.".into()),
-        _ => None,
+    let unknown = || Some("IsleCode cannot tell what this statement changes. Read it closely.".to_owned());
+    let Ok(words) = agent_runtime::nested_words(text, engine) else { return unknown() };
+    let before = |index: usize| index.checked_sub(1).map_or("", |index| words[index].0.as_str());
+    if words.iter().enumerate().any(|(index, (word, _))| word == "TRUNCATE" || (word == "DROP" && before(index) != "NOT")) {
+        return Some("This deletes data for good.".into());
+    }
+    let unbounded = words.iter().enumerate().any(|(index, (word, depth))| {
+        // ON DELETE and ON UPDATE describe a key, the others belong to an INSERT.
+        matches!(word.as_str(), "UPDATE" | "DELETE")
+            && !matches!(before(index), "ON" | "DO" | "KEY" | "FOR" | "OR")
+            && !words[index + 1..].iter().take_while(|(_, inner)| inner >= depth).any(|(word, inner)| word == "WHERE" && inner == depth)
+    });
+    if unbounded {
+        return Some("This statement has no WHERE of its own. It changes every row.".into());
+    }
+    match words.first().map(|(word, _)| word.as_str()) {
+        Some("INSERT" | "UPDATE" | "DELETE" | "WITH" | "CREATE" | "ALTER") => None,
+        _ => unknown(),
     }
 }
 
@@ -124,16 +136,19 @@ impl Workbench {
         let known = |value: &Value| {
             Some(Known {
                 source: parse(value)?,
-                key: value["key"].as_str().filter(|key| key.len() <= 128)?.to_owned(),
+                key: value["key"].as_str().filter(|key| !key.is_empty() && key.len() <= 128)?.to_owned(),
+                place: one_line(value["place"].as_str().unwrap_or_default(), 200),
             })
         };
         self.agent_chat.project = reply["sources"].as_array().into_iter().flatten().take(super::source::MAX_SOURCES).filter_map(known).collect();
-        let AgentChat { project, chats, .. } = &mut *self.agent_chat;
+        let AgentChat { project, chats, logins, .. } = &mut *self.agent_chat;
+        logins.extend(project.iter().map(|known| (known.source.id.clone(), known.key.clone())));
         for session in chats.iter_mut().filter(|session| session.job.is_none() && session.shared.is_none() && !session.loading) {
             let fresh = session.turns.is_empty() && session.connecting.is_none();
-            for Known { source, .. } in project.iter() {
-                // A chat with messages gets the new login of a database it has, never another database.
-                if fresh || session.sources.iter().any(|attached| attached.same(source)) {
+            for Known { source, key, .. } in project.iter() {
+                // A chat with messages gets the new login of a database it has, never another one of that name.
+                let has = session.sources.iter().any(|attached| logins.get(&attached.id) == Some(key));
+                if has || (fresh && !session.declined.contains(key)) {
                     let _ = session.add_source(source.clone());
                 }
             }
@@ -142,9 +157,23 @@ impl Workbench {
         cx.notify();
     }
 
-    /// The table or UserView in the active editor, by the name the agent uses.
-    pub(super) fn agent_open_object(&self, reported: Option<&str>) -> Option<String> {
-        self.database_project.then(|| self.open_user_view().or_else(|| reported.map(str::to_owned))).flatten().map(|name| one_line(&name, 200))
+    /// The table or UserView in the active editor, by the name the agent uses. Only of a database the chat has.
+    pub(super) fn agent_open_object(&self) -> Option<String> {
+        if !self.database_project {
+            return None;
+        }
+        let sources = &self.agent_chat.active().sources;
+        let (source, name) = match self.open_user_view() {
+            Some((name, connection)) => {
+                let views = |source: &&Source| source.engine == "ozma";
+                let mut known = self.agent_chat.project.iter().map(|known| &known.source).filter(views);
+                let only = known.next().filter(|_| known.next().is_none());
+                (only.or_else(|| self.agent_chat.project.iter().map(|known| &known.source).filter(views).find(|source| source.name == connection))?.id.clone(), name)
+            }
+            None => self.agent_chat.sources.open.clone()?,
+        };
+        let alias = &sources.iter().find(|attached| attached.id == source)?.alias;
+        Some(format!("{alias}:{}", one_line(&name, 200)))
     }
 
     fn agent_grants(&self) -> Vec<String> {
@@ -152,13 +181,21 @@ impl Workbench {
         storage.get(GRANTS).and_then(|text| serde_json::from_str(text).ok()).unwrap_or_default()
     }
 
+    /// The project's own entry decides: the mark of an attached source can be older.
     fn grant_key(&self, source: &Source) -> Option<&str> {
-        self.agent_chat.project.iter().find(|known| known.source.id == source.id).map(|known| known.key.as_str())
+        let known = self.agent_chat.project.iter().find(|known| known.source.id == source.id)?;
+        (!known.source.production && !source.production).then_some(known.key.as_str())
+    }
+
+    /// Remembers that this chat should stay without the database.
+    pub(super) fn decline_agent_source(&mut self, id: &str) {
+        let key = self.agent_chat.project.iter().find(|known| known.source.id == id).map(|known| known.key.clone());
+        self.agent_chat.active_mut().declined.extend(key);
     }
 
     /// Whether these can be allowed for the whole project: its own databases, none of them production.
     pub(super) fn agent_grantable(&self, sources: &[Source]) -> bool {
-        self.database_project && sources.iter().all(|source| !source.production && self.grant_key(source).is_some())
+        self.database_project && sources.iter().all(|source| self.grant_key(source).is_some())
     }
 
     pub(super) fn agent_reads_granted(&self, sources: &[Source]) -> bool {
@@ -211,9 +248,19 @@ impl Workbench {
                 let request = json!({ "type": "apply", "source": id, "text": text });
                 self.propose_agent_change(key, worker, title, text, Change { source, act: Act::Apply(request), warning, reply }, cx);
             }
+            // A refusal says something about the code, so it is only given to a chat that has read it.
+            DataRequest::Publish { item, .. } if !self.agent_reads_granted(std::slice::from_ref(&source)) && !self.agent_shares_code(key, &id, &item) => {
+                self.agent_step(key, worker, &format!("Blocked · Publish · {} was not read in this turn", object_name(&item)), cx);
+                let _ = reply.send("Read the source of this object first.".into());
+            }
             DataRequest::Publish { item, old, new, .. } => self.prepare_agent_publish(key, worker, source, item, old, new, reply, cx),
             _ => {}
         }
+    }
+
+    fn agent_shares_code(&self, key: &str, source: &str, item: &Value) -> bool {
+        let job = self.agent_chat.find(key).and_then(|session| session.job.as_ref());
+        job.is_some_and(|job| job.share_code.iter().any(|(id, name)| id == source && *name == object_name(item)))
     }
 
     /// Sends a request that needs no approval and passes its answer on as text.
@@ -308,7 +355,12 @@ impl Workbench {
         }
         let request = match change.act {
             Act::Apply(request) => request,
-            Act::Share(request) => return self.ask_agent_project(key, &worker, permission.title, request, change.reply, source_text, cx),
+            Act::Share(request) => {
+                if let Some(job) = self.agent_chat.find_mut(key).and_then(|session| session.job.as_mut()) {
+                    job.share_code.push((change.source.id.clone(), object_name(&request["item"])));
+                }
+                return self.ask_agent_project(key, &worker, permission.title, request, change.reply, source_text, cx);
+            }
         };
         self.agent_step(key, &worker, &format!("Applied · {}\n{}", permission.title, permission.detail), cx);
         let ticket = new_key();
@@ -353,6 +405,7 @@ impl Workbench {
             .child(button("agents-change-deny", "Deny", false))
             .child(button("agents-change-apply", if shares { "Share Code" } else { "Apply" }, true))
             .child(self.chip_button("agents-stop", "Stop", false, cx, |wb, _, cx| wb.stop_active_agent(cx)));
+        let place = self.agent_chat.project.iter().find(|known| known.source.id == change.source.id).map_or("", |known| known.place.as_str());
         let line = div().flex().flex_none().items_center().gap_2().px_3().py_1().text_size(px(12.)).text_color(self.foreground_or("descriptionForeground"));
         div()
             .flex_1()
@@ -360,7 +413,7 @@ impl Workbench {
             .flex()
             .flex_col()
             .child(
-                line.child(div().min_w_0().truncate().child(format!("{} · {}", change.source.name, change.source.engine_label())))
+                line.child(div().min_w_0().truncate().child([change.source.name.as_str(), change.source.engine_label(), place].into_iter().filter(|part| !part.is_empty()).collect::<Vec<_>>().join(" · ")))
                     .children(change.source.production.then(|| self.agent_production_label("agents-change-production"))),
             )
             .child(self.agent_detail(if shares { permission.title.clone() } else { format!("Proposed Change · {}", permission.title) }, permission.detail.clone(), &[], window, cx))

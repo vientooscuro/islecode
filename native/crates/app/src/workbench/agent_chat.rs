@@ -139,6 +139,8 @@ struct Job {
     sources: Vec<String>,
     /// The ids of the sources whose rows the user shares until the turn ends.
     share_rows: Vec<String>,
+    /// The code the user let this turn read, by source and name.
+    share_code: Vec<(String, String)>,
     extension: Option<ExtensionLaunch>,
     peer: Option<ExtensionLaunch>,
 }
@@ -152,6 +154,7 @@ impl Job {
             allow_reads: false,
             sources: Vec::new(),
             share_rows: Vec::new(),
+            share_code: Vec::new(),
             extension: None,
             peer: None,
         }
@@ -224,6 +227,8 @@ struct Session {
     sources: Vec<agent_runtime::Source>,
     /// The number in the alias of the last source. One is never given twice, so an earlier message stays true.
     aliases: usize,
+    /// The project's databases the user removed from this chat, by their key.
+    declined: Vec<String>,
     connecting: Option<source::Connecting>,
     reconnect: Option<source::Reconnect>,
     suggested: Option<start::Suggested>,
@@ -265,6 +270,7 @@ impl Session {
             attachments: Vec::new(),
             sources: Vec::new(),
             aliases: 0,
+            declined: Vec::new(),
             connecting: None,
             reconnect: None,
             suggested: None,
@@ -436,6 +442,8 @@ pub(super) struct AgentChat {
     sources: source::Sources,
     /// The connected databases of a database project, which every new chat gets.
     project: Vec<project::Known>,
+    /// The keys of earlier logins, to tell a new login from another database of the same name.
+    logins: std::collections::HashMap<String, String>,
     /// Changes the user applied, until the extension fetches them, by ticket.
     approved: std::collections::HashMap<String, serde_json::Value>,
     pub(super) start: start::Start,
@@ -468,6 +476,7 @@ impl AgentChat {
             query_hidden: false,
             sources: Default::default(),
             project: Vec::new(),
+            logins: Default::default(),
             approved: Default::default(),
             start: start::Start::new(cx),
             browser: browse::Browser::new(cx),
@@ -815,7 +824,7 @@ impl Workbench {
         let shared = session.shared.clone();
         let sources = session.sources.clone();
         let project = self.database_project && !sources.is_empty();
-        let open = self.agent_open_object(self.agent_chat.sources.open.as_deref());
+        let open = self.agent_open_object();
         let plain = sources.is_empty();
         job.sources = sources.iter().map(|source| source.id.clone()).collect();
         let mut request = Request {

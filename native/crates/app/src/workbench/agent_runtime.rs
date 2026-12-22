@@ -19,7 +19,7 @@ pub(super) use media::ImageAttachment;
 mod capabilities;
 pub(super) use capabilities::provider_status;
 mod data;
-pub(super) use data::{DataRequest, Input, Presentation, Project, Query, Source, ViewKind, check as check_query, hidden, statement_words};
+pub(super) use data::{DataRequest, Input, Presentation, Project, Query, Source, ViewKind, check as check_query, hidden, nested_words};
 mod sql;
 pub(super) use sql::{Line as QueryLine, lines as query_lines};
 mod steps;

@@ -23,7 +23,7 @@ pub(super) struct Sources {
     /// The project's connections that are not open now, recent first. An older extension has none.
     pub saved: Vec<Source>,
     /// The object in the active tab of the Databases extension.
-    pub open: Option<String>,
+    pub open: Option<(String, String)>,
 }
 
 pub(super) struct Connecting {
@@ -147,7 +147,7 @@ impl Workbench {
             Sources {
                 connected: list("sources"),
                 saved: list("saved"),
-                open: reply["active"]["object"].as_str().map(str::to_owned),
+                open: reply["active"]["source"].as_str().zip(reply["active"]["object"].as_str()).map(|(source, name)| (source.to_owned(), name.to_owned())),
             }
         }
     }
@@ -177,7 +177,7 @@ impl Workbench {
         session.notice = session.add_source(source).err();
     }
 
-    fn remove_agent_source(&mut self, id: &str) {
+    pub(super) fn remove_agent_source(&mut self, id: &str) {
         let session = self.agent_chat.active_mut();
         if session.job.is_some() {
             session.notice = Some(BUSY.into());
@@ -185,6 +185,7 @@ impl Workbench {
         }
         session.sources.retain(|source| source.id != id);
         session.notice = None;
+        self.decline_agent_source(id);
     }
 
     /// The picker's rows for data, a way to the Databases panel when there is nothing else.
