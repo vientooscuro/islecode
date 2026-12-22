@@ -145,15 +145,7 @@ function removals(platform: Platform, placed: Placed[]): Placed[] {
 
 const PLATFORM_KEY = { mac: 'mac', win: 'win', linux: 'linux' } as const;
 
-/** The rule without the keys that an extra binding takes everywhere the rule holds. */
-function withoutHiddenKeys(rule: Keybinding, extra: Keybinding[]): Keybinding {
-	if (rule.command.startsWith('-')) return rule;
-	const hidden = (platform: Platform) => extra.some(later => later[platform] !== undefined && later[platform] === rule[platform] && `${rule.when} && `.startsWith(`${later.when} && `));
-	return { ...rule, ...Object.fromEntries(PLATFORMS.filter(hidden).map(platform => [platform, undefined])) };
-}
-
 export function keybindings(shortcuts: Shortcuts): Keybinding[] {
-	const extra: Keybinding[] = extraBindings.map(rule => ({ ...rule, when: and(IDEA, rule.when) }));
 	const result: { slot: string; rule: Keybinding }[] = [];
 	const perPlatform = PLATFORMS.map(platform => {
 		const placed = place(shortcuts, platform);
@@ -184,9 +176,8 @@ export function keybindings(shortcuts: Shortcuts): Keybinding[] {
 	const position = (slot: string) => Number(slot.split('/')[2]) || 0;
 	return result.map((entry, written) => ({ ...entry, written }))
 		.sort((a, b) => order.get(a.slot)! - order.get(b.slot)! || (a.slot.startsWith('remove/') ? 0 : index(a.slot) - index(b.slot) || position(b.slot) - position(a.slot)) || a.written - b.written)
-		.map(entry => withoutHiddenKeys(entry.rule, extra))
-		.filter(rule => PLATFORMS.some(platform => rule[platform]))
-		.concat(extra);
+		.map(entry => entry.rule)
+		.concat(extraBindings.map(rule => ({ ...rule, when: IDEA })));
 }
 
 const matches = (pattern: string, action: string) => new RegExp(`^${pattern.split('*').map(part => part.replace(/[.$+-]/g, '\\$&')).join('.*')}$`).test(action);

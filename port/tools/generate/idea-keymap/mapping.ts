@@ -17,6 +17,11 @@ export interface Rule {
 	primaryKey?: string;
 }
 
+/** Product shortcuts without an IDEA action. */
+export const extraBindings = [
+	{ command: 'islecode.toolWindow.agents', mac: 'cmd+8', win: 'alt+8', linux: 'alt+8' },
+];
+
 /** No condition of its own. */
 const ANYWHERE = '';
 const EDITOR = 'editorTextFocus';
@@ -26,16 +31,6 @@ const ENTER = `${EDIT} && !suggestWidgetVisible && !commentEditorFocused && !isM
 const SELECTION = `${EDIT} && editorHasSelection`;
 const GHOST_TEXT = `${EDIT} && cursorBeforeGhostText && inlineSuggestionVisible && !accessibilityModeEnabled`;
 const FOLDING = 'editorTextFocus && foldingEnabled';
-/** Product shortcuts: without an IDEA action, or the owner's choice over IDEA's key. They come last, so they win. */
-export const extraBindings: { command: string; mac?: string; win?: string; linux?: string; when?: string }[] = [
-	{ command: 'islecode.toolWindow.agents', mac: 'cmd+8', win: 'alt+8', linux: 'alt+8' },
-	{ command: 'editor.fold', mac: 'cmd+,', when: FOLDING },
-	{ command: 'editor.unfold', mac: 'cmd+.', when: FOLDING },
-	{ command: 'editor.action.fontZoomOut', mac: 'cmd+numpad_subtract', when: EDITOR },
-	{ command: 'editor.action.fontZoomOut', mac: 'cmd+-', when: EDITOR },
-	{ command: 'editor.action.fontZoomIn', mac: 'cmd+numpad_add', when: EDITOR },
-	{ command: 'editor.action.fontZoomIn', mac: 'cmd+=', when: EDITOR },
-];
 const CODE_ACTIONS = `editorHasCodeActionsProvider && ${EDIT}`;
 const EXPLORER = 'filesExplorerFocus && foldersViewVisible && !inputFocus';
 const LIST = 'listFocus && !inputFocus';
