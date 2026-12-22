@@ -43,6 +43,9 @@ pub(in crate::workbench) fn command_icon(id: &str) -> Option<&'static str> {
         ("jupyter.", "notebook"),
         ("workbench.extensions", "extensions"),
         ("workbench.view.extensions", "extensions"),
+        ("extension.js-debug", "debug-alt"),
+        ("extension.node-debug", "debug-alt"),
+        ("extension.pwa", "debug-alt"),
         ("extension.", "extensions"),
         ("workbench.action.files", "file"),
         ("workbench.files", "file"),
@@ -108,7 +111,14 @@ pub(in crate::workbench) fn command_icon(id: &str) -> Option<&'static str> {
         ("workbench.action.", "layout"),
         ("workbench.", "layout"),
     ];
-    AREAS.iter().find(|(prefix, _)| id.starts_with(prefix)).map(|(_, icon)| *icon)
+    /// What an extension's command is about, when its id says it.
+    const TOPICS: &[(&str, &str)] = &[("test", "beaker"), ("debug", "debug-alt"), ("git", "git-branch"), ("terminal", "terminal"), ("agent", "sparkle"), ("theme", "symbol-color"), ("setting", "settings-gear"), ("format", "wand")];
+    let area = AREAS.iter().find(|(prefix, _)| id.starts_with(prefix)).map(|(_, icon)| *icon);
+    area.or_else(|| {
+        let id = id.to_ascii_lowercase();
+        TOPICS.iter().find(|(topic, _)| id.contains(topic)).map(|(_, icon)| *icon)
+    })
+    .or_else(|| id.contains('.').then_some("extensions"))
 }
 
 /// Xcode's letters and color for a kind of symbol, by its codicon.
@@ -189,7 +199,7 @@ mod tests {
         let icon = |id| command_icon(id);
         assert_eq!(["git.checkout", "workbench.action.terminal.new", "editor.action.formatDocument", "editor.action.rename"].map(icon), [Some("git-branch"), Some("terminal"), Some("wand"), Some("edit")]);
         assert_eq!(icon("workbench.action.toggleSidebarVisibility"), Some("layout"));
-        assert_eq!(icon("someExtension.run"), None);
+        assert_eq!(["affectedTests.run", "someExtension.run", "noop"].map(icon), [Some("beaker"), Some("extensions"), None]);
     }
 
     #[test]

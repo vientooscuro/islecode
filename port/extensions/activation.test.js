@@ -18,6 +18,7 @@ const EAGER = {
 	'ios-environment': 'status bar error for a broken Apple toolchain or a full disk',
 	xcode: 'the one search of the folder for an Xcode project; it activates its companions',
 	'xcode-previews': 'as app-log',
+	'zed-support': 'starts the servers of installed Zed extensions; loads its language client with the first one',
 };
 /** Each glob is a walk of the whole folder at startup, one per extension. */
 const MAY_SEARCH = new Set(['xcode']);

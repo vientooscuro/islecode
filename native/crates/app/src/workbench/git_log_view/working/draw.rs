@@ -1,5 +1,6 @@
 //! Git log working copy list, status summary and staged commit editor.
 
+use super::super::super::fields::Place;
 use super::*;
 use gpui::Toggled;
 
@@ -235,9 +236,10 @@ impl Workbench {
         let invalid = pane.amend.as_ref().is_some_and(|target| !target.matches(changes));
         let field = |field: GitField, placeholder: &'static str, id: &'static str, cx: &mut Context<Self>| {
             let focused = self.git.field(field).focus.is_focused(window);
-            let border = self.color(if focused { "focusBorder" } else { "input.border" });
-            div().debug_selector(move || id.to_owned()).flex().items_center().h(px(29.)).flex_none().px(px(7.)).gap(px(4.)).rounded(px(4.)).border_1()
-                .border_color(border).bg(self.color("input.background")).text_color(self.foreground_or("input.foreground"))
+            let border = self.field_border(focused, None, self.color("input.border"));
+            div().debug_selector(move || id.to_owned()).flex().items_center().h(px(29.)).flex_none().px(px(7.)).gap(px(4.)).border_1()
+                .map(|input| self.field_corners(input, if field == GitField::Summary { Place::First } else { Place::Last }, 4.))
+                .border_color(border).bg(self.field_fill(focused)).text_color(self.foreground_or("input.foreground"))
                 .child(self.input_text(InputId::Git(field), InputLook { password: false, placeholder: Some(placeholder.into()), focused }, cx))
         };
         let length = pane.summary.input.value.chars().count();
@@ -248,7 +250,7 @@ impl Workbench {
         let shown = changes.clone();
         div().id("git-working-editor").flex().flex_col().flex_none().p(px(8.)).gap(px(6.)).border_t_1().border_color(self.git_line())
             .when(invalid, |editor| editor.child(div().text_color(self.color("errorForeground")).child("HEAD Changed. Select Amend Again.")))
-            .child(summary).child(body).child(row)
+            .child(div().flex().flex_col().flex_none().gap(px(self.field_gap(6.))).child(summary).child(body)).child(row)
             .on_key_down(cx.listener(move |workbench, event: &KeyDownEvent, window, cx| {
                 let modifiers = event.keystroke.modifiers;
                 if workbench.input_composing() { return; }

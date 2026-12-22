@@ -142,7 +142,7 @@ impl Workbench {
                     workbench.execute_command(command, Vec::new(), window, cx);
                 }))
         };
-        let border = if focused { self.color("focusBorder") } else { self.theme.color("input.border").unwrap_or(self.color("input.background")) };
+        let border = self.field_border(focused, None, self.theme.color("input.border").unwrap_or(self.color("input.background")));
         let input = div()
             .w(px(180.))
             .h(px(24.))
@@ -154,7 +154,7 @@ impl Workbench {
             .border_1()
             .rounded(px(4.))
             .cursor_text()
-            .bg(self.color("input.background"))
+            .bg(self.field_fill(focused))
             .border_color(border)
             .text_color(self.foreground_or("input.foreground"))
             .child(div().flex_1().min_w_0().h_full().flex().child(text))

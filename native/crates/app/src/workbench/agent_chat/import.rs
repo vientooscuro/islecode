@@ -362,6 +362,7 @@ mod tests {
                     persist: true,
                     session_key: new_key(),
                     worktree: None,
+                    effort: None,
                     replay: None,
                     sources: Vec::new(),
                     project: None,
@@ -709,10 +710,16 @@ impl Session {
             } else {
                 None
             };
+            // A turn that ran here keeps its steps and cards, which the log does not give back.
+            let mut known = std::mem::take(&mut self.turns);
             self.turns = item
                 .turns
                 .iter()
                 .map(|(q, a)| {
+                    let same = |t: &Turn| t.complete && t.question.as_str() == q && t.finished.as_deref() == Some(a.as_str());
+                    if let Some(index) = known.iter().position(same) {
+                        return known.remove(index);
+                    }
                     let mut t = Turn {
                         question: q.clone().into(),
                         answer: a.clone(),

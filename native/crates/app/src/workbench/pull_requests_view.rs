@@ -590,7 +590,7 @@ impl Workbench {
 
     fn pull_requests_search(&self, window: &Window, cx: &mut Context<Self>) -> Div {
         let focused = self.pull_requests.search_focus.is_focused(window);
-        let border = if focused { self.color("focusBorder") } else { self.theme.color("input.border").unwrap_or(self.color("input.background")) };
+        let border = self.field_border(focused, None, self.theme.color("input.border").unwrap_or(self.color("input.background")));
         let input = div()
             .h(px(28.))
             .flex()
@@ -598,7 +598,7 @@ impl Workbench {
             .px(px(4.))
             .border_1()
             .rounded(px(4.))
-            .bg(self.color("input.background"))
+            .bg(self.field_fill(focused))
             .border_color(border)
             .text_color(self.foreground_or("input.foreground"))
             .debug_selector(|| "pull-requests-search".into())

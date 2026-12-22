@@ -475,7 +475,7 @@ impl Workbench {
     pub(super) fn testing_filter_box(&self, window: &Window, cx: &mut Context<Self>) -> Div {
         let filter = &self.testing_view.filter;
         let focused = filter.focus.is_focused(window);
-        let border = if focused { self.color("focusBorder") } else { self.theme.color("input.border").unwrap_or(gpui::transparent_black().into()) };
+        let border = self.field_border(focused, None, self.theme.color("input.border").unwrap_or(gpui::transparent_black().into()));
         // `updateFilterActiveState`: checked while a test is hidden.
         let checked = !self.testing.excluded.is_empty();
         let foreground = if checked { self.foreground_or("inputOption.activeForeground") } else { self.foreground_or("icon.foreground") };
@@ -507,7 +507,7 @@ impl Workbench {
             .rounded(px(4.))
             .border_1()
             .border_color(border)
-            .bg(self.color("input.background"))
+            .bg(self.field_fill(focused))
             .text_color(self.foreground_or("input.foreground"))
             .cursor_text()
             .child(div().flex_1().min_w_0().h(px(20.)).flex().text_size(px(13.)).child(self.input_text(InputId::TestingFilter, look, cx)))

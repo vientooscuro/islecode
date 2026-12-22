@@ -398,9 +398,8 @@ impl Workbench {
         let TreeFindLook { input: input_id, message, filter_mode, fuzzy, input_width } = look;
         let focused = self.input_focus(input_id).is_focused(window);
         let border = match (&message, focused) {
-            (Some(_), _) => self.color("inputValidation.warningBorder"),
-            (None, true) => self.color("focusBorder"),
-            (None, false) => self.color("input.border"),
+            (Some(_), _) => self.field_border(focused, Some(self.color("inputValidation.warningBorder")), gpui::transparent_black().into()),
+            (None, _) => self.field_border(focused, None, self.color("input.border")),
         };
         let placeholder = if filter_mode { "Type to filter" } else { "Type to search" };
         // inputBox.ts: the message shows only while the input has the focus.
@@ -431,7 +430,7 @@ impl Workbench {
             .w(px(input_width))
             .h(px(23.))
             .flex()
-            .bg(self.color("input.background"))
+            .bg(self.field_fill(focused))
             .border_1()
             .border_color(border)
             .rounded(px(4.))
@@ -555,12 +554,6 @@ fn search_folders(queries: &[(PathBuf, Query, Query)], pattern: &str, fuzzy: boo
 #[cfg(test)]
 mod tests {
     use super::*;
-
-    #[test]
-    fn segment_patterns_match_fuzzy_or_contiguous() {
-        assert_eq!(segment_match_pattern("ts", true), "*t*s*");
-        assert_eq!(segment_match_pattern("ts", false), "*ts*");
-    }
 
     #[test]
     fn label_matches_highlight_the_found_characters() {

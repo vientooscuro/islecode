@@ -29,7 +29,6 @@ const HEADING_HEIGHT: f32 = 28.;
 const RULE_HEIGHT: f32 = 9.;
 const EMPTY_HEIGHT: f32 = 44.;
 /// The reasoning effort under the models, with the space over it.
-#[allow(dead_code, reason = "the Agents panel draws a bar this high")]
 pub(super) const EFFORT_HEIGHT: f32 = 62.;
 const EFFORT_GAP: f32 = 6.;
 /// The border, the padding and the progress bar.
@@ -404,6 +403,7 @@ impl Workbench {
             .children(message.map(|message| self.popover_message_line(input, message.to_owned())))
             .when(input.kind != Kind::Widget, |frame| frame.child(self.quick_input_progress(input)))
             .children(list)
+            .children((look == Look::Models).then(|| self.agent_effort_bar(cx)))
             .when(input.kind == Kind::Widget, |frame| frame.track_focus(&self.quick_inputs.focus).children(self.icon_picker_quick_widget(width, window, cx)))
             .into_any_element()
     }
@@ -565,7 +565,7 @@ impl Workbench {
         let mark = if focused { text } else { self.foreground_or("textLink.foreground") };
         let check = (row.item.picked && !many).then(|| self.icon("check", 16., 14., mark));
         let checkbox = many.then(|| self.checkbox(row.checked, false).rounded(px(5.)).debug_selector(move || format!("quick-input-row-check-{position}")).when(!row.item.pickable, |check| check.opacity(0.4)));
-        let keys = (!row.item.keybinding.is_empty()).then(|| self.keybinding_label(&row.item.keybinding, focused, hovered).flex_none());
+        let keys = (!row.item.keybinding.is_empty()).then(|| self.popover_keys(&row.item.keybinding, &tones));
         let entry = div()
             .id(("popover-row", index))
             .debug_selector(move || format!("popover-row-{position}"))
@@ -687,7 +687,12 @@ impl Workbench {
             return Some(self.icon_tile(if folder { "folder" } else { "file" }, self.tint_of("folder"), size, tones.text, tones.focused).into_any_element());
         }
         if let Some(language) = &item.language_icon {
-            let icon = self.file_icons.as_ref().and_then(|icons| icons.language_icon(language, self.theme.kind, 15., size, tones.muted));
+            // An icon theme knows a language by its files, few of them by its name too.
+            let sample = self.languages.extensions(language).first().map(|extension| std::path::PathBuf::from(format!("sample{extension}")));
+            let icon = self.file_icons.as_ref().and_then(|icons| match sample {
+                Some(file) => icons.file_icon(&file, language, self.theme.kind, 15., size, tones.muted),
+                None => icons.language_icon(language, self.theme.kind, 15., size, tones.muted),
+            });
             return Some(box_of(icon.unwrap_or_else(div).into_any_element()));
         }
         let tile = |icon: &str, color: Option<Rgba>| match glyph::is_symbol_kind(icon) {
@@ -728,7 +733,7 @@ impl Workbench {
             .when(item.strikethrough, |name| name.line_through())
             .when(item.italic, |name| name.italic());
         let description = item.description.as_ref().filter(|text| !text.is_empty());
-        let current = look == Look::Branches && detail.is_some() && self.is_checked_out(item.label.as_str());
+        let current = look == Look::Branches && self.is_checked_out(item.label.as_str());
         let badge = current.then(|| {
             let accent = self.foreground_or("textLink.foreground");
             div().flex_none().h(px(17.)).px(px(6.)).rounded_full().flex().items_center().text_size(px(10.5)).font_weight(FontWeight::MEDIUM).bg(Rgba { a: 0.18, ..accent }).text_color(accent).child("Current")
@@ -746,6 +751,17 @@ impl Workbench {
         let line = div().w_full().min_w_0().flex().items_center().gap(px(8.)).child(name.when(values && badge.is_none(), |name| name.flex_1())).children(badge).when(values && current, |line| line.child(div().flex_1())).children(description);
         let detail = detail.map(|text| small(text, &row.detail_highlights).text_size(px(12.)).text_color(tones.muted));
         div().flex_1().min_w_0().flex().items_center().gap(px(10.)).children(picture).child(div().flex_1().min_w_0().flex().flex_col().gap(px(1.)).child(line).children(detail))
+    }
+
+    /// The keys of a command, a quiet cap each, the chords apart.
+    fn popover_keys(&self, chords: &[Vec<String>], tones: &Tones) -> Div {
+        let fill = Rgba { a: 0.08, ..tones.text };
+        let rim = self.theme.color("contrastBorder");
+        let key = |label: &String| {
+            let cap = div().h(px(19.)).min_w(px(19.)).px(px(5.)).flex().items_center().justify_center().rounded(px(5.)).bg(fill).text_size(px(11.5)).text_color(tones.muted);
+            cap.when_some(rim, |cap, rim| cap.border_1().border_color(rim)).child(label.clone())
+        };
+        div().flex_none().flex().items_center().gap(px(8.)).children(chords.iter().map(|chord| div().flex().gap(px(3.)).children(chord.iter().map(key))))
     }
 
     fn is_checked_out(&self, label: &str) -> bool {

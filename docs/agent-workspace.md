@@ -8,6 +8,7 @@ Names in bold, such as **Agents: Open Agents**, are commands. Run them from the 
 
 | You want to | Use |
 |---|---|
+| Choose a model and follow what an agent does | [Chats](#chats) |
 | Ask a question about a database | [Questions to databases](#questions-to-databases) |
 | Keep a result and refresh it later | [Tabs and boards](#tabs-and-boards) |
 | Work in a database or a CRM without a code project | [Database projects](#database-projects) |
@@ -41,6 +42,21 @@ Names in bold, such as **Agents: Open Agents**, are commands. Run them from the 
 | Review Map, Plans, Worktrees, Running Services, Permissions, Instructions, Agent Activity, Turn Checkpoints, Why This Line, Pull Request Brief, Migration Safety, Secret Guard, Already Exists, API Contract, Translations, Readable Logs | Nothing. Check Table Size in Migration Safety asks a database you connected |
 
 A button named Copy puts text on the clipboard. It goes to an agent only when you paste and send it.
+
+## Chats
+
+The problem: an agent works for a minute, and you want to see what it does without reading a log.
+
+Open Agents with Cmd+8 on macOS or Alt+8 on Linux and Windows, choose Codex or Claude Code and write a message. Enter sends it, Shift+Enter starts a new line.
+
+- **The model.** Press the model's name, or run **Agents: Select Model...**. The menu says what each model is for. At its foot is the reasoning effort: Auto leaves it to the provider, higher levels think longer and use more tokens. **Agents: Select Reasoning Effort...** does the same from the keyboard. A chat remembers both.
+- **The work.** While the agent works you see its thoughts, the files it reads, its edits, commands and queries, grouped by kind. When the answer is there, the work folds to one line. Press the line to open it, and a group to see the patch or the output.
+- **The answer.** Code blocks have Copy and Insert at Cursor. Insert at Cursor replaces the selection of the active editor, and Undo takes it back. Show Full Answer opens the answer on its own page, where you can select text.
+- **Your message.** Point at an earlier message to copy it or to write it anew.
+
+Example: start a worktree task with the branch button, ask for a change, and open Edited in the finished turn to read the patch.
+
+Limits: how much of its thinking a model shows is up to its provider. Codex often sends only the size. Thoughts and steps are not saved: after a restart a saved chat has its messages and answers.
 
 ## Questions to databases
 
