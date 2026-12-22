@@ -591,3 +591,27 @@ fn save_as_confirmations_follow_the_dialog_style(cx: &mut TestAppContext) {
     assert_eq!(saved.try_recv(), Ok(Some(false)), "Cancel keeps the file");
     assert_eq!(std::fs::read_to_string(&path).unwrap(), "old");
 }
+
+/// untitledTextEditorModel.ts constructor: `setLanguageId(preferredLanguageId)` is explicit, so the detection of its text
+/// is not even scheduled; without a language it is.
+#[gpui::test]
+fn a_requested_or_default_language_is_explicit(cx: &mut TestAppContext) {
+    let mut plain = untitled("requested-language", "{}", cx);
+    let requested = plain.create(json!({ "content": "[a]\nb = 1", "language": "javascript" }));
+    let free = plain.create(json!({ "content": "[a]\nb = 1" }));
+    let text = plain.create(json!({ "content": "[a]\nb = 1", "language": "plaintext" }));
+    let explicit = [&requested, &free, &text].map(|path| plain.explicit_language(path.to_str().unwrap()));
+    assert_eq!(explicit, [true, false, true]);
+    plain.new_untitled_file(Some("javascript"));
+    assert!(plain.explicit_language("Untitled-4"));
+    plain.new_untitled_file(None);
+    assert!(!plain.explicit_language("Untitled-5"));
+
+    let scheduled = |plain: &mut Untitled, path: &Path| {
+        let key = path.to_owned();
+        plain.workbench.update(plain.cx, |workbench, cx| workbench.language_detection_content_changed("untitled", &key, cx));
+        plain.read(|workbench| workbench.language_detection.detecting("untitled", path))
+    };
+    assert!(!scheduled(&mut plain, &requested));
+    assert!(scheduled(&mut plain, &free));
+}

@@ -373,6 +373,7 @@ impl Workbench {
         let uri = document.uri();
         let index = self.editors.open_model(document);
         self.editors.models[index].text_model_mut().add_host_reference(Instant::now());
+        self.set_preferred_untitled_language(&path, language.is_some());
         self.editors_changed(cx);
         // mainThreadDocuments.ts `_doCreateUntitled` tells the host the new document is dirty, whatever the model says.
         self.host.send("ExtHostDocuments", "$acceptDirtyStateChanged", vec![uri.clone(), json!(true)]);

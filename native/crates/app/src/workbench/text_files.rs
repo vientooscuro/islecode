@@ -177,8 +177,17 @@ impl Workbench {
         let document = TextDocument::untitled(&path, "", language.as_deref(), &self.languages, &self.settings.lock().unwrap());
         self.leave_locked_group("untitled", &path);
         self.editors.open(document, false);
+        self.set_preferred_untitled_language(&path, language.is_some());
         window.focus(&self.editor_focus, cx);
         self.editors_changed(cx);
+    }
+
+    /// untitledTextEditorModel.ts constructor: a preferred language is an explicit one (`hasLanguageSetExplicitly`),
+    /// so detection leaves it alone.
+    pub(super) fn set_preferred_untitled_language(&mut self, path: &Path, preferred: bool) {
+        if preferred {
+            self.text_files.preferred_languages.insert(("untitled".to_owned(), path.to_owned()));
+        }
     }
 
     /// untitledTextEditorService.ts `massageOptions` for a model without an associated file: `language`, else

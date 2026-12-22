@@ -111,7 +111,10 @@ impl Workbench {
             TERMINAL_EDITOR_SCHEME => self.serialized_terminal_editor(editor),
             "untitled" if untitled => {
                 let resource = json!({ "$mid": 1, "scheme": "untitled", "path": document.path.to_string_lossy() });
-                Some(json!({ "id": UNTITLED_EDITOR_INPUT, "value": json!({ "resourceJSON": resource, "modeId": document.language_id }).to_string() }))
+                // untitledTextEditorHandler.ts `serialize`: plain text only when it was picked, so that detection goes on.
+                let picked = document.language_id != crate::languages::PLAINTEXT || self.text_files.preferred_languages.contains(&(document.scheme.clone(), document.path.clone()));
+                let language = picked.then_some(&document.language_id);
+                Some(json!({ "id": UNTITLED_EDITOR_INPUT, "value": json!({ "resourceJSON": resource, "modeId": language }).to_string() }))
             }
             _ => self.serialized_webview_editor(editor).map(|webview| json!({ "id": WEBVIEW_INPUT, "value": webview.to_string() })),
         }
@@ -183,7 +186,11 @@ impl Workbench {
                     Err(_) => continue,
                 },
                 // Its text comes from its backup (backup_tracker.rs `restore_backups`).
-                (Some(UNTITLED_EDITOR_INPUT), Some(path)) => crate::editor::TextDocument::untitled(&path, "", value["modeId"].as_str(), &self.languages, &self.settings.lock().unwrap()),
+                (Some(UNTITLED_EDITOR_INPUT), Some(path)) => {
+                    let language = value["modeId"].as_str();
+                    self.set_preferred_untitled_language(&path, language.is_some());
+                    crate::editor::TextDocument::untitled(&path, "", language, &self.languages, &self.settings.lock().unwrap())
+                }
                 (Some(BOARD_INPUT), _) => match value["path"].as_str().and_then(|path| self.restored_board(Path::new(path))) {
                     Some(document) => document,
                     None => continue,
