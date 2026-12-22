@@ -29,7 +29,7 @@ impl Backdrop {
     const COLUMNS: usize = 24;
 
     fn of(view: &View, model: &Model, title: &str) -> Self {
-        let table = view.layout == Layout::Table && view.detail.is_none();
+        let table = view.layout == Layout::Table;
         let columns = if table { super::super::table::backdrop_columns(view, model, Self::COLUMNS) } else { Vec::new() };
         let grid = &view.grid;
         let text = |row: usize, col: usize| {
@@ -95,13 +95,36 @@ impl View {
         }
     }
 
+    /// Open Record: a row of this page in a window over it. Its changes stay staged in the page.
+    pub(in crate::workbench::ozma) fn detail_window(&self) -> bool {
+        self.detail.is_some() && self.modals.is_empty() && self.design.native() && self.parent.is_none()
+            && !self.detail_in_page && self.layout != Layout::Form && !self.route.metadata_only()
+    }
+
+    pub(in crate::workbench::ozma) fn windowed(&self) -> bool {
+        !self.modals.is_empty() || self.detail_window()
+    }
+
+    // Only the page under the first window is drawn.
+    pub(in crate::workbench::ozma) fn picture_page(&mut self) {
+        if !self.modals.is_empty() {
+            return;
+        }
+        if !self.detail_window() {
+            self.cache.set_backdrop(None);
+        } else if self.cache.backdrop().is_none() && !self.cache.stale {
+            let picture = self.model.as_ref().map(|model| Backdrop::of(self, model, self.page_title()));
+            self.cache.set_backdrop(picture);
+        }
+    }
+
     // A window with one record is as tall as the record. Everything that owns a scroll area
     // or a popup of its own takes the whole height.
     pub(in crate::workbench::ozma) fn fits_window(&self) -> bool {
-        !self.modals.is_empty() && self.design.native() && self.expanded_scope().is_none() && !self.expanded_note()
+        self.windowed() && self.design.native() && self.expanded_scope().is_none() && !self.expanded_note()
             && self.selection.is_none() && self.inspector.is_none() && !self.filters_active()
             && !matches!(self.phase, Phase::Choosing(_))
-            && self.model.as_ref().is_some_and(|m| m.rows.len() == 1 && (self.layout == Layout::Form || self.detail.is_some()))
+            && self.model.as_ref().is_some_and(|m| self.detail.is_some() || m.rows.len() == 1 && self.layout == Layout::Form)
     }
 
     // No record bodies or arguments in the path. Don't retain an unbounded
@@ -119,8 +142,7 @@ impl View {
             Some((end, _)) => format!("{}…", &title[..end]),
             None => title.to_owned(),
         };
-        // Only the page under the first window is drawn.
-        if self.modals.is_empty() {
+        if self.modals.is_empty() && self.cache.backdrop().is_none() {
             let backdrop = self.model.as_ref().filter(|_| parent == self.history.len() && !self.cache.stale).map(|m| Backdrop::of(self, m, &caption));
             self.cache.set_backdrop(backdrop);
         }
@@ -129,6 +151,9 @@ impl View {
 
     pub(in crate::workbench::ozma) fn modal_path(&self) -> String {
         let mut path = String::new();
+        if self.detail_window() {
+            path.push_str(self.page_title());
+        }
         for frame in &self.modals {
             if !path.is_empty() {
                 path.push_str("  ›  ");
@@ -138,7 +163,7 @@ impl View {
         path
     }
 
-    pub(super) fn at_modal_start(&self) -> bool {
+    pub(in crate::workbench::ozma) fn at_modal_start(&self) -> bool {
         self.modals.last().is_some_and(|m| m.parent + 1 == self.history.len())
     }
 
@@ -246,7 +271,7 @@ impl View {
             grid.sizes_open = false;
             return true;
         }
-        if !self.route.metadata_only() && !self.dirty() && self.detail.is_some() {
+        if !self.route.metadata_only() && (!self.dirty() || self.detail_window()) && self.detail.is_some() {
             self.set_detail(0, None);
             self.frames.hide();
             return true;
@@ -264,6 +289,16 @@ impl Workbench {
         if view.text_edit.is_some() && !view.apply_input(false, cx) {
             window.focus(&view.input.focus, cx);
             cx.notify();
+            return;
+        }
+        if view.detail_window() {
+            // Nothing is lost: the row keeps its changes, and the page offers to save them.
+            if view.settled() {
+                view.set_detail(0, None);
+                view.frames.hide();
+                window.focus(&self.editor_focus, cx);
+                cx.notify();
+            }
             return;
         }
         if view.parent.is_none() && view.settled() && view.dirty() && !view.modals.is_empty() {
@@ -328,6 +363,7 @@ impl Workbench {
     // The page stays in the Back history, with its draft and its position.
     pub(in crate::workbench::ozma) fn ozma_expand_modal(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         if let Some(view) = self.ozma.as_mut().filter(|v| v.idle()) {
+            view.detail_in_page = view.detail_window();
             view.modals.clear();
             view.cache.set_backdrop(None);
             view.frames.hide();

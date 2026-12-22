@@ -171,7 +171,10 @@ impl Workbench {
         let compact = matches!(button.source, Source::Panel | Source::Row(..));
         let enabled = enabled && button.enabled() && (button.kind != Kind::Action || self.ozma.as_ref().is_some_and(|v| v.can_edit_at(model.scope) && v.parent.is_none()));
         let primary = button.raw["variant"] == "primary" && enabled;
-        let color = if !enabled { p.muted } else if primary { p.on_accent } else { p.link };
+        // ButtonView.vue draws every variant. `primary` is the accent of the workbench or of the instance.
+        let variant = &button.raw["variant"];
+        let tint = (enabled && !primary && self.ozma_variant(variant) != Default::default()).then(|| self.ozma_chip(variant, None));
+        let color = if !enabled { p.muted } else if primary { p.on_accent } else { tint.and_then(|t| t.ink).unwrap_or(p.link) };
         let body = div()
             .flex()
             .items_center()
@@ -187,7 +190,7 @@ impl Workbench {
                 .px(px(8.)).py(px(4.)).text_color(p.muted).into_any_element();
         }
         let tip = model.user_label(&button.raw["tooltip"]).or_else(|| (compact || caption.is_empty()).then_some(title));
-        let face = self.ozma_button_box(id.into(), title.to_owned().into(), primary)
+        let face = self.ozma_tinted_box(id.into(), title.to_owned().into(), primary, tint)
             .flex()
             .max_w_full()
             .when(compact, |el| el.max_w(px(BUTTON_WIDTH)))
@@ -242,6 +245,7 @@ impl Workbench {
             prompt.buttons[1].label = label.into();
         }
         let answer = self.show_custom_dialog(prompt, cx);
+        self.ozma_tint_dialog(confirm);
         cx.spawn_in(window, async move |wb, cx| {
             if matches!(answer.await, Ok(result) if result.button == 0) {
                 let _ = wb.update_in(cx, |wb, window, cx| {

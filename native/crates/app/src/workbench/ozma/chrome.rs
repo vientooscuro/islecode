@@ -9,7 +9,7 @@ use std::cell::Cell;
 impl View {
     // A native window over a record the user may change.
     pub(super) fn saves_in_footer(&self) -> bool {
-        !self.modals.is_empty() && self.design.native() && self.parent.is_none() && !self.uncertain && self.can_edit_at(0)
+        self.windowed() && self.design.native() && self.parent.is_none() && !self.uncertain && self.can_edit_at(0)
             && self.draws_as_form(0) && self.expanded_scope().is_none()
             && self.models().any(|m| m.dirty() || m.rows.iter().take(8).flatten().any(|cell| cell.editable))
     }
@@ -110,6 +110,8 @@ impl Workbench {
     pub(super) fn ozma_modal(&self, view: &View, title: &str, body: AnyElement, window: &mut Window, cx: &mut Context<Self>) -> AnyElement {
         let p = self.ozma_palette();
         let (width, measure) = Self::ozma_width("ozma-modal-width", view, window, cx);
+        // The first frame already needs the insets: a taller card would clamp a restored scroll position.
+        let width = if width > 0. { width } else { f32::from(window.viewport_size().width) };
         let wide = width >= 640.;
         let native = view.design.native();
         let fits = view.fits_window();
@@ -221,7 +223,7 @@ impl Workbench {
         let expanded = view.expanded_scope().is_some();
         let table = layout == Layout::Table && !expanded;
         let split = width < if table { 800. } else { 640. };
-        let compact = width < 540. || view.dirty() && width < 1050. || !view.grid.selected.is_empty() && width < 1150.;
+        let compact = width < 540. || view.dirty() && !view.saves_in_footer() && width < 1050. || !view.grid.selected.is_empty() && width < 1150.;
         let mut first = row().h(px(design::TOOLBAR)).child(self.ozma_heading(view, layout, title, width, cx));
         if view.model.is_some() && (view.dirty() || view.can_reconcile()) && !view.saves_in_footer() {
             first = self.ozma_context(first, view, width < 700., cx);
@@ -257,7 +259,7 @@ impl Workbench {
                     (false, true) => 755.,
                     (false, false) => 520.,
                 };
-                let mut reserve = base + modes + if view.modals.is_empty() { 0. } else { 24. };
+                let mut reserve = base + modes + if view.windowed() { 24. } else { 0. };
                 if !split {
                     if view.dirty() && !view.saves_in_footer() {
                         reserve += 180.;
@@ -286,7 +288,7 @@ impl Workbench {
             .overflow_x_scroll()
             .when(!split, |d| d.flex_initial());
         let header = div().relative().w_full().min_w_0().flex_none().flex().flex_col().child(measure);
-        let buttons = (!view.modals.is_empty()).then(|| self.ozma_window_buttons(view, cx));
+        let buttons = view.windowed().then(|| self.ozma_window_buttons(view, cx));
         if split {
             header.child(first.children(buttons)).child(controls)
         } else {
@@ -298,7 +300,9 @@ impl Workbench {
         let p = self.ozma_palette();
         let expanded = view.expanded_scope().is_some();
         let mut heading = row().flex_1().when(width >= 640., |d| d.min_w(px(185.)));
-        if !expanded && view.can_go_back() {
+        // The first page of a window has Close for the way out.
+        let inside = !view.windowed() || !view.detail_window() && !view.at_modal_start();
+        if !expanded && inside && view.can_go_back() {
             heading = heading.child(self.ozma_tool_icon("ozma-back", "arrow-left", "Back", cx, |wb, _, cx| wb.ozma_back(cx)));
         }
         let icon = match layout {
@@ -310,7 +314,7 @@ impl Workbench {
             Layout::MultiSelect => "references",
         };
         // The path of a window stands where a page has its layout icon.
-        if !view.modals.is_empty() {
+        if view.windowed() {
             if width >= 480. {
                 heading = heading.child(self.ozma_modal_path(view).flex_initial().max_w(gpui::relative(0.4)))
                     .child(self.icon("chevron-right", 14., 12., p.muted));
@@ -513,8 +517,7 @@ impl Workbench {
         let p = self.ozma_palette();
         let content = div().flex().flex_col().flex_1().min_h_0().min_w_0().items_center().justify_center().gap(px(8.));
         if let Some(activity) = view.activity() {
-            return div().id("ozma-loading").debug_selector(|| "ozma-loading".into()).role(Role::Status).aria_label(label(activity))
-                .flex().flex_col().flex_1().min_h_0().min_w_0().child(self.ozma_skeleton(view)).into_any_element();
+            return self.ozma_skeleton(view, self.ozma_loading(activity, true)).into_any_element();
         }
         let offset = view.route.query.offset;
         content

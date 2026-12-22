@@ -91,11 +91,6 @@ impl Palette {
         color_mix(self.text, 0.12, self.surface)
     }
 
-    /// The outline of a checked glyph. The accent of a high contrast theme can be transparent.
-    pub(super) fn checked_line(&self) -> Rgba {
-        if self.accent.a > 0. { self.accent } else { self.control }
-    }
-
     /// Placeholder bars of a page that is loading.
     pub(super) fn skeleton(&self) -> Rgba {
         color_mix(self.text, 0.07, self.surface)

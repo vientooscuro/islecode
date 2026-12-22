@@ -36,7 +36,7 @@ pub(super) fn dialog(message: String, detail: String, input: Option<String>, pri
     }
 }
 
-fn save_prompt(view: &View) -> Option<CustomDialog> {
+fn save_prompt(view: &View) -> Option<(CustomDialog, serde_json::Value)> {
     let mut confirms = Vec::new();
     for model in view.models().filter(|m| m.dirty()) {
         for confirm in model.save_confirms() {
@@ -45,7 +45,7 @@ fn save_prompt(view: &View) -> Option<CustomDialog> {
             }
         }
     }
-    let first = confirms.first()?;
+    let first = *confirms.first()?;
     use model::confirm_text as text;
     let messages = confirms.iter().filter_map(|c| text(c, "message").or_else(|| text(c, "title"))).collect::<Vec<_>>();
     let mut prompt = dialog(
@@ -62,7 +62,7 @@ fn save_prompt(view: &View) -> Option<CustomDialog> {
     if let Some(label) = text(first, "cancelTitle") {
         prompt.buttons[1].label = label.into();
     }
-    Some(prompt)
+    Some((prompt, first.clone()))
 }
 
 impl View {
@@ -85,7 +85,7 @@ impl View {
 impl Workbench {
     pub(super) fn ozma_submit(&mut self, action: Option<AfterSave>, cx: &mut Context<Self>) {
         let Some(view) = self.ozma.as_mut().filter(|v| v.idle() && v.input.view.marked.is_none()) else { return };
-        let Some(prompt) = view.validate_all().ok().and_then(|()| save_prompt(view)) else {
+        let Some((prompt, confirm)) = view.validate_all().ok().and_then(|()| save_prompt(view)) else {
             view.submit(action);
             return;
         };
@@ -93,6 +93,7 @@ impl Workbench {
         let button = action.as_ref().map(|_| view.button_ticket());
         view.phase = Phase::Confirming;
         let answer = self.show_custom_dialog(prompt, cx);
+        self.ozma_tint_dialog(&confirm);
         cx.spawn(async move |wb, cx| {
             let approved = matches!(answer.await,Ok(r) if r.button==0);
             let _ = wb.update(cx, |wb, cx| {
@@ -198,6 +199,7 @@ impl Workbench {
             self.ozma.as_mut().unwrap().phase = Phase::Confirming;
         }
         let answer = self.show_input_dialog(prompt, window, cx);
+        self.ozma_tint_dialog(confirm);
         cx.spawn(async move |wb, cx| {
             let result = answer.await.ok().filter(|r| r.button == 0);
             let _ = wb.update(cx, |wb, cx| {
@@ -276,6 +278,10 @@ impl Workbench {
     }
 
     pub(super) fn ozma_button_box(&self, id: SharedString, label: SharedString, primary: bool) -> gpui::Stateful<Div> {
+        self.ozma_tinted_box(id, label, primary, None)
+    }
+
+    pub(super) fn ozma_tinted_box(&self, id: SharedString, label: SharedString, primary: bool, tint: Option<super::colors::Tint>) -> gpui::Stateful<Div> {
         let p = self.ozma_palette();
         let selector = id.clone();
         let add = matches!(id.as_ref(), "ozma-new" | "ozma-add-bottom") || id.ends_with("-create-link");
@@ -309,7 +315,10 @@ impl Workbench {
             .when(primary, |el| el.bg(p.accent))
             .when(primary && p.accent.a == 0., |el| el.border_1().border_color(p.control))
             .when(native, |el| el.focus_visible(move |d| d.border_1().border_color(p.focus)))
-            .hover(|el| el.bg(if primary { crate::theme::color_mix(p.accent, 0.9, p.text) } else { p.selected }))
+            .when_some(tint, |el, tint| {
+                el.border_1().border_color(tint.edge.unwrap_or(p.control)).bg(tint.fill.unwrap_or(p.surface)).map(|el| tint.text(el))
+            })
+            .hover(|el| el.bg(if primary { crate::theme::color_mix(p.accent, 0.9, p.text) } else { tint.and_then(|t| t.hover).unwrap_or(p.selected) }))
     }
 
     pub(super) fn ozma_selected_actions(&self, view: &View, model: &Model, cx: &mut Context<Self>) -> Div {
@@ -422,7 +431,7 @@ impl Workbench {
                 cx,
                 move |wb, w, cx| {
                     if let Some(view) = wb.ozma.as_mut().filter(|v| v.idle() && v.can_edit_at(scope)) {
-                        if view.expanded_scope() == Some(scope) || !view.modals.is_empty() {
+                        if view.expanded_scope() == Some(scope) || scope == 0 || !view.modals.is_empty() {
                             w.focus(&view.focus, cx);
                         }
                         view.set_detail(scope, Some(row));
@@ -543,13 +552,15 @@ impl Workbench {
             if !view.catalog.is_empty() {
                 toolbar = toolbar.child(self.ozma_button("ozma-run", "Run Action…", false, cx, |wb, w, cx| wb.ozma_picker(w, cx)));
             }
+            if view.detail_window() && view.show_controls() {
+                return toolbar.child(self.ozma_row_tools_shown(0, view.detail.unwrap_or(0), shown, cx));
+            }
             if view.route.metadata_only() && view.saves_in_footer() {
                 return toolbar;
             }
             toolbar = toolbar.child(self.ozma_button("ozma-done", "Back to View", false, cx, |wb, _, cx| {
                 if let Some(view) = wb.ozma.as_mut() {
-                    view.detail = None;
-                    view.calendar = None;
+                    view.set_detail(0, None);
                     cx.notify();
                 }
             }));
@@ -728,6 +739,37 @@ impl Workbench {
                     .child(name),
             );
         }
+        let web = self.ozma_web_colors();
+        let title = super::chrome::label("Use Ozma Web Colors");
+        let check = div()
+            .id("ozma-web-colors")
+            .debug_selector(|| "ozma-web-colors".into())
+            .role(Role::CheckBox)
+            .aria_label(title.clone())
+            .aria_toggled(if web { gpui::Toggled::True } else { gpui::Toggled::False })
+            .tooltip(self.title_tooltip(super::chrome::label("Draw every UserView in the colors of the web client's theme. High contrast themes keep their own.")))
+            .tab_index(0)
+            .cursor_pointer()
+            .flex()
+            .items_center()
+            .gap(px(6.))
+            .px(px(6.))
+            .py(px(4.))
+            .rounded(px(6.))
+            .border_1()
+            .border_color(gpui::transparent_black())
+            .focus_visible(move |d| d.border_color(p.focus))
+            .hover(|d| d.bg(p.hover))
+            .on_click(self.ozma_listener(cx, move |wb, _: &ClickEvent, _, cx| {
+                wb.ozma_set_web_colors(!web);
+                cx.notify();
+            }))
+            .child(
+                div().size(px(15.)).flex().items_center().justify_center().rounded(px(4.)).border_1()
+                    .border_color(if web { p.accent } else { p.control })
+                    .when(web, |d| d.bg(p.accent).child(self.icon("check", 13., 12., p.on_accent))),
+            )
+            .child(title);
         bar = bar.child(
             div()
                 .flex()
@@ -735,6 +777,7 @@ impl Workbench {
                 .gap(px(9.))
                 .ml_auto()
                 .pl(px(8.))
+                .child(check)
                 .child(div().text_color(p.muted).child("Design"))
                 .child(styles),
         );
@@ -874,12 +917,16 @@ impl Workbench {
             self.resume_live(view, window, cx);
             self.place_ozma_frames(view, window, cx);
         }
-        let title = view.page_title();
-        let body = self.ozma_view_body(view, title, window, cx);
-        if view.modals.is_empty() {
-            body
+        self.ozma_refresh_palette();
+        let title = match &view.model {
+            Some(model) if view.detail_window() => view.record_title(model, view.detail.unwrap_or(0)),
+            _ => view.page_title().to_owned(),
+        };
+        let body = self.ozma_view_body(view, &title, window, cx);
+        if view.windowed() {
+            self.ozma_modal(view, &title, body, window, cx)
         } else {
-            self.ozma_modal(view, title, body, window, cx)
+            body
         }
     }
 
@@ -888,7 +935,7 @@ impl Workbench {
         let mut body = div()
             .id(("ozma-body", view.tab.0))
             .debug_selector(|| "ozma-body".into())
-            .when(view.modals.is_empty(), |d| d.track_focus(&view.focus))
+            .when(!view.windowed(), |d| d.track_focus(&view.focus))
             .relative()
             .role(Role::Group)
             .aria_label(title.to_owned())

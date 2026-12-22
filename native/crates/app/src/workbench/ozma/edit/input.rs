@@ -1,6 +1,6 @@
 //! The search box and active field share the workbench IME, clipboard, selection and undo stack.
 //! An uncommitted editor remains a working copy, including when the field fails validation.
-use super::super::design::{CONTROL, EDGE, FieldLook, SMALL, TIGHT};
+use super::super::design::{CONTROL, EDGE, FIELD_RADIUS, FieldLook, PANEL_RADIUS, SMALL, TIGHT};
 use super::{FieldEdit, Layout, View, Workbench};
 use crate::{
     input_box::InputBox,
@@ -419,7 +419,7 @@ impl Workbench {
         }
         if key.key == "escape"
             && key.modifiers == gpui::Modifiers::none()
-            && let Some(view) = self.ozma.as_mut().filter(|v| !v.modals.is_empty() && v.idle()
+            && let Some(view) = self.ozma.as_mut().filter(|v| v.windowed() && v.idle()
                 && !v.input.focus.is_focused(window) && v.input.view.marked.is_none() && v.live.inflight.is_none())
         {
             if view.dismiss_modal_control() {
@@ -534,9 +534,9 @@ impl Workbench {
             .min_w_0()
             .max_w(px(475.))
             .h(px(32.))
-            .gap(px(7.))
-            .px(px(10.))
-            .rounded(px(8.))
+            .gap(px(SMALL))
+            .px(px(SMALL))
+            .rounded(px(PANEL_RADIUS))
             .bg(p.input)
             .border_1()
             .border_color(p.field_line)
@@ -624,10 +624,10 @@ impl Workbench {
                 32.
             }))
             .when(view.form_note_height().is_some(), |d| d.h_full())
-            .gap(px(7.))
-            .px(px(if inline { 8. } else { 10. }))
+            .gap(px(SMALL))
+            .px(px(SMALL))
             .py(px(3.))
-            .rounded(px(if inline { 6. } else { 8. }))
+            .rounded(px(if inline { FIELD_RADIUS } else { PANEL_RADIUS }))
             .bg(background)
             .border_1()
             .border_color(if view.edits_in_place() && !view.status.is_empty() {

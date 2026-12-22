@@ -2,9 +2,9 @@
 mod menu;
 mod timeline;
 
-use super::{View, Workbench, chrome::label, model::Model, palette::Palette, variant};
-use crate::theme::{color_mix, contrast_ratio, make_opaque};
-use gpui::{AnyElement, ClickEvent, Context, Div, FontWeight, Rgba, Role, Stateful, div, prelude::*, px};
+use super::{View, Workbench, chrome::label, model::Model, palette::Palette};
+use crate::theme::color_mix;
+use gpui::{AnyElement, ClickEvent, Context, Div, FontWeight, Role, Stateful, div, prelude::*, px};
 use serde_json::{Value, json};
 
 pub(super) use timeline::{Events, Timeline, needs_author, timeline_defaults};
@@ -46,21 +46,6 @@ fn selected_link(model: &Model, row: usize, col: usize) -> Option<Value> {
         return None;
     }
     reference_link(raw, model.value(row, col))
-}
-
-fn chip_colors(p: &Palette, option: &Value, native: bool, high_contrast: bool) -> (Rgba, Rgba, Rgba) {
-    if high_contrast {
-        return (p.surface, p.text, p.control);
-    }
-    let (background, foreground) = variant(option);
-    if !native {
-        return (background.unwrap_or(p.surface), foreground.unwrap_or(p.text), p.border);
-    }
-    let background = background.filter(|c| c.a > 0.);
-    let fill = background.map_or_else(|| color_mix(p.link, 0.08, p.surface), |color| p.status_fill(color));
-    let edge = background.map_or(p.border, |color| color_mix(make_opaque(color, p.surface), 0.4, fill));
-    let text = foreground.filter(|color| contrast_ratio(make_opaque(*color, fill), fill) >= 4.5).unwrap_or(p.text);
-    (fill, text, edge)
 }
 
 struct ChipStyle {
@@ -192,7 +177,8 @@ impl Workbench {
         let cell = &model.rows[row][col];
         let name = if cell.display.is_empty() { cell.current_pun().unwrap_or("–") } else { cell.display.as_str() };
         let option = if cell.select_allowed { model.attr(row, col, "option_variant") } else { &Value::Null };
-        let (fill, ink, border) = chip_colors(&p, option, native, high_contrast);
+        let tint = self.ozma_chip(option, None);
+        let (fill, ink, border) = (tint.fill.unwrap_or(p.surface), tint.ink.unwrap_or(p.text), tint.edge.unwrap_or(p.border));
         let changed = cell.dirty || model.is_new(row);
         let mut chip = div()
             .id(("ozma-chip", row))
@@ -296,22 +282,6 @@ impl Workbench {
 #[cfg(test)]
 mod tests {
     use super::*;
-
-    #[test]
-    fn chip_variants_keep_contrast_and_yield_to_high_contrast_colors() {
-        use gpui::rgb;
-        for (surface, text) in [(rgb(0xffffff), rgb(0x25272a)), (rgb(0x191a1c), rgb(0xd5d7dd))] {
-            let p = Palette {
-                surface, text, page: surface, header: surface, hover: surface, border: text, card_border: text, focus: text,
-                input: surface, input_focused: surface, field_line: text, focus_line: text, error_line: text, control: text, muted: text, accent: text, link: text, on_accent: surface, selected: surface,
-            };
-            let option = json!({"background":"#e0234e","foreground":"#e0234e"});
-            let (fill, ink, _) = chip_colors(&p, &option, true, false);
-            assert!(fill.r > fill.g && contrast_ratio(ink, fill) >= 4.5);
-            assert_eq!(chip_colors(&p, &option, true, true), (p.surface, p.text, p.control));
-            assert_eq!(chip_colors(&p, &json!("warning"), false, false).0, rgb(0xffc107));
-        }
-    }
 
     #[test]
     fn disabled_or_unbindable_links_leave_the_chip_without_an_open_action() {

@@ -1,9 +1,8 @@
 //! CRM field options retain typed values and selected labels across server-side searches.
-use super::super::design::{FIELD_RADIUS, SMALL, TIGHT};
+use super::super::design::{FIELD_RADIUS, PANEL_RADIUS, SMALL, TIGHT};
 use super::super::{
     Phase,
     model::{display, mapping},
-    variant,
 };
 use super::{Control, View, Workbench};
 use crate::{commands::Outcome, input_box::InputBox};
@@ -461,7 +460,7 @@ impl Workbench {
         let fill = match &picker.target {
             Control::Field(edit) => view.model_at(edit.scope).and_then(|m| m.mapped(edit.col, "option_variant", &choice.value)),
             Control::Argument { scope, index, .. } => view.arguments_at(*scope).and_then(|a| mapping(&a.fields[*index].info, "option_variant", &choice.value)),
-        }.and_then(|v| variant(v).0);
+        }.and_then(|v| self.ozma_chip(v, None).edge);
         let mut row = div()
             .id(("ozma-option", i))
             .debug_selector(move || format!("ozma-option-{i}"))
@@ -530,7 +529,7 @@ impl Workbench {
             .shadow_lg()
             .border_1()
             .border_color(p.border)
-            .rounded(px(10.))
+            .rounded(px(PANEL_RADIUS))
             .p(px(SMALL))
             .child(div().flex().h(px(32.)).child(self.ozma_input_field(view, window, cx)));
         if loading || count == 0 || picker.error.is_some() {
@@ -560,7 +559,7 @@ impl Workbench {
                     .border_t_1()
                     .border_color(p.border)
                     .pt(px(TIGHT))
-                    .gap(px(4.));
+                    .gap(px(TIGHT));
                 if !picker.multiple && matches!(picker.record_id(&view.input.input.value), Ok(Some(_))) {
                     footer = footer.child(self.ozma_button("ozma-option-id", "Select by ID", true, cx, |wb, w, cx| wb.ozma_accept_option(w, cx)));
                 } else if search || picker.more {

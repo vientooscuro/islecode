@@ -1,9 +1,7 @@
 //! OzmaCRM utils_colors.ts::editorialThemes and styles/editorial_table_list.scss.
-use super::{Model, View, Workbench};
+use super::{View, Workbench};
 use crate::theme::{color_mix, contrast_ratio, make_opaque};
-use crate::workbench::editor_view::parse_css_color;
 use gpui::{Rgba, rgb};
-use serde_json::Value;
 
 const DESIGN_KEY: &str = "islecode.ozma.userViewDesign";
 
@@ -71,7 +69,7 @@ impl View {
     }
 }
 
-#[derive(Clone, Copy)]
+#[derive(Clone, Copy, Debug, PartialEq)]
 pub(super) struct Palette {
     pub page: Rgba,
     pub surface: Rgba,
@@ -92,6 +90,9 @@ pub(super) struct Palette {
     pub link: Rgba,
     pub on_accent: Rgba,
     pub selected: Rgba,
+    /// A checked box. The web client's is not its brand color.
+    pub check: Rgba,
+    pub on_check: Rgba,
 }
 
 impl Palette {
@@ -123,21 +124,6 @@ impl Palette {
 }
 
 impl Workbench {
-    pub(super) fn ozma_cell_colors(&self, model: &Model, row: usize, col: usize, p: &Palette) -> (Option<Rgba>, Option<Rgba>) {
-        if self.theme.kind.is_high_contrast() {
-            return (None, None);
-        }
-        let (bg, fg) = variant(model.attr(row, col, "cell_variant"));
-        let bg = bg.or_else(|| model.attr(row, col, "cell_color").as_str().and_then(parse_css_color));
-        if self.ozma.as_ref().is_some_and(|view| !view.design.native()) {
-            return (bg, fg);
-        }
-        let bg = bg.filter(|color| color.a > 0.).map(|color| p.status_fill(color));
-        let surface = bg.unwrap_or(p.surface);
-        let fg = fg.filter(|color| contrast_ratio(make_opaque(*color, surface), surface) >= 4.5);
-        (bg, fg)
-    }
-
     pub(super) fn ozma_design(&self) -> Design {
         Design::from_key(self.profile_storage.lock().unwrap().get(DESIGN_KEY))
     }
@@ -151,10 +137,11 @@ impl Workbench {
         }
     }
 
-    pub(super) fn ozma_palette(&self) -> Palette {
+    /// `ozma_palette` keeps the result of this.
+    pub(super) fn ozma_fresh_palette(&self, web: bool) -> Palette {
         let design = self.ozma.as_ref().map(|v| v.design).unwrap_or_default();
         let hc = self.theme.kind.is_high_contrast();
-        if design != Design::OzmaCrm || hc {
+        if design != Design::OzmaCrm && !web || hc {
             let surface = self.color("editor.background");
             let islands = design.native() && !hc && self.islands_design();
             let text = self.color("foreground");
@@ -192,6 +179,9 @@ impl Workbench {
                 link: self.foreground_or("textLink.foreground"),
                 on_accent: self.foreground_or("button.foreground"),
                 selected: self.color("list.inactiveSelectionBackground"),
+                // A button of a high contrast theme has the color of the page.
+                check: if hc { control } else { self.color("button.background") },
+                on_check: if hc { surface } else { self.foreground_or("button.foreground") },
             };
         }
         let light = self.theme.kind.is_light();
@@ -202,7 +192,8 @@ impl Workbench {
             .as_ref()
             .is_some_and(|v| matches!(v.layout, super::Layout::Table | super::Layout::Menu) && v.detail.is_none());
         let accent = if table { c(0x4b58c7, 0xaebcff) } else { c(0x15635a, 0x5ee0cb) };
-        Palette {
+        let on_accent = if table { c(0xffffff, 0x151a34) } else { c(0xfdfdfb, 0x0f1012) };
+        let palette = Palette {
             page: c(0xf7f7f4, 0x0f1012),
             surface,
             header: c(0xfafaf7, 0x1a1b1f),
@@ -220,27 +211,14 @@ impl Workbench {
             muted: c(0x6b6b66, 0xa5a6ae),
             accent,
             link: accent,
-            on_accent: if table { c(0xffffff, 0x151a34) } else { c(0xfdfdfb, 0x0f1012) },
+            on_accent,
             selected: color_mix(accent, 0.07, surface),
-        }
-    }
-}
-
-pub(super) fn variant(value: &Value) -> (Option<Rgba>, Option<Rgba>) {
-    if let Some(name) = value.as_str() {
-        let background = match name {
-            "primary" => rgb(0x15635a),
-            "secondary" => rgb(0x6c757d),
-            "success" => rgb(0x198754),
-            "danger" | "error" => rgb(0xdc3545),
-            "warning" => rgb(0xffc107),
-            "info" => rgb(0x0dcaf0),
-            "light" => rgb(0xf8f9fa),
-            "dark" => rgb(0x212529),
-            _ => return (parse_css_color(name), None),
+            check: accent,
+            on_check: on_accent,
         };
-        (Some(background), Some(rgb(if matches!(name, "light" | "warning" | "info") { 0x141413 } else { 0xffffff })))
-    } else {
-        (value["background"].as_str().and_then(parse_css_color), value["foreground"].as_str().and_then(parse_css_color))
+        match self.ozma.as_ref().and_then(|v| v.colors.as_ref()).filter(|_| web) {
+            Some(theme) => palette.themed(theme, light),
+            None => palette,
+        }
     }
 }

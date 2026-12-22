@@ -215,6 +215,35 @@ pub fn user_locale(locale_flag: Option<&str>, argv_file: &Path) -> String {
     }
 }
 
+/// The locale of the region set in the OS, which writes dates and numbers. It can differ from the language of the interface.
+pub fn os_region() -> &'static str {
+    static REGION: std::sync::LazyLock<String> = std::sync::LazyLock::new(region_locale);
+    if cfg!(test) { &exthost::language_packs::nls().language } else { &REGION }
+}
+
+#[cfg(target_os = "macos")]
+fn region_locale() -> String {
+    objc2_foundation::NSLocale::currentLocale().localeIdentifier().to_string()
+}
+
+#[cfg(target_os = "linux")]
+fn region_locale() -> String {
+    let variable = ["LC_ALL", "LC_TIME", "LANG"].into_iter().find_map(|key| std::env::var(key).ok().filter(|value| !value.is_empty()));
+    match variable.as_deref().unwrap_or("C").split(['.', '@']).next().unwrap_or_default() {
+        "" | "C" | "POSIX" => "en-US".to_owned(),
+        locale => locale.to_owned(),
+    }
+}
+
+#[cfg(target_os = "windows")]
+fn region_locale() -> String {
+    use windows_sys::Win32::Globalization::GetUserDefaultLocaleName;
+    let mut buffer = [0u16; 85];
+    // SAFETY: `buffer` holds LOCALE_NAME_MAX_LENGTH units, the length passed with it.
+    let length = unsafe { GetUserDefaultLocaleName(buffer.as_mut_ptr(), buffer.len() as i32) };
+    if length <= 1 { "en-US".to_owned() } else { String::from_utf16_lossy(&buffer[..length as usize - 1]) }
+}
+
 #[cfg(target_os = "macos")]
 fn os_locale() -> String {
     let languages = objc2_foundation::NSLocale::preferredLanguages();

@@ -464,3 +464,20 @@ fn only_an_explicit_arrow_selects_a_lone_not_set_option(cx: &mut gpui::TestAppCo
         assert_eq!(save.try_recv().unwrap().unwrap().unwrap()["operations"][0]["fields"], json!({"score":null}));
     }
 }
+
+#[test]
+fn a_number_is_typed_the_way_it_is_shown() {
+    let mut page = form("decimal", json!(1250000.5), true);
+    page["result"]["columnAttributes"][0] = json!({"number_format":"ru","fraction_digits":2});
+    let mut model = Model::parse(&page).unwrap();
+    assert_eq!(model.rows[0][0].display, "1\u{a0}250\u{a0}000,50");
+    assert_eq!(model.input(0, 0), "1250000,5");
+    let shown = model.rows[0][0].display.clone();
+    model.edit(0, 0, Some(&shown)).unwrap();
+    assert!(!model.dirty(), "the shown text is the same number");
+    for (typed, value) in [("2 000,25", json!(2000.25)), ("2000.75", json!(2000.75)), ("-6,5", json!(-6.5)), ("12", json!(12))] {
+        model.edit(0, 0, Some(typed)).unwrap();
+        assert_eq!(model.value(0, 0), &value, "{typed}");
+    }
+    assert!(model.edit(0, 0, Some("2,5,1")).is_err());
+}

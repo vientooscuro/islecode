@@ -335,6 +335,12 @@ impl View {
             grid.detail_scroll.set_offset(Default::default());
             *detail = row;
         }
+        if scope == 0 {
+            if row.is_none() {
+                self.detail_in_page = false;
+            }
+            self.picture_page();
+        }
         self.remeasure_ancestors(scope);
     }
 

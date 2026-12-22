@@ -337,6 +337,7 @@ impl Workbench {
             let place = view.pop_location().unwrap();
             view.route = place.route;
             view.layout = place.layout;
+            view.picture_page();
             view.sync_live(&self.host);
         } else if view.restore_location() {
             view.navigate();
@@ -479,7 +480,7 @@ impl Workbench {
             self.ozma_error("Save or discard changes, or open the link in a new tab.", cx);
             return;
         }
-        let was_modal = !view.modals.is_empty();
+        let was_modal = view.windowed();
         let Some(replace) = view.window_navigation(&mut route, replace) else {
             cx.notify();
             return;

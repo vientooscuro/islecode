@@ -6,7 +6,8 @@ use gpui::{ListAlignment, ListOffset, ListState, ScrollHandle, point, px};
 use serde_json::Value;
 use std::{cell::{OnceCell, Ref, RefCell}, collections::{BTreeSet, HashMap}, sync::Arc};
 
-pub(super) const GAP: f32 = 10.;
+pub(super) const GAP: f32 = super::super::design::SMALL;
+const MAX_LANE: f32 = 420.;
 
 #[derive(Clone)]
 pub(in crate::workbench::ozma) struct Position {
@@ -106,11 +107,18 @@ impl Scroll {
         }
     }
 
-    pub(super) fn viewport(&self, model: &Model, board: &Board, padding: f32) -> Ref<'_, Viewport> {
+    /// The width of a lane: the declared one, or a share of a window that is wider than all of them, up to MAX_LANE.
+    pub(super) fn lane_width(&self, board: &Board) -> f32 {
+        let count = board.lanes.len() as f32;
+        let window = self.0.get().map_or(0., |state| f32::from(state.borrow().horizontal.bounds().size.width));
+        if board.width >= MAX_LANE { board.width } else { ((window - GAP * (count - 1.)) / count).floor().clamp(board.width, MAX_LANE) }
+    }
+
+    pub(super) fn viewport(&self, model: &Model, board: &Board, padding: f32, width: f32) -> Ref<'_, Viewport> {
         let cell = self.0.get_or_init(Default::default);
         let mut viewport = cell.borrow_mut();
         if !viewport.generation.as_ref().is_some_and(|g| Arc::ptr_eq(g, &board.generation)) {
-            viewport.reconcile(model, board, padding);
+            viewport.reconcile(model, board, padding, width);
         } else if viewport.padding != padding {
             let x = viewport.horizontal.offset().x;
             if x < px(0.) {
@@ -119,6 +127,7 @@ impl Scroll {
             }
             viewport.padding = padding;
         }
+        viewport.stride = width + GAP;
         drop(viewport);
         cell.borrow()
     }
@@ -161,19 +170,19 @@ impl Viewport {
         }))
     }
 
-    fn reconcile(&mut self, model: &Model, board: &Board, padding: f32) {
+    fn reconcile(&mut self, model: &Model, board: &Board, padding: f32, width: f32) {
         let saved = self.pending.take().or_else(|| self.position(model)).filter(|p| p.group == board.group);
         self.generation = Some(board.generation.clone());
         self.group = board.group;
         self.padding = padding;
-        self.stride = board.width + GAP;
+        self.stride = width + GAP;
         let mut x = 0.;
         let mut previous = std::mem::take(&mut self.lanes).into_iter();
         self.lanes = board.lanes.iter().enumerate().map(|(index, lane)| {
             if let Some((key, inset)) = saved.as_ref().and_then(|p| p.first.as_ref())
                 && *key == lane.value
             {
-                x = padding + index as f32 * self.stride + inset.min(board.width);
+                x = padding + index as f32 * self.stride + inset.min(width);
             }
             if let Some(existing) = previous.next()
                 && existing.0 == lane.value && Arc::ptr_eq(&existing.2, &lane.revision)

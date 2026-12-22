@@ -1,4 +1,5 @@
 //! OzmaCRM views/Timeline.vue, views/timeline/Phenom.vue and Avatar.vue.
+use super::super::design::{CARD_RADIUS, EDGE, HAIR, LOOSE, SMALL, TIGHT};
 use super::{Model, View, Workbench};
 use crate::theme::{color_mix, contrast_ratio, is_lighter};
 use crate::workbench::hover::{HoverContent, HoverOptions};
@@ -323,7 +324,7 @@ impl Workbench {
             .text_size(px(if native { 13. } else { 16. }))
             .line_height(px(if native { 19. } else { 24. }))
             .when(native && scope == 0, |el| {
-                el.rounded(px(crate::workbench::islands::CARD_RADIUS)).border_1().border_color(p.card_border)
+                el.rounded(px(CARD_RADIUS)).border_1().border_color(p.card_border)
             })
             .flex()
             .flex_col()
@@ -333,9 +334,9 @@ impl Workbench {
             .p(px(if !native {
                 16.
             } else if scope == 0 {
-                12.
+                EDGE
             } else {
-                8.
+                SMALL
             }));
         let cols = match view.grid_at(scope).timeline.prepare(model) {
             Ok(cols) => cols,
@@ -347,15 +348,15 @@ impl Workbench {
                     .flex_none()
                     .flex()
                     .flex_col()
-                    .mb(px(if native { 8. } else { 16. }))
-                    .gap(px(6.))
+                    .mb(px(if native { SMALL } else { LOOSE }))
+                    .gap(px(SMALL))
                     .child(self.ozma_input_field(view, window, cx))
                     .child(
                         div()
                             .flex()
                             .items_center()
                             .justify_end()
-                            .gap(px(8.))
+                            .gap(px(SMALL))
                             .child(self.ozma_button("ozma-comment-cancel", "Cancel", false, cx, |wb, w, cx| wb.ozma_finish_input(None, w, cx)))
                             .child(self.ozma_button(
                                 "ozma-send",
@@ -381,16 +382,16 @@ impl Workbench {
                     .flex_none()
                     .flex()
                     .items_center()
-                    .gap(px(8.))
-                    .mb(px(if native { 8. } else { 16. }))
+                    .gap(px(SMALL))
+                    .mb(px(if native { SMALL } else { LOOSE }))
                     .when(native, |el| el.h(px(if writable { 36. } else { 20. })))
                     .when(!native, |el| el.h(px(if writable { 48. } else { 36. })))
                     .when(writable || !native, |el| {
-                        el.px(px(if native { super::super::design::EDGE } else { 12. }))
+                        el.px(px(if native { EDGE } else { 12. }))
                             .rounded(px(if native { 6. } else { 8. }))
                             .border_1()
-                            .bg(if native { p.header } else { color_mix(p.control, 0.16, p.page) })
-                            .border_color(p.border)
+                            .bg(if native { self.field_fill(false) } else { color_mix(p.control, 0.16, p.page) })
+                            .border_color(if native { self.field_border(false, None, p.control) } else { p.border })
                     })
                     .text_color(p.muted)
                     .when(!writable, |el| el.text_size(px(if native { 12. } else { 13. })).child(self.icon("lock", 16., 14., p.muted)))
@@ -406,7 +407,7 @@ impl Workbench {
             );
         }
         if view.grid_at(scope).timeline.list.item_count() == 0 {
-            return body.child(div().text_color(self.color("descriptionForeground")).child("No Events")).into_any_element();
+            return body.child(self.ozma_empty(view, false)).into_any_element();
         }
         let events = list(
             view.grid_at(scope).timeline.list.clone(),
@@ -447,8 +448,9 @@ impl Workbench {
                 (_, 3) => "rd",
                 _ => "th",
             };
-            let format = if date.year() == now.year() { "%b at %I:%M %p" } else { "%b %y at %I:%M %p" };
-            format!("{}{suffix} {}", date.day(), date.format(format))
+            let format = if date.year() == now.year() { "%b at" } else { "%b %y at" };
+            let time = if super::super::model::Region::of(model.locale()).half_day { "%-I:%M %p" } else { "%H:%M" };
+            format!("{}{suffix} {} {}", date.day(), date.format(format), date.format(time))
         } else {
             crate::local_history::format_date(date.timestamp_millis())
         };
@@ -480,7 +482,7 @@ impl Workbench {
             .items_center()
             .flex_wrap()
             .min_w_0()
-            .gap(px(6.))
+            .gap(px(SMALL))
             .when(native, |el| el.gap_y(px(1.)))
             .when_some(username, |el, text| {
                 el.child(
@@ -495,10 +497,10 @@ impl Workbench {
             .min_w_0()
             .max_w_full()
             .flex()
-            .when(event, |el| el.flex_wrap().gap(px(4.)))
-            .when(!event, |el| el.flex_col().mt(px(if native { 2. } else { 4. })))
+            .when(event, |el| el.flex_wrap().gap(px(TIGHT)))
+            .when(!event, |el| el.flex_col().mt(px(if native { HAIR } else { TIGHT })))
             .when(!event && !native, |el| {
-                el.py(px(4.)).px(px(8.)).border_1().border_color(p.border).rounded(px(4.)).bg(p.surface)
+                el.py(px(TIGHT)).px(px(SMALL)).border_1().border_color(p.border).rounded(px(4.)).bg(p.surface)
             });
         for (col, cell) in model.rows[row].iter().enumerate() {
             if !cols.visible(model, row, col) {
@@ -517,7 +519,7 @@ impl Workbench {
                         .aria_label(format!("Edit {}", model.columns[col]))
                         .tab_index(0)
                         .cursor_pointer()
-                        .hover(|el| el.bg(self.color("toolbar.hoverBackground")))
+                        .hover(|el| el.bg(p.hover))
                         .focus_visible(move |el| el.bg(p.selected))
                         .on_click(self.ozma_listener(cx, move |wb, _: &ClickEvent, window, cx| wb.ozma_edit_at(scope, row, col, window, cx))),
                 )
@@ -536,7 +538,7 @@ impl Workbench {
             .items_start()
             .w_full()
             .min_h(px(if native { MIN_EVENT_HEIGHT } else { 56. }))
-            .pb(px(if native { 10. } else { 8. }))
+            .pb(px(if native { EDGE } else { SMALL }))
             .when(username.is_some() || !native, |el| {
                 el.child(div().w(px(if native { 36. } else { 40. })).flex_none().children(username.map(|name| {
                     avatar(name, native.then_some(p.surface)).when(self.theme.kind.is_high_contrast(), |el| {

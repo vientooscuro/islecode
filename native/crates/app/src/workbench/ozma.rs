@@ -5,6 +5,7 @@ mod board;
 mod buttons;
 mod cache;
 mod chrome;
+mod colors;
 mod delimited;
 #[allow(dead_code, reason = "a scale is complete before every step of it has a user")]
 mod design;
@@ -38,7 +39,8 @@ pub(super) use edit::source::Source;
 use links::Step;
 use navigation::Route;
 use pages::{PageQuery, PageRequest, Search};
-use palette::{Design, variant};
+use colors::Rule;
+use palette::Design;
 use table::Grid;
 pub(super) use tabs::{Draft, Drafts, TabId, Tabs};
 use transaction::Confirmation;
@@ -139,6 +141,7 @@ pub(super) struct View {
     pub(super) input: super::dialog_view::ShownInput,
     text_edit: Option<edit::input::TextEdit>,
     design: Design,
+    colors: Option<std::rc::Rc<colors::Theme>>,
     compact: bool,
     inspector: Option<inspect::Inspector>,
     filters: Option<arguments::Editor>,
@@ -159,6 +162,8 @@ pub(super) struct View {
     reply: Option<Reply>,
     save_result: Option<oneshot::Sender<bool>>,
     close_saved: bool,
+    // Expand to Tab for a record of this page. A closed record forgets it.
+    detail_in_page: bool,
     // The form field with keyboard focus, across the commit of its inline editor.
     field: Option<(usize, usize, usize)>,
     field_focus: gpui::FocusHandle,
@@ -201,6 +206,7 @@ impl View {
             input: edit::input::new_input(cx),
             text_edit: None,
             design: Design::default(),
+            colors: None,
             compact: false,
             inspector: None,
             filters: None,
@@ -220,6 +226,7 @@ impl View {
             reply: None,
             save_result: None,
             close_saved: false,
+            detail_in_page: false,
             field: None,
             field_focus: cx.focus_handle().tab_stop(true),
             attempted: false,
@@ -541,6 +548,13 @@ impl Workbench {
                 }
                 return Outcome::done();
             }
+            if let Some(theme) = data.get("colors") {
+                if let Some(view) = wb.ozma.get_mut(tab) {
+                    view.set_colors(std::rc::Rc::new(colors::Theme::parse(theme)));
+                    cx.notify();
+                }
+                return Outcome::done();
+            }
             if let Some(event) = data.get("realtime") {
                 wb.ozma_realtime_event(tab, event, window, cx);
                 return Outcome::done();
@@ -706,7 +720,7 @@ impl Workbench {
             view.picker = None;
             view.filters = None;
             view.reset_input();
-            view.detail = None;
+            view.set_detail(0, None);
             // Cancelling an unsubmitted creation can reuse the same parent and
             // subscription as Back. A committed or uncertain write cannot.
             if view.route.metadata_only() && view.can_go_back() {

@@ -33,6 +33,23 @@ impl View {
         if measured > 0. { measured } else if scope == 0 { f32::from(window.viewport_size().width) * 0.9 } else { 560. }
     }
 
+    fn window_height(&self) -> gpui::Pixels {
+        let height = self.grid.form_size.get().height;
+        if height > px(0.) { height } else { px(440.) }
+    }
+
+    pub(super) fn record_title(&self, model: &Model, row: usize) -> String {
+        if model.deleted(row) {
+            return "Marked for Deletion".into();
+        }
+        if model.is_new(row) {
+            return "New Record".into();
+        }
+        super::model::label(&model.row_attrs[row]["title"]).filter(|title| !title.trim().is_empty())
+            .map(str::to_owned)
+            .unwrap_or_else(|| model.main_id(row).map_or_else(|| format!("#{}", row + self.offset_at(model.scope) + 1), |id| format!("#{id}")))
+    }
+
     // Embedded views get their own panel instead of a label and an input.
     fn embeds(model: &Model, row: usize, col: usize) -> bool {
         matches!(model.control(row, col), "user_view" | "iframe")
@@ -107,9 +124,11 @@ impl Workbench {
     pub(super) fn ozma_form(&self, view: &View, model: &Model, window: &Window, cx: &mut Context<Self>) -> AnyElement {
         let scope = model.scope;
         if let Some(row) = view.detail_at(scope).filter(|r| *r < model.rows.len()) {
+            let fits = view.fits_window();
             return div()
                 .id(("ozma-record", row))
-                .flex_1()
+                .when(!fits, |d| d.flex_1())
+                .when(fits, |d| d.h(view.window_height()).flex_initial())
                 .min_h_0()
                 .overflow_y_scroll()
                 .track_scroll(&view.grid_at(scope).detail_scroll)
@@ -133,9 +152,7 @@ impl Workbench {
         .size_full();
         // A window follows the height of its only record, up to the space around it.
         if view.fits_window() {
-            let height = view.grid_at(scope).form_size.get().height;
-            let height = if height > px(0.) { height } else { px(440.) };
-            return div().h(height).flex_initial().min_h_0().child(records).into_any_element();
+            return div().h(view.window_height()).flex_initial().min_h_0().child(records).into_any_element();
         }
         div().flex_1().min_h_0().child(records).into_any_element()
     }
@@ -150,15 +167,7 @@ impl Workbench {
         let scope = model.scope;
         let grid = view.grid_at(scope);
         let blocks = view.form_layout(model, row);
-        let title = if model.deleted(row) {
-            "Marked for Deletion".to_owned()
-        } else if model.is_new(row) {
-            "New Record".into()
-        } else {
-            super::model::label(&model.row_attrs[row]["title"])
-                .map(str::to_owned)
-                .unwrap_or_else(|| model.main_id(row).map_or_else(|| format!("#{}", row + view.offset_at(scope) + 1), |id| format!("#{id}")))
-        };
+        let title = view.record_title(model, row);
         let editorial = view.design.cards();
         let selector = model.ui_id(format!("ozma-entry-{row}"));
         let mut card = div()
@@ -176,14 +185,15 @@ impl Workbench {
             .gap(px(8.))
             .when(!editorial, |card| card.bg(p.surface).border_1().border_color(p.border).rounded(px(5.)).p(px(12.)));
         // The header of the window already says what a new record is, and its footer how to leave it.
-        let creating = native && scope == 0 && view.saves_in_footer() && view.route.metadata_only() && model.rows.len() == 1;
+        let titled = native && scope == 0
+            && (view.detail_window() || view.saves_in_footer() && view.route.metadata_only() && model.rows.len() == 1);
         let single_child = scope != 0
             && model.rows.len() == 1
             && view.layout_at(scope) == super::Layout::Form
             && !model.deleted(row)
             && !model.is_new(row)
             && super::model::label(&model.row_attrs[row]["title"]).is_none();
-        if !single_child && !creating && (scope != 0 || model.rows.len() > 1 || model.deleted(row) || model.is_new(row) || view.detail_at(scope).is_some() || !editorial) {
+        if !single_child && !titled && (scope != 0 || model.rows.len() > 1 || model.deleted(row) || model.is_new(row) || view.detail_at(scope).is_some() || !editorial) {
             card = card.child(
                 div()
                     .flex()

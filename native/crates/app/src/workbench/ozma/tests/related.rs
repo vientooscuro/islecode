@@ -18,7 +18,7 @@ use gpui::{Entity, VisualTestContext};
 
 type Request = oneshot::Receiver<Result<Value, Value>>;
 
-fn project(id: i64, name: &str, related: Value) -> Value {
+pub(super) fn project(id: i64, name: &str, related: Value) -> Value {
     let mut page = model::records::tests::writable();
     page["result"]["attributes"] = json!({"type":"form","block_sizes":[12]});
     page["result"]["columnAttributes"][2] = if related.is_null() {
@@ -30,7 +30,7 @@ fn project(id: i64, name: &str, related: Value) -> Value {
     page
 }
 
-fn reply(wb: &Entity<Workbench>, cx: &mut VisualTestContext, data: Value) -> Outcome {
+pub(super) fn reply(wb: &Entity<Workbench>, cx: &mut VisualTestContext, data: Value) -> Outcome {
     let result = wb.update_in(cx, |wb, w, cx| wb.execute_command("_isle.ozma.userView", vec![data], w, cx));
     cx.run_until_parked();
     result
@@ -43,7 +43,7 @@ fn load(wb: &Entity<Workbench>, cx: &mut VisualTestContext, page: Value) -> Requ
     rx
 }
 
-fn open(wb: &Entity<Workbench>, cx: &mut VisualTestContext, page: Value) -> Request {
+pub(super) fn open(wb: &Entity<Workbench>, cx: &mut VisualTestContext, page: Value) -> Request {
     reply(wb, cx, json!({"session":"related","open":true,"schema":"crm","title":"Projects"}));
     load(wb, cx, page)
 }
@@ -672,7 +672,7 @@ fn userview_continuation_back_reopens_only_an_unambiguous_joined_detail(cx: &mut
         sent(&mut link);
         let mut back = table_page(&wb, cx, &[9], 10, false);
         cx.executor().advance_clock(std::time::Duration::from_secs(61));
-        click(cx, "ozma-back");
+        leave(cx);
         let op = sent(&mut back);
         let mut data = joined(0, 67);
         if ambiguous {
@@ -759,14 +759,14 @@ fn restore_scrolled_detail(wb: &Entity<Workbench>, cx: &mut VisualTestContext, r
     wb.update_in(cx, |wb, window, cx| wb.ozma_link(json!({"ref":{"name":"account"},"target":"root"}), None, window, cx));
     sent(&mut link);
     let mut back = table_page(wb, cx, &[9], 10, false);
-    click(cx, "ozma-back");
+    leave(cx);
     assert!(back.try_recv().unwrap().is_none());
     assert_eq!(cx.debug_bounds("ozma-entry-0").unwrap().top(), top);
     wb.update_in(cx, |wb, window, cx| wb.ozma_link(json!({"ref":{"name":"account"},"target":"root"}), None, window, cx));
     sent(&mut back);
     let mut back = table_page(wb, cx, &[9], 10, false);
     cx.executor().advance_clock(std::time::Duration::from_secs(61));
-    click(cx, "ozma-back");
+    leave(cx);
     sent(&mut back);
     let mut child = load(wb, cx, parent);
     assert_eq!(sent(&mut child)["target"]["name"], "tasks");
@@ -847,11 +847,13 @@ fn detail_scroll_for_auto_height_respects_a_new_scroll_and_a_new_record(cx: &mut
     assert!(moved > px(60.));
     let mut next = load(&wb, cx, related);
     assert_eq!(cx.debug_bounds("ozma-entry-0").unwrap().top(), top + moved);
-    click(cx, "ozma-done");
+    close_record(cx);
     click(cx, "ozma-open-1");
     assert_eq!(sent(&mut next)["target"]["name"], "tasks");
     let fresh = cx.debug_bounds("ozma-entry-1").unwrap();
     assert!(fresh.size.height < viewport.size.height);
+    // A shorter record has a shorter window, and starts at its top.
+    let viewport = wb.read_with(cx, |wb, _| wb.ozma.as_ref().unwrap().grid.detail_scroll.bounds());
     assert_eq!(fresh.top(), viewport.top());
 }
 
@@ -879,14 +881,14 @@ fn userview_edge_back_closes_detail_when_the_writable_join_target_changed(cx: &m
         sent(&mut link);
         let mut back = table_page(&wb, cx, &[9], 10, false);
         cx.executor().advance_clock(std::time::Duration::from_secs(61));
-        click(cx, "ozma-back");
+        leave(cx);
         sent(&mut back);
         link = continuation(&wb, cx, linked(id));
         wb.update(cx, |wb, _| assert_eq!(wb.ozma.as_ref().unwrap().detail, (id == 101).then_some(0)));
     }
 }
 
-fn preview_theme(wb: &mut Workbench, theme: &str, cx: &mut gpui::Context<Workbench>) {
+pub(super) fn preview_theme(wb: &mut Workbench, theme: &str, cx: &mut gpui::Context<Workbench>) {
     if theme == "Default High Contrast" {
         let defaults = exthost::scan::scan_extension(&wb.app_root.join("extensions/theme-defaults"), true).unwrap();
         wb.color_themes.extend(crate::theme::color_themes(&[defaults]).unwrap());
@@ -1181,14 +1183,14 @@ fn board_scroll_in_a_child_follows_the_lane_key_on_back(cx: &mut gpui::TestAppCo
     let mut back = load(&wb, cx, page.clone());
     let fresh = cx.debug_bounds("ozma-board-card-4").unwrap().origin;
     assert!(fresh.x > position.x && fresh.y > position.y);
-    click(cx, "ozma-back");
+    leave(cx);
     assert!(back.try_recv().unwrap().is_none());
     assert_eq!(cx.debug_bounds("ozma-board-card-4").unwrap().origin, position);
     click(cx, "ozma-board-card-4");
     assert_eq!(sent(&mut back)["target"]["name"], "deal_form");
     let mut back = load(&wb, cx, page.clone());
     cx.executor().advance_clock(std::time::Duration::from_secs(61));
-    click(cx, "ozma-back");
+    leave(cx);
     sent(&mut back);
     let mut restored = load(&wb, cx, parent);
     assert_eq!(sent(&mut restored)["scope"], 1);
@@ -1226,7 +1228,7 @@ fn board_empty_cards_keep_their_links_and_editable_fields_without_blank_lines(cx
     click(cx, "ozma-board-edit-1");
     assert!(request.try_recv().unwrap().is_none());
     type_in(cx, "ozma-value-1-0", "Selected");
-    click(cx, "ozma-done");
+    close_record(cx);
     assert!(cx.debug_bounds("ozma-board-cell-1-0").is_some());
     wb.update(cx, |wb, _| {
         let model = wb.ozma.as_ref().unwrap().model.as_ref().unwrap();
@@ -1331,7 +1333,7 @@ fn board_guard_records_without_update_or_link_can_still_be_opened(cx: &mut gpui:
     assert!(cx.debug_bounds("ozma-delete-0").is_some());
     click(cx, "ozma-open-0");
     assert!(cx.debug_bounds("ozma-value-0-0").is_some());
-    click(cx, "ozma-done");
+    close_record(cx);
     assert!(cx.debug_bounds("ozma-board-card-0").is_some());
     assert!(request.try_recv().unwrap().is_none());
 }
@@ -2531,7 +2533,7 @@ fn tab_history_standalone_creation_stays_on_metadata_without_a_unique_id(cx: &mu
         page["result"]["attributes"] = json!({"type":"form","create_link":{"ref":{"name":"more"}}});
         let mut save = load(&wb, cx, page.clone());
         let results = if committed {
-            click(cx, "ozma-done");
+            close_record(cx);
             click(cx, "ozma-new");
             json!([{"type":"insert","id":41},{"type":"insert","id":42}])
         } else {
@@ -2556,7 +2558,7 @@ fn tab_history_standalone_creation_stays_on_metadata_without_a_unique_id(cx: &mu
         if !committed {
             reply(&wb, cx, json!({"session":"related","invalidate":{"reason":"write","generation":2}}));
         }
-        click(cx, "ozma-back");
+        leave(cx);
         let mut manual = if committed {
             assert!(back.try_recv().unwrap().is_none(), "clean metadata can be restored from history");
             back

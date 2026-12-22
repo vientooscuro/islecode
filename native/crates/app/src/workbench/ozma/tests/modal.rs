@@ -60,7 +60,8 @@ fn row_link_opens_a_bounded_card_and_escape_restores_the_cached_table(cx: &mut g
     cx.run_until_parked();
     let narrow = cx.debug_bounds("ozma-modal").unwrap();
     assert!(narrow.size.width < px(615.));
-    for id in ["ozma-modal-close", "ozma-back", "ozma-value-0-0"] {
+    assert!(cx.debug_bounds("ozma-back").is_none(), "the first page of a window has only Close");
+    for id in ["ozma-modal-close", "ozma-modal-expand", "ozma-value-0-0"] {
         let item = cx.debug_bounds(id).unwrap();
         assert!(item.left() >= narrow.left() && item.right() <= narrow.right(), "{id}");
     }
@@ -218,7 +219,7 @@ fn modal_depth_is_bounded_without_discarding_the_deepest_view(cx: &mut gpui::Tes
     wb.update_in(cx, |wb, w, cx| wb.ozma_link(json!({"ref":{"name":"too_deep"},"target":"modal"}), None, w, cx));
     assert!(request.try_recv().unwrap().is_none());
     at(&wb, cx, "card8", true);
-    click(cx, "ozma-back");
+    click(cx, "ozma-modal-close");
     at(&wb, cx, "card7", true);
 }
 
@@ -325,7 +326,7 @@ fn child_modal_after_eviction_restores_its_own_parent_without_a_redirect_loop(cx
         } else {
             invalidate(&wb, cx, "schema");
         }
-        click(cx, if expire { "ozma-back" } else { "ozma-modal-close" });
+        click(cx, "ozma-modal-close");
         assert_eq!(sent(&mut request)["target"]["name"], "parent");
         let mut restored = load(&wb, cx, parent.clone());
         at(&wb, cx, "Parent", false);
@@ -541,4 +542,81 @@ fn closing_or_expanding_a_window_keeps_no_rows(cx: &mut gpui::TestAppContext) {
         click(cx, button);
         wb.read_with(cx, |wb, _| assert!(wb.ozma.as_ref().unwrap().cache.backdrop().is_none(), "{button}"));
     }
+}
+
+fn projects(rows: i64) -> Value {
+    let mut page = project(7, "Row", Value::Null);
+    page["result"]["attributes"] = json!({"type":"table","title":"Projects"});
+    page["result"]["rows"] = Value::Array((1..=rows).map(|id| {
+        json!({"mainId":id,"domainId":1,"entityIds":{"1":{"id":id}},"values":[{"value":format!("Row {id}")},{"value":"new"},{}]})
+    }).collect());
+    page
+}
+
+#[gpui::test]
+fn open_record_is_a_window_over_its_table_and_keeps_staged_changes(cx: &mut gpui::TestAppContext) {
+    let (wb, cx) = fixture(cx);
+    let mut request = open(&wb, cx, projects(3));
+    click(cx, "ozma-open-1");
+    let window = cx.debug_bounds("ozma-modal").expect("Open Record opens a window");
+    assert!(window.contains(&cx.debug_bounds("ozma-value-1-0").unwrap().center()));
+    assert!(cx.debug_bounds("ozma-done").is_none() && cx.debug_bounds("ozma-back").is_none());
+    wb.read_with(cx, |wb, _| assert!(wb.ozma.as_ref().unwrap().cache.backdrop().is_some()));
+    type_in(cx, "ozma-value-1-0", "Edited");
+    cx.simulate_keystrokes("escape");
+    cx.run_until_parked();
+    assert!(cx.debug_bounds("ozma-modal").is_none() && cx.debug_bounds("ozma-table-row-1").is_some());
+    wb.read_with(cx, |wb, _| {
+        let view = wb.ozma.as_ref().unwrap();
+        assert!(wb.dialog_texts().is_none(), "the table keeps the change, so there is nothing to ask");
+        assert!(view.dirty() && view.model_at(0).unwrap().value(1, 0) == "Edited" && view.cache.backdrop().is_none());
+    });
+    click(cx, "ozma-save");
+    assert_eq!(sent(&mut request)["operations"][0]["fields"]["title"], "Edited");
+}
+
+#[gpui::test]
+fn open_record_expands_into_the_page_until_it_is_closed(cx: &mut gpui::TestAppContext) {
+    let (wb, cx) = fixture(cx);
+    let _request = open(&wb, cx, projects(2));
+    click(cx, "ozma-open-0");
+    click(cx, "ozma-modal-expand");
+    assert!(cx.debug_bounds("ozma-modal").is_none());
+    click(cx, "ozma-done");
+    click(cx, "ozma-open-1");
+    assert!(cx.debug_bounds("ozma-modal").is_some());
+}
+
+#[gpui::test]
+fn the_save_key_saves_a_window_and_the_table_returns_to_its_scroll_position(cx: &mut gpui::TestAppContext) {
+    let (wb, cx) = fixture(cx);
+    let mut page = projects(60);
+    page["result"]["columnAttributes"][0] = json!({"row_link":{"ref":{"name":"card"}}});
+    let mut request = open(&wb, cx, page.clone());
+    let place = gpui::ListOffset { item_ix: 24, offset_in_item: px(5.) };
+    wb.update(cx, |wb, cx| {
+        wb.ozma.as_ref().unwrap().grid.list.scroll_to(place);
+        cx.notify();
+    });
+    click(cx, "ozma-row-link-26");
+    assert_eq!(sent(&mut request)["target"]["args"]["id"], 27);
+    let mut request = load(&wb, cx, card("Details"));
+    // The save command works while the field still has the caret.
+    click(cx, "ozma-value-0-0");
+    cx.simulate_input("Edited");
+    let save = if cfg!(target_os = "macos") { "cmd-s" } else { "ctrl-s" };
+    cx.simulate_keystrokes(save);
+    cx.run_until_parked();
+    assert_eq!(sent(&mut request)["operations"][0]["fields"]["title"], "Edited");
+    let read = ready(reply(&wb, cx, json!({"session":"related","results":[{"type":"update","id":7}]})));
+    assert_eq!(read["target"]["name"], "card");
+    let mut request = load(&wb, cx, card("Edited"));
+    at(&wb, cx, "Edited", true);
+    // Writes from the worker retire the cached table. It is read again, at its old place.
+    wb.update(cx, |wb, cx| wb.ozma.as_mut().unwrap().invalidate(&json!({"generation":1,"reason":"write"}), cx));
+    click(cx, "ozma-modal-close");
+    assert_eq!(sent(&mut request)["type"], "load");
+    let _idle = load(&wb, cx, page);
+    cx.run_until_parked();
+    wb.read_with(cx, |wb, _| assert_eq!(wb.ozma.as_ref().unwrap().grid.list.logical_scroll_top(), place));
 }

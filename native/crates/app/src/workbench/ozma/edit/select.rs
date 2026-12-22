@@ -164,6 +164,7 @@ impl View {
         let mut child = Self::new(self.tab, self.session.clone(), name.to_owned(), self.schema.clone(), route, cx);
         child.layout = Layout::Form;
         child.design = self.design;
+        child.colors = self.colors.clone();
         child.compact = self.compact;
         child.grid.reset(&model);
         child.detail = Some(row);

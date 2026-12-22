@@ -8,6 +8,8 @@ const { profile, password, ozmaPath } = workerData;
 const limit = 250;
 let db, items, agent, generation = 0;
 const originals = new Map();
+// UserView tabs that have the colors of the instance.
+const colored = new Set();
 
 function display(result, max = limit) {
 	let remaining = 2_000_000;
@@ -141,6 +143,13 @@ parentPort.on('message', async message => {
 		const request = { session, generation };
 		const exporting = message.operation.type === 'export';
 		if (exporting) request.exportId = message.exportId;
+		if (typeof message.dark === 'boolean' && db.colors && !colored.has(session)) {
+			colored.add(session);
+			void db.colors().then(colors => {
+				if (colors) parentPort.postMessage({ session, colors });
+				else colored.delete(session);
+			});
+		}
 		try {
 			const result = await db.userView({ ...message, started: () => { request.generation = generation; } });
 			if (request.generation !== generation && !['save', 'action'].includes(message.operation.type)) {
