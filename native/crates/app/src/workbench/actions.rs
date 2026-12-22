@@ -11,6 +11,7 @@ use gpui::{Context, Window};
 use serde_json::{Value, json};
 
 use super::Workbench;
+use super::auto_save::OZMA_CODE_SCHEME;
 use super::lifecycle::ConfirmResult;
 use super::host_requests::uri_parts;
 use super::search_editor_view::SEARCH_EDITOR_SCHEME;
@@ -197,19 +198,23 @@ impl Workbench {
     }
 
     /// editorService.ts `saveAll`: the dirty editors of every group, untitled ones only with `include_untitled`.
+    /// Saving the code of an Ozma server publishes it, so only that of the active editor is saved.
     pub(super) fn save_all_editors(&mut self, include_untitled: bool, cx: &mut Context<Self>) -> Vec<oneshot::Receiver<bool>> {
         let mut saves = self.save_file_editors(include_untitled, cx);
+        if self.editors.active().is_some_and(|editor| editor.is_dirty() && editor.document().scheme == OZMA_CODE_SCHEME) {
+            saves.extend(self.editors.active_index().map(|index| self.save_editor(index, cx)));
+        }
         for tab in self.ozma.dirty_tabs() {
             saves.push(self.with_ozma_tab(tab, |wb| wb.save_ozma(cx)));
         }
         saves
     }
 
-    // Debug startup and workspace.saveAll must never submit pending CRM transactions.
+    // Debug startup and workspace.saveAll must never submit pending CRM transactions or publish server code.
     pub(super) fn save_file_editors(&mut self, include_untitled: bool, cx: &mut Context<Self>) -> Vec<oneshot::Receiver<bool>> {
         let dirty: Vec<(u32, usize)> = self.dirty_editors_in_groups().into_iter().filter(|&(group, index)| {
             let document = self.group_editors(group)[index].document();
-            document.scheme != super::ozma::SCHEME && (include_untitled || document.scheme != "untitled")
+            !matches!(document.scheme.as_str(), super::ozma::SCHEME | OZMA_CODE_SCHEME) && (include_untitled || document.scheme != "untitled")
         }).collect();
         let mut saves: Vec<_> = dirty.into_iter().map(|(group, index)| self.with_group(group, |workbench| workbench.save_editor(index, cx))).collect();
         saves.extend(self.save_dirty_notebooks(cx));

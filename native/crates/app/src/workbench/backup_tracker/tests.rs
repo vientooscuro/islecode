@@ -706,3 +706,29 @@ fn a_new_empty_window_does_not_take_an_open_windows_backup_folder(cx: &mut TestA
     assert_eq!(in_use, expected);
     std::fs::remove_dir_all(&dir).unwrap();
 }
+
+#[gpui::test]
+fn save_all_publishes_only_the_server_code_of_the_active_editor(cx: &mut TestAppContext) {
+    let dir = scratch();
+    let (workbench, vcx) = open(cx, &dir, "{}");
+    let (sender, _receiver) = std::sync::mpsc::channel();
+    workbench.update_in(vcx, |workbench, window, cx| {
+        workbench.host = HostSync::new(sender);
+        workbench.file_system_providers.insert("islecode-ozma".into(), false);
+        for name in ["notify.js", "other.js"] {
+            let uri = crate::editor::uri_value("islecode-ozma", &PathBuf::from(format!("/CRM/Actions/crm/{name}")));
+            workbench.try_open_document(&uri, &Value::Null, &json!(b"a".to_vec()), false, cx).unwrap();
+            workbench.try_show_text_document(&uri, &json!({ "pinned": true }), window, cx).unwrap();
+        }
+    });
+    vcx.run_until_parked();
+    type_x(&workbench, vcx);
+    workbench.update(vcx, |workbench, cx| {
+        assert!(workbench.save_file_editors(true, cx).is_empty());
+        let edited = workbench.editors.active_index().unwrap();
+        workbench.editors.activate(1 - edited);
+        assert!(workbench.save_all_editors(true, cx).is_empty());
+        workbench.editors.activate(edited);
+        assert_eq!(workbench.save_all_editors(true, cx).len(), 1);
+    });
+}
