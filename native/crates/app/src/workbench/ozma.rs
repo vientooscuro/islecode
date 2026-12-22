@@ -6,6 +6,9 @@ mod buttons;
 mod cache;
 mod chrome;
 mod delimited;
+// The surfaces adopt the names one by one.
+#[allow(dead_code)]
+mod design;
 mod edit;
 mod export;
 mod form;
