@@ -44,3 +44,30 @@ test('native UserString language follows the originating UserView and disposal c
 	assert.equal(messages.length, 1);
 	assert.equal(calls.at(-1).closed, true);
 });
+
+test('requests carry the scheme of the editor and the colors of the instance reach the tab', async () => {
+	const worker = new EventEmitter();
+	const messages = [], calls = [];
+	worker.postMessage = data => messages.push(data);
+	const vscode = {
+		env: { language: 'en' },
+		workspace: { isTrusted: true },
+		window: { activeColorTheme: { kind: 4 } },
+		commands: { async executeCommand(command, data) {
+			calls.push(data);
+			return data.open || data.view ? { type: 'load', limit: 50, offset: 0 } : undefined;
+		} },
+	};
+	const view = await open({ vscode, worker, item: { schema: 'crm', name: 'deals' }, args: '{}', actions: [], connection: 'Test' });
+	assert.equal(messages[0].dark, false);
+	const { session } = messages[0];
+	worker.emit('message', { session, colors: { light: {} } });
+	await new Promise(resolve => setImmediate(resolve));
+	assert.deepEqual(calls.at(-1), { colors: { light: {} }, session });
+	assert.equal(messages.length, 1, 'colors answer no request');
+	vscode.window.activeColorTheme.kind = 2;
+	worker.emit('message', { session, view: {} });
+	await new Promise(resolve => setImmediate(resolve));
+	assert.equal(messages[1].dark, true);
+	view.dispose();
+});

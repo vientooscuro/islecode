@@ -1,6 +1,6 @@
 //! Build the page (including Markdown, image headers and barcode matrices) off the UI thread.
 //! A UserView owns a single reply channel. Keep the reply while a page is being prepared.
-use super::{Layout, Model, Outcome, PageRequest, Phase, View, Workbench, pages::PageMove, realtime::{self, Patch}};
+use super::{arguments::Arguments, failure::Cause, Layout, Model, Outcome, PageRequest, Phase, View, Workbench, pages::PageMove, realtime::{self, Patch}};
 use gpui::Context;
 use serde_json::Value;
 // Board groups and applied arguments precede the first rows. No continuation
@@ -23,9 +23,34 @@ enum Page {
     Unchanged(usize, String),
     Invalid(usize),
     Restart(Box<PageRequest>),
-    Reload(Box<PageRequest>, String),
-    Error(Box<PageRequest>, String),
+    Reload(Box<PageRequest>, String, Cause),
+    Error(Box<PageRequest>, Failure),
     Selection(Result<Model, String>, bool),
+}
+
+struct Failure {
+    message: String,
+    // Known only when the first page of a root view was refused.
+    arguments: Option<Box<Arguments>>,
+    refused: Option<(String, String)>,
+    cause: Cause,
+}
+
+impl From<String> for Failure {
+    fn from(message: String) -> Self {
+        Self { message, arguments: None, refused: None, cause: Cause::Unknown }
+    }
+}
+
+impl Failure {
+    fn new(message: String, data: &Value, request: &PageRequest) -> Self {
+        let parameters = &data["parameters"];
+        if request.scope != 0 || request.redirects.pending.is_some() || !parameters.is_object() {
+            return Self { cause: Cause::of(data), ..message.into() };
+        }
+        let refused = parameters["argument"].as_str().map(|name| (name.to_owned(), parameters["reason"].as_str().unwrap_or_default().to_owned()));
+        Self { message, arguments: Arguments::unanswered(parameters, &request.args), refused, cause: Cause::of(data) }
+    }
 }
 
 impl Labels {
@@ -96,7 +121,7 @@ impl View {
                     batch.apply(&mut page.model, &data);
                     if page.remaining > 0 && data["options"].is_array() {
                         page.remaining -= 1;
-                        page.pending = page.model.next_labels(&[]);
+                        page.pending = page.model.startup_labels();
                     }
                 }
                 return page.prepared();
@@ -105,12 +130,12 @@ impl View {
             if let Some(request) = &mut loading {
                 if data["reload"] == true {
                     let Some(request) = loading else { unreachable!() };
-                    return Page::Reload(request, data["error"].as_str().unwrap_or("Reload the view.").to_owned());
+                    return Page::Reload(request, data["error"].as_str().unwrap_or("Reload the view.").to_owned(), Cause::of(&data));
                 }
                 if data["error"].is_null() {
                     if request.movement.changes_arguments() && (data["unchanged"] == true || !data["rowPatch"].is_null()) {
                         let Some(request) = loading else { unreachable!() };
-                        return Page::Error(request, "The server returned an update for a different query.".into());
+                        return Page::Error(request, "The server returned an update for a different query.".to_owned().into());
                     }
                     if data["unchanged"] == true {
                         if let Some((token, ..)) = &baseline
@@ -144,7 +169,7 @@ impl View {
                         }
                         Err(message) => {
                             let Some(request) = loading else { unreachable!() };
-                            return Page::Reload(request, message.into());
+                            return Page::Reload(request, message.into(), Cause::Unknown);
                         }
                     }
                 }
@@ -155,7 +180,7 @@ impl View {
             };
             let model = match data["error"].as_str() {
                 Some(error) => Err(error.to_owned()),
-                None => Model::parse_with_args(&data["view"], args),
+                None => Model::parse_page(&data["view"], args, loading.as_ref().filter(|r| allow_arguments && r.scope == 0).map(|r| r.query.filters.as_slice())),
             };
             let more = data["more"] == true;
             match loading {
@@ -170,7 +195,7 @@ impl View {
                         // Deltas retain the applied query and its labels in Model::merge_metadata.
                         let full = patch.is_none() && request.movement != PageMove::Append;
                         model.index_labels(&home, full);
-                        let pending = if full && !realtime { model.next_labels(&[]) } else { None };
+                        let pending = if full && !realtime { model.startup_labels() } else { None };
                         Box::new(Labels {
                             patch,
                             events: None,
@@ -185,8 +210,11 @@ impl View {
                         .prepared()
                     }
                     Err(_) if patch.is_some() => Page::Invalid(request.scope),
-                    Err(message) if data["error"].is_null() && matches!(request.movement, PageMove::Append | PageMove::Prefix) => Page::Reload(request, message),
-                    Err(message) => Page::Error(request, message),
+                    Err(message) if data["error"].is_null() && matches!(request.movement, PageMove::Append | PageMove::Prefix) => Page::Reload(request, message, Cause::Unknown),
+                    Err(message) => {
+                        let failure = Failure::new(message, &data, &request);
+                        Page::Error(request, failure)
+                    }
                 },
                 None => Page::Selection(model, more),
             }
@@ -201,6 +229,7 @@ impl View {
                 let unchanged = matches!(page, Page::Unchanged(..));
                 let updating = wb.ozma.get(ticket.tab).is_some_and(|v| v.live.inflight.is_some());
                 let visible = updating && wb.refresh_visible(ticket.tab, window, cx);
+                let mut reveal = None;
                 let highlight = updating && !unchanged && !wb.is_motion_reduced();
                 let Some(view) = wb.ozma.get_mut(ticket.tab).filter(|v| matches!(v.phase, Phase::Preparing(_)) && v.ticket() == ticket) else {
                     return;
@@ -224,6 +253,7 @@ impl View {
                         }
                         view.accept_page(page, highlight, cx);
                         view.resume_arguments(cx);
+                        reveal = view.filters.as_mut().and_then(|editor| editor.reveal.take());
                     }
                     view.sync_live(&wb.host);
                     if view.modals.len() > windows {
@@ -236,6 +266,9 @@ impl View {
                         wb.trim_ozma_cache();
                     }
                     wb.schedule_refresh(ticket.tab, window, cx);
+                    if let Some(index) = reveal {
+                        wb.ozma_reveal_argument(ticket.tab, index, window, cx);
+                    }
                 }
                 if unchanged { wb.notify_editor_view(cx); } else { cx.notify(); }
             });
@@ -244,7 +277,8 @@ impl View {
         pending
     }
 
-    fn page_error(&mut self, request: PageRequest, error: String, cx: &mut Context<Workbench>) {
+    fn page_error(&mut self, request: PageRequest, failure: Failure, cx: &mut Context<Workbench>) {
+        let Failure { message: error, arguments, refused, cause } = failure;
         if self.live.inflight.is_some() {
             self.live.failed();
             return;
@@ -258,10 +292,28 @@ impl View {
         self.finish_page(request.scope, Some(request.movement));
         if request.scope == 0 {
             self.remember_page_retry(request);
-            self.status.push_str(&format!(" Load failed: {error}"));
+            if self.model.is_some() {
+                self.status.push_str(&format!(" Load failed: {error}"));
+            } else {
+                self.failure = cause;
+                // Nothing but this text says why the tab is empty.
+                self.status = [self.status.trim(), &error].join(" ").trim_start().to_owned();
+                self.ask_arguments(arguments, refused.as_ref().map(|(name, reason)| (name.as_str(), reason.as_str())), cx);
+            }
         } else {
             self.accept_related(request, Err(error), None, cx);
         }
+    }
+
+    // The values that open a closed view are its first ones: Back has no page behind them.
+    fn accept_opening(&mut self, args: Value, movement: PageMove) {
+        if self.model.is_some() {
+            return self.accept_arguments(args, movement);
+        }
+        if let Some(target) = &mut self.route.target {
+            target["args"] = args.clone();
+        }
+        self.route.args = args;
     }
 
     fn accept_page(&mut self, page: Page, highlight: bool, cx: &mut Context<Workbench>) {
@@ -323,22 +375,25 @@ impl View {
                 if request.scope != 0 && request.movement.changes_arguments() {
                     query.search = request.query.search;
                 }
+                query.filters = request.query.filters;
                 let op = self.start_read(request.scope, query, request.movement, request.args, request.redirects);
                 self.send(op);
                 return;
             }
-            Page::Reload(request, message) => {
+            Page::Reload(request, message, cause) => {
                 self.cache.clear();
                 self.live.inflight = None;
+                self.parameters = None;
+                self.failure = cause;
                 self.require_reload(request.scope, message, cx);
                 return;
             }
-            Page::Error(request, error) => return self.page_error(*request, error, cx),
+            Page::Error(request, failure) => return self.page_error(*request, failure, cx),
             Page::Main(mut page) => {
                 if redirect {
                     match self.redirect_target(&page.request, &page.model) {
                         Ok(route) => self.redirect_page(*page.request, route),
-                        Err(message) => self.page_error(*page.request, message.into(), cx),
+                        Err(message) => self.page_error(*page.request, message.to_owned().into(), cx),
                     }
                     return;
                 }
@@ -367,10 +422,10 @@ impl View {
         if let Some(pending) = page.request.redirects.pending.take() {
             let mut original = pending.origin;
             if original.scope == 0 && original.movement.filters() {
-                self.accept_arguments(original.args.take(), original.movement);
+                self.accept_opening(original.args.take(), original.movement);
             }
             if let Err(error) = self.redirected_route(pending.route, original.scope, cx) {
-                self.page_error(original, error.into(), cx);
+                self.page_error(original, error.to_owned().into(), cx);
                 return;
             }
         }
@@ -408,11 +463,16 @@ impl View {
             return;
         }
         self.revision += 1;
+        self.parameters = None;
+        self.failure = Cause::Unknown;
         self.cache.stale = false;
         let Labels { request, mut model, restricted, events, .. } = *page;
         let changed = request.movement.changes_arguments();
+        if let Some((old, new)) = self.model.as_ref().and_then(|m| m.arguments.as_deref()).zip(model.arguments.as_deref_mut()) {
+            new.adopt_names(old);
+        }
         if changed {
-            self.accept_arguments(request.args, request.movement);
+            self.accept_opening(request.args, request.movement);
         }
         let compatible = !changed && !schema && self.route.query.same_page(&request.query);
         let same_page = self.model.is_some() && compatible;
@@ -462,6 +522,11 @@ impl View {
             }
         }
         self.model = Some(model);
+        if self.detail_window() {
+            // The rows behind the record may have changed with it.
+            self.cache.set_backdrop(None);
+            self.picture_page();
+        }
         self.sync_argument_reset();
         self.watch_scroll(0, cx);
         if restricted {

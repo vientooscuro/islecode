@@ -41,6 +41,8 @@ impl Workbench {
                 ("error", "editorError.foreground", message.into_owned(), actions)
             }
             OpenError::Failed => ("error", "editorError.foreground", crate::nls::localize_key(Some("vs/workbench/browser/parts/editor/editorPlaceholder#unknownErrorEditorTextWithError"), "The editor could not be opened due to an unexpected error. Please consult the log for more details.").into_owned(), retry_buttons),
+            OpenError::Waiting(message) => ("loading", "foreground", message, &[]),
+            OpenError::Unavailable(message) => ("error", "editorError.foreground", message, retry_buttons),
             OpenError::Info(message) => ("info", "editorInfo.foreground", message, retry_buttons),
         };
         let mut bar = div().flex();
@@ -62,7 +64,10 @@ impl Workbench {
             .bg(self.color("editor.background"))
             .text_color(self.color("foreground"))
             // The codicon's 48px font line box is 4px taller than the glyph (measured against the reference).
-            .child(div().h(px(52.)).child(self.icon(icon, 48., 48., self.color(color))))
+            .child(div().h(px(52.)).child(match icon {
+                "loading" => self.spinning_icon(icon, 48., 32., "editor-placeholder-loading", |icon| icon.text_color(self.color(color))),
+                _ => self.icon(icon, 48., 48., self.color(color)),
+            }))
             // Accepted platform difference: max-width 450px plus a 14px space: GPUI's wrapper counts the space before a break, Chrome hangs it
             // ("binary or" fits the reference's first line); a line of 450 to 454px without a space there stays unwrapped.
             .child(div().max_w(px(454.)).text_size(px(14.)).line_height(px(18.)).text_center().child(label))
@@ -129,7 +134,10 @@ impl Workbench {
             (Some(OpenError::Directory), _) => {}
             (Some(OpenError::Failed), "Try Again") if editor_provided => self.retry_text_model(&uri, cx),
             (Some(OpenError::Failed), "Try Again") => self.reopen_file_editor(&scheme, &path, false, false, cx),
-            (Some(OpenError::Failed | OpenError::Info(_)), "Show Logs") => drop(self.execute_command("workbench.action.showWindowLog", Vec::new(), window, cx)),
+            (Some(OpenError::Unavailable(_)), "Try Again") => self.retry_unavailable_document(&scheme, &path, window, cx),
+            (Some(OpenError::Waiting(_)), _) => {}
+            (Some(OpenError::Failed | OpenError::Info(_) | OpenError::Unavailable(_)), "Show Logs") => drop(self.execute_command("workbench.action.showWindowLog", Vec::new(), window, cx)),
+            (Some(OpenError::Unavailable(_)), _) => {}
             (Some(OpenError::Failed), _) => drop(self.execute_command("workbench.action.showWindowLog", Vec::new(), window, cx)),
             // `group.openEditor(input)`: a restored webview is resolved again (webview_panels.rs).
             (Some(OpenError::Info(_)), _) => self.retry_webview_restore(&scheme, &path, cx),

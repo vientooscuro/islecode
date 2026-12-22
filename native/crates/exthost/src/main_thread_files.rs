@@ -339,6 +339,21 @@ fn uri(resource: &Resource) -> Value {
     json!({ "$mid": 1, "scheme": resource.scheme, "authority": resource.authority, "path": resource.path, "query": resource.query })
 }
 
+/// Whether an extension's provider can serve the scheme: the others answer on the session thread.
+pub fn is_extension_scheme(scheme: &str) -> bool {
+    !matches!(scheme, "file" | "vscode" | files::user_data::SCHEME | LAYOUT_SETTINGS_SCHEME | DEBUG_MEMORY_SCHEME)
+}
+
+/// The `FileError` of a `SerializedError` the host answered.
+pub fn host_error(error: &Value) -> FileError {
+    let text = |key: &str| error[key].as_str().unwrap_or_default().to_owned();
+    FileError { name: text("name"), message: text("message"), operation: None }
+}
+
+fn write_options(create: bool, overwrite: bool) -> Value {
+    json!({ "create": create, "overwrite": overwrite, "unlock": false, "atomic": false })
+}
+
 /// The file service's providers: the disk for `file`, FileUserDataProvider for `vscode-userdata`, the settings for
 /// `vscode`, `ExtHostFileSystem` for the schemes extensions registered.
 pub struct Providers<'a> {
@@ -354,13 +369,18 @@ impl Providers<'_> {
         args.insert(1, Arg::Json(uri(resource)));
         match self.session.request("ExtHostFileSystem", method, args, None) {
             Ok(CallResult::Ok(reply)) => Ok(reply),
-            Ok(CallResult::Err(error)) => {
-                let error = error.unwrap_or_default();
-                let text = |key: &str| error[key].as_str().unwrap_or_default().to_owned();
-                Err(FileError { name: text("name"), message: text("message"), operation: None })
-            }
+            Ok(CallResult::Err(error)) => Err(host_error(&error.unwrap_or_default())),
             Err(err) => Err(FileError { name: "Error".into(), message: err.to_string(), operation: None }),
         }
+    }
+
+    /// `files::write_file` through an extension's provider that does not wait for its answer: a provider can ask the
+    /// person first, and the session has to serve that question. `None` for a scheme no extension provides.
+    pub fn start_write(&mut self, resource: &Resource, content: Vec<u8>) -> files::Result<Option<u32>> {
+        files::prepare_write(self, resource)?;
+        let Some(handle) = files(self.session).providers.get(&resource.scheme).map(|provider| provider.handle) else { return Ok(None) };
+        let args = vec![Arg::Json(json!(handle)), Arg::Json(uri(resource)), Arg::Buffer(content), Arg::Json(write_options(true, true))];
+        Ok(Some(self.session.send_request("ExtHostFileSystem", "$writeFile", args)))
     }
 
     fn setting(&mut self, key: &str, resource: Option<&Path>) -> Value {
@@ -520,8 +540,7 @@ impl FileSystem for Providers<'_> {
         if resource.scheme == DEBUG_MEMORY_SCHEME {
             return self.debug_memory("writeFile", resource, Some(content)).map(drop);
         }
-        let options = json!({ "create": create, "overwrite": overwrite, "unlock": false, "atomic": false });
-        self.remote_done("$writeFile", resource, vec![Arg::Buffer(content.to_vec()), Arg::Json(options)])
+        self.remote_done("$writeFile", resource, vec![Arg::Buffer(content.to_vec()), Arg::Json(write_options(create, overwrite))])
     }
 
     fn mkdir(&mut self, resource: &Resource) -> files::Result<()> {

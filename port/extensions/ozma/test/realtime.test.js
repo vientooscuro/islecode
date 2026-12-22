@@ -56,6 +56,7 @@ async function fixture(t, host = 'https://example.test/api') {
 	};
 	const db = await connect({ host }, secret);
 	t.after(() => { db.close(); Object.assign(global, original); });
+	state.db = db;
 	state.load = (operation = {}, session = 'one') => db.userView({
 		session, item, args: {}, language: 'en',
 		operation: { type: 'load', offset: 0, limit: 10, pageMode: 'pages', scope: 0, ...operation },
@@ -962,4 +963,38 @@ test('realtime keeps a shared topic revision after the reporting shard drops its
 		// A late frame for a topic with no remaining subscribers must be forgotten.
 		first.receive({ schema: 1, topics: { ...fixed, [f.topic]: 2 } });
 	}
+});
+
+test('a change of the editor scheme reconnects the feed with the other theme and drops rows of the first', async t => {
+	const f = await fixture(t);
+	const plain = global.fetch;
+	const seen = [];
+	global.fetch = async (url, options) => {
+		if (url.includes('/funapp/color_themes/')) {
+			return Response.json({
+				info: { columns: ['id', 'schema_name', 'name'].map(name => ({ name })) },
+				result: { rows: [[1, 'design', 'light'], [2, 'design', 'dark']].map(values => ({ values: values.map(value => ({ value })) })) },
+			});
+		}
+		if (url.includes('/funapp/')) return new Response(null, { status: 403 });
+		seen.push([new URL(url).pathname.split('/').at(-1), options.headers['x-ozmadb-theme']]);
+		return plain(url, options);
+	};
+	const load = (dark, operation = {}) => f.db.userView({ session: 'one', item, args: {}, language: 'en', dark,
+		operation: { type: 'load', offset: 0, limit: 10, pageMode: 'pages', scope: 0, ...operation } });
+	const first = await load(false);
+	f.watch([first.pageToken]);
+	await tick();
+	f.sockets[0].open();
+	const second = await load(true);
+	assert.equal(f.sockets[0].readyState, 3, 'the feed of the light theme is closed');
+	f.watch([second.pageToken]);
+	while (f.sockets.length < 2) await new Promise(resolve => setTimeout(resolve, 20));
+	f.sockets[1].open();
+	assert.equal(f.sockets[1].sent[0], f.tickets[1].ticket);
+	assert.deepEqual(seen, [['entries', 'design.light'], ['realtime-ticket', 'design.light'], ['entries', 'design.dark'], ['realtime-ticket', 'design.dark']]);
+	// The window of the light rows cannot answer the next page.
+	const reads = f.reads.length;
+	await load(true, { offset: 10, cursor: first.cursor });
+	assert.equal(f.reads.length, reads + 1);
 });

@@ -27,6 +27,8 @@ struct Lane {
     revision: Arc<()>,
     cards: Vec<Card>,
     height: f32,
+    // Estimated widths of the titles, sorted.
+    titles: Vec<u16>,
 }
 
 #[derive(Clone, Debug)]
@@ -49,7 +51,13 @@ impl Lane {
             revision: Arc::new(()),
             cards: Vec::new(),
             height: 0.,
+            titles: Vec::new(),
         }
+    }
+
+    // How many titles need their second line at this width of a lane.
+    fn long_titles(&self, width: f32) -> usize {
+        self.titles.len() - self.titles.partition_point(|&title| f32::from(title) <= width - TITLE_INSET)
     }
 }
 
@@ -111,6 +119,8 @@ impl Model {
 }
 
 const MIN_CARD_HEIGHT: f32 = 48.;
+// The padding of the lane, of the card and of its lines.
+const TITLE_INSET: f32 = 42.;
 
 type Patch = Vec<(usize, usize, Value)>;
 
@@ -331,6 +341,7 @@ impl Board {
                 title,
                 cards: Vec::new(),
                 height: 0.,
+                titles: Vec::new(),
             });
         }
         if lanes.is_empty() {
@@ -366,9 +377,15 @@ impl Board {
             let tools = model.can_delete(row) || model.is_new(row) || actions;
             let card = Card { row, rank, lines, editable, tools };
             lane.height += card.height(actions);
+            if let Some(&title) = card.lines.first() {
+                lane.titles.push(super::table::title_width(cells[title].card_text()));
+            }
             lane.cards.push(card);
         }
         lanes.extend(restricted);
+        for lane in &mut lanes {
+            lane.titles.sort_unstable();
+        }
         if order.is_some() {
             for lane in &mut lanes {
                 lane.cards.sort_unstable_by(Card::compare);
@@ -502,7 +519,7 @@ pub(super) mod tests {
         let top = ListOffset { item_ix: 1, offset_in_item: px(9.) };
         let board = Board::get(&old).unwrap();
         assert_eq!(board.lanes[0].cards[1].row, 0);
-        grid.board_scroll.viewport(&old, board, 0.).list(0).unwrap().scroll_to(top);
+        grid.board_scroll.viewport(&old, board, 0., board.width).list(0).unwrap().scroll_to(top);
         for (change, expected) in [("insert", 2), ("duplicate", 1), ("rank", 1), ("lane", 1)] {
             let mut page = data();
             let rows = &mut page["result"]["rows"];
@@ -519,7 +536,7 @@ pub(super) mod tests {
             let mut next = Grid::default();
             next.restore(&model, &PageQuery::default(), None, *grid.remember(&old, None));
             assert!(model.board.get().is_none());
-            let list = next.board_scroll.viewport(&model, Board::get(&model).unwrap(), 0.).list(0).unwrap();
+            let list = next.board_scroll.viewport(&model, Board::get(&model).unwrap(), 0., 300.).list(0).unwrap();
             assert_eq!(list.logical_scroll_top(), ListOffset { item_ix: expected, ..top }, "{change}");
         }
     }
@@ -613,7 +630,7 @@ pub(super) mod tests {
         let grid = Grid::default();
         let board = Board::get(&model).unwrap();
         let previous = board.generation.clone();
-        let untouched = grid.board_scroll.viewport(&model, board, 0.).list(1).unwrap();
+        let untouched = grid.board_scroll.viewport(&model, board, 0., board.width).list(1).unwrap();
         for (group, rank, text, expected) in [
             ("done", 3, "", vec![2]),
             ("new", 2, "Updated", vec![0, 2]),
@@ -629,7 +646,7 @@ pub(super) mod tests {
             assert!(!Arc::ptr_eq(&previous, &board.generation));
             assert_eq!(board.lanes[0].cards.iter().map(|c| c.row).collect::<Vec<_>>(), expected);
             assert_eq!(board.lanes[2].cards.len(), usize::from(group == "done"));
-            let current = grid.board_scroll.viewport(&model, board, 0.).list(1).unwrap();
+            let current = grid.board_scroll.viewport(&model, board, 0., board.width).list(1).unwrap();
             let offset = ListOffset { item_ix: 0, offset_in_item: px(rank as f32) };
             untouched.scroll_to(offset);
             assert_eq!(current.logical_scroll_top(), offset, "{group}");

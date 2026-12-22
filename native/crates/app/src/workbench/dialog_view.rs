@@ -120,6 +120,8 @@ pub(super) struct ShownDialog {
     pub(super) dialog: CustomDialog,
     pub(super) checked: bool,
     links: Vec<DialogLink>,
+    /// Fill, text and hover of the buttons whose caller gave them colors, by index.
+    tints: Vec<Option<[gpui::Rgba; 3]>>,
     /// The buttons' labels and access keys, in the caller's order.
     mnemonics: Vec<ButtonMnemonic>,
     /// dialog.css `.show-mnemonics`: the access keys are underlined while Alt is held.
@@ -171,7 +173,7 @@ impl Workbench {
         let inputs = dialog.inputs.iter().map(|input| ShownInput { input: InputBox::new(input.value.clone()), view: InputView::default(), focus: cx.focus_handle() }).collect();
         let mac = crate::keybindings::OS == crate::keybindings::Os::Macintosh;
         let mnemonics = dialog.buttons.iter().map(|button| parse_button_mnemonic(&button.label, mac)).collect();
-        self.dialogs.push(ShownDialog { checked: dialog.checkbox_checked, links: Vec::new(), dialog, mnemonics, show_mnemonics: false, focused: 0, reply, inputs, message_scroll: Default::default(), window: None });
+        self.dialogs.push(ShownDialog { checked: dialog.checkbox_checked, links: Vec::new(), tints: Vec::new(), dialog, mnemonics, show_mnemonics: false, focused: 0, reply, inputs, message_scroll: Default::default(), window: None });
         cx.notify();
         receiver
     }
@@ -180,6 +182,16 @@ impl Workbench {
         let answer = self.show_custom_dialog(dialog, cx);
         self.dialogs.last_mut().expect("just pushed").links = links;
         answer
+    }
+
+    /// Colors the buttons of the dialog that was just shown.
+    pub(super) fn tint_dialog_buttons(&mut self, tints: Vec<Option<[gpui::Rgba; 3]>>) {
+        self.dialogs.last_mut().expect("just pushed").tints = tints;
+    }
+
+    #[cfg(test)]
+    pub(super) fn dialog_button_tints(&self) -> &[Option<[gpui::Rgba; 3]>] {
+        &self.dialogs.last().unwrap().tints
     }
 
     /// Return in the dialog that was just asked for presses its Cancel.
@@ -487,7 +499,8 @@ impl Workbench {
             true => ("button.background", "button.foreground", "button.hoverBackground"),
             false => ("button.secondaryBackground", "button.secondaryForeground", "button.secondaryHoverBackground"),
         };
-        let hover_color = self.color(hover);
+        let tint = shown.tints.get(index).copied().flatten();
+        let hover_color = tint.map_or_else(|| self.color(hover), |tint| tint[2]);
         let island = self.islands_design();
         let radius = self.button_radius(4.);
         let text_button = div()
@@ -502,6 +515,7 @@ impl Workbench {
             // The secondary color of the Islands themes is meant for a page; on the dialog's surface it would not show.
             .bg(if island && !primary && !self.theme.kind.is_high_contrast() { gpui::Rgba { a: 0.1, ..self.color("editorWidget.foreground") } } else { self.color(background) })
             .text_color(self.color(foreground))
+            .when_some(tint, |button, [fill, text, _]| button.bg(fill).text_color(text))
             .border_1()
             .border_color(self.theme.color("button.border").unwrap_or(gpui::transparent_black().into()))
             .hover(move |button| button.bg(hover_color))

@@ -310,11 +310,11 @@ impl Directory {
         self.pending.range(Position::Cell(row, 0)..=Position::Cell(row, usize::MAX)).map(|(_, slot)| slot)
     }
 
-    fn next(&self, visible: &[usize]) -> Option<Batch> {
+    fn next(&self, visible: &[usize], skip: impl Fn(&Position) -> bool) -> Option<Batch> {
         if let Some(retry) = &self.retry {
             return Some(retry.batch.clone());
         }
-        let (position, first) = self.pending.first_key_value()?;
+        let (position, first) = self.pending.iter().find(|(position, _)| !skip(position))?;
         let mut visible = visible.iter().flat_map(|&row| self.row(row)).peekable();
         let source = if matches!(position, Position::Cell(..)) {
             visible.peek().copied().unwrap_or(first)
@@ -568,7 +568,13 @@ impl Model {
     }
 
     pub(in crate::workbench::ozma) fn next_labels(&self, visible: &[usize]) -> Option<Batch> {
-        self.directory.as_ref()?.next(visible)
+        self.directory.as_ref()?.next(visible, |_| false)
+    }
+
+    /// The labels that the first drawing of a page waits for.
+    pub(in crate::workbench::ozma) fn startup_labels(&self) -> Option<Batch> {
+        let deferred = |i| self.arguments.as_ref().is_some_and(|args| args.deferred_label(i));
+        self.directory.as_ref()?.next(&[], |position| matches!(position, Position::Argument(i) if deferred(*i)))
     }
 
     // A delta never replaces the original query's argument or board bindings.

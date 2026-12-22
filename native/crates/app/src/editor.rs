@@ -122,6 +122,10 @@ pub enum OpenError {
     /// `createEditorOpenError(message, [], { forceMessage: true, forceSeverity: Severity.Info })`: the message
     /// with the info icon and the default Try Again and Show Logs.
     Info(String),
+    /// A restored document whose file system provider has no text yet, with what it waits for.
+    Waiting(String),
+    /// The same once the provider gave up, with its reason.
+    Unavailable(String),
 }
 
 #[derive(Clone, Copy, Debug, PartialEq)]

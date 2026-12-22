@@ -16,6 +16,7 @@ const projects = require(path.join(__dirname, 'project.js'));
 const vaults = require(path.join(__dirname, 'vault.js'));
 const trees = require(path.join(__dirname, 'tree.js'));
 const objectTabs = require(path.join(__dirname, 'tabs.js'));
+const sourcesOf = require(path.join(__dirname, 'sources.js'));
 // A package of its own carries a copy (port/tools/package/database-extensions.js).
 const copied = path.join(__dirname, 'notify.js');
 const { guarded, plain } = require(existsSync(copied) ? copied : path.join(__dirname, '../agent-workspace/lib/notify.js'));
@@ -25,7 +26,7 @@ const sessionLimit = 6;
 const rowWidth = 60, shownRows = 12;
 // Engines whose editor can send a statement that writes.
 const writable = ['postgres', 'mysql', 'mariadb', 'sqlite'];
-const { sameItem } = sessionsOf;
+const { isMain, sameItem } = sessionsOf;
 // The server refused the account, not the address: PostgreSQL, MySQL, MongoDB and Ozma. An OAuth
 // server may answer a wrong password with 400 invalid_grant (RFC 6749 section 5.2).
 const refusedLogin = ({ code, error }) => ['28P01', '28000', 'ER_ACCESS_DENIED_ERROR', '18'].includes(String(code)) || /\b401\b|\bOAuth invalid_grant\b/.test(error);
@@ -128,7 +129,6 @@ function activate(context, standalone = false) {
 	const bundled = path.join(__dirname, 'tokens.js');
 	const tokenPath = existsSync(bundled) ? bundled : path.join(ozma || path.join(__dirname, '../ozma'), 'tokens.js');
 	const updateCatalog = ozma ? require(tokenPath).register(vscode, context) : () => {};
-	const documents = new WeakMap();
 	const sessions = new Map();
 	// Saved profiles whose password input is open or waiting, by profile id.
 	const attempts = new Map();
@@ -153,7 +153,10 @@ function activate(context, standalone = false) {
 	let trusted = true, checking, tree, tabs, work;
 	const refreshTree = () => {
 		tree?.refresh();
-		if (project) offerSources();
+		if (project) {
+			offerSources();
+			offerMain();
+		}
 	};
 	const allowed = () => trusted && vscode.workspace.isTrusted;
 	// Files inside the project are stored relative to it, so that the project can move.
@@ -234,7 +237,7 @@ function activate(context, standalone = false) {
 	}
 
 	const environment = {
-		vscode, Worker, setTimeout, clearTimeout, env: process.env, ozma, documents, allowed, canDispatch, focus,
+		vscode, Worker, setTimeout, clearTimeout, env: process.env, ozma, allowed, canDispatch, focus,
 		checking: () => checking,
 		save(session, save) {
 			// A project file that cannot be read is left alone, and the login works without it.
@@ -252,9 +255,11 @@ function activate(context, standalone = false) {
 			combine.drop(session.id, reason);
 			publishCatalog();
 			refreshTree();
+			sources?.refresh(session.profile.id);
 		},
 		// The session ended on its own: a time limit, a dead worker or an idle half hour.
-		ended(session, reason) {
+		ended(session, reason, connecting) {
+			if (connecting) refusals.set(session.profile.id, reason);
 			if (shown === session.id || (session.wants?.owner && shown === undefined)) {
 				requested = undefined;
 				home(reason);
@@ -264,11 +269,50 @@ function activate(context, standalone = false) {
 		},
 	};
 
+	const sources = environment.sources = ozma && sourcesOf.create({
+		vscode, state: context.workspaceState, plain, sameItem, allowed, once,
+		session: id => live().find(session => session.profile.id === id),
+		confirm: confirmPublish,
+		connection: id => ({ error: refusals.get(id), connecting: starting || attempts.has(id) || [...sessions.values()].some(session => session.profile.id === id && !session.loaded) }),
+		connect: connectSaved,
+	});
+	// Why each saved connection could not be opened last, by profile id.
+	const refusals = new Map();
+	// Until the saved connections of a project have been started, each can still be on its way.
+	let starting = !!project;
+	if (sources) context.subscriptions.push(sources);
+
+	// A request of something other than the panel. Resolves to its reply, with `error` when it was refused.
+	function once(session, message) {
+		return new Promise(resolve => {
+			if (!session.request(message, { settle: resolve })) resolve(failure('Another request is still running on this connection. Try again in a moment.'));
+		});
+	}
+
+	async function confirmPublish(session, item) {
+		const question = session.asking = {};
+		try {
+			const answer = await say.showWarningMessage(
+				'Publish ' + (item.kind === 'View' ? 'UserView' : item.kind) + ' ' + (item.kind === 'Trigger' ? '' : item.schema + '.') + item.name + ' on ' + session.profile.host + '?',
+				{ modal: true, detail: item.kind === 'View' ? 'This replaces the shared FunQL source.' : 'This replaces server-side JavaScript for everyone on this instance.' }, 'Publish');
+			return answer === 'Publish' && await canDispatch() && !session.stopped;
+		} finally {
+			if (session.asking === question) session.asking = undefined;
+		}
+	}
+
 	function replied(session, task, data) {
+		if (task.connecting && data.error) refusals.set(session.profile.id, data.error);
+		sources?.refresh(session.profile.id);
 		// A tab waits for its own statement.
 		if (task.owner?.settle) return task.owner.settle(data);
 		if (data.items) refreshTree();
-		if (task.connecting) return connected(session, data, task.save);
+		if (task.connecting) {
+			connected(session, data, task.save);
+			// The workbench opens it only where no tab is open yet.
+			if (project && session.profile.engine === 'ozma' && data.items?.some(isMain)) void openMain(session.profile.id, true).catch(() => {});
+			return;
+		}
 		if (task.refresh && data.items) return void (panelId && send(catalogMessage(session, false)));
 		// The session outlives its panel. A new panel gets its own draft, never the abandoned panel's reply.
 		if (task.owner !== panelId) {
@@ -321,6 +365,63 @@ function activate(context, standalone = false) {
 		}
 	}
 
+	let mainOffered = false;
+	// Home shows for a connection that has a main view, or can have one once it is connected.
+	function offerMain() {
+		const open = live().filter(session => session.profile.engine === 'ozma');
+		const offered = !!ozma && (open.length ? open.some(session => session.catalog.some(isMain)) : profiles().some(p => p.engine === 'ozma'));
+		if (offered === mainOffered) return;
+		mainOffered = offered;
+		void vscode.commands.executeCommand('setContext', 'rscode.databases.mainView', offered);
+	}
+
+	// The login of a profile by its id, connected if it is not. Without an id it is the Ozma connection used last.
+	async function ozmaSession(id) {
+		if (!await canDispatch()) return;
+		const find = () => id ? live().find(session => session.profile.id === id) : focused('ozma');
+		const session = find();
+		if (session) return session;
+		const profile = profiles().find(p => id ? p.id === id : p.engine === 'ozma');
+		if (!profile) return void say.showInformationMessage('Connect an Ozma database first.');
+		const reply = await connectSaved(profile.id);
+		if (reply.error) say.showErrorMessage(profile.name + ': ' + reply.error);
+		return find();
+	}
+
+	async function openMain(connection, startup = false) {
+		const session = await ozmaSession(typeof connection === 'string' ? connection : undefined);
+		if (!session) return;
+		const item = session.catalog.find(isMain);
+		if (!item) return void say.showInformationMessage(session.profile.name + ' has no main UserView (user.main).');
+		await session.openUserView({ item, args: '{}', main: startup ? 'startup' : 'show' });
+	}
+
+	// The view of a tab whose connection ended.
+	async function openView({ connection, schema, name, args }) {
+		const session = await ozmaSession(connection);
+		if (!session) return;
+		const item = session.catalog.find(item => item.kind === 'View' && item.schema === schema && item.name === name);
+		if (!item) return void say.showInformationMessage('The UserView ' + schema + '.' + name + ' no longer exists.');
+		await session.openUserView({ item, args: JSON.stringify(args ?? {}) });
+	}
+
+	// The code of a view without loading the view. `target` is a row of the tree, or what the
+	// workbench knows of a tab: { connection, schema, name }.
+	async function editSource(target) {
+		if (!await canDispatch()) return;
+		const session = target?.session ?? live().find(session => session.profile.id === target?.connection);
+		const wanted = target?.item ?? target;
+		const index = session && !session.stopped ? session.catalog.findIndex(item => item.kind === 'View' && item.schema === wanted.schema && item.name === wanted.name) : -1;
+		if (index < 0) return void say.showInformationMessage('This connection was closed. Connect again and refresh the list.');
+		const item = session.catalog[index];
+		// An open document keeps its edits and their revision, so what the server has now only goes to a clean one.
+		const loaded = await once(session, { type: 'source', index });
+		if (loaded.error) return say.showErrorMessage(loaded.error);
+		const document = await sources.open(session.profile, item, { text: loaded.source, revision: loaded.revision });
+		await vscode.window.showTextDocument(document, vscode.ViewColumn.Active);
+		focus(session);
+	}
+
 	// The remembered password is gone, so this login asks for one and cannot come back here.
 	async function again({ profile }, wants) {
 		await vault.forget(profile);
@@ -356,10 +457,13 @@ function activate(context, standalone = false) {
 		}
 		const attempt = { wants, agent };
 		attempts.set(profile.id, attempt);
+		refusals.delete(profile.id);
+		sources?.refresh(profile.id);
 		refreshTree();
 		return attempt.promise = dial(profile, attempt, save, typedIn, secret).finally(() => {
 			attempts.delete(profile.id);
 			refreshTree();
+			sources?.refresh(profile.id);
 		});
 	}
 
@@ -664,30 +768,28 @@ function activate(context, standalone = false) {
 		} else if (type === 'editor' && typeof text === 'string') {
 			const language = mode === 'javascript' ? 'javascript' : mode === 'funql' ? 'funql' : mode === 'view' || mode === 'filter' ? 'json' : 'sql';
 			const item = catalog[index];
-			const document = await vscode.workspace.openTextDocument({ language, content: text });
+			const document = item && profile.engine === 'ozma' && (mode === 'funql' || mode === 'javascript')
+				? await openCode(session, item, { text, revision: message.revision, argumentsText: message.argumentsText })
+				: await vscode.workspace.openTextDocument({ language, content: text });
 			if (!await canDispatch() || panelId !== owner || session.stopped) return;
-			if (item && profile.engine === 'ozma' && (mode === 'funql' || mode === 'javascript')) {
-				documents.set(document, { profile, item, revision: message.revision, argumentsText: message.argumentsText });
-			}
 			await vscode.window.showTextDocument(document, vscode.ViewColumn.Beside);
 		} else if (type === 'publish' && profile.engine === 'ozma' && ['View', 'Action', 'Trigger', 'Module'].includes(catalog[index]?.kind)) {
-			const item = catalog[index];
-			const question = session.asking = {};
-			try {
-				const answer = await say.showWarningMessage(
-					'Publish ' + (item.kind === 'View' ? 'UserView' : item.kind) + ' ' + (item.kind === 'Trigger' ? '' : item.schema + '.') + item.name + ' on ' + profile.host + '?',
-					{ modal: true, detail: item.kind === 'View' ? 'This replaces the shared FunQL source.' : 'This replaces server-side JavaScript for everyone on this instance.' }, 'Publish');
-				if (!await canDispatch() || session.stopped || owner !== panelId) return;
-				if (answer === 'Publish') session.request({ type, index, text, revision: message.revision }, owner);
-				else send({ type: 'cancelled', session: session.id });
-			} finally {
-				if (session.asking === question) session.asking = undefined;
-			}
+			const agreed = await confirmPublish(session, catalog[index]);
+			if (session.stopped || owner !== panelId) return;
+			if (agreed) session.request({ type, index, text, revision: message.revision }, owner);
+			else send({ type: 'cancelled', session: session.id });
 		} else if (type === 'query' && production(profile) && writable.includes(profile.engine) && typeof text === 'string' && refusal(text, profile.engine)) {
 			await confirmWrite(session, { type, index, text, mode, argumentsText: message.argumentsText }, owner);
 		} else if (['catalog', 'preview', 'source', 'query'].includes(type)) {
 			session.request({ type, index, text, mode, argumentsText: message.argumentsText }, owner);
 		}
+	}
+
+	// The panel's code of an object: the object's own document when it is what the server has, else a draft.
+	async function openCode(session, item, { text, revision, argumentsText }) {
+		const loaded = await once(session, { type: 'source', index: session.catalog.indexOf(item) });
+		const draft = loaded.source !== text;
+		return sources.open(session.profile, item, { text, revision: draft ? revision : loaded.revision, argumentsText, draft });
 	}
 
 	async function confirmWrite(session, message, owner) {
@@ -778,10 +880,11 @@ function activate(context, standalone = false) {
 		await vscode.commands.executeCommand('_isle.agents.askData', { source: source(session), text: scrub(text, session.profile, undefined, 6000) });
 	}
 
+	// `origin` is the profile id of the editor the draft comes from.
 	function reveal(engine, draft, origin) {
 		if (checking) return checking.then(() => reveal(engine, draft, origin));
-		const owner = origin && live().find(session => session.profile === origin);
-		if (origin && !owner) return vscode.window.showErrorMessage('This editor belongs to a previous connection. Open the source again to merge your changes.');
+		const owner = origin && live().find(session => session.profile.id === origin);
+		if (origin && !owner) return vscode.window.showErrorMessage('This editor belongs to a connection that is closed. Connect it again to run or publish the code.');
 		if (!allowed()) return vscode.window.showErrorMessage('Trust this workspace to open databases.');
 		const current = sessions.get(shown);
 		const target = owner ?? (engine && (current?.profile.engine === engine ? current : focused(engine)));
@@ -893,10 +996,6 @@ function activate(context, standalone = false) {
 			return { affected: reply.result?.affected };
 		};
 
-		const once = (session, message) => new Promise(resolve => {
-			if (!session.request(message, { settle: resolve })) resolve(failure('Another request is still running on this connection. Try again in a moment.'));
-		});
-
 		// Names from an agent, which knows an object by its schema and name only.
 		function findObject(session, { schema, name }) {
 			const order = ['Entity', 'Table', 'Collection', 'View', 'Action', 'Trigger', 'Module'];
@@ -908,16 +1007,10 @@ function activate(context, standalone = false) {
 			const { engine } = session.profile;
 			if (trees.hasColumns(engine, item.kind)) return tabs.object(session, item);
 			if (item.kind === 'View') return session.openUserView({ item, args: '{}' });
-			// Code opens as a document that remembers its object, so that it can be published from there.
 			const index = session.catalog.findIndex(other => sameItem(other, item));
 			const loaded = await once(session, { type: 'source', index });
 			if (loaded.error) return say.showErrorMessage(loaded.error);
-			const known = vscode.workspace.textDocuments.find(document => {
-				const link = documents.get(document);
-				return link?.profile === session.profile && !document.isClosed && sameItem(link.item, item);
-			});
-			const document = known ?? await vscode.workspace.openTextDocument({ language: 'javascript', content: loaded.source });
-			if (!known) documents.set(document, { profile: session.profile, item, revision: loaded.revision });
+			const document = await sources.open(session.profile, item, { text: loaded.source, revision: loaded.revision });
 			await vscode.window.showTextDocument(document, vscode.ViewColumn.Active);
 		}
 
@@ -950,7 +1043,8 @@ function activate(context, standalone = false) {
 
 		// FunQL belongs to Ozma, SQL to the other engines. With several, the choice is kept for the file.
 		async function profileOf(document) {
-			const ozmaFile = document.languageId === 'funql';
+			const ozmaFile = document.languageId === 'funql', link = sources?.link(document);
+			if (link) return profiles().find(p => p.id === link.profile);
 			const fitting = profiles().filter(p => p.engine !== 'mongodb' && (p.engine === 'ozma') === ozmaFile);
 			if (fitting.length < 2) return fitting[0];
 			const chosen = state.get('queryConnections', {}), key = document.uri.toString();
@@ -999,6 +1093,13 @@ function activate(context, standalone = false) {
 
 	// Connects what the person connected before and needs no question, so that a project opens ready. The rest waits for a click.
 	async function start() {
+		try { await startSaved(); } finally {
+			starting = false;
+			for (const { id } of profiles()) sources?.refresh(id);
+		}
+	}
+
+	async function startSaved() {
 		if (!await canDispatch()) return;
 		const saved = profiles().filter(p => engines.includes(p.engine)).sort((a, b) => (b.used ?? 0) - (a.used ?? 0));
 		if (!saved.length && !project.problem) return reveal();
@@ -1013,6 +1114,7 @@ function activate(context, standalone = false) {
 	register('_isle.databases.checkTrust', () => verifyTrust());
 	register('_isle.databases.agent', agentRequest);
 	const views = () => [...sessions.values()].flatMap(session => [...session.userViews]);
+	if (ozma) register('_isle.databases.openCode', uri => uri?.path && sources.reconnect(vscode.Uri.from(uri)));
 	if (ozma) register('_isle.ozma.watch', async (routingKey, tokens) => {
 		if (typeof routingKey !== 'string' || !await canDispatch()) return;
 		return views().find(view => view.routingKey === routingKey)?.watch(tokens);
@@ -1023,7 +1125,13 @@ function activate(context, standalone = false) {
 	});
 	// Activation itself can happen after a restart was vetoed.
 	if (vscode.commands.getCommands) void verifyTrust(true);
-	if (project) openProject();
+	if (ozma) register('rscode.databases.openMain', connection => openMain(connection));
+	if (ozma) register('rscode.databases.editSource', editSource);
+	if (ozma) register('rscode.databases.openView', openView);
+	if (project) {
+		openProject();
+		offerMain();
+	}
 	if (!standalone) register('rscode.databases.open', engine => reveal(engine === 'ozma' ? engine : undefined));
 	else register('rscode.ozma.open', () => reveal('ozma'));
 	if (!standalone) register('rscode.databases.openData', revealData);
@@ -1033,8 +1141,8 @@ function activate(context, standalone = false) {
 		const { document, selection } = editor;
 		const mode = ['javascript', 'javascriptreact'].includes(document.languageId) ? 'javascript'
 			: document.languageId === 'sql' ? 'sql' : 'funql';
-		const link = documents.get(document);
-		const owner = link && live().find(session => session.profile === link.profile);
+		const link = sources.link(document);
+		const owner = link && live().find(session => session.profile.id === link.profile);
 		const index = owner && selection.isEmpty ? owner.catalog.findIndex(item => sameItem(item, link.item)) : -1;
 		reveal('ozma', {
 			mode, index, text: document.getText(selection.isEmpty ? undefined : selection),

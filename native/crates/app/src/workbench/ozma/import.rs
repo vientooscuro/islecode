@@ -84,7 +84,7 @@ fn count_values(raw: &Value, depth: usize) -> Result<usize, String> {
 
 // values.ts::valueFromRaw trims strings and splits arrays before converting
 // individual elements. Convert timestamps to the same UTC wire representation.
-fn value(kind: &Value, input: &str) -> Result<Value, String> {
+fn value(kind: &Value, input: &str, locale: &str) -> Result<Value, String> {
     let input = input.trim();
     if input.is_empty() {
         return Err("Empty array item.".into());
@@ -102,7 +102,7 @@ fn value(kind: &Value, input: &str) -> Result<Value, String> {
                 if values.len() == 256 {
                     return Err("The array exceeds 256 items.".into());
                 }
-                values.push(value(&kind["subtype"], item)?);
+                values.push(value(&kind["subtype"], item, locale)?);
             }
             Ok(Value::Array(values))
         }
@@ -117,9 +117,8 @@ fn value(kind: &Value, input: &str) -> Result<Value, String> {
             } else if let Ok(parsed) = model::parse_value(kind, input) {
                 return Ok(parsed);
             }
-            let language = &exthost::language_packs::nls().language;
-            model::CalendarFormat::new(language, false).parse(date, input, None)
-                .or_else(|_| model::CalendarFormat::new(language, true).parse(date, input, None))
+            model::CalendarFormat::new(locale, false).parse(date, input, None)
+                .or_else(|_| model::CalendarFormat::new(locale, true).parse(date, input, None))
         }
         _ => model::parse_value(kind, input),
     }
@@ -273,7 +272,7 @@ impl Model {
                     }
                     continue;
                 }
-                let typed = value(&field["fieldType"], input)
+                let typed = value(&field["fieldType"], input, self.locale())
                     .map_err(|_| format!("Invalid value in CSV row {number}, column {}.", i + 1))?;
                 if typed.is_null() {
                     continue;

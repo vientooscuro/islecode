@@ -52,6 +52,9 @@ impl View {
         if !query.search.is_empty() {
             request["search"] = Value::String(query.search.clone());
         }
+        if !query.filters.is_empty() {
+            request["filters"] = super::arguments::Filter::request(&query.filters);
+        }
         if selected {
             request["selection"] = model.csv_selection(&grid.selected)
                 .ok_or("The selected rows need unique, readable IDs. Clear the selection to export all rows.")?;

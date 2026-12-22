@@ -5,11 +5,15 @@ mod board;
 mod buttons;
 mod cache;
 mod chrome;
+mod colors;
 mod delimited;
+mod design;
 mod edit;
 mod export;
+mod failure;
 mod form;
 mod frame;
+mod home;
 mod import;
 mod inspect;
 mod labels;
@@ -25,6 +29,7 @@ mod palette;
 mod pictures;
 mod preview;
 mod realtime;
+mod skeleton;
 mod special;
 mod table;
 mod tabs;
@@ -35,7 +40,8 @@ pub(super) use edit::source::Source;
 use links::Step;
 use navigation::Route;
 use pages::{PageQuery, PageRequest, Search};
-use palette::{Design, variant};
+use colors::Rule;
+use palette::Design;
 use table::Grid;
 pub(super) use tabs::{Draft, Drafts, TabId, Tabs};
 use transaction::Confirmation;
@@ -136,9 +142,17 @@ pub(super) struct View {
     pub(super) input: super::dialog_view::ShownInput,
     text_edit: Option<edit::input::TextEdit>,
     design: Design,
+    colors: Option<std::rc::Rc<colors::Theme>>,
     compact: bool,
     inspector: Option<inspect::Inspector>,
     filters: Option<arguments::Editor>,
+    // What a view that did not load can be given. A model carries its own.
+    parameters: Option<Box<arguments::Arguments>>,
+    origin: home::Origin,
+    failure: failure::Cause,
+    menu: special::MenuState,
+    // The width of the last drawn header, for what depends on the group and not the window.
+    width: std::cell::Cell<f32>,
     calendar: Option<Calendar>,
     picker: Option<edit::Picker>,
     anchor: gpui::Point<gpui::Pixels>,
@@ -155,6 +169,14 @@ pub(super) struct View {
     phase: Phase,
     reply: Option<Reply>,
     save_result: Option<oneshot::Sender<bool>>,
+    close_saved: bool,
+    // Expand to Tab for a record of this page. A closed record forgets it.
+    detail_in_page: bool,
+    // The form field with keyboard focus, across the commit of its inline editor.
+    field: Option<(usize, usize, usize)>,
+    field_focus: gpui::FocusHandle,
+    // A save was refused, so empty required fields say what they miss.
+    attempted: bool,
     search: Search,
     live: realtime::Live,
     status: String,
@@ -192,9 +214,15 @@ impl View {
             input: edit::input::new_input(cx),
             text_edit: None,
             design: Design::default(),
+            colors: None,
             compact: false,
             inspector: None,
             filters: None,
+            parameters: None,
+            origin: Default::default(),
+            failure: Default::default(),
+            menu: Default::default(),
+            width: Default::default(),
             calendar: None,
             picker: None,
             anchor: Default::default(),
@@ -210,6 +238,11 @@ impl View {
             phase: Phase::Idle,
             reply: None,
             save_result: None,
+            close_saved: false,
+            detail_in_page: false,
+            field: None,
+            field_focus: cx.focus_handle().tab_stop(true),
+            attempted: false,
             search: Search::default(),
             live: Default::default(),
             status: String::new(),
@@ -318,6 +351,7 @@ impl View {
         self.status.clear();
         if self.models().any(Model::dirty) {
             if let Err(message) = self.validate_all() {
+                self.attempted = true;
                 if let Some(result) = self.save_result.take() {
                     let _ = result.send(false);
                 }
@@ -456,6 +490,10 @@ impl Workbench {
                 if wb.ozma.session(session).is_some() {
                     return Outcome::error("This UserView session is already open.");
                 }
+                let startup = data["main"] == "startup";
+                if data["main"].is_string() && wb.show_ozma_home(data["connection"].as_str().unwrap_or_default(), window, cx) || startup && !wb.ozma_startup_allowed() {
+                    return Outcome::done();
+                }
                 let Some(route) = Route::for_open(&data) else { return Outcome::error("Invalid UserView link.") };
                 let tab = wb.ozma.allocate();
                 let mut view = View::new(
@@ -468,6 +506,7 @@ impl Workbench {
                 );
                 view.live.routing_key = realtime::token(&data["routingKey"]).filter(|key| key != session);
                 view.design = wb.ozma_design();
+                view.origin = home::Origin::new(&data);
                 view.source_editor = data["editSource"] == true;
                 view.catalog = data["actions"]
                     .as_array()
@@ -477,12 +516,19 @@ impl Workbench {
                     .collect();
                 let request = view.load();
                 let path = tab.path();
+                // Someone who types in a search, a chat or a terminal keeps the keyboard.
+                let focus = !startup || window.focused(cx).is_none() || wb.editor_focus.is_focused(window) || wb.welcome_page_focused(window);
                 wb.leave_locked_group(SCHEME, &path);
                 let document = TextDocument::from_text(SCHEME, &path, "", "utf8".into(), None, &wb.languages, &wb.settings.lock().unwrap());
                 wb.editors.open(document, false);
                 wb.ozma.insert(view);
+                if startup {
+                    wb.close_welcome_for_ozma(window, cx);
+                }
                 wb.editors_changed(cx);
-                window.focus(&wb.editor_focus, cx);
+                if focus {
+                    window.focus(&wb.editor_focus, cx);
+                }
                 window.refresh();
                 cx.notify();
                 return Outcome::Ready(Ok(request));
@@ -523,6 +569,13 @@ impl Workbench {
                     } else {
                         view.sync_evictions(&wb.host);
                     }
+                    cx.notify();
+                }
+                return Outcome::done();
+            }
+            if let Some(theme) = data.get("colors") {
+                if let Some(view) = wb.ozma.get_mut(tab) {
+                    view.set_colors(std::rc::Rc::new(colors::Theme::parse(theme)));
                     cx.notify();
                 }
                 return Outcome::done();
@@ -683,6 +736,7 @@ impl Workbench {
                 return;
             }
             view.uncertain = false;
+            view.attempted = false;
             model.discard();
             view.frames.clear();
             view.nested.discard();
@@ -691,7 +745,7 @@ impl Workbench {
             view.picker = None;
             view.filters = None;
             view.reset_input();
-            view.detail = None;
+            view.set_detail(0, None);
             // Cancelling an unsubmitted creation can reuse the same parent and
             // subscription as Back. A committed or uncertain write cannot.
             if view.route.metadata_only() && view.can_go_back() {

@@ -42,6 +42,12 @@ function permissionKey({ schema, name }) {
 	return part(schema) + '.' + part(name);
 }
 
+// OzmaCRM utils_colors.ts::getPreferredTheme, whose stored choice only the browser knows.
+const themeNames = {
+	light: ['light', 'light-glass', 'light-glass-cool', 'light-glass-warm', 'light-glass-editorial'],
+	dark: ['dark', 'dark-glass', 'dark-glass-editorial'],
+};
+
 function typeName(type) {
 	if (type?.type !== 'array') return type?.type;
 	const item = typeName(type.subtype);
@@ -444,11 +450,63 @@ function rowMutation(op) {
 	return op.type === 'update' && hasKeys(op, 'type', 'entity', 'id', 'fields') && Number.isSafeInteger(op.id);
 }
 
+// Conditions on the columns of a view, over all of its rows: OzmaDB's Chunk.fs::SourceChunkWhere.
+// Only these templates reach the server. Names are quoted and values are arguments.
+const conditions = {
+	contains: ['like', c => `${c} ilike `], notContains: ['like', (c, v) => `(${c} is null or not (${c} ilike ${v}))`],
+	startsWith: ['prefix', c => `${c} ilike `],
+	equal: ['value', c => `${c} = `], notEqual: ['value', (c, v) => `(${c} is null or ${c} <> ${v})`],
+	greater: ['value', c => `${c} > `], atLeast: ['value', c => `${c} >= `],
+	less: ['value', c => `${c} < `], atMost: ['value', c => `${c} <= `],
+	empty: [undefined, c => `${c} is null`], notEmpty: [undefined, c => `${c} is not null`],
+};
+const conditionTypes = ['string', 'int', 'decimal', 'bool', 'date', 'datetime', 'uuid'];
+
+function whereOf(filters) {
+	if (filters == null) return;
+	if (!Array.isArray(filters) || filters.length > 200) throw Error('Invalid column filters.');
+	if (!filters.length) return;
+	const parts = [], args = {};
+	for (const { column, op, type, value, pun } of filters) {
+		if (typeof column !== 'string' || !column || column.includes('\0') || !Object.hasOwn(conditions, op)) throw Error('Invalid column filters.');
+		const [kind, text] = conditions[op];
+		const name = '"' + ((pun ? '__pun__' : '') + column).replaceAll('"', '""') + '"';
+		if (!kind) {
+			// A cleared text field can hold an empty string.
+			parts.push(type !== 'string' ? text(name) : op === 'empty' ? `(${name} is null or ${name} = '')` : `(${name} is not null and ${name} <> '')`);
+			continue;
+		}
+		if (value == null || typeof value === 'object' || !conditionTypes.includes(type) || (kind !== 'value' && typeof value !== 'string')) throw Error('Invalid column filters.');
+		const key = 'filter_' + parts.length;
+		const pattern = kind !== 'value' && value.replaceAll(/[\\%_]/g, '\\$&') + '%';
+		args[key] = { type, value: kind === 'like' ? '%' + pattern : pattern || value };
+		parts.push(text.length > 1 ? text(name, '$' + key) : text(name) + '$' + key);
+	}
+	return { expression: parts.map(part => '(' + part + ')').join(' and '), arguments: args };
+}
+
 // Marks a text that holds no stored values, so it may be shown to an AI provider.
 const own = error => Object.assign(error, { safe: true });
 
 class InconclusiveResponse extends Error {}
 class AccessDenied extends Error {}
+
+// Http/Utils.fs::requestError answers with { error, message }, and an argument that was refused
+// also with its name and { inner: { error: 'required' | 'invalidType' } }.
+async function refusalOf(response) {
+	if (!/\bjson\b/.test(response.headers?.get('content-type') ?? '')) return void await response.body?.cancel().catch(() => {});
+	const body = await response.json().catch(() => {});
+	if (!object(body)) return;
+	const text = typeof body.message === 'string' ? body.message.trim().slice(0, 800) : '';
+	return { ...(text && { text }), ...(body.error === 'argument' && typeof body.argument === 'string' && { argument: body.argument, reason: body.inner?.error }) };
+}
+
+// The server's own words can quote stored values, so the thrown message keeps only the status
+// (agents read it) and a person who looks at the view gets both.
+function told(error) {
+	if (!error.refusal?.text) return error.message;
+	return error.refusal.text.replace(/[.\s]*$/, '. ') + error.message;
+}
 
 function diagnostics(result) {
 	const rows = [...result.errors, ...(result.warnings ?? [])]
@@ -508,7 +566,7 @@ async function connect({ host, user, database, username }, password = '') {
 			if (user) expires = 0;
 		}
 		optionsMetadata.clear();
-		dictionary = undefined;
+		dictionary = themes = variants = settings = undefined;
 		invalidate(true, 'access');
 	}
 	async function writing(run) {
@@ -521,6 +579,8 @@ async function connect({ host, user, database, username }, password = '') {
 	async function post(url, body, auth, method = 'POST', read) {
 		const headers = {};
 		if (auth) headers.authorization = 'Bearer ' + auth;
+		// OzmaCRM main.ts: the server answers current_theme() with it, and views choose colors by that name.
+		if (theme && url.startsWith(base + '/')) headers['x-ozmadb-theme'] = theme;
 		if (!(body instanceof URLSearchParams)) {
 			headers['content-type'] = 'application/json';
 			body = JSON.stringify(body);
@@ -528,17 +588,18 @@ async function connect({ host, user, database, username }, password = '') {
 		const response = await fetch(url, {
 			method, body, headers, redirect: 'error',
 			signal: AbortSignal.any([controller.signal, AbortSignal.timeout(30000)]),
-		}).catch(() => { throw own(new InconclusiveResponse('Ozma request failed. Check the endpoint, TLS and connection.')); });
+		}).catch(() => { throw Object.assign(own(new InconclusiveResponse('Ozma request failed. Check the endpoint, TLS and connection.')), { offline: true }); });
 		if (!response.ok) {
 			// An OAuth server names what it refused with a code of its own, such as unauthorized_client.
-			const code = url === tokenUrl && response.status < 500 ? (await response.json?.().catch(() => {}))?.error : await response.body?.cancel().catch(() => {});
+			const refusal = url === tokenUrl ? undefined : await refusalOf(response);
+			const code = url === tokenUrl && response.status < 500 ? (await response.json?.().catch(() => {}))?.error : undefined;
 			const target = (url === tokenUrl ? 'OAuth' : 'Ozma') + (typeof code === 'string' && /^[a-z_]{1,40}$/.test(code) ? ' ' + code : '');
 			const hint = response.status === 403 ? ' Check permissions.' :
 				response.status === 401 ? ' Check credentials.' :
 				response.status === 404 ? ' Check server support for this API.' : '';
 			const Failure = response.status === 401 || response.status === 403 ? AccessDenied :
 				response.status === 408 || response.status >= 500 || (method === 'GET' && response.status === 429) ? InconclusiveResponse : Error;
-			throw own(new Failure(`${target} HTTP ${response.status}.${hint}`));
+			throw Object.assign(own(new Failure(`${target} HTTP ${response.status}.${hint}`)), { status: response.status, refusal });
 		}
 		if (read) return read(response);
 		try { return await response.json(); } catch { throw new InconclusiveResponse('Expected an Ozma JSON response.'); }
@@ -835,6 +896,74 @@ async function connect({ host, user, database, username }, password = '') {
 		if (window.raw) window.raw = { ...window.raw, realtime: { ...snapshot } };
 	}
 
+	// One read of the themes per connection. A server without them, or a role without access, has none.
+	let theme, scheme, themes, variants, settings, locale;
+	const kept = (pending, forget) => pending.catch(error => {
+		if (!/^Ozma HTTP (400|403|404)\./.test(error.message)) forget();
+	});
+	async function loadThemes() {
+		const named = name => entries({ limit: 1000, offset: 0 }, { schema: 'funapp', name });
+		const [{ columns, rows }, settings] = await Promise.all([named('color_themes'), settingsOnce()]);
+		const [id, schema, name] = ['id', 'schema_name', 'name'].map(column => columns.indexOf(column));
+		const pick = names => {
+			for (const wanted of names) {
+				const found = rows.filter(row => row[name] === wanted && Number.isSafeInteger(row[id]));
+				const row = found.find(row => row[schema] === (settings?.themes_schema ?? 'user')) ?? found[0];
+				if (row) return { id: row[id], name: row[schema] + '.' + row[name] };
+			}
+		};
+		return { light: pick(themeNames.light), dark: pick(themeNames.dark) };
+	}
+	// OzmaCRM state/settings.ts: the settings of the instance under those of the user.
+	async function loadSettings() {
+		const { columns, rows } = await entries({ limit: 5000, offset: 0 }, { schema: 'funapp', name: 'settings' });
+		const [name, value] = ['name', 'value'].map(column => columns.indexOf(column));
+		return Object.fromEntries(rows.map(row => [String(row[name]), String(row[value])]));
+	}
+	function settingsOnce() {
+		const pending = settings ??= kept(loadSettings(), () => { if (settings === pending) settings = undefined; });
+		return pending;
+	}
+	function themesOnce() {
+		const pending = themes ??= kept(loadThemes(), () => { if (themes === pending) themes = variants = undefined; });
+		return pending;
+	}
+	async function loadVariants() {
+		const chosen = await themesOnce();
+		const ids = Object.values(chosen ?? {}).filter(Boolean).map(({ id }) => id);
+		if (!ids.length) return;
+		const fields = ['background', 'foreground', 'border', 'font_weight', 'font_style', 'text_decoration'];
+		const { rows } = await entries({ limit: 5000, offset: 0,
+			query: `select theme_id, name, ${fields.join(', ')} from funapp.color_variants where theme_id in (${ids.join(', ')})` });
+		const result = {};
+		for (const kind of ['light', 'dark']) {
+			if (!chosen[kind]) continue;
+			result[kind] = Object.fromEntries(rows.filter(row => row[0] === chosen[kind].id && typeof row[1] === 'string')
+				.map(([, name, ...values]) => [name, values]));
+		}
+		return result;
+	}
+	function colors() {
+		const pending = variants ??= kept(loadVariants(), () => { if (variants === pending) variants = undefined; });
+		return pending;
+	}
+	async function follow(dark) {
+		if (typeof dark !== 'boolean') return;
+		// The names are one small page. A slow server shows its rows without them.
+		let timer;
+		const [chosen, values] = await Promise.race([Promise.all([themesOnce(), settingsOnce()]), new Promise(resolve => { timer = setTimeout(resolve, 5000, []); })]).finally(() => clearTimeout(timer));
+		const name = chosen?.[dark ? 'dark' : 'light']?.name;
+		// Rows and cursors of the other scheme must not meet the new ones.
+		locale = /^[a-z]{2,3}([-_][a-z0-9]{2,8})*$/i.test(values?.language ?? '') ? values.language : undefined;
+		const changed = scheme !== undefined && scheme !== dark;
+		scheme = dark;
+		theme = name && /^[\x21-\x7e]+$/.test(name) ? name : undefined;
+		if (changed) {
+			invalidate(true);
+			live.renew();
+		}
+	}
+
 	const live = createRealtime(base, async () => {
 		try { return await request('/views/realtime-ticket', undefined, 'POST'); }
 		catch (error) {
@@ -938,8 +1067,9 @@ async function connect({ host, user, database, username }, password = '') {
 		const path = draft ? 'anonymous' : 'by_name/' + refPath(target ?? item);
 		const native = scoped && target?.new !== true;
 		const filter = search.trim();
+		const where = whereOf(operation.filters);
 		const usesCursor = mode => mode === 'pages' || (mode === 'infinite' && filter.length > 0);
-		const identity = (mode, size) => signature([item, text, target, parameters, language, search, mode, size]);
+		const identity = (mode, size) => signature([item, text, target, parameters, language, search, mode, size, where]);
 		const reload = (error = 'The view or its permissions changed. Reload the view.') => ({ reload: true, error });
 		const auto = operation.autoPage === true && offset === 0;
 		const source = operation.realtime && live.find(operation.realtime);
@@ -956,6 +1086,7 @@ async function connect({ host, user, database, username }, password = '') {
 		const read = async (offset, size) => {
 			const chunk = { offset, limit: size + 1 };
 			if (filter) chunk.search = filter;
+			if (where) chunk.where = where;
 			const raw = await request('/views/' + path + '/entries', {
 				...(draft ? { query: text } : {}), args: parameters, chunk, ...(native && { realtimeRows: true }),
 			});
@@ -1162,7 +1293,7 @@ async function connect({ host, user, database, username }, password = '') {
 		} catch (error) {
 			if (scoped && error instanceof AccessDenied) {
 				revoke(error);
-				return reload(error.message);
+				return { ...reload(told(error)), status: error.status };
 			}
 			if (error instanceof InconclusiveResponse && source?.kind === 'patch' && wire?.empty && source.next === wire &&
 				previous?.pageToken === source.token && previous.epoch === generation && live.find(source.token) === source &&
@@ -1177,6 +1308,21 @@ async function connect({ host, user, database, username }, password = '') {
 			}
 			throw error;
 		}
+	}
+
+	// A view that needs values it did not get answers with an error and no metadata. Its /info runs
+	// no query, so it names the arguments that the person can set.
+	async function parametersOf({ item, text, args, operation, language }, { status, refusal }) {
+		const { target } = operation;
+		if (![400, 422, 500].includes(status) || operation.autoPage !== true || operation.scope || target?.new === true) return;
+		const draft = target == null && text;
+		const { info, constAttributes, constArgumentAttributes } = draft
+			? await request('/views/anonymous/info', { query: text })
+			: await request('/views/by_name/' + refPath(target ?? item) + '/info', undefined, 'GET');
+		if (!Array.isArray(info?.arguments) || !info.arguments.length) return;
+		const view = { info: { arguments: info.arguments }, result: { attributes: constAttributes ?? {}, argumentAttributes: constArgumentAttributes ?? {}, rows: [] } };
+		await localizeView(view, language, translations, operation.args ?? target?.args ?? args);
+		return { ...view, ...(refusal?.argument && { argument: refusal.argument, reason: refusal.reason }) };
 	}
 
 	// UserViewCommon.vue::exportToCsv exports the query, not just the rendered window.
@@ -1194,6 +1340,8 @@ async function connect({ host, user, database, username }, password = '') {
 		const path = draft ? 'anonymous' : 'by_name/' + refPath(target ?? item);
 		const chunk = { limit: 10001 };
 		if (search?.trim()) chunk.search = search.trim();
+		const where = whereOf(operation.filters);
+		if (where) chunk.where = where;
 		const body = { ...(draft ? { query: text } : {}), args: parameters, chunk };
 		const bytes = await post(base + '/views/' + path + '/entries', body, token, 'POST', files.readBody);
 		const view = JSON.parse(new TextDecoder().decode(bytes));
@@ -1213,12 +1361,21 @@ async function connect({ host, user, database, username }, password = '') {
 	// The Rust editor owns edits and action ordering. Only the worker has connection credentials.
 	async function runUserView(message) {
 		const { operation } = message;
+		await follow(message.dark);
 		if (operation.type === 'options' || operation.type === 'author') {
 			await authorize();
 			message.started?.();
 		}
 		switch (operation.type) {
-			case 'load': return loadView(message);
+			case 'load': {
+				let result;
+				try { result = await loadView(message); } catch (error) {
+					error.parameters = await parametersOf(message, error).catch(() => {});
+					throw error;
+				}
+				// Dates and numbers follow the instance's language. The rows can be shared with a cursor, so copy the envelope.
+				return result.view && locale ? { ...result, view: { ...result.view, info: { ...result.view.info, locale } } } : result;
+			}
 			case 'export': return exportFile(message);
 			case 'author': {
 				const { rows } = await entries({ query: 'select $$user as username', limit: 1 });
@@ -1257,12 +1414,20 @@ async function connect({ host, user, database, username }, password = '') {
 			throw error;
 		}
 	};
+	// `hint` is what an agent gets.
+	const explained = run => async (...args) => {
+		try { return await run(...args); }
+		catch (error) {
+			if (error.refusal?.text) Object.assign(error, { hint: error.message, message: told(error), safe: false });
+			throw error;
+		}
+	};
 	return {
 		catalog: checked(catalog), source: checked(source), preview, query: checked(query),
-		userView: checked(runUserView), watch: live.watch,
+		userView: checked(explained(runUserView)), watch: live.watch, colors,
 		describe: checked(describe), select: checked(select),
 		onInvalidate(listener) { onInvalidate = listener; },
-		publish: (...args) => writing(() => publish(...args)),
+		publish: explained((...args) => writing(() => publish(...args))),
 		close: () => { live.close(); invalidate(true); depths.clear(); controller.abort(); },
 	};
 }

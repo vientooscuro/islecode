@@ -245,7 +245,7 @@ fn local_detail_obeys_table_projection_and_a_linked_form_uses_its_own_visibility
     assert!(cx.debug_bounds("ozma-value-0-1").is_none());
     assert!(cx.debug_bounds("ozma-value-0-2").is_none());
     assert!(request.try_recv().unwrap().is_none());
-    click(cx, "ozma-done");
+    close_record(cx);
     click(cx, "ozma-row-link-0");
     assert_eq!(request.try_recv().unwrap().unwrap().unwrap()["target"]["name"], "card");
     let mut form = table();
@@ -605,13 +605,15 @@ fn manual_fit_separator_is_local_to_one_nested_column_and_double_click_resets_it
     page["result"]["columnAttributes"][0] = json!({"column_width":75,"caption":"Project Milestone Deadline"});
     let mut pending = load(&wb, cx, page);
     let widths = |cx: &mut VisualTestContext| ["ozma-child-1-column-0", "ozma-child-1-column-2"].map(|id| cx.debug_bounds(id).unwrap().size.width);
-    assert_eq!(widths(cx), [px(75.), px(200.)]);
+    let initial = widths(cx);
+    assert_eq!(initial[0], px(75.));
+    assert!(initial[1] > px(200.), "the column without a width takes free room: {initial:?}");
     double_click_separator(cx, "ozma-resize-0", true);
     let [first, second] = widths(cx);
     assert!(first >= px(194.) && first < px(310.), "{first:?}");
-    assert_eq!(second, px(200.));
+    assert!(second >= px(200.) && second <= initial[1], "{second:?}");
     double_click_separator(cx, "ozma-resize-0", false);
-    assert_eq!(widths(cx), [px(75.), px(200.)]);
+    assert_eq!(widths(cx), initial);
     assert!(pending.try_recv().unwrap().is_none());
 }
 
@@ -707,9 +709,10 @@ fn manual_fit_does_not_save_the_previous_page_during_label_lookup(cx: &mut gpui:
     assert_eq!(lookup.try_recv().unwrap().unwrap().unwrap()["ids"], json!([7]));
     wb.update(cx, |wb, _| assert!(matches!(wb.ozma.as_ref().unwrap().phase, Phase::Labels(_))));
     double_click_separator(cx, "ozma-resize-2", true);
-    assert_eq!(cx.debug_bounds("ozma-column-2").unwrap().size.width, px(200.));
+    let unfitted = cx.debug_bounds("ozma-column-2").unwrap().size.width;
+    assert!(unfitted >= px(200.), "a lookup keeps the separator from fitting: {unfitted:?}");
     double_click_separator(cx, "ozma-resize-0", false);
-    assert_eq!(cx.debug_bounds("ozma-column-0").unwrap().size.width, px(200.));
+    assert!(cx.debug_bounds("ozma-column-0").unwrap().size.width >= px(200.));
 }
 
 #[gpui::test]
@@ -824,9 +827,10 @@ fn denied_cells_are_excluded_from_numeric_totals_and_sort_as_captions(cx: &mut g
     for order in [[4, 2, 1, 0, 3, 5], [5, 3, 0, 1, 2, 4]] {
         click(cx, "ozma-column-0");
         wb.read_with(cx, |wb, _| {
-            let grid = &wb.ozma.as_ref().unwrap().grid;
-            assert_eq!(grid.footer_label(0), "Σ 12");
-            assert_eq!(grid.footer_label(1), "2");
+            let view = wb.ozma.as_ref().unwrap();
+            let (grid, model) = (&view.grid, view.model.as_ref().unwrap());
+            assert_eq!(grid.footer_label(model, 0), "Σ 12");
+            assert_eq!(grid.footer_label(model, 1), "2");
             assert_eq!(grid.rows, order);
         });
     }
@@ -897,4 +901,26 @@ fn islands_shares_spare_space_with_clipped_labels_and_keeps_drag_targets(cx: &mu
     cx.run_until_parked();
     assert_eq!(widths(cx), [px(150.), px(75.), px(564.)]);
     assert!(pending.try_recv().unwrap().is_none());
+}
+
+#[gpui::test]
+fn row_tools_float_over_the_last_column_and_reserve_nothing(cx: &mut gpui::TestAppContext) {
+    let (wb, cx) = fixture(cx);
+    let invoke = |cx: &mut gpui::VisualTestContext, data| wb.update_in(cx, |wb, w, cx| drop(wb.execute_command("_isle.ozma.userView", vec![data], w, cx)));
+    invoke(cx, json!({"session":"tools","open":true,"schema":"crm"}));
+    let mut page = model::records::tests::writable();
+    page["result"]["columnAttributes"][0]["column_width"] = json!(3000);
+    page["result"]["rows"] = json!([{"mainId":1,"domainId":1,"entityIds":{"1":{"id":1}},"values":[{"value":"A"},{"value":"new"},{"value":"end"}]}]);
+    invoke(cx, json!({"session":"tools","view":page}));
+    cx.run_until_parked();
+    wb.update(cx, |wb, cx| {
+        wb.ozma.as_ref().unwrap().grid.scroll.set_offset(gpui::point(gpui::px(-9000.), gpui::px(0.)));
+        cx.notify();
+    });
+    cx.run_until_parked();
+    // At the end of the table, the last column reaches the edge that the tools stand on.
+    let (row, last) = (cx.debug_bounds("ozma-body").unwrap(), cx.debug_bounds("ozma-column-2").unwrap());
+    assert!(row.right() - last.right() < gpui::px(20.), "{row:?} {last:?}");
+    click(cx, "ozma-open-0");
+    wb.read_with(cx, |wb, _| assert_eq!(wb.ozma.as_ref().unwrap().detail, Some(0)));
 }

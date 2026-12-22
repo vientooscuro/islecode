@@ -7,6 +7,7 @@ use crate::contextkey::truthy;
 const MAX_WIDTH: u16 = 4096;
 pub(super) const MANUAL_MAX: u16 = 600;
 pub(super) const LABEL_SAMPLE: usize = 16;
+const CHIP: u16 = 28;
 
 fn text_width(s: &str) -> u16 {
     // Count Unicode scalars and stop once a wider label can no longer change the column.
@@ -33,6 +34,18 @@ fn label_width(text: &str) -> u16 {
     let preview = &text[..text.floor_char_boundary(text.len().min(1024))];
     let width = preview.lines().take(14).map(text_width).max().unwrap_or_default();
     width + width.div_ceil(12)
+}
+
+/// Whether a cell cuts its text, estimated without shaping it. A comfortable row wraps text to two lines.
+pub(in crate::workbench::ozma) fn may_clip(text: &str, width: f32, compact: bool) -> bool {
+    let lines = if compact { 1. } else { 2. };
+    // `text_width` rounds each letter up.
+    text.contains('\n') || f32::from(text_width(text)) * 0.9 > (width - 28.).max(20.) * lines
+}
+
+// A semibold title, a little under the estimate, which rounds each letter up.
+pub(in crate::workbench::ozma) fn title_width(text: &str) -> u16 {
+    (f32::from(text_width(text)) * 0.95) as u16
 }
 
 fn restricted_width(caption: &str) -> u16 {
@@ -112,7 +125,7 @@ impl Model {
             &cell.display
         };
         let mut width = 24 + label_width(display);
-        if self.inspectable(row, col) {
+        if self.inspectable(row, col) && !self.floats_inspector(row, col) {
             // A centered value needs space on both sides for the hover inspector.
             width += if self.column_align(col) == gpui::TextAlign::Center { 40 } else { 24 };
         }
@@ -128,12 +141,32 @@ impl Model {
         }
         if attr("avatar") == true || control == "avatar" || (design.cards() && self.attrs["editorial_avatar_column"] == self.column_info[col]["name"]) {
             width += 32;
-        } else if kind == "enum" || attr("status_dot") == true || attr("status_tone").is_string() || !attr("option_variant").is_null() {
-            width += 28;
+        } else if self.draws_chip(row, col) {
+            width += CHIP;
         } else if kind == "reference" && design == Design::OzmaCrm {
             width += 20;
         }
         width
+    }
+
+    pub(in crate::workbench::ozma) fn draws_chip(&self, row: usize, col: usize) -> bool {
+        let attr = |key| self.attr(row, col, key);
+        self.rows[row][col].kind["type"] == "enum" || attr("status_dot") == true || attr("status_tone").is_string() || !attr("option_variant").is_null()
+    }
+
+    // A chip has no controls at its end, so its inspector can float over it and leave it the whole column.
+    pub(in crate::workbench::ozma) fn floats_inspector(&self, row: usize, col: usize) -> bool {
+        self.rows[row][col].kind["type"] == "enum" && self.rows[row][col].display.len() <= 48 && !enabled_link(self.attr(row, col, "link"))
+    }
+
+    // Text, names and choices without a width of their own gain from free width. Digits, dates and switches only drift apart.
+    pub(super) fn stretches(&self, col: usize) -> bool {
+        let info = &self.column_info[col];
+        let kind = info.get("punType").filter(|kind| !kind.is_null()).unwrap_or(&info["valueType"]);
+        let name = info["name"].as_str().unwrap_or_default();
+        self.column_attr(col, "column_width").is_none_or(|v| v.is_null()) && !self.attrs["editorial_column_widths"][name].is_number()
+            && !matches!(kind["type"].as_str(), Some("int" | "bigint" | "decimal" | "bool" | "date" | "datetime" | "localdatetime"))
+            && self.column_attr(col, "control").or_else(|| self.column_attr(col, "column_type")).is_none_or(|v| v != "buttons")
     }
 
     // Table tags use per-item directory labels even when the whole array has a text mapping.
@@ -184,6 +217,19 @@ impl Model {
     }
 }
 
+// Table.vue::fitEditorialColumns shares the free width in proportion. A column stops at twice its width, so that a
+// table of two columns stays readable on a wide screen.
+pub(super) fn share(widths: &mut [(f32, bool)], mut free: f32) {
+    let total: f32 = widths.iter().filter(|(_, grows)| *grows).map(|(width, _)| width).sum();
+    if total <= 0. || free < 1. {
+        return;
+    }
+    free = free.min(total);
+    for (width, _) in widths.iter_mut().filter(|(_, grows)| *grows) {
+        *width += (*width * free / total).floor();
+    }
+}
+
 impl Grid {
     // Only short, readable labels can borrow slack. Sample at page boundaries so scrolling
     // and moving the pointer never scan cells or continually move separators under the user.
@@ -213,7 +259,9 @@ impl Grid {
                     continue;
                 }
                 // Compact cells leave space for short codes and small numbers beside the action.
-                if f32::from(text_width(&cell.display)) <= min - padding || !model.public_field(row, col) {
+                // A chip takes its dot and padding from the text.
+                let chip = if model.draws_chip(row, col) { CHIP } else { 0 };
+                if f32::from(text_width(&cell.display) + chip) <= min - padding || !model.public_field(row, col) {
                     continue;
                 }
                 wanted = wanted.max(model.cell_width(row, col, Design::IsleCode).min(320));
@@ -260,5 +308,38 @@ impl View {
             return width.max((text_width(text) + 52).min(MAX_WIDTH)).into();
         }
         width.into()
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use serde_json::json;
+
+    #[test]
+    fn free_width_goes_to_text_in_proportion_and_stops_at_twice_the_width() {
+        let mut widths = [(200., true), (100., true), (120., false)];
+        share(&mut widths, 150.);
+        assert_eq!(widths.map(|(w, _)| w), [300., 150., 120.]);
+        let mut widths = [(200., true), (120., false)];
+        share(&mut widths, 5000.);
+        assert_eq!(widths.map(|(w, _)| w), [400., 120.]);
+        let mut widths = [(120., false)];
+        share(&mut widths, 500.);
+        assert_eq!(widths[0].0, 120.);
+    }
+
+    #[test]
+    fn a_chip_that_fits_as_text_but_not_with_its_dot_borrows_width() {
+        let mut page = super::super::super::model::records::tests::writable();
+        page["result"]["columnAttributes"] = json!([{}, {"column_width":125}, {}]);
+        page["info"]["columns"][1]["valueType"] = json!({"type":"enum","values":["Unknown yet"]});
+        page["result"]["rows"] = json!([{"values":[{"value":"A"},{"value":"Unknown yet"},{"value":"B"}]}]);
+        let model = Model::parse(&page).unwrap();
+        assert!(f32::from(text_width("Unknown yet")) <= 125. - 32.);
+        let mut grid = Grid::default();
+        grid.reset(&model);
+        let wanted = grid.label_widths.iter().find(|(position, _)| *position == 1).expect("a wider column").1;
+        assert!(wanted >= text_width("Unknown yet") + 24 + CHIP, "{wanted}");
     }
 }

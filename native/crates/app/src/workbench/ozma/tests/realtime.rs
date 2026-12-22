@@ -328,7 +328,7 @@ fn cache_weight_back_after_one_hundred_live_patches(cx: &mut gpui::TestAppContex
     wb.update_in(cx, |wb, w, cx| wb.ozma_link(json!({"ref":{"name":"other"}}), None, w, cx));
     assert_eq!(sent(&mut pending)["target"]["name"], "other");
     let mut other = reply(&wb, cx, json!({"session":"one","view":table(&[(8,"other")])}));
-    click(cx, "ozma-back");
+    leave(cx);
     assert!(
         other.try_recv().unwrap().is_none(),
         "Back reloaded a page after identical-size patches: {start} -> {end} bytes"
@@ -577,7 +577,7 @@ fn cached_back_preserves_the_grid_until_a_change_to_the_previous_page(cx: &mut g
         reply(&wb, cx, json!({"session":"one","view":table(&[(7,"other")]),"pageToken":token}))
     };
     let mut other = visit(cx, &mut parent, SECOND);
-    click(cx, "ozma-back");
+    leave(cx);
     assert!(other.try_recv().unwrap().is_none(), "clean Back should keep the reply idle");
     let check = |cx: &mut VisualTestContext| wb.read_with(cx, |wb, _| {
         let view = wb.ozma.as_ref().unwrap();
@@ -602,7 +602,7 @@ fn cached_back_preserves_the_grid_until_a_change_to_the_previous_page(cx: &mut g
     event(&wb, cx, THIRD, "reload");
     advance(cx, 500);
     assert!(next.try_recv().unwrap().is_none(), "the other page did not change");
-    click(cx, "ozma-back");
+    leave(cx);
     let read = sent(&mut next);
     assert_eq!(read["search"], "north");
     assert!(read.get("cursor").is_none() && read.get("target").is_none());
@@ -1360,7 +1360,7 @@ fn deferred_labels_drop_a_read_even_after_cached_back_and_resort_by_current_text
     wb.update_in(cx, |wb, w, cx| wb.ozma_link(json!({"name":"other"}), None, w, cx));
     assert_eq!(sent(&mut pending)["target"]["name"], "other");
     let mut idle = reply(&wb, cx, json!({"session":"one","view":table(&[(9,"Other")]),"pageToken":SECOND}));
-    click(cx, "ozma-back");
+    leave(cx);
     assert!(idle.try_recv().unwrap().is_none());
     stale.send(Ok(json!({"generation":0,"options":[{"id":3,"label":"Stale"}]}))).unwrap();
     cx.run_until_parked();
@@ -1851,6 +1851,7 @@ fn islands_queues_a_live_patch_while_a_column_separator_is_moving(cx: &mut gpui:
     let left = |cx: &mut VisualTestContext| cx.debug_bounds("ozma-column-0").unwrap().size.width;
     let initial = left(cx);
     assert!(initial > px(150.));
+    let dragged = cx.debug_bounds("ozma-column-2").unwrap().size.width;
     let grab = cx.debug_bounds("ozma-resize-2").unwrap().center();
     cx.simulate_mouse_down(grab, MouseButton::Left, Modifiers::none());
     // The gesture is active one event before GPUI delivers the first DragMoveEvent.
@@ -1871,6 +1872,6 @@ fn islands_queues_a_live_patch_while_a_column_separator_is_moving(cx: &mut gpui:
         "rowPatch":{"base":FIRST,"length":1,"moves":[],"indices":[0]}
     }));
     assert_eq!(left(cx), px(75.));
-    assert_eq!(cx.debug_bounds("ozma-column-2").unwrap().size.width, px(260.));
+    assert_eq!(cx.debug_bounds("ozma-column-2").unwrap().size.width, dragged + px(60.));
     assert!(next.try_recv().unwrap().is_none());
 }

@@ -850,4 +850,40 @@ mod tests {
         let (tokens, _) = grammar.tokenize_line("Задача <ID устройства>", None).unwrap();
         assert!(tokens.iter().any(|t| t.scopes.scope_name == "meta.attribute.unrecognized.устройства.html"));
     }
+
+    // port/extensions/ozma/funql.tmLanguage.json, which colors a query before and without its semantic tokens.
+    #[test]
+    fn funql_keywords_attributes_and_nested_comments_have_scopes() {
+        let source = include_str!("../../../../port/extensions/ozma/funql.tmLanguage.json");
+        let raw = RawGrammarSource::parse(source, "funql.tmLanguage.json").unwrap().instantiate(None);
+        let grammar = Grammar::new(raw, &GrammarConfiguration::default(), &Registry::default());
+        let lines = [
+            "SELECT @title = 'Все ''люди'' when', -- when",
+            "@row_link = case when people.sub_entity inherited from base.staff then &base.staff_form end,",
+            "@panel_buttons = [ { name: 'Новый', new: true, case: $id, ref: &base.form } ],",
+            "/* a /* when */ when",
+            "*/ then count(x)::int => 2",
+        ];
+        let mut state = None;
+        let mut found = Vec::new();
+        for line in lines {
+            let (tokens, next) = grammar.tokenize_line(line, state.as_ref()).unwrap();
+            let mut start = 0;
+            for token in &tokens {
+                let end = token.end.min(line.len());
+                found.push((line[start..end].trim().to_owned(), token.scopes.scope_name.to_string()));
+                start = end;
+            }
+            state = Some(next);
+        }
+        let of = |text: &str| found.iter().filter(|(found, _)| found == text).map(|(_, scope)| scope.as_str()).collect::<Vec<_>>();
+        for keyword in ["SELECT", "inherited", "from", "then", "end"] {
+            assert!(of(keyword).iter().all(|scope| *scope == "keyword.other.funql") && !of(keyword).is_empty(), "{keyword}: {found:?}");
+        }
+        assert_eq!(of("when"), ["string.quoted.single.funql", "keyword.other.funql", "comment.block.funql", "comment.block.funql"]);
+        assert_eq!(of("case"), ["keyword.other.funql", "support.type.property-name.funql"]);
+        assert_eq!(of("true"), ["constant.language.funql"]);
+        assert_eq!((of("@title"), of("$id")), (vec!["entity.other.attribute-name.funql"], vec!["variable.parameter.funql"]));
+        assert_eq!((of("staff_form"), of("count"), of("int")), (vec!["entity.name.type.funql"], vec!["support.function.funql"], vec!["storage.type.funql"]));
+    }
 }

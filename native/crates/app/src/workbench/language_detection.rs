@@ -37,6 +37,13 @@ pub(super) struct LanguageDetection {
     offered: Option<String>,
 }
 
+#[cfg(test)]
+impl LanguageDetection {
+    pub(super) fn detecting(&self, scheme: &str, path: &Path) -> bool {
+        self.auto_detect.contains_key(&(scheme.to_owned(), path.to_owned()))
+    }
+}
+
 pub(super) enum Detection {
     Language(String),
     Model(Vec<String>),

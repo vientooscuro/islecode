@@ -79,3 +79,51 @@ fn matches_supplementary_ambiguous_characters_once() {
     let result = compute_unicode_highlights(&["a𝑈𝐀b".into()], 0, &allowed);
     assert_eq!((ranges(&result), result.ambiguous_character_count), (vec!["[1,3 -> 1,4]".to_string()], 1));
 }
+
+fn marked(text: &str, options: &UnicodeHighlighterOptions) -> String {
+    let lines = [text.to_owned()];
+    let marks = compute_unicode_highlights(&lines, 0, options);
+    marks.ranges.iter().filter(|(start, _)| !marks.is_cyrillic_prose(*start)).map(|(start, _)| text.chars().nth(start.column).unwrap()).collect()
+}
+
+#[test]
+fn a_second_language_of_the_person_is_not_ambiguous_in_words_of_its_own() {
+    static RUSSIAN: std::sync::LazyLock<Vec<String>> = std::sync::LazyLock::new(|| vec![table_locale("ru-RU")]);
+    let options = UnicodeHighlighterOptions { allowed_locales: vec![table_locale("en-US")], familiar_locales: &RUSSIAN, ..options() };
+    assert_eq!(marked("// с \"Не\", (его)", &options), "");
+    assert_eq!(marked("let \u{430}dmin = p\u{430}y", &options), "\u{430}\u{430}", "a letter among Latin ones");
+    // A Greek omicron is no letter of either language.
+    assert_eq!(marked("\u{3bf}", &options), "\u{3bf}");
+}
+
+#[test]
+fn look_alike_words_among_plainly_cyrillic_ones_are_text() {
+    let english = options();
+    assert_eq!(marked("// значит его отметили", &english), "");
+    assert_eq!(marked("// (Прошел, Не оплатил), суб-секундный", &english), "");
+    assert_eq!(marked("let \u{430}dmin = '\u{441}'", &english), "\u{430}\u{441}", "a look-alike alone or in a Latin word");
+    // Punctuation joins words only in comments and strings, so the mark stays in the result.
+    let lines = ["сор, привет".to_owned()];
+    assert_eq!(compute_unicode_highlights(&lines, 0, &english).ranges.len(), 3);
+}
+
+#[test]
+fn a_language_tag_names_its_table() {
+    assert_eq!(["ru-RU", "zh-Hant-TW", "zh-CN", "pt-PT", "en"].map(table_locale), ["ru", "zh-hant", "zh-hans", "pt-BR", "en"]);
+}
+
+#[test]
+fn a_moved_mark_is_still_cyrillic_prose() {
+    let text = "// (Прошел), его";
+    let document = crate::editor::TextDocument::untitled(std::path::Path::new("Untitled-1"), text, None, &crate::languages::Languages::new(&[]), &crate::default_settings().lock().unwrap());
+    let mut group = crate::editor::EditorGroup::default();
+    group.open(document, false);
+    let editor = group.active_mut().unwrap();
+    let found = compute_unicode_highlights(&[text.to_owned()], 0, &options());
+    let prose = |highlights: &UnicodeHighlights| highlights.ranges.iter().map(|(start, _)| (start.column, highlights.is_cyrillic_prose(*start))).collect::<Vec<_>>();
+    assert_eq!(prose(&found), [(13, true), (14, true), (15, true)]);
+    let version = editor.text_model().version_id;
+    editor.move_to(Position::new(0, 0), false);
+    editor.type_text("x").unwrap();
+    assert_eq!(prose(&found.moved(&editor.text_model(), version).unwrap()), [(14, true), (15, true), (16, true)]);
+}

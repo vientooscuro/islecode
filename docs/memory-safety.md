@@ -50,7 +50,7 @@ Every file of `native/crates` that has `unsafe` code, with what it calls and the
 | `app/src/keyboard_layout/macos.rs` | Text Input Sources, `UCKeyTranslate` | The input source is released once. Layout data lives while its source does. |
 | `app/src/keyboard_layout/windows.rs` | `GetKeyboardLayout`, `GetKeyboardLayoutNameW`, `MapVirtualKeyW`, `ToUnicode`, `VkKeyScanW` | Buffers of the length each call writes; the key state array lives for the call. |
 | `app/src/launch.rs` | `AllowSetForegroundWindow` | A process id, no pointers. |
-| `app/src/nls.rs` | `GetUserPreferredUILanguages` | The buffer has the length the first call asked for. |
+| `app/src/nls.rs` | `GetUserPreferredUILanguages`, `GetUserDefaultLocaleName` | The buffer has the length the first call asked for, or the documented maximum passed with it. |
 | `app/src/main.rs` | `std::env::set_var` and `remove_var` at startup | No other thread reads the environment yet: `remove_var` runs before any thread starts, and at `set_var` only the `launch` thread exists, and it reads none. See [Known weak points](#known-weak-points). |
 | `app/src/metered_connection.rs` | Network.framework path monitor; `INetworkCostManager` through COM | The monitor is never released. It copies the handler block. The cost manager and its event sink live on their own STA thread, which runs their message loop. |
 | `app/src/policy/macos.rs` | CFPreferences, FSEvents | CF objects are released once. The callback box is leaked for the life of the app. |

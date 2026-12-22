@@ -197,6 +197,7 @@ impl View {
 
     fn clear_written_models(&mut self) {
         self.frames.clear();
+        self.attempted = false;
         self.nested.clear_pages();
         self.model = None;
         self.detail = None;
@@ -284,6 +285,9 @@ impl View {
             self.leave_creation();
         }
         self.clear_written_models();
+        if committed && queued.is_none() && self.close_saved_window() {
+            return Step::Request(self.load());
+        }
         if let Some(request) = queued {
             return Step::Request(request);
         }
@@ -343,8 +347,9 @@ impl View {
                 self.status.clear();
             }
             match destination {
-                Destination::Query(route) => {
+                Destination::Query(mut route) => {
                     if click {
+                        self.click_target(source.click.unwrap_or_default(), link, &mut route.window);
                         return Step::Navigate {
                             route: Box::new(route), blank: link["target"] == "blank",
                             replace: link["target"] == "root" && link["replace"] == true,

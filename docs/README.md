@@ -29,6 +29,7 @@ Find the row of the code you are about to change and read its file before the fi
 | `app/src/scm.rs`, `app/src/scm_history.rs`: source control providers, the SCM view, quick diff | [scm.md](scm.md) |
 | `app/src/notebook.rs`, `app/src/notebook`: notebook models, kernels, cell editors, outputs | [notebooks.md](notebooks.md) |
 | `app/src/workbench/agent_*`, or a built-in extension the guide names, such as `port/extensions/databases` or `port/extensions/review-map` | `port/notes.md`, "IsleCode native agent chat" and "Built-in extensions of the port"; the guide for people is [agent-workspace.md](agent-workspace.md) |
+| `app/src/workbench/ozma`: colors, variants, chips, columns and rows of a UserView | [ozma-views.md](ozma-views.md) |
 | A file named after an OS, a `cfg(target_os)`, `app/src/win32.rs`, `app/src/x11.rs` | [platform.md](platform.md) |
 | `unsafe` code, FFI, a raw pointer, a `Send` or `Sync` impl | [memory-safety.md](memory-safety.md) |
 | A `render`, `key_context`, a list row, tokenization, startup | [performance.md](performance.md) |

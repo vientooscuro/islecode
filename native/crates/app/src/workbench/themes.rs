@@ -411,6 +411,7 @@ impl Workbench {
         drop(settings);
         self.theme.set_customizations(&colors, &token_colors);
         self.theme.set_semantic_customizations(&token_colors, &semantic_colors);
+        self.ozma.colors.reset();
         for editor in self.editors.all_editors() {
             editor.model.borrow_mut().document.tokens.theme_changed();
         }
@@ -501,11 +502,15 @@ impl Workbench {
                     return;
                 }
             };
+            let light = self.theme.kind.is_light();
             self.theme = theme;
             self.customize_theme();
             self.semantic_tokens_settings_changed(true, cx);
             self.host.send_color_theme(self.theme.kind);
             self.host.send_syntax_highlighting_theme_changed();
+            if self.theme.kind.is_light() != light {
+                self.ozma_scheme_changed(cx);
+            }
             cx.notify();
         }
         if target == SettingTarget::Preview {

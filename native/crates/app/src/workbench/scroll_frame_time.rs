@@ -194,6 +194,38 @@ fn editor_scroll_frame_time() {
     fixture.measure("Editor, 20000 lines", point(px(900.), px(500.)), 5000., |workbench| workbench.editors.active().unwrap().scroll.top);
 }
 
+/// A UserView of 500 rows. With filters, its toolbar has a badge and three chips stand over the table.
+fn user_view_scroll_frame_time(name: &str, filters: bool) {
+    let mut fixture = fixture(name, "{}");
+    let columns: Vec<Value> = (0..8).map(|column| json!({ "name": format!("Column {column}"), "valueType": { "type": if column % 2 == 0 { "string" } else { "int" } } })).collect();
+    let rows: Vec<Value> = (0..500).map(|row| json!({ "mainId": row + 1, "values": (0..8).map(|column| json!({ "value": if column % 2 == 0 { json!(format!("Value {row} {column}")) } else { json!(row * column) } })).collect::<Vec<_>>() })).collect();
+    let arguments: Vec<Value> = ["state", "owner", "note"].iter().map(|name| json!({ "name": name, "argType": { "type": "string" }, "optional": true })).collect();
+    let args = if filters { json!({ "state": "open", "owner": "Ann", "note": "sent" }) } else { json!({}) };
+    let view = json!({ "info": { "arguments": arguments, "columns": columns }, "result": { "attributes": { "type": "table", "title": "Records", "lazy_load": { "pagination": { "per_page": 500 } } }, "rows": rows, "columnAttributes": vec![json!({}); 8] } });
+    fixture.run("_isle.ozma.userView", vec![json!({ "session": "scroll", "open": true, "schema": "crm", "name": "records", "connection": "crm", "home": true, "args": args })]);
+    let load = |fixture: &mut Fixture| {
+        // The pending answer is the page's own channel, so it has to outlive the measurement.
+        let reply = fixture.window.update(&mut fixture.cx, |workbench, window, cx| workbench.execute_command("_isle.ozma.userView", vec![json!({ "session": "scroll", "view": view, "pageSize": 500 })], window, cx)).unwrap();
+        fixture.cx.run_until_parked();
+        reply
+    };
+    let _reply = load(&mut fixture);
+    fixture.frame(None);
+    fixture.measure(&format!("UserView, 500 rows, {} filters", if filters { 3 } else { 0 }), point(px(900.), px(500.)), 300., |workbench| workbench.ozma.as_ref().unwrap().first_shown_row() as f32);
+}
+
+#[test]
+#[ignore]
+fn user_view_table_scroll_frame_time() {
+    user_view_scroll_frame_time("user-view", false);
+}
+
+#[test]
+#[ignore]
+fn filtered_user_view_table_scroll_frame_time() {
+    user_view_scroll_frame_time("user-view-filters", true);
+}
+
 #[test]
 #[ignore]
 fn non_ascii_editor_scroll_frame_time() {

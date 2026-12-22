@@ -1,13 +1,15 @@
 'use strict';
 
 const { parentPort, workerData } = require('node:worker_threads');
-const { randomUUID } = require('node:crypto');
+const { createHash } = require('node:crypto');
 const { connect, preview } = require('./drivers');
 const { secretsOf } = require('./vault');
 const { profile, password, ozmaPath } = workerData;
 const limit = 250;
 let db, items, agent, generation = 0;
 const originals = new Map();
+// UserView tabs that have the colors of the instance.
+const colored = new Set();
 
 function display(result, max = limit) {
 	let remaining = 2_000_000;
@@ -42,7 +44,8 @@ function remember(item, source) {
 	const key = keyOf(item);
 	let seen = originals.get(key);
 	if (!seen || seen.source !== source) {
-		seen = { source, revision: randomUUID() };
+		// Of the text, so that a document can outlive the login that read it.
+		seen = { source, revision: createHash('sha256').update(source).digest('hex') };
 		originals.set(key, seen);
 	}
 	return seen;
@@ -71,8 +74,9 @@ async function handle({ type, index, text, mode, argumentsText, revision }) {
 	const item = items[index];
 	if (type === 'source') return loadSource(item);
 	if (type === 'publish') {
-		const original = item && originals.get(keyOf(item));
-		if (!original || original.revision !== revision) throw Error('Reload the source and merge your edits before publishing.');
+		let original = item && originals.get(keyOf(item));
+		if (item && original?.revision !== revision) original = await loadSource(item);
+		if (!original || original.revision !== revision) throw Error('The server version changed. Copy your edits, revert the document to load it, and merge them.');
 		await db.publish(item, original.source, text);
 		return { published: true, revision: remember(item, text).revision };
 	}
@@ -141,6 +145,13 @@ parentPort.on('message', async message => {
 		const request = { session, generation };
 		const exporting = message.operation.type === 'export';
 		if (exporting) request.exportId = message.exportId;
+		if (typeof message.dark === 'boolean' && db.colors && !colored.has(session)) {
+			colored.add(session);
+			void db.colors().then(colors => {
+				if (colors) parentPort.postMessage({ session, colors });
+				else colored.delete(session);
+			});
+		}
 		try {
 			const result = await db.userView({ ...message, started: () => { request.generation = generation; } });
 			if (request.generation !== generation && !['save', 'action'].includes(message.operation.type)) {
@@ -152,7 +163,8 @@ parentPort.on('message', async message => {
 			}
 		} catch (error) {
 			const detail = exporting ? exportError(error) : String(error.message || 'Request failed');
-			parentPort.postMessage({ ...request, error: masked(detail).slice(0, 1000) });
+			parentPort.postMessage({ ...request, error: masked(detail).slice(0, 1000), ...(error.status && { status: error.status }), ...(error.offline && { offline: true }),
+				...(error.parameters && { parameters: error.parameters }) });
 		}
 		return;
 	}

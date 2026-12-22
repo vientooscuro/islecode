@@ -417,7 +417,7 @@ impl Workbench {
             .bg(background_color)
     }
 
-    fn database_icon_button(&self, id: &'static str, icon: &'static str, label: &'static str, enabled: bool, colors: Colors) -> Stateful<Div> {
+    pub(super) fn database_icon_button(&self, id: &'static str, icon: &'static str, label: &'static str, enabled: bool, colors: Colors) -> Stateful<Div> {
         let hover = self.theme.color("toolbar.hoverBackground").unwrap_or(colors.hover);
         self.icon(icon, 28., 16., colors.icon)
             .id(id)
@@ -644,8 +644,8 @@ impl Workbench {
             .whitespace_nowrap()
             .rounded(px(self.button_radius(4.)))
             .border_1()
-            .border_color(self.theme.color("contrastBorder").or(self.theme.color("dropdown.border")).unwrap_or(colors.line))
-            .bg(self.theme.color("dropdown.background").unwrap_or(colors.background))
+            .border_color(self.field_border(false, None, self.theme.color("contrastBorder").or(self.theme.color("dropdown.border")).unwrap_or(colors.line)))
+            .bg(self.field_fill_or(false, self.theme.color("dropdown.background").unwrap_or(colors.background)))
             .text_color(self.foreground_or("dropdown.foreground"))
             .focus_visible(move |button| button.border_color(colors.accent))
             .child(mode)
@@ -700,7 +700,7 @@ impl Workbench {
             .child(div().flex_1().min_w_0().truncate().text_size(px(12.)).text_color(colors.muted).child(context.into_owned()))
             .children(bar.validate.then(|| run("database-validate", "Validate".into(), ButtonLook::Plain, true, cx)))
             .child(run("database-run", format!("{}  {RUN_SHORTCUT}", bar.run), ButtonLook::Primary, false, cx));
-        let editor = self.database_query_editor(page, session, editor_height(page.work.editor_height, window), colors, window, cx);
+        let editor = self.database_query_editor(page, session, editor_height(page.work.editor_height, window), window, cx);
         let islands = self.database_islands();
         div()
             .flex_none()
