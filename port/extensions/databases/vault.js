@@ -1,14 +1,18 @@
 'use strict';
 
 // Passwords the user asked to remember, in the editor's secret storage. Each belongs to one
-// address and account: a profile edited to name another server never gets it.
+// address and account in one project on this computer: neither a profile edited to name another
+// server nor another folder with the same profile gets it.
 
 const { createHash } = require('node:crypto');
 
-const keyOf = ({ engine, host, port, user, database, authSource, tls }) => 'password:' + createHash('sha256')
-	.update(JSON.stringify([engine, host, port, user, database, authSource, tls].map(value => value ?? null))).digest('hex');
+// What a login reaches, as an opaque name.
+const addressOf = ({ engine, host, port, user, database, authSource, tls, path, paths }, scope = '') => createHash('sha256')
+	.update(JSON.stringify([scope, engine, host, port, user, database, authSource, tls, path, paths].map(value => value ?? null))).digest('hex');
 
-function create(secrets) {
+// `scope` is a random name of the project, kept outside of it.
+function create(secrets, scope) {
+	const keyOf = profile => 'password:' + addressOf(profile, scope);
 	let removing = Promise.resolve();
 	return {
 		// A locked or missing Keychain only means that the password is asked for.
@@ -27,4 +31,4 @@ function create(secrets) {
 	};
 }
 
-module.exports = { create };
+module.exports = { create, addressOf };

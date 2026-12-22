@@ -13,7 +13,7 @@ const hasColumns = (engine, kind) => described.includes(kind) && !(engine === 'o
 const labels = { postgres: 'PostgreSQL', mysql: 'MySQL', mariadb: 'MariaDB', mongodb: 'MongoDB', sqlite: 'SQLite', files: 'CSV / JSON Files', ozma: 'OzmaDB' };
 
 // `host` answers what there is: `problem`, `profiles()`, `session(profile)`, `connecting(profile)`,
-// `production(profile)`, `queries()` and `describe(session, item)`.
+// `production(profile)`, `approved(profile)`, `location(profile)`, `queries()`, `queryable()` and `describe(session, item)`.
 function create(vscode, host) {
 	const changed = new vscode.EventEmitter();
 	const { TreeItem, TreeItemCollapsibleState: State, ThemeIcon } = vscode;
@@ -82,7 +82,8 @@ function create(vscode, host) {
 				description: [labels[profile.engine], host.production(profile) && 'Production'].filter(Boolean).join(' · ') });
 			case 'connecting': return make(profile.name, State.None, 'loading~spin', 'connecting', { description: 'Connecting…' });
 			case 'offline': return make('Connect to ' + profile.name, State.None, 'plug', 'offline', {
-				description: labels[profile.engine],
+				// The address of a connection nobody used here yet: the click decides about it.
+				description: host.approved(profile) ? labels[profile.engine] : labels[profile.engine] + ' · ' + host.location(profile),
 				command: { command: 'rscode.databases.connect', title: 'Connect', arguments: [node] } });
 			case 'group': return make(node.label, ['View', 'Table', 'Entity', 'Collection'].includes(node.kind) ? State.Expanded : State.Collapsed, undefined, 'group', {
 				id: JSON.stringify([profile.id, node.kind]), description: String(node.items.length) });

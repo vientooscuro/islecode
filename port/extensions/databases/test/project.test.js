@@ -3,12 +3,13 @@
 const { test } = require('node:test');
 const assert = require('node:assert/strict');
 const { EventEmitter } = require('node:events');
-const { mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, writeFileSync } = require('node:fs');
+const { mkdirSync, mkdtempSync, readFileSync, readdirSync, renameSync, rmSync, symlinkSync, writeFileSync } = require('node:fs');
 const { Worker } = require('node:worker_threads');
 const { runInNewContext } = require('node:vm');
 const { tmpdir } = require('node:os');
 const path = require('node:path');
 const { statementAt } = require('../readonly');
+const { addressOf, create: vaultOf } = require('../vault');
 
 const settle = async () => { for (let i = 0; i < 12; i++) await new Promise(resolve => setImmediate(resolve)); };
 const plain = value => value === undefined ? value : JSON.parse(JSON.stringify(value));
@@ -48,8 +49,13 @@ function shop(dir, sql = "create table people (id integer primary key, name text
 
 const file = dir => JSON.parse(readFileSync(path.join(dir, '.islecode', 'database.json'), 'utf8'));
 
+const connectionsOf = dir => { try { return file(dir).connections ?? []; } catch { return []; } };
+const vaultOn = secrets => vaultOf({ get: async key => secrets.get(key), store: async (key, value) => void secrets.set(key, value), delete: async key => void secrets.delete(key) }, 'here');
+
 // The extension in a project folder, over real workers unless `fake` is set.
-function host(t, dir, { fake = false, input = () => 'secret', secrets = new Map(), answer = () => undefined } = {}) {
+function host(t, dir, { fake = false, input = () => 'secret', secrets = new Map(), answer = () => undefined, memento = new Map(), used = true } = {}) {
+	// The person connected these before, unless the test is about the first time.
+	if (used) memento.set('approvedConnections', connectionsOf(dir).map(profile => addressOf(profile))).set('passwordScope', 'here');
 	const commands = new Map(), panels = [], prompts = [], questions = [], errors = [], offered = [], shown = [], documents = [];
 	let provider;
 	FakeWorker.all = [];
@@ -88,7 +94,6 @@ function host(t, dir, { fake = false, input = () => 'secret', secrets = new Map(
 		},
 	};
 	const root = path.resolve(__dirname, '..');
-	const memento = new Map();
 	const context = { extensionPath: root, subscriptions: [],
 		workspaceState: { get: (key, fallback) => memento.get(key) ?? fallback, async update(key, value) { memento.set(key, value); } },
 		secrets: { get: async key => secrets.get(key), store: async (key, value) => void secrets.set(key, value), delete: async key => void secrets.delete(key) } };
@@ -112,7 +117,7 @@ function host(t, dir, { fake = false, input = () => 'secret', secrets = new Map(
 	};
 }
 
-const server = extra => ({ id: 'crm', name: 'CRM', engine: 'postgres', host: 'db.internal', port: 5432, user: 'reporter', database: 'crm', remember: true, ...extra });
+const server = extra => ({ id: 'crm', name: 'CRM', engine: 'postgres', tls: true, host: 'db.internal', port: 5432, user: 'reporter', database: 'crm', remember: true, ...extra });
 
 test('a new project asks for its connection, keeps it in the project file without the password and shows its objects', async t => {
 	const dir = folder(t, []);
@@ -139,18 +144,20 @@ test('a new project asks for its connection, keeps it in the project file withou
 test('a project connects on its own with a remembered password, and waits for a click without one', async t => {
 	const dir = folder(t, [server()]);
 	const secrets = new Map();
-	const first = host(t, dir, { fake: true, secrets });
+	const memento = new Map();
+	const first = host(t, dir, { fake: true, secrets, memento, used: false });
 	await settle();
 	assert.deepEqual([first.workers().length, first.prompts.length], [0, 0]);
 	const [offline] = await first.rows();
 	assert.equal(first.row(offline).label, 'Connect to CRM');
+	assert.match(first.row(offline).description, /db\.internal/, 'the first click sees where it leads');
 	const connecting = first.run('rscode.databases.connect', offline);
 	await settle();
 	assert.equal(first.row((await first.rows())[0]).description, 'Connecting…');
 	first.workers()[0].emit('message', { items: [] });
 	await connecting;
 	await settle();
-	const second = host(t, dir, { fake: true, secrets });
+	const second = host(t, dir, { fake: true, secrets, memento, used: false });
 	await settle();
 	assert.equal(second.workers()[0].data.password, 'secret');
 	assert.equal(second.prompts.length, 0);
@@ -158,7 +165,7 @@ test('a project connects on its own with a remembered password, and waits for a 
 
 test('a remembered password belongs to one address', async t => {
 	const secrets = new Map();
-	const vault = require('../vault').create({ get: async key => secrets.get(key), store: async (key, value) => void secrets.set(key, value), delete: async key => void secrets.delete(key) });
+	const vault = vaultOn(secrets);
 	await vault.keep(server(), 'secret');
 	assert.equal(await vault.get(server({ name: 'Renamed' })), 'secret');
 	for (const change of [{ host: 'evil.example' }, { port: 1 }, { user: 'root' }, { database: 'x' }, { tls: false }, { engine: 'mysql' }]) {
@@ -170,7 +177,7 @@ test('a remembered password belongs to one address', async t => {
 test('a refused remembered password is forgotten and asked for once', async t => {
 	const dir = folder(t, [server()]);
 	const secrets = new Map();
-	await require('../vault').create({ store: async (key, value) => void secrets.set(key, value) }).keep(server(), 'old');
+	await vaultOn(secrets).keep(server(), 'old');
 	const it = host(t, dir, { fake: true, secrets, input: () => 'new' });
 	await settle();
 	assert.equal(it.workers()[0].data.password, 'old');
@@ -187,7 +194,7 @@ test('a refused remembered password is forgotten and asked for once', async t =>
 test('a server out of reach does not cost the remembered password', async t => {
 	const dir = folder(t, [server()]);
 	const secrets = new Map();
-	await require('../vault').create({ store: async (key, value) => void secrets.set(key, value) }).keep(server(), 'old');
+	await vaultOn(secrets).keep(server(), 'old');
 	const it = host(t, dir, { fake: true, secrets });
 	await settle();
 	it.workers()[0].emit('message', { error: 'connect ECONNREFUSED', code: 'ECONNREFUSED' });
@@ -297,4 +304,37 @@ test('the statement at the cursor ends at a semicolon that is not in a string', 
 	assert.equal(statementAt(text, 20, 'sqlite'), 'select 2');
 	assert.equal(statementAt(text, text.length, 'sqlite'), 'select 2');
 	assert.equal(statementAt("select 'open", 3, 'sqlite'), "select 'open");
+});
+
+test('a project from somebody else opens nothing on its own', async t => {
+	const secrets = new Map();
+	await vaultOn(secrets).keep(server(), 'secret');
+	const dir = folder(t, []);
+	writeFileSync(path.join(dir, '.islecode', 'database.json'), JSON.stringify({ version: 1, connections: [shop(dir), server()] }));
+	const it = host(t, dir, { fake: true, secrets, used: false });
+	await settle();
+	assert.equal(it.workers().length, 0);
+	assert.deepEqual((await it.agent({ type: 'sources' })).sources, []);
+	void it.run('rscode.databases.connect', (await it.rows())[1]);
+	await settle();
+	assert.equal(it.prompts.length, 1, 'a password remembered in another project is not used');
+});
+
+test('unsafe addresses in a project file are refused', async t => {
+	const { open } = require('../project');
+	const read = change => open(folder(t, [server(change)]));
+	assert.equal(read({}).problem, undefined);
+	for (const change of [{ host: 'a b' }, { host: 'x?y=1' }, { port: 0 }, { port: 70000 }, { database: '' }, { user: '' }, { engine: 'ozma', host: 'https://u:p@host' }]) {
+		assert.ok(read(change).problem, JSON.stringify(change));
+	}
+	assert.equal(read({ tls: undefined }).get('connections')[0].tls, true);
+});
+
+test('saving never follows a link out of the project', async t => {
+	const dir = folder(t, []), outside = folder(t, []);
+	const state = require('../project').open(dir);
+	renameSync(path.join(dir, '.islecode'), path.join(dir, 'old'));
+	symlinkSync(path.join(outside, '.islecode'), path.join(dir, '.islecode'));
+	await assert.rejects(state.update('connections', [server()]), /not a folder/);
+	assert.deepEqual(file(outside).connections, []);
 });

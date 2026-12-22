@@ -72,15 +72,11 @@ async function profileFor(input, engines) {
 	const host = field('host'), user = field('user'), database = field('database');
 	if (!host) throw Error('Enter a host or instance.');
 	if (engine === 'ozma') {
-		for (const address of [host, database]) {
-			if (!address || /^[\w-]+$/.test(address)) continue;
-			const url = new URL(address);
-			if (url.username || url.password || url.search || url.hash) throw Error('Use a URL without credentials or query parameters.');
-		}
+		if (!projects.reachable({ engine, host, database })) throw Error('Use an instance name, or a URL without credentials or query parameters.');
 		return { id, engine, name: name || host, host, user, database, ...remember };
 	}
 	const port = Number(input.port);
-	if (!/^[\w.:-]+$/.test(host) || !Number.isInteger(port) || port < 1 || port > 65535 || !database || (!user && engine !== 'mongodb')) {
+	if (!projects.reachable({ engine, host, port, database, user })) {
 		throw Error('Check the host, port, database and user.');
 	}
 	return { id, name: name || database, engine, host, port, database, user, authSource: field('authSource'), tls: input.tls === true, ...remember };
@@ -117,7 +113,16 @@ function activate(context, standalone = false) {
 	const prompts = new Set();
 	const project = standalone ? undefined : projects.open(vscode.workspace.workspaceFolders?.[0]?.uri.fsPath, context.workspaceState);
 	const state = project ?? context.workspaceState;
-	const vault = vaults.create(context.secrets);
+	let scope = context.workspaceState.get('passwordScope');
+	if (!scope) void context.workspaceState.update('passwordScope', scope = randomUUID());
+	const vault = vaults.create(context.secrets, scope);
+	// A project file can come from somebody else. What it names is opened on its own only after the
+	// person connected it once on this computer.
+	const approved = profile => context.workspaceState.get('approvedConnections', []).includes(vaults.addressOf(profile));
+	const approve = async profile => {
+		if (approved(profile)) return;
+		await context.workspaceState.update('approvedConnections', [...context.workspaceState.get('approvedConnections', []).slice(-49), vaults.addressOf(profile)]);
+	};
 	// Typed passwords to remember once the server accepted them, and the logins that used a remembered one.
 	const typed = new WeakMap(), recalled = new WeakSet();
 	let panel, panelId, requested, asking, askable;
@@ -280,6 +285,7 @@ function activate(context, standalone = false) {
 			return;
 		}
 		session.opened();
+		if (project) void approve(session.profile);
 		if (typed.has(session)) void vault.keep(session.profile, typed.get(session));
 		typed.delete(session);
 		const asked = wants && (wants.owner === panelId ? wants.view === view : wants.reopen === panelId && wants.reopenView === view);
@@ -775,7 +781,7 @@ function activate(context, standalone = false) {
 
 		tree = trees.create(vscode, {
 			problem: project.problem, profiles, queryable, production,
-			session: sessionOf,
+			session: sessionOf, approved, location,
 			connecting: profile => attempts.has(profile.id) || [...sessions.values()].some(s => s.profile.id === profile.id && !s.loaded),
 			async queries() {
 				const names = await readdir(path.join(folder, 'queries')).catch(() => []);
@@ -887,12 +893,13 @@ function activate(context, standalone = false) {
 		void start();
 	}
 
-	// Connects what needs no question, so that a project opens ready. The rest waits for a click.
+	// Connects what the person connected before and needs no question, so that a project opens ready. The rest waits for a click.
 	async function start() {
 		if (!await canDispatch()) return;
 		const saved = profiles().filter(p => engines.includes(p.engine)).sort((a, b) => (b.used ?? 0) - (a.used ?? 0));
 		if (!saved.length && !project.problem) return reveal();
 		for (const profile of saved.slice(0, sessionLimit)) {
+			if (!approved(profile)) continue;
 			const silent = ['sqlite', 'files'].includes(profile.engine) || (profile.engine !== 'ozma' && !profile.user) || await vault.get(profile) !== undefined;
 			if (silent) void connectSaved(profile.id);
 		}
