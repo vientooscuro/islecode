@@ -1,7 +1,6 @@
 'use strict';
 const path = require('node:path');
 const { stat } = require('node:fs/promises');
-const vscode = require('vscode');
 const git = require('./lib/git');
 const size = require('./lib/size');
 const { check, identify } = require('./lib/check');
@@ -12,7 +11,7 @@ const SOURCE = 'Migration Safety';
 const DATABASES = 'rscode.databases';
 const AGENT = '_isle.databases.agent';
 
-exports.activate = context => {
+exports.activate = (context, vscode = require('vscode')) => {
 	const { workspace, window, languages, commands } = vscode;
 	const collection = languages.createDiagnosticCollection('migration-safety');
 	const results = new Map();

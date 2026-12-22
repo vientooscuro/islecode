@@ -1,16 +1,19 @@
-import { afterAll, expect, mock, test } from 'bun:test';
-import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
-import { tmpdir } from 'node:os';
-import { dirname, join } from 'node:path';
+'use strict';
+const test = require('node:test');
+const assert = require('node:assert');
+const fs = require('node:fs');
+const os = require('node:os');
+const path = require('node:path');
+const { activate } = require('../extension');
 
-const root = mkdtempSync(join(tmpdir(), 'migsafety-ext-'));
-afterAll(() => rmSync(root, { recursive: true, force: true }));
-const file = join(root, 'supabase/migrations/2_b.sql');
+const root = fs.mkdtempSync(path.join(os.tmpdir(), 'migsafety-ext-'));
+test.after(() => fs.rmSync(root, { recursive: true, force: true }));
+const file = path.join(root, 'supabase/migrations/2_b.sql');
 const text = 'DROP TABLE users;\n';
-mkdirSync(dirname(file), { recursive: true });
-writeFileSync(file, text);
+fs.mkdirSync(path.dirname(file), { recursive: true });
+fs.writeFileSync(file, text);
 // A neighbour that sets lock_timeout, so its absence here is reported.
-writeFileSync(join(dirname(file), '1_a.sql'), "SET lock_timeout = '2s';\n");
+fs.writeFileSync(path.join(path.dirname(file), '1_a.sql'), "SET lock_timeout = '2s';\n");
 
 class Position { constructor(line, character) { Object.assign(this, { line, character }); } }
 class Range {
@@ -51,21 +54,18 @@ const fake = {
 	extensions: { getExtension: () => ({}) },
 };
 
-mock.module('vscode', () => fake);
-const { activate } = require('../extension');
-
 test('activate publishes diagnostics, explains them and offers fixes', async () => {
-	const context = { subscriptions: [] as { dispose(): void }[] };
-	activate(context);
+	const context = { subscriptions: [] };
+	activate(context, fake);
 	const diagnostics = await published.promise;
-	expect(diagnostics.map((d: any) => [d.code, d.severity]).sort()).toEqual([['drop', 1], ['lock-timeout', 2]]);
+	assert.deepStrictEqual(diagnostics.map(d => [d.code, d.severity]).sort(), [['drop', 1], ['lock-timeout', 2]]);
 	const manifest = require('../package.json');
-	expect(registered.sort()).toEqual(manifest.contributes.commands.map((c: any) => c.command).sort());
+	assert.deepStrictEqual(registered.sort(), manifest.contributes.commands.map(c => c.command).sort());
 	const hover = providers.hover.provideHover(document, new Position(0, 0));
-	expect(hover.contents.map((c: any) => c.value).join()).toMatch(/Data Dropped[\s\S]*Safe way/);
-	const titles = providers.actions.provideCodeActions(document, new Range(new Position(0, 0), new Position(0, 1))).map((a: any) => a.title);
-	expect(titles).toContain('Allow drop Here…');
-	expect(titles).toContain('Check the Size of users');
-	expect(titles).toContain('Set lock_timeout Before This Statement');
+	assert.match(hover.contents.map(c => c.value).join(), /Data Dropped[\s\S]*Safe way/);
+	const titles = providers.actions.provideCodeActions(document, new Range(new Position(0, 0), new Position(0, 1))).map(a => a.title);
+	assert.ok(titles.includes('Allow drop Here…'));
+	assert.ok(titles.includes('Check the Size of users'));
+	assert.ok(titles.includes('Set lock_timeout Before This Statement'));
 	context.subscriptions.forEach(s => s.dispose());
 });

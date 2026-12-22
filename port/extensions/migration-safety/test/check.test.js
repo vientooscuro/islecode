@@ -8,6 +8,9 @@ const { execFileSync } = require('node:child_process');
 const { check } = require('../lib/check');
 const size = require('../lib/size');
 
+// Neither the fixtures nor the extension's git may read the real user's configuration.
+Object.assign(process.env, { GIT_CONFIG_GLOBAL: '/dev/null', GIT_CONFIG_NOSYSTEM: '1' });
+
 function project(files) {
 	const root = fs.mkdtempSync(path.join(os.tmpdir(), 'migsafety-'));
 	const write = (name, text) => {
