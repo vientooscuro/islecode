@@ -57,6 +57,8 @@ pub struct Keybindings {
     system_wide: Rc<RefCell<SystemWide>>,
     /// `_logging`, toggled by Toggle Keyboard Shortcuts Troubleshooting.
     pub(super) logging: bool,
+    /// The keys go to a password input: the log gets none of them.
+    muted: bool,
     /// `_currentlyDispatchingCommandId`: the command a keybinding runs, while it runs.
     dispatching: Option<String>,
     hold_mode: Option<HoldMode>,
@@ -80,7 +82,7 @@ struct HoldMode {
 
 impl Default for Keybindings {
     fn default() -> Self {
-        Keybindings { defaults: Vec::new(), overrides: Vec::new(), keymap: Value::Null, escape_to_editor: false, user_file: None, watcher: None, reload: None, resolver: Resolver::new(Vec::new(), Vec::new()), generation: 0, chords: Vec::new(), chord_checker: None, repeat: None, system_wide: Rc::default(), logging: false, dispatching: None, hold_mode: None, single_modifier: None, single_modifier_clear: None }
+        Keybindings { defaults: Vec::new(), overrides: Vec::new(), keymap: Value::Null, escape_to_editor: false, user_file: None, watcher: None, reload: None, resolver: Resolver::new(Vec::new(), Vec::new()), generation: 0, chords: Vec::new(), chord_checker: None, repeat: None, system_wide: Rc::default(), logging: false, muted: false, dispatching: None, hold_mode: None, single_modifier: None, single_modifier_clear: None }
     }
 }
 
@@ -297,6 +299,7 @@ impl Workbench {
             self.refresh_keyboard_mapper();
         }
         let chord = crate::keyboard_mapper::event_chord(keystroke);
+        self.keybindings.muted = self.keybindings.logging && self.password_focused(window);
         if self.keybindings.logging {
             let m = &keystroke.modifiers;
             let modifiers: Vec<&str> = [(m.control, "ctrl"), (m.shift, "shift"), (m.alt, "alt"), (m.platform, "meta")].into_iter().filter(|(on, _)| *on).map(|(_, name)| name).collect();
@@ -318,6 +321,12 @@ impl Workbench {
             return;
         }
         if self.settings_editor.has_popup() && self.settings_popup_key(keystroke, window, cx) {
+            self.cancel_keybinding_repeat();
+            cx.stop_propagation();
+            return;
+        }
+        #[cfg(target_os = "macos")]
+        if self.account_form_key(keystroke, window, cx) {
             self.cancel_keybinding_repeat();
             cx.stop_propagation();
             return;
@@ -566,7 +575,7 @@ impl Workbench {
 
     /// abstractKeybindingService.ts `_log`: an Info line of the Window log while troubleshooting.
     fn log_keybinding(&self, line: &str) {
-        if self.keybindings.logging {
+        if self.keybindings.logging && !self.keybindings.muted {
             self.output.log_window(3, &format!("[KeybindingService]: {line}"));
         }
     }

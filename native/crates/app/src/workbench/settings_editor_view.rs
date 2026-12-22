@@ -26,6 +26,8 @@ use gpui::{
 use serde_json::{Value, json};
 
 pub(super) use popup::hex_text;
+#[cfg(target_os = "macos")]
+pub(super) use xcode::AccountField;
 
 use super::Workbench;
 use super::find_widget::HISTORY_LIMIT;
@@ -199,7 +201,7 @@ impl SettingsEditor {
             element: None,
             language: None,
             #[cfg(target_os = "macos")]
-            xcode: xcode::XcodePages::new(),
+            xcode: xcode::XcodePages::new(cx),
         }
     }
 
@@ -533,14 +535,25 @@ impl Workbench {
         editor.search_view.reset();
         editor.value_view.reset();
         #[cfg(target_os = "macos")]
-        editor.xcode.hide();
+        self.hide_xcode_page();
     }
 
     pub(super) fn settings_editor_focused(&self, window: &Window) -> bool {
         let editor = &self.settings_editor;
         editor.open
             && ([&editor.modal_focus, &editor.search_focus, &editor.value_focus, &editor.control_focus, &editor.tree_focus, &editor.toc_focus, &editor.popup_focus].into_iter().any(|focus| focus.is_focused(window))
-                || editor.list.is_focused(window))
+                || editor.list.is_focused(window)
+                || self.account_input_focused(window))
+    }
+
+    #[cfg(target_os = "macos")]
+    fn account_input_focused(&self, window: &Window) -> bool {
+        self.settings_editor.focused_account_field(window).is_some()
+    }
+
+    #[cfg(not(target_os = "macos"))]
+    fn account_input_focused(&self, _: &Window) -> bool {
+        false
     }
 
     /// The context keys of the Settings editor (`inSettingsEditor` and its widgets').
@@ -569,7 +582,7 @@ impl Workbench {
             context.insert("treeElementCanExpand".into(), json!(row.has_children && !expanded));
             context.insert("treeElementHasParent".into(), json!(row.level > 1));
         }
-        if search || editor.popup_focus.is_focused(window) || editor.value_focus.is_focused(window) || editor.list.key_focus.is_focused(window) || editor.list.value_focus.is_focused(window) {
+        if search || editor.popup_focus.is_focused(window) || editor.value_focus.is_focused(window) || editor.list.key_focus.is_focused(window) || editor.list.value_focus.is_focused(window) || self.account_input_focused(window) {
             context.insert("inputFocus".into(), json!(true));
         }
     }

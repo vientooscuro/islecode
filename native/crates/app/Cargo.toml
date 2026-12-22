@@ -35,6 +35,7 @@ icu_segmenter = "2"
 indexmap = "2"
 ttf-parser = "0.25"
 wuff = "0.2"
+zeroize = "1"
 raw-window-handle = "0.6"
 gpui.workspace = true
 gpui_platform = { workspace = true, features = ["font-kit", "wayland", "x11"] }
@@ -65,7 +66,6 @@ objc2-app-kit = { version = "0.3.2", default-features = false, features = ["NSAc
 objc2-foundation = { version = "0.3.2", default-features = false, features = ["NSArray", "NSData", "NSDate", "NSDateFormatter", "NSDictionary", "NSDistributedNotificationCenter", "NSEnumerator", "NSError", "NSFormatter", "NSGeometry", "NSKeyValueCoding", "NSLocale", "NSNotification", "NSOperation", "NSProcessInfo", "NSSpellServer", "NSString", "NSTextCheckingResult", "NSTimeZone", "NSURL", "NSURLRequest", "NSURLResponse", "NSURLSession", "NSUserDefaults", "NSValue", "block2", "objc2-core-foundation"] }
 objc2-web-kit = { version = "0.3.2", default-features = false, features = ["WKContentRuleList", "WKContentRuleListStore", "WKFrameInfo", "WKNavigation", "WKPreferences", "WKScriptMessage", "WKScriptMessageHandler", "WKURLSchemeHandler", "WKURLSchemeTask", "WKUserContentController", "WKUserScript", "WKWebView", "WKWebViewConfiguration", "block2", "objc2-app-kit", "objc2-core-foundation"] }
 security-framework = "3"
-zeroize = "1"
 
 [target.'cfg(target_os = "windows")'.dependencies]
 same-file = "1"

@@ -69,6 +69,9 @@ pub enum InputId {
     CommitMessage,
     Git(GitField),
     TrustedPath,
+    /// A field of the Apple Accounts page of the settings.
+    #[cfg(target_os = "macos")]
+    Account(super::settings_editor_view::AccountField),
     /// One of the custom dialog's inputs (dialog.ts `inputs`).
     Dialog(usize),
     /// UserView search or value editor. The flag selects multiline layout.
@@ -617,6 +620,8 @@ impl Workbench {
             InputId::BreakpointFilter => &self.debug_view.navigator.filter.view,
             InputId::Symbolic(index) => self.debug_view.navigator.form.as_ref().and_then(|f| f.fields.get(index)).map_or(&self.rename.view, |field| &field.view),
             InputId::Ozma(tab, _) => self.ozma.get(tab).map_or(&self.rename.view, |v| &v.input.view),
+            #[cfg(target_os = "macos")]
+            InputId::Account(field) => &self.settings_editor.account_input(field).view,
             InputId::Dialog(index) => self.dialog_input(index).map_or(&self.rename.view, |input| &input.view),
         }
     }
@@ -675,6 +680,8 @@ impl Workbench {
                 Some(view) => &mut view.input.view,
                 None => &mut self.rename.view,
             },
+            #[cfg(target_os = "macos")]
+            InputId::Account(field) => &mut self.settings_editor.account_input_mut(field).view,
             InputId::Dialog(index) => match self.dialogs.first_mut().and_then(|shown| shown.inputs.get_mut(index)) {
                 Some(input) => &mut input.view,
                 None => &mut self.rename.view,
@@ -727,6 +734,8 @@ impl Workbench {
             InputId::BreakpointFilter => &self.debug_view.navigator.filter.focus,
             InputId::Symbolic(index) => self.debug_view.navigator.form.as_ref().and_then(|f| f.fields.get(index)).map_or(&self.rename.focus, |field| &field.focus),
             InputId::Ozma(tab, _) => self.ozma.get(tab).map_or(&self.rename.focus, |v| &v.input.focus),
+            #[cfg(target_os = "macos")]
+            InputId::Account(field) => &self.settings_editor.account_input(field).focus,
             InputId::Dialog(index) => self.dialog_input(index).map_or(&self.rename.focus, |input| &input.focus),
         }
     }
@@ -776,6 +785,8 @@ impl Workbench {
             InputId::BreakpointFilter => Some(&self.debug_view.navigator.filter.input),
             InputId::Symbolic(index) => self.debug_view.navigator.form.as_ref().and_then(|f| f.fields.get(index)).map(|field| &field.input),
             InputId::Ozma(tab, _) => self.ozma.get(tab).map(|v| &v.input.input),
+            #[cfg(target_os = "macos")]
+            InputId::Account(field) => Some(&self.settings_editor.account_input(field).input),
             InputId::Dialog(index) => self.dialog_input(index).map(|input| &input.input),
         }
     }
@@ -783,6 +794,19 @@ impl Workbench {
     /// The input element with the keyboard focus.
     pub(super) fn focused_input(&self, window: &Window) -> Option<InputId> {
         self.input_ids().find(|id| self.input_focus(*id).is_focused(window))
+    }
+
+    /// Whether the input's text is hidden: nothing copies, logs or reads it out.
+    fn is_password_input(&self, id: InputId) -> bool {
+        match id {
+            InputId::QuickInput => self.quick_inputs.current().is_some_and(|input| input.password),
+            InputId::Dialog(index) => self.dialogs.first().and_then(|shown| shown.dialog.inputs.get(index)).is_some_and(|input| input.password),
+            _ => self.input_box(id).is_some_and(InputBox::is_secret),
+        }
+    }
+
+    pub(super) fn password_focused(&self, window: &Window) -> bool {
+        self.focused_input(window).is_some_and(|id| self.is_password_input(id))
     }
 
     /// Any input element in an IME composition: the IME owns the keys.
@@ -793,8 +817,10 @@ impl Workbench {
     fn input_ids(&self) -> impl Iterator<Item = InputId> + use<> {
         let dialog_inputs = self.dialogs.first().map_or(0, |shown| shown.inputs.len());
         let symbols = self.debug_view.navigator.form.as_ref().map_or(0, |form| form.fields.len());
-        INPUTS
-            .into_iter()
+        let inputs = INPUTS.into_iter();
+        #[cfg(target_os = "macos")]
+        let inputs = inputs.chain(super::settings_editor_view::AccountField::ALL.map(InputId::Account));
+        inputs
             .chain(SEARCH_FIELDS.map(InputId::Search))
             .chain(SEARCH_EDITOR_FIELDS.map(InputId::SearchEditor))
             .chain((0..dialog_inputs).map(InputId::Dialog))
@@ -987,6 +1013,11 @@ impl Workbench {
                 self.edit_ozma_input(edit, cx);
                 Outcome::done()
             }
+            #[cfg(target_os = "macos")]
+            InputId::Account(field) => {
+                self.edit_account_field(field, edit, cx);
+                Outcome::done()
+            }
             InputId::Dialog(index) => {
                 if let Some(input) = self.dialogs.first_mut().and_then(|shown| shown.inputs.get_mut(index)) {
                     edit(&mut input.input);
@@ -1038,7 +1069,7 @@ impl Workbench {
         }
         let id = self.focused_input(window)?;
         let selected = self.input_box(id)?.selected_text();
-        let password = id == InputId::QuickInput && self.quick_inputs.current().is_some_and(|input| input.password);
+        let password = self.is_password_input(id);
         match command {
             "editor.action.clipboardCopyAction" | "editor.action.clipboardCutAction" if selected.is_empty() || password => return Some(Outcome::done()),
             "editor.action.clipboardCopyAction" | "editor.action.clipboardCutAction" => {
@@ -1364,7 +1395,12 @@ impl Workbench {
 
     /// The input handler's view of the value: UTF-16 offsets.
     pub(super) fn input_text_for_range(&self, id: InputId, range: Range<usize>, adjusted_range: &mut Option<Range<usize>>) -> Option<String> {
-        let units: Vec<u16> = self.input_box(id)?.value.encode_utf16().collect();
+        let value = &self.input_box(id)?.value;
+        // The input method, Look Up and the services read it.
+        let units: Vec<u16> = match self.is_password_input(id) {
+            true => value.encode_utf16().map(|_| '\u{2022}' as u16).collect(),
+            false => value.encode_utf16().collect(),
+        };
         let range = range.start.min(units.len())..range.end.min(units.len());
         *adjusted_range = Some(range.clone());
         Some(String::from_utf16_lossy(&units[range]))
@@ -1499,6 +1535,8 @@ impl Workbench {
                 InputId::BreakpointFilter => "isle-breakpoint-filter".into(),
                 InputId::Symbolic(index) => ("isle-symbol-text", index).into(),
                 InputId::Ozma(..) => "ozma-input-text".into(),
+                #[cfg(target_os = "macos")]
+                InputId::Account(field) => ("account-input-text", field as usize).into(),
                 InputId::Dialog(index) => ("dialog-input-text", index).into(),
             })
             .flex_1()

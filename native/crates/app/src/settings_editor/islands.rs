@@ -45,6 +45,7 @@ impl Page {
 #[cfg(target_os = "macos")]
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub enum XcodePage {
+    Accounts,
     Locations,
     Components,
 }
@@ -53,6 +54,7 @@ pub enum XcodePage {
 impl XcodePage {
     fn keywords(self) -> &'static str {
         match self {
+            XcodePage::Accounts => "xcode apple id account sign in login team app store connect api key signing upload",
             XcodePage::Locations => "xcode derived data archives compilation cache command line tools xcode-select custom paths build location",
             XcodePage::Components => "xcode platforms simulators runtimes sdk metal toolchain macos ios watchos tvos visionos",
         }
@@ -301,6 +303,7 @@ const TREE: &[Node] = &[
 
 #[cfg(target_os = "macos")]
 const XCODE_PAGES: &[Node] = &[
+    Node { id: "build/xcode/accounts", label: "Apple Accounts", page: Page::Xcode(XcodePage::Accounts), sections: &[], children: &[] },
     Node { id: "build/xcode/locations", label: "Locations", page: Page::Xcode(XcodePage::Locations), sections: &[], children: &[] },
     Node { id: "build/xcode/components", label: "Components", page: Page::Xcode(XcodePage::Components), sections: &[], children: &[] },
 ];

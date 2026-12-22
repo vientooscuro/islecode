@@ -114,6 +114,8 @@ mod scm_history;
 mod search_model;
 #[cfg(target_os = "macos")]
 mod rscode_data;
+#[cfg(target_os = "macos")]
+mod secure_input;
 mod semantic_tokens;
 mod default_document_colors;
 mod ghost_text;
