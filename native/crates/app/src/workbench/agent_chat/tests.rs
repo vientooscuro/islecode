@@ -1056,3 +1056,31 @@ fn files_dropped_on_the_message_field_type_their_paths_at_the_caret(cx: &mut gpu
     wb.update(cx, |wb, _| wb.agent_chat.edit_input(|input| input.undo(false)));
     assert_eq!(value(cx), "see then go");
 }
+
+/// A dropped image inside the project keeps the picker's rules: no private path and no link. A link is refused anywhere.
+#[cfg(unix)]
+#[gpui::test]
+fn dropped_images_keep_the_rules_of_the_project(cx: &mut gpui::TestAppContext) {
+    use super::super::islands::tests::shown;
+    let folder = Folder::new("agent-drop-rules");
+    let (wb, cx) = window(&folder, "islands", cx);
+    wb.update(cx, |wb, _| wb.workspace_trust.enabled = false);
+    run(&wb, "islecode.toolWindow.agents", cx);
+    let project = folder.0.join("OzmaBot");
+    let picture = |path: &Path| image::DynamicImage::new_rgb8(8, 8).save(path).unwrap();
+    let outside = folder.0.join("private.png");
+    picture(&outside);
+    std::fs::create_dir(project.join(".secret")).unwrap();
+    picture(&project.join(".secret/shot.png"));
+    let links = [project.join("logo.png"), folder.0.join("link.png")];
+    links.iter().for_each(|link| std::os::unix::fs::symlink(&outside, link).unwrap());
+    let panel = shown(cx, "agents-panel").unwrap();
+    for refused in [project.join(".secret/shot.png"), links[0].clone(), links[1].clone()] {
+        drop_files(&[refused.clone()], panel.center(), cx);
+        wb.update(cx, |wb, _| {
+            let session = wb.agent_chat.active_mut();
+            assert!(session.attachments.is_empty(), "{}", refused.display());
+            assert!(session.notice.take().is_some());
+        });
+    }
+}

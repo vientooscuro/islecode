@@ -5,6 +5,7 @@ use std::io::{Cursor, Read};
 
 const SOURCE_LIMIT: usize = 12 * 1024 * 1024;
 const IMAGE_LIMIT: usize = 4 * 1024 * 1024;
+const UNSUITABLE_IMAGE: &str = "Select a regular image in a trusted workspace folder without links or private paths.";
 const BAD_IMAGE: &str = "Choose a PNG or JPEG up to 12 MiB and 24 megapixels.";
 
 pub(super) fn decode(bytes: Vec<u8>) -> Result<ImageAttachment, &'static str> {
@@ -44,10 +45,10 @@ pub(super) fn decode(bytes: Vec<u8>) -> Result<ImageAttachment, &'static str> {
     Ok(Arc::new(gpui::Image::from_bytes(gpui::ImageFormat::Jpeg, jpeg)))
 }
 
-/// An image the person dropped: any regular file, as the drop names it.
+/// An image the person dropped from outside the workspace: any regular file but a link, which hides what it names.
 fn read_dropped(path: &Path) -> Result<ImageAttachment, &'static str> {
     // Before the open, which would wait for a writer on a named pipe.
-    if !std::fs::metadata(path).is_ok_and(|metadata| metadata.is_file() && metadata.len() <= SOURCE_LIMIT as u64) {
+    if !std::fs::symlink_metadata(path).is_ok_and(|metadata| metadata.is_file() && metadata.len() <= SOURCE_LIMIT as u64) {
         return Err(BAD_IMAGE);
     }
     let mut bytes = Vec::new();
@@ -56,7 +57,7 @@ fn read_dropped(path: &Path) -> Result<ImageAttachment, &'static str> {
 }
 
 fn read_image(root: &Path, path: &Path) -> Result<ImageAttachment, &'static str> {
-    let error = "Select a regular image in a trusted workspace folder without links or private paths.";
+    let error = UNSUITABLE_IMAGE;
     let relative = path.strip_prefix(root).map_err(|_| error)?;
     let file = super::super::agent_tree::checked_file(root, relative).ok().flatten().ok_or(error)?;
     if file.metadata().map_err(|_| error)?.len() > SOURCE_LIMIT as u64 {
@@ -134,13 +135,29 @@ impl Workbench {
             session.notice = Some("Wait for the current request before attaching images.".into());
             return cx.notify();
         }
-        let mut roots: Vec<PathBuf> = paths.iter().filter_map(|path| self.agent_file_root(path)).collect();
+        // Inside a workspace folder the rules of the image picker hold; the root follows the attachment's trust.
+        let images: Vec<(PathBuf, bool, Option<PathBuf>)> = paths
+            .into_iter()
+            .map(|path| {
+                let inside = self.workspace().is_some_and(|workspace| workspace.folder_of(&path).is_some());
+                let root = self.agent_file_root(&path);
+                (path, inside, root)
+            })
+            .collect();
+        let mut roots: Vec<PathBuf> = images.iter().filter_map(|(.., root)| root.clone()).collect();
         roots.sort_unstable();
         roots.dedup();
-        let count = paths.len();
+        let count = images.len();
         let read = move || {
-            let image = |path: &PathBuf| (format!("Image · {}", path.file_name().unwrap_or_default().to_string_lossy()), read_dropped(path));
-            paths.iter().map(image).collect()
+            let image = |(path, inside, root): &(PathBuf, bool, Option<PathBuf>)| {
+                let read = match root {
+                    Some(root) => read_image(root, path),
+                    None if *inside => Err(UNSUITABLE_IMAGE),
+                    None => read_dropped(path),
+                };
+                (format!("Image · {}", path.file_name().unwrap_or_default().to_string_lossy()), read)
+            };
+            images.iter().map(image).collect()
         };
         self.collect_agent_images(count, roots, read, cx);
     }
