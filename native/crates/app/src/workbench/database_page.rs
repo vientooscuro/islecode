@@ -22,6 +22,7 @@ use serde_json::{Value, json};
 use super::Workbench;
 use super::context_menu::ItemRun;
 use super::dialog_view::ShownInput;
+use super::fields::Place;
 use super::input_box_view::{InputId, InputLook, InputView};
 use crate::editor::OpenEditor;
 use crate::input_box::InputBox;
@@ -705,21 +706,17 @@ impl Workbench {
         let focused = enabled && shown.focus.is_focused(window);
         self.follow_database_caret(page, field, focused, window, cx);
         let border = self.theme.color("input.border").filter(|color| color.a > 0.).unwrap_or(colors.line);
+        let field_box = div().px(px(8.)).border_1().border_color(self.field_border(focused, None, border)).bg(self.field_fill(focused));
         let look = InputLook { password: field.is_secret(), placeholder: (!placeholder.is_empty()).then(|| placeholder.to_owned()), focused };
-        div()
+        self.field_corners(field_box, Place::Alone, 4.)
             .id(field.selector())
             .debug_selector(move || field.selector().into())
             .role(if field.is_secret() { Role::PasswordInput } else { Role::TextInput })
             .aria_label(label)
             .aria_disabled(!enabled)
             .h(px(28.))
-            .px(px(8.))
             .flex()
             .items_center()
-            .rounded(px(if self.islands_layout() { 8. } else { 4. }))
-            .border_1()
-            .border_color(if focused { colors.accent } else { border })
-            .bg(self.color("input.background"))
             .when(!enabled, |input| input.opacity(0.5))
             .child(div().flex_1().min_w_0().h(px(20.)).flex().overflow_hidden().child(self.input_text(id, look, cx)))
     }
