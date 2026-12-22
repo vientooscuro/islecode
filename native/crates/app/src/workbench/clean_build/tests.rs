@@ -268,4 +268,14 @@ fn a_cargo_target_outside_of_the_workspace_asks_first(cx: &mut TestAppContext) {
     let question = fixture.answer(1);
     assert!(question.starts_with("Let cargo clean delete a folder") && question.contains(&fixture.folder.join("victim").display().to_string()), "{question}");
     assert_eq!((running(&fixture), fixture.cleaning()), (0, false));
+
+    // What the question named became a link while it showed.
+    fixture.run();
+    std::fs::remove_dir_all(fixture.folder.join("victim")).unwrap();
+    std::fs::create_dir_all(fixture.folder.join("other")).unwrap();
+    #[cfg(unix)]
+    std::os::unix::fs::symlink(fixture.folder.join("other"), fixture.folder.join("victim")).unwrap();
+    fixture.answer(0);
+    #[cfg(unix)]
+    assert_eq!((running(&fixture), fixture.messages()), (0, vec![format!("Clean Build Folder did not finish in ws:\ncargo did not run: {} changed meanwhile", fixture.folder.join("victim").display())]));
 }

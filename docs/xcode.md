@@ -33,7 +33,7 @@ The command refuses, and says why, when it cannot know that a folder is build ou
 - JavaScript and Python output goes only when git ignores all of it and tracks nothing in it. Without a repository it stays, and it stays when git ignores the project's own marker file. Zig's two names go without a repository, but never when git tracks something in them.
 - A folder that holds another git repository, or that cannot be read to its end, stays.
 - A symbolic link is not followed and not deleted. A tool whose output folder is a link, in the project or in a module right below it, does not run: it would empty the target.
-- `cargo metadata` names the folder `cargo clean` deletes, after every configuration file. One outside of the workspace folder, or without the `CACHEDIR.TAG` cargo writes, needs a question that names its path. Without an answer from cargo nothing runs.
+- `cargo clean` runs without a question only when its folder is `target` in the root of a cargo workspace inside the workspace folder, and no link. Every other folder needs a question that names its real path. Without an answer from `cargo metadata` nothing runs. The clean gets the checked folders as `--target-dir` and `build.build-dir`, because the terminal can have other variables than the app, and `app/src/clean_build.rs::changed` looks again right before it runs.
 - A project whose path has `${` runs no tool: a task would read it as a variable.
 - git runs with `core.fsmonitor=false`, because the repository can name a program there.
 - A file name that a shell could read as code is not passed to a tool.

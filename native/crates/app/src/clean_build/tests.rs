@@ -31,12 +31,17 @@ impl Folder {
     /// The commands of the plan for `file`, each with its folder inside the workspace.
     fn commands(&self, file: &str) -> Vec<(String, String)> {
         let plan = self.plan(file).unwrap();
-        plan.commands.iter().map(|command| (command.folder.strip_prefix(&self.0).unwrap().to_str().unwrap().replace('\\', "/"), command.line())).collect()
+        plan.commands.iter().map(|command| (command.folder.strip_prefix(&self.0).unwrap().to_str().unwrap().replace('\\', "/"), short(command))).collect()
     }
 
     fn removed(&self, plan: &Plan) -> Vec<String> {
         plan.remove.iter().map(|path| path.strip_prefix(&self.0).unwrap().to_str().unwrap().replace('\\', "/")).collect()
     }
+}
+
+/// The line of a command without the folders it is pinned to.
+fn short(command: &CleanCommand) -> String {
+    command.line().split(" --target-dir").next().unwrap().to_owned()
 }
 
 impl Drop for Folder {
@@ -94,7 +99,7 @@ fn the_nearest_project_inside_the_workspace_wins_and_several_run_in_turn() {
     let outer = Folder::new("nearest");
     outer.write("Cargo.toml", CARGO_TOML).write("ws/go.mod", "").write("ws/web/Cargo.toml", CARGO_TOML).write("ws/web/Makefile", "clean:\n").write("ws/web/src/a.rs", "").write("ws/docs/a.md", "").write("empty/a", "");
     let root = outer.0.join("ws");
-    let lines = |file: Option<&str>| plan(&root, file.map(|file| root.join(file)).as_deref(), "git").unwrap().commands.iter().map(CleanCommand::line).collect::<Vec<_>>();
+    let lines = |file: Option<&str>| plan(&root, file.map(|file| root.join(file)).as_deref(), "git").unwrap().commands.iter().map(short).collect::<Vec<_>>();
     assert_eq!(lines(Some("web/src/a.rs")), ["cargo clean", "make clean"]);
     assert_eq!(lines(Some("docs/a.md")), ["go clean"]);
     assert_eq!(lines(None), ["go clean"]);
@@ -252,23 +257,82 @@ fn links_are_never_followed() {
     assert!(outside.0.join("kept/a").exists() && folder.0.join("dist").symlink_metadata().is_ok());
 }
 
+#[cfg(unix)]
 #[test]
-fn cargo_asks_about_a_target_that_is_not_surely_its_own() {
+fn cargo_deletes_what_was_checked_and_asks_about_all_but_its_own_target() {
+    use std::os::unix::fs::symlink;
+
     let (folder, outside) = (Folder::new("cargo"), Folder::new("cargo-victim"));
-    let asks = |folder: &Folder| folder.plan("a.rs").unwrap().commands.remove(0).asks;
-    folder.write("Cargo.toml", CARGO_TOML).write("lib.rs", "").write("target/CACHEDIR.TAG", "").write("src/kept.rs", "");
-    assert_eq!(asks(&folder), Vec::<PathBuf>::new(), "its own target needs no question");
-    outside.write("CACHEDIR.TAG", "").write("work.txt", "");
-    let victim = outside.0.file_name().unwrap().to_str().unwrap();
-    folder.write(".cargo/config.toml", &format!("[build]\ntarget-dir = \"../{victim}\"\n"));
-    assert_eq!(asks(&folder), [outside.0.clone()]);
-    for target in ["src", "."] {
-        folder.write(".cargo/config.toml", &format!("[build]\ntarget-dir = \"{target}\"\n"));
-        assert_eq!(asks(&folder).len(), 1, "{target} holds the user's files");
+    let clean = |folder: &Folder| folder.plan("a.rs").unwrap().commands.remove(0);
+    let config = |text: String| drop(folder.write(".cargo/config.toml", &format!("[build]\n{text}\n")));
+    folder.write("Cargo.toml", CARGO_TOML).write("lib.rs", "").write("src/kept.rs", "");
+    let target = folder.0.join("target");
+    let own = clean(&folder);
+    assert!(own.asks.is_empty(), "its own target, also a missing one");
+    assert_eq!(own.args[..3], ["clean", "--target-dir", target.to_str().unwrap()]);
+    fs::create_dir(&target).unwrap();
+    assert!(clean(&folder).asks.is_empty());
+
+    // The tag cargo writes can be planted.
+    outside.write("CACHEDIR.TAG", "Signature: 8a477f597d28d172789f06886806bc55").write("work.txt", "");
+    config(format!("target-dir = \"../{}\"", outside.0.file_name().unwrap().to_str().unwrap()));
+    let foreign = clean(&folder);
+    assert_eq!((&foreign.asks, foreign.args[2].as_str()), (&vec![outside.0.clone()], outside.0.to_str().unwrap()));
+    for inside in ["src", "."] {
+        config(format!("target-dir = \"{inside}\""));
+        assert_eq!(clean(&folder).asks.len(), 1, "{inside} holds the user's files");
     }
+    config(String::new());
+    fs::remove_dir(&target).unwrap();
+    symlink(&outside.0, &target).unwrap();
+    assert_eq!(clean(&folder).asks, [outside.0.clone()], "a linked target");
+    fs::remove_file(&target).unwrap();
+
+    // The root of the cargo workspace is above the folder that is open.
+    folder.write("Cargo.toml", "[workspace]\nmembers = [\"member\"]\n").write("member/Cargo.toml", &CARGO_TOML.replace("[workspace]\n", "")).write("member/lib.rs", "");
+    let member = plan(&folder.0.join("member"), None, "git").unwrap().commands.remove(0);
+    assert_eq!(member.asks, [target.clone()]);
+
     folder.write("Cargo.toml", "not a manifest");
     let plan = folder.plan("a.rs").unwrap();
     assert!(plan.commands.is_empty() && plan.kept[0].starts_with("cargo clean: cargo did not say which folder it would delete: "), "{plan:?}");
+}
+
+/// The folders win over the variables and files of a terminal, as real cargo sees the line of the task.
+#[cfg(unix)]
+#[test]
+fn the_terminals_own_settings_do_not_move_the_clean() {
+    let (folder, outside) = (Folder::new("cargo pin"), Folder::new("cargo-pin-victim"));
+    let tag = "Signature: 8a477f597d28d172789f06886806bc55";
+    folder.write("Cargo.toml", CARGO_TOML).write("lib.rs", "").write("target/CACHEDIR.TAG", tag).write("target/debug/a", "");
+    outside.write("t/CACHEDIR.TAG", tag).write("t/kept", "").write("b/CACHEDIR.TAG", tag).write("b/kept", "");
+    let clean = folder.plan("a.rs").unwrap().commands.remove(0);
+    assert_eq!(changed(&clean), None);
+    let execution = serde_json::json!({ "command": clean.program, "args": clean.args });
+    let line = crate::workbench::task_service::shell_command_line(&execution);
+    let ended = Command::new("/bin/sh").args(["-c", &line]).current_dir(&clean.folder).env("CARGO_TARGET_DIR", outside.0.join("t")).env("CARGO_BUILD_BUILD_DIR", outside.0.join("b")).output().unwrap();
+    assert!(ended.status.success(), "{line}: {}", String::from_utf8_lossy(&ended.stderr));
+    assert!(!folder.0.join("target/debug").exists() && outside.0.join("t/kept").exists() && outside.0.join("b/kept").exists());
+
+    // The folder became a link after the plan.
+    let _ = fs::remove_dir_all(folder.0.join("target"));
+    std::os::unix::fs::symlink(outside.0.join("t"), folder.0.join("target")).unwrap();
+    assert_eq!(changed(&clean), Some(format!("{} changed meanwhile", folder.0.join("target").display())));
+}
+
+#[cfg(unix)]
+#[test]
+fn a_build_directory_of_its_own_is_asked_about_and_pinned() {
+    let (folder, outside) = (Folder::new("cargo-build-dir"), Folder::new("cargo-build-victim"));
+    folder.write("Cargo.toml", CARGO_TOML).write("lib.rs", "").write(".cargo/config.toml", &format!("[build]\nbuild-dir = \"{}\"\n", outside.0.display()));
+    let clean = folder.plan("a.rs").unwrap().commands.remove(0);
+    assert_eq!(clean.asks, [outside.0.clone()]);
+    assert_eq!(clean.args[3..], ["--config".to_owned(), format!("'build.build-dir=\"{}\"'", outside.0.display())]);
+
+    let odd = Folder::new("cargo (odd)");
+    odd.write("Cargo.toml", CARGO_TOML).write("lib.rs", "");
+    let plan = odd.plan("a.rs").unwrap();
+    assert!(plan.commands.is_empty() && plan.kept[0].ends_with("cannot be passed to it safely"), "{plan:?}");
 }
 
 #[cfg(unix)]

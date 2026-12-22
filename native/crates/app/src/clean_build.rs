@@ -39,7 +39,9 @@ pub struct CleanCommand {
     pub program: String,
     pub args: Vec<String>,
     pub folder: PathBuf,
-    /// What it deletes that is not surely the project's own build output: the user is asked first.
+    /// The folders its arguments pin it to, by their real paths.
+    deletes: Vec<PathBuf>,
+    /// The ones of them that are not the project's own `target`: the user is asked first.
     pub asks: Vec<PathBuf>,
 }
 
@@ -131,7 +133,7 @@ fn detect(root: &Path, folder: &Path) -> Option<Plan> {
         found = true;
         match args.iter().find(|word| !is_safe(word)) {
             Some(word) => plan.kept.push(format!("{word}: its name cannot be passed to {program} safely")),
-            None => plan.commands.push(CleanCommand { program: program.into(), args: args.iter().map(|word| (*word).to_owned()).collect(), folder: folder.to_path_buf(), asks: Vec::new() }),
+            None => plan.commands.push(CleanCommand { program: program.into(), args: args.iter().map(|word| (*word).to_owned()).collect(), folder: folder.to_path_buf(), deletes: Vec::new(), asks: Vec::new() }),
         }
     };
     if has(&["Package.swift"]) {
@@ -199,7 +201,7 @@ fn detect(root: &Path, folder: &Path) -> Option<Plan> {
     (found || !plan.xcode.is_empty() || !plan.kinds.is_empty()).then_some(plan)
 }
 
-/// Takes out the commands that would delete elsewhere, and finds what `cargo clean` empties.
+/// Takes out the commands that would delete elsewhere, and pins `cargo clean` to the folders it was checked with.
 fn check_commands(root: &Path, plan: &mut Plan) {
     let folder = plan.folder.clone();
     // The folder of a task goes through `${...}`, which would name another one.
@@ -210,13 +212,7 @@ fn check_commands(root: &Path, plan: &mut Plan) {
     let commands = std::mem::take(&mut plan.commands);
     for mut command in commands {
         let refused = match command.program.as_str() {
-            CARGO => match cargo_folders(&folder) {
-                Ok(folders) => {
-                    command.asks = folders.into_iter().filter(|output| !is_own_output(root, &folder, output)).map(|output| fs::canonicalize(&output).unwrap_or(output)).collect();
-                    None
-                }
-                Err(reason) => Some(format!("cargo did not say which folder it would delete: {reason}")),
-            },
+            CARGO => pin_cargo(root, &mut command).err(),
             program => linked_output(program, &folder),
         };
         match refused {
@@ -237,25 +233,64 @@ fn linked_output(program: &str, folder: &Path) -> Option<String> {
     Some(format!("{} is a link{target}", link.strip_prefix(folder).unwrap_or(&link).display()))
 }
 
-/// The folders `cargo clean` deletes, after every configuration file and variable. The question builds nothing and asks
-/// no registry.
-fn cargo_folders(folder: &Path) -> Result<Vec<PathBuf>, String> {
-    let mut command = Command::new(CARGO);
+/// Asks cargo for its folders and gives them to the clean as arguments, which win over every configuration file and
+/// variable: the terminal can have others than this process. The question builds nothing and asks no registry.
+fn pin_cargo(root: &Path, command: &mut CleanCommand) -> Result<(), String> {
+    let unknown = |reason: String| format!("cargo did not say which folder it would delete: {reason}");
+    let mut question = Command::new(CARGO);
     // A toolchain of the project that is not installed is not installed for this either.
-    command.args(["metadata", "--no-deps", "--offline", "--format-version", "1"]).current_dir(folder).env("RUSTUP_AUTO_INSTALL", "0");
-    let (output, _) = crate::git_command::run_to_end(command, "cargo metadata", Vec::new(), Some(CARGO_TIMEOUT), 64 * 1024 * 1024).map_err(|error| error.message)?;
-    let metadata: serde_json::Value = serde_json::from_slice(&output).map_err(|error| error.to_string())?;
-    let target = metadata["target_directory"].as_str().ok_or("no target_directory in the answer")?;
-    // Intermediate files can have a folder of their own.
-    let build = metadata["build_directory"].as_str().filter(|build| *build != target);
-    Ok(std::iter::once(target).chain(build).map(PathBuf::from).collect())
+    question.args(["metadata", "--no-deps", "--offline", "--format-version", "1"]).current_dir(&command.folder).env("RUSTUP_AUTO_INSTALL", "0");
+    let (output, _) = crate::git_command::run_to_end(question, "cargo metadata", Vec::new(), Some(CARGO_TIMEOUT), 64 * 1024 * 1024).map_err(|error| unknown(error.message))?;
+    let metadata: serde_json::Value = serde_json::from_slice(&output).map_err(|error| unknown(error.to_string()))?;
+    let path = |key: &str| metadata[key].as_str().map(|path| real(Path::new(path)));
+    let (Some(target), Some(project)) = (path("target_directory"), path("workspace_root")) else { return Err(unknown("its answer has no target_directory".into())) };
+    let own = project.join("target");
+    // A link does not compare equal: `target` is its real path by now.
+    let asks = |folder: &Path| *folder != own || !project.starts_with(real(root)) || !is_folder_or_missing(&own);
+    command.args.extend(["--target-dir".to_owned(), shell_path(&target)?]);
+    // An older cargo has no folder of its own for the intermediate files.
+    if let Some(build) = path("build_directory") {
+        if cfg!(unix) {
+            // The quotes inside are TOML's. A task leaves an argument alone that is quoted already.
+            command.args.extend(["--config".to_owned(), format!("'build.build-dir=\"{}\"'", shell_path(&build)?)]);
+        } else if build != target {
+            return Err(format!("its build directory {} cannot be passed to it", build.display()));
+        }
+        if build != target {
+            command.deletes.push(build);
+        }
+    }
+    command.deletes.insert(0, target);
+    command.asks = command.deletes.iter().filter(|folder| asks(folder)).cloned().collect();
+    Ok(())
 }
 
-/// Whether `output` is a folder below `root` that cargo made, or is not there. A folder that holds the project is not.
-fn is_own_output(root: &Path, project: &Path, output: &Path) -> bool {
-    let Ok(metadata) = fs::symlink_metadata(output) else { return true };
-    let (Ok(root), Ok(project), Ok(real)) = (fs::canonicalize(root), fs::canonicalize(project), fs::canonicalize(output)) else { return false };
-    metadata.is_dir() && real.starts_with(&root) && !project.starts_with(&real) && real.join("CACHEDIR.TAG").is_file()
+/// The path without links. What does not exist yet is named below its real parent.
+fn real(path: &Path) -> PathBuf {
+    let real = fs::canonicalize(path).ok().or_else(|| Some(real(path.parent()?).join(path.file_name()?))).unwrap_or_else(|| path.to_path_buf());
+    match real.to_str().and_then(|real| real.strip_prefix(r"\\?\")) {
+        // Windows writes a canonical path in a form that tools do not take.
+        Some(plain) if cfg!(windows) => plain.into(),
+        _ => real,
+    }
+}
+
+fn is_folder_or_missing(path: &Path) -> bool {
+    match fs::symlink_metadata(path) {
+        Ok(metadata) => metadata.is_dir(),
+        Err(error) => error.kind() == std::io::ErrorKind::NotFound,
+    }
+}
+
+fn shell_path(path: &Path) -> Result<String, String> {
+    let safe = |text: &&str| is_safe(&if cfg!(windows) { text.replace([':', '\\'], "/") } else { (*text).to_owned() });
+    path.to_str().filter(safe).map(str::to_owned).ok_or_else(|| format!("the path of {} cannot be passed to it safely", path.display()))
+}
+
+/// What changed since the plan, right before the command runs.
+pub fn changed(command: &CleanCommand) -> Option<String> {
+    let moved = command.deletes.iter().find(|folder| real(folder) != **folder || !is_folder_or_missing(folder));
+    moved.map(|folder| format!("{} changed meanwhile", folder.display())).or_else(|| linked_output(&command.program, &command.folder))
 }
 
 /// A name out of the project goes to a shell and through `${...}` of tasks: only plain characters may.

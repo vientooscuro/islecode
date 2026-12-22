@@ -1260,7 +1260,7 @@ fn is_custom_execution(execution: &Value) -> bool {
 
 /// `_buildShellCommandLine` for a POSIX shell: the command line, or the command and its arguments quoted where
 /// they hold spaces.
-pub(super) fn shell_command_line(execution: &Value) -> String {
+pub(crate) fn shell_command_line(execution: &Value) -> String {
     if let Some(command_line) = execution["commandLine"].as_str() {
         return command_line.to_owned();
     }
