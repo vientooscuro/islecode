@@ -1,10 +1,15 @@
 //! Uploads a build with the web session: `buildUploads` and `buildUploadFiles`, as Apple documents them for the App Store
 //! Connect API, over the `iris/v1` that App Store Connect's own pages use. No open source writes these two with a web
 //! session, so Apple may refuse it: [`Error::UploadNotAvailable`].
+//!
+//! An upload has three steps, so that the long one leaves the session free: [`Session::reserve_upload`],
+//! [`PendingUpload::send`] and [`Session::commit_upload`]. Each takes what the step before gave and uses it up, so nothing
+//! is committed twice or before all of it was sent.
 
+use std::fmt;
 use std::fs::{File, Metadata};
 use std::io::{Read, Seek, SeekFrom};
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::{Duration, SystemTime};
 
@@ -67,6 +72,48 @@ pub struct NewBuild<'a> {
     pub build: &'a str,
     /// An `.ipa` or a `.pkg`.
     pub file: &'a Path,
+}
+
+/// A build that Apple expects. It holds signed addresses and no cookie, and it can wait on any thread.
+pub struct PendingUpload {
+    reserved: Reserved,
+    /// In the order of the file, which they cover without a gap.
+    operations: Vec<Operation>,
+}
+
+/// A build that Apple has whole, and does not use before [`Session::commit_upload`].
+pub struct SentUpload {
+    reserved: Reserved,
+    /// MD5 in uppercase.
+    checksum: String,
+}
+
+/// Why a commit failed.
+#[derive(Debug)]
+pub struct CommitError {
+    pub error: Error,
+    /// The build for another try, when nothing was asked of Apple yet. None once the request may have left, and for a
+    /// file that changed.
+    pub upload: Option<SentUpload>,
+}
+
+impl fmt::Display for CommitError {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        self.error.fmt(f)
+    }
+}
+
+impl std::error::Error for CommitError {}
+
+struct Reserved {
+    upload_id: String,
+    file_id: String,
+    team_id: i64,
+    /// The account that reserved it.
+    email: String,
+    path: PathBuf,
+    file: File,
+    stamp: Stamp,
 }
 
 /// The upload of one build and what Apple made of it.
@@ -223,9 +270,9 @@ impl Session {
         Ok(upload.read())
     }
 
-    /// Uploads the build and gives back the id for [`Self::build_upload`]. `progress` gets the sent and all bytes, on
-    /// this thread. A set `cancel` stops within a moment, and then Apple keeps a reservation without a build.
-    pub fn upload_build(&mut self, new: &NewBuild, cancel: &AtomicBool, progress: &mut dyn FnMut(u64, u64)) -> Result<String> {
+    /// Reserves the build in its team, which has to be the selected one. After a cancel, or without a commit, Apple keeps
+    /// the reservation without a build.
+    pub fn reserve_upload(&mut self, new: &NewBuild, cancel: &AtomicBool) -> Result<PendingUpload> {
         let kind = match new.file.extension().and_then(|extension| extension.to_str()) {
             Some("ipa") => "com.apple.ipa",
             Some("pkg") => "com.apple.pkg",
@@ -234,11 +281,11 @@ impl Session {
         let name = new.file.file_name().and_then(|name| name.to_str()).ok_or(Error::UnreadableBuild)?;
         // Before the open, which would wait for the writer of a pipe.
         Stamp::read(std::fs::metadata(new.file))?;
-        let mut file = File::open(new.file).map_err(|_| Error::UnreadableBuild)?;
+        let file = File::open(new.file).map_err(|_| Error::UnreadableBuild)?;
         let stamp = Stamp::read(file.metadata())?;
-        let size = stamp.length;
         cancelled(cancel)?;
-        self.confirm_team(new.app.team_id)?;
+        let team_id = new.app.team_id;
+        self.confirm_team(team_id)?;
 
         let attributes = json!({ "cfBundleShortVersionString": new.version, "cfBundleVersion": new.build, "platform": new.platform.name() });
         let app = json!({ "app": { "data": { "type": "apps", "id": new.app.id } } });
@@ -247,25 +294,47 @@ impl Session {
             self.upload_request(RESERVE, connect_request("POST", "/iris/v1/buildUploads").json(&body)).map_err(|error| unconfirmed(error, None))?;
         cancelled(cancel)?;
 
-        let attributes = json!({ "assetType": "ASSET", "fileName": name, "fileSize": size, "uti": kind });
+        let attributes = json!({ "assetType": "ASSET", "fileName": name, "fileSize": stamp.length, "uti": kind });
         let parent = json!({ "buildUpload": { "data": { "type": "buildUploads", "id": upload.id } } });
         let body = json!({ "data": { "type": "buildUploadFiles", "attributes": attributes, "relationships": parent } });
         let reserved: Resource<FileAttributes> = self.upload_request(FILE, connect_request("POST", "/iris/v1/buildUploadFiles").json(&body))?;
+        let operations = checked(reserved.attributes.upload_operations, stamp.length)?;
+        Ok(PendingUpload { reserved: Reserved { upload_id: upload.id, file_id: reserved.id, team_id, email: self.account().email.clone(), path: new.file.to_owned(), file, stamp }, operations })
+    }
 
-        let checksum = send_parts(&*self.client.transport, &mut file, size, reserved.attributes.upload_operations, cancel, progress)?;
+    /// Hands the sent build over, and gives back the id for [`Self::build_upload`]. It stays out of App Store Connect when
+    /// the session is on another team or account by now, the file changed since the reservation, or `cancel` is set.
+    pub fn commit_upload(&mut self, sent: SentUpload, cancel: &AtomicBool) -> std::result::Result<String, CommitError> {
+        match self.may_commit(&sent, cancel) {
+            Ok(()) => self.commit(sent).map_err(|error| CommitError { error, upload: None }),
+            Err(error) => {
+                let upload = (error != Error::UnreadableBuild).then_some(sent);
+                Err(CommitError { error, upload })
+            }
+        }
+    }
 
+    fn may_commit(&mut self, sent: &SentUpload, cancel: &AtomicBool) -> Result<()> {
+        let reserved = &sent.reserved;
+        self.confirm_team(reserved.team_id)?;
+        if !self.account().email.eq_ignore_ascii_case(&reserved.email) {
+            return Err(Error::OtherAccount);
+        }
         // The checksum is of the bytes as they went, so it would also fit a mix of an old and a new file.
-        if Stamp::read(file.metadata())? != stamp || Stamp::read(std::fs::metadata(new.file))? != stamp {
+        if Stamp::read(reserved.file.metadata())? != reserved.stamp || Stamp::read(std::fs::metadata(&reserved.path))? != reserved.stamp {
             return Err(Error::UnreadableBuild);
         }
-        cancelled(cancel)?;
+        cancelled(cancel)
+    }
 
+    fn commit(&mut self, sent: SentUpload) -> Result<String> {
+        let SentUpload { reserved, checksum } = sent;
         let checksums = json!({ "file": { "hash": checksum, "algorithm": "MD5" } });
         let attributes = json!({ "uploaded": true, "sourceFileChecksums": checksums });
-        let body = json!({ "data": { "type": "buildUploadFiles", "id": reserved.id, "attributes": attributes } });
-        let path = format!("/iris/v1/buildUploadFiles/{}", encode(&reserved.id));
-        self.upload_request::<Value>(COMMIT, connect_request("PATCH", &path).json(&body)).map_err(|error| unconfirmed(error, Some(&upload.id)))?;
-        Ok(upload.id)
+        let body = json!({ "data": { "type": "buildUploadFiles", "id": reserved.file_id, "attributes": attributes } });
+        let path = format!("/iris/v1/buildUploadFiles/{}", encode(&reserved.file_id));
+        self.upload_request::<Value>(COMMIT, connect_request("PATCH", &path).json(&body)).map_err(|error| unconfirmed(error, Some(&reserved.upload_id)))?;
+        Ok(reserved.upload_id)
     }
 
     fn upload_request<T: DeserializeOwned>(&mut self, step: &'static str, request: Request) -> Result<T> {
@@ -275,6 +344,38 @@ impl Session {
             return Err(refusal(&answer, step, writes));
         }
         answer.json(step).map(|document: Document<T>| document.data)
+    }
+}
+
+impl PendingUpload {
+    /// Sends the file, without a session. `progress` gets the sent and all bytes, on this thread. A set `cancel` stops
+    /// within a moment.
+    pub fn send(self, transport: &dyn Transport, cancel: &AtomicBool, progress: &mut dyn FnMut(u64, u64)) -> Result<SentUpload> {
+        let PendingUpload { mut reserved, operations } = self;
+        let size = reserved.stamp.length;
+        let mut checksum = Md5::new();
+        progress(0, size);
+        for operation in operations {
+            let mut request = Request::new("PUT", operation.url);
+            request.headers = operation.request_headers.into_iter().map(|header| (header.name, header.value)).collect();
+            checksum = send_part(transport, &mut reserved.file, &request, operation.offset, operation.length, &checksum, cancel)?;
+            progress(operation.offset + operation.length, size);
+        }
+        let checksum = checksum.finalize().iter().map(|byte| format!("{byte:02X}")).collect();
+        Ok(SentUpload { reserved, checksum })
+    }
+}
+
+/// The addresses are signed: who has one can write the build.
+impl fmt::Debug for PendingUpload {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str("PendingUpload(..)")
+    }
+}
+
+impl fmt::Debug for SentUpload {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str("SentUpload(..)")
     }
 }
 
@@ -340,15 +441,8 @@ fn refusal(answer: &Response, step: &'static str, writes: bool) -> Error {
     }
 }
 
-/// Sends the file as Apple cut it, and gives back its MD5.
-fn send_parts(
-    transport: &dyn Transport,
-    file: &mut File,
-    size: u64,
-    mut operations: Vec<Operation>,
-    cancel: &AtomicBool,
-    progress: &mut dyn FnMut(u64, u64),
-) -> Result<String> {
+/// The parts in the order of the file, when they go to Apple and cover all of it once.
+fn checked(mut operations: Vec<Operation>, size: u64) -> Result<Vec<Operation>> {
     let strange = || Error::ProtocolChanged { step: PART, status: None };
     operations.sort_by_key(|operation| operation.offset);
     let mut end = 0u64;
@@ -363,19 +457,7 @@ fn send_parts(
         }
         end = end.checked_add(operation.length).ok_or_else(strange)?;
     }
-    if end != size {
-        return Err(strange());
-    }
-
-    let mut checksum = Md5::new();
-    progress(0, size);
-    for operation in operations {
-        let mut request = Request::new("PUT", operation.url);
-        request.headers = operation.request_headers.into_iter().map(|header| (header.name, header.value)).collect();
-        checksum = send_part(transport, file, &request, operation.offset, operation.length, &checksum, cancel)?;
-        progress(operation.offset + operation.length, size);
-    }
-    Ok(checksum.finalize().iter().map(|byte| format!("{byte:02X}")).collect())
+    if end == size { Ok(operations) } else { Err(strange()) }
 }
 
 /// RFC 9110, the name of a header.
