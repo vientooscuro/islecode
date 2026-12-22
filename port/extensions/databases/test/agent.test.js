@@ -125,7 +125,7 @@ test('an agent lists, describes and queries the connected SQLite database', asyn
 async function assertNoQueryProcesses(file) {
 	const { execFileSync } = require('node:child_process');
 	for (let i = 0; i < 50; i++) {
-		const running = execFileSync('ps', ['-Ao', 'ppid=,command='], { encoding: 'utf8' }).split('\n')
+		const running = execFileSync('ps', ['-Ao', 'ppid=,command='], { encoding: 'utf8', maxBuffer: 64 << 20 }).split('\n')
 			.filter(line => Number.parseInt(line, 10) === process.pid && line.includes('agent.js --sqlite'));
 		if (!running.length) return;
 		await new Promise(resolve => setTimeout(resolve, 100));
@@ -363,4 +363,54 @@ test('a PostgreSQL combine input reads in batches and stops at the short one', a
 	}
 	const reply = await ask({ engine: 'postgres' }, id => id === 'pg' ? { Client } : Cursor, { type: 'rows', text: 'select n from t' });
 	assert.deepEqual([reply.rows.length, reply.truncated], [2500, false]);
+});
+
+test('a MongoDB input counts key names and the cells that new keys widen, and caps the columns', async () => {
+	const read = async (docs, type = 'rows') => {
+		class MongoClient {
+			db() {
+				return { command: async () => {}, collection: () => ({ find: () => ({ limit: () => ({
+					toArray: async () => docs, async *[Symbol.asyncIterator]() { yield* docs; },
+				}) }) }) };
+			}
+			async close() {}
+		}
+		const BSON = { EJSON: { parse: JSON.parse, stringify: JSON.stringify } };
+		return ask({ engine: 'mongodb' }, () => ({ MongoClient, BSON }), { type, text: '{}', item: { name: 'c' } });
+	};
+	// 20,000 documents, each with a key of its own: 400 million cells if they all got through.
+	const sparse = await read(Array.from({ length: 20000 }, (_, i) => ({ ['k' + i]: 1 })));
+	assert.ok(sparse.truncated);
+	assert.ok(sparse.columns.length <= 2000 && sparse.rows.length * sparse.columns.length * 8 <= 32 << 20);
+	const long = await read(Array.from({ length: 100 }, () => ({ ['x'.repeat(1 << 20)]: 1 })));
+	assert.deepEqual([long.rows.length, long.truncated], [31, true]);
+	const wide = await read([Object.fromEntries(Array.from({ length: 2500 }, (_, i) => ['k' + i, i]))]);
+	assert.deepEqual([wide.columns.length, wide.rows.length, wide.truncated], [2000, 1, true]);
+});
+
+test('PostgreSQL money becomes a number when the server\'s own format can be read', async () => {
+	const run = async (plus, minus, values) => {
+		class Client {
+			on() {}
+			async connect() {}
+			async end() {}
+			query(query) {
+				if (typeof query !== 'string') return query;
+				return Promise.resolve({ rows: query.includes('money') ? [{ plus, minus }] : [] });
+			}
+		}
+		class Cursor {
+			read(count, done) { done(null, values.map(v => [v]), { fields: [{ name: 'm', dataTypeID: 790 }] }); }
+			async close() {}
+		}
+		return ask({ engine: 'postgres' }, id => id === 'pg' ? { Client } : Cursor, { type: 'rows', text: 'select m from t' });
+	};
+	const us = await run('$1,234,567.25', '-$1,234,567.25', ['$1,000.05', '-$0.50', null]);
+	assert.deepEqual([us.columns[0].type, us.rows], ['numeric', [['1000.05'], ['-0.50'], [null]]]);
+	const de = await run('1.234.567,25 €', '-1.234.567,25 €', ['1.000,05 €', '-2,00 €']);
+	assert.deepEqual(de.rows, [['1000.05'], ['-2.00']]);
+	const yen = await run('￥1,234,567', '-￥1,234,567', ['￥1,000']);
+	assert.deepEqual(yen.rows, [['1000']]);
+	const indian = await run('₹ 12,34,567.25', '-₹ 12,34,567.25', ['₹ 1,00,000.00']);
+	assert.deepEqual([indian.columns[0].type, indian.rows], ['money (text)', [['₹ 1,00,000.00']]]);
 });

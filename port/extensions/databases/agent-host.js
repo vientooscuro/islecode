@@ -5,7 +5,7 @@
 
 const { randomUUID } = require('node:crypto');
 const { refusal } = require('./readonly');
-const { own } = require('./shared');
+const { own, tooLong } = require('./shared');
 
 const timeout = 45000;
 
@@ -68,6 +68,7 @@ function create({ current, canDispatch }) {
 		if (type === 'check') {
 			const { text, item } = request;
 			if (typeof text !== 'string' || !text.trim()) return { error: 'Enter a query.' };
+			if (tooLong(text)) return { error: tooLong(text) };
 			if (engine === 'mongodb') {
 				if (!item) return { error: 'Choose a collection first.' };
 				object(items, item);
@@ -79,6 +80,7 @@ function create({ current, canDispatch }) {
 		if (type === 'query' || type === 'rows') {
 			const { text, args, id } = request;
 			if (typeof text !== 'string' || !text.trim()) return { error: 'Enter a query.' };
+			if (tooLong(text)) return { error: tooLong(text) };
 			const item = engine === 'mongodb' && request.item ? object(items, request.item) : undefined;
 			const limit = Number.isInteger(request.limit) && request.limit > 0 ? Math.min(request.limit, 1000) : 1000;
 			return dispatch(worker, { type, text, item, args, ...(type === 'query' && { limit }) }, id);

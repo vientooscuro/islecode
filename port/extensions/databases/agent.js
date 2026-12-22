@@ -12,6 +12,8 @@ const { pgTypes, mysqlType, mongoType, scrub, own, verify, hintOf } = require('.
 const timeout = 30000;
 // A combine input: more rows than an answer shows, under its own byte budget.
 const bulkRows = 50000, bulkBytes = 32 << 20;
+// MongoDB documents can each bring new keys; SQLite stops at this many columns too.
+const maxColumns = 2000;
 
 // What an input holds: the same texts an answer has, but never cut inside a value.
 const cell = value => value === null || value === undefined ? null
@@ -20,6 +22,26 @@ const cell = value => value === null || value === undefined ? null
 	: value instanceof Date ? value.toISOString()
 	: typeof value === 'object' ? JSON.stringify(value, (_, v) => typeof v === 'bigint' ? String(v) : v) : String(value);
 const sizeOf = row => row.reduce((size, value) => size + (value?.length ?? 8), 0);
+
+// `money` prints by lc_monetary, so the server formats a known amount to show how it reads. The amount
+// survives a currency without decimals, which would round a half up.
+async function moneyReader(client) {
+	const { rows: [sample] } = await client.query('select 1234567.25::numeric::money::text as plus, (-1234567.25)::numeric::money::text as minus');
+	const shape = /^(\D*)1(\D?)234(?:\2)567(?:(\D)(\d+))?(\D*)$/;
+	const plus = shape.exec(sample?.plus), minus = shape.exec(sample?.minus);
+	if (!plus || !minus) return;
+	const [, , group, mark, fraction] = plus;
+	const escape = text => text.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+	const digits = '(\\d{1,3}(?:' + escape(group) + '\\d{3})*)' + (mark ? escape(mark) + '(\\d{' + fraction.length + '})' : '');
+	const forms = [plus, minus].map(([, before, , , , after]) => new RegExp('^' + escape(before) + digits + escape(after) + '$'));
+	return value => {
+		for (const [sign, form] of forms.entries()) {
+			const found = form.exec(value);
+			if (found) return (sign ? '-' : '') + (group ? found[1].replaceAll(group, '') : found[1]) + (mark ? '.' + found[2] : '');
+		}
+		return value;
+	};
+}
 
 const named = (name, type) => type ? { name, type } : { name };
 
@@ -76,7 +98,17 @@ async function postgres(options, load) {
 						if (row[i] !== null) row[i] = dataTypeID === 16 ? String(row[i] === 't') : '[' + (row[i].length - 2) / 2 + ' bytes]';
 					}
 				});
-				return { columns: fields.map(f => named(f.name, pgTypes[f.dataTypeID])), rows };
+				const types = fields.map(f => pgTypes[f.dataTypeID]);
+				// Only an input is summed; an answer keeps the server's text.
+				if (budget && types.includes('money')) {
+					const read = await moneyReader(client);
+					types.forEach((type, i) => {
+						if (type !== 'money') return;
+						types[i] = read ? 'numeric' : 'money (text)';
+						if (read) for (const row of rows) if (row[i] !== null) row[i] = read(row[i]);
+					});
+				}
+				return { columns: fields.map((f, i) => named(f.name, types[i])), rows };
 			} catch (error) {
 				throw failure = error;
 			} finally {
@@ -210,16 +242,36 @@ async function mongo(p, password, load) {
 			const found = db.collection(item.name).find(filter, { maxTimeMS: timeout }).limit(limit);
 			let docs = [], cut = false;
 			if (budget) {
+				// Key names count, and so does the empty cell every other document gets for a new key.
+				const keys = new Set();
 				let size = 0;
 				for await (const doc of found) {
+					let own = 0, added = 0;
+					for (const [key, value] of Object.entries(doc)) {
+						if (!keys.has(key)) {
+							if (keys.size === maxColumns) continue;
+							keys.add(key);
+							added++;
+						}
+						own++;
+						size += key.length + (cell(plain(value))?.length ?? 8);
+					}
+					size += 8 * (keys.size - own + added * docs.length);
 					if (size > budget) { cut = true; break; }
-					for (const value of Object.values(doc)) size += cell(plain(value))?.length ?? 8;
 					docs.push(doc);
 				}
 			} else docs = await found.toArray();
-			const columns = [...new Set(docs.flatMap(Object.keys))];
+			const seen = new Set(), types = new Map();
+			for (const doc of docs) {
+				for (const [key, value] of Object.entries(doc)) {
+					seen.add(key);
+					if (value !== null && value !== undefined && !types.has(key)) types.set(key, mongoType(value));
+				}
+			}
+			const columns = [...seen].slice(0, maxColumns);
+			cut ||= seen.size > columns.length;
 			return {
-				columns: columns.map(key => named(key, mongoType(docs.find(doc => doc[key] !== null && doc[key] !== undefined)?.[key]))),
+				columns: columns.map(key => named(key, types.get(key))),
 				rows: docs.map(doc => columns.map(key => Object.hasOwn(doc, key) ? plain(doc[key]) : null)),
 				cut,
 			};
@@ -390,7 +442,7 @@ function create({ profile, password, ozmaPath, display, load = require }) {
 		const elapsed = Date.now() - start;
 		const shown = display({ columns: result.columns, rows: result.rows }, limit);
 		return { columns: shown.columns, rows: shown.rows, elapsed,
-			truncated: result.rows.length > shown.rows.length || result.columns.length > shown.columns.length };
+			truncated: !!result.cut || result.rows.length > shown.rows.length || result.columns.length > shown.columns.length };
 	}
 
 	return {

@@ -274,4 +274,9 @@ function refusal(text, engine) {
 	}
 }
 
-module.exports = { checkStatement, checkFilter, refusal };
+// The first word of a statement, past comments and opening parentheses. For text that `refusal` passed.
+function firstWord(text, engine) {
+	return tokenize(text, engine).find(token => !punct(token, '('))?.value;
+}
+
+module.exports = { checkStatement, checkFilter, refusal, firstWord };

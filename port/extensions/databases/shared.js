@@ -80,9 +80,12 @@ function hintOf(error, message) {
 	return refusedSentences[code] ?? 'The database refused the query (' + (sql ? 'SQLSTATE ' : error.errno ? 'error ' : 'code ') + code + ').';
 }
 
+// No query an agent writes comes near this; a longer one only costs time to check.
+const tooLong = text => Buffer.byteLength(text) > 64 << 10 && 'The query is longer than 64 KiB.';
+
 // An unnamed Ozma connection is named after its host, which an agent must not learn.
 function sourceName({ engine, name, host }) {
 	return engine === 'ozma' && name === host ? 'Ozma' : name;
 }
 
-module.exports = { pgTypes, mysqlType, mongoType, scrub, sourceName, own, verify, hintOf };
+module.exports = { pgTypes, mysqlType, mongoType, scrub, sourceName, own, verify, hintOf, tooLong };

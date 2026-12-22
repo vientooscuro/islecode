@@ -6,8 +6,8 @@
 const { execFile } = require('node:child_process');
 const { randomUUID } = require('node:crypto');
 const path = require('node:path');
-const { refusal } = require('./readonly');
-const { own } = require('./shared');
+const { refusal, firstWord } = require('./readonly');
+const { own, tooLong } = require('./shared');
 
 const budget = 32 << 20;
 const batch = 1000;
@@ -27,8 +27,9 @@ function validate({ inputs, text }) {
 		names.add(name.toLowerCase());
 	}
 	if (typeof text !== 'string' || !text.trim()) return 'Enter a query.';
-	if (!/^(\s|\(|--[^\n]*\n|\/\*[\s\S]*?\*\/)*(select|with|values)\b/i.test(text)) return 'Only a SELECT over the inputs is allowed.';
-	return refusal(text, 'sqlite');
+	const refused = tooLong(text) || refusal(text, 'sqlite');
+	if (refused) return refused;
+	if (!['select', 'with', 'values'].includes(firstWord(text, 'sqlite'))) return 'Only a SELECT over the inputs is allowed.';
 }
 
 // Table columns need distinct names. A duplicate the final query names cannot be resolved for it.
