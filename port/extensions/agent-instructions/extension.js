@@ -21,6 +21,21 @@ const CMD = name => `rscode.agentInstructions.${name}`;
 const SOURCE = 'Agent Instructions';
 const WATCH = '**/{AGENTS.md,AGENTS.override.md,CLAUDE.md,CLAUDE.local.md,SKILL.md,copilot-instructions.md,.cursorrules,*.mdc,*.instructions.md,.claude/rules/**/*.md}';
 
+// Delete with its two uses once the workbench fetches the rows under expanded items after a full refresh
+// (native/crates/app/src/workbench/tree_view.rs::fetch_tree_children). Until then it is told that the first row,
+// which has none, changed, and that makes it ask.
+function workAroundMissingTreeRefetch(changed) {
+	let timers = [];
+	const dispose = () => timers.forEach(clearTimeout);
+	return {
+		dispose,
+		afterRoots: row => {
+			dispose();
+			timers = row ? [100, 700].map(delay => setTimeout(() => changed.fire(row), delay)) : [];
+		},
+	};
+}
+
 exports.activate = (context, vscode = require('vscode'), home = os.homedir()) => {
 	const folder = vscode.workspace.workspaceFolders?.[0];
 	if (!folder || folder.uri.scheme !== 'file') {
@@ -80,14 +95,7 @@ exports.activate = (context, vscode = require('vscode'), home = os.homedir()) =>
 			changed.fire();
 		}
 	};
-	// The workbench asks for the rows under an expanded item only when told of a change, so after new roots it is
-	// told that the first row, which has none, changed.
-	let nudges = [];
-	const nudge = row => {
-		nudges.forEach(clearTimeout);
-		nudges = [100, 700].map(delay => setTimeout(() => changed.fire(row), delay));
-	};
-	push({ dispose: () => nudges.forEach(clearTimeout) });
+	const refetch = push(workAroundMissingTreeRefetch(changed));
 	const provider = {
 		onDidChangeTreeData: changed.event,
 		getChildren: async row => {
@@ -96,9 +104,7 @@ exports.activate = (context, vscode = require('vscode'), home = os.homedir()) =>
 			}
 			await current();
 			rows = show();
-			if (rows.length) {
-				nudge(rows[0]);
-			}
+			refetch.afterRoots(rows[0]);
 			return rows;
 		},
 		getTreeItem: row => {

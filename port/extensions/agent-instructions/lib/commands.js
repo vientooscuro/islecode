@@ -4,6 +4,7 @@
 const fs = require('fs');
 const path = require('path');
 const { posix } = path;
+const { readText, within, MAX_READ } = require('./model');
 const { NOT_A_CLAIM, PLACEHOLDER, sentenceAt, closest } = require('./paths');
 
 const CARGO = new Set(('add bench build b check c clean clippy config doc d fetch fix fmt generate-lockfile help info init install locate-project login logout metadata '
@@ -13,12 +14,15 @@ const RUNNERS = new Set(['node', 'bun', 'deno', 'python', 'python3', 'bash', 'sh
 async function manifests(root, names) {
 	const found = { npm: new Set(), make: new Set(), just: new Set(), task: new Set(), cargo: new Set(), has: {}, open: {} };
 	const wanted = /(^|\/)(package\.json|GNUmakefile|[Mm]akefile|[Jj]ustfile|\.justfile|Taskfile(\.dist)?\.ya?ml|\.cargo\/config(\.toml)?)$|\.mk$/;
+	const realRoot = await fs.promises.realpath(root).catch(() => root);
 	for (const rel of names.filter(name => wanted.test(name)).slice(0, 500)) {
-		const stat = await fs.promises.stat(path.join(root, rel)).catch(() => undefined);
-		if (!stat || stat.size > 512 * 1024) {
+		const real = await fs.promises.realpath(path.join(root, rel)).catch(() => undefined);
+		const read = real && within(real, realRoot) ? await readText(real) : undefined;
+		if (!read || read.bytes > MAX_READ) {
 			continue;
 		}
-		const text = await fs.promises.readFile(path.join(root, rel), 'utf8').catch(() => '');
+		// The patterns below are quadratic on a line made to be long.
+		const text = /(^|\/)package\.json$/.test(rel) ? read.text : read.text.split('\n').filter(line => line.length <= 2000).join('\n');
 		const name = posix.basename(rel);
 		if (name === 'package.json') {
 			found.has.npm = true;

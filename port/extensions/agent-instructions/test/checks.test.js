@@ -11,6 +11,7 @@ const { manifests, commandReferences } = require('../lib/commands');
 const { citations } = require('../lib/paths');
 const { parse } = require('../lib/markdown');
 const git = require('../lib/git');
+const { globMatch } = require('../lib/glob');
 const { estimate } = require('../lib/tokens');
 
 async function run(files, options = {}) {
@@ -95,6 +96,51 @@ test('imports, frontmatter, duplicates, size and secrets', async () => {
 	}
 	assert.ok(codes.some(code => code.endsWith('duplicate')));
 	assert.ok(!found.some(item => item.message.includes('ghp_') || item.message.includes('types/node')));
+});
+
+test('manifests are read only as regular files of the workspace', async t => {
+	const space = scratch({ 'web/.keep': '', 'Makefile': { link: '../home/Makefile' } }, { 'Makefile': 'outside:\n' });
+	t.after(space.remove);
+	if (process.platform !== 'win32') {
+		execFileSync('mkfifo', [path.join(space.root, 'package.json')]);
+	}
+	const found = await manifests(space.root, ['Makefile', 'package.json']);
+	assert.deepEqual([found.make.size, found.has], [0, {}]);
+});
+
+test('globs match as before and a hostile one is cheap', () => {
+	for (const [glob, file, expected] of [
+		['src/**/*.ts', 'src/a.ts', true], ['src/**/*.ts', 'src/a/b/c.ts', true], ['src/**', 'src', false], ['src/**', 'src/a/b', true],
+		['**/*.{ts,tsx}', 'a/b.tsx', true], ['*.ts', 'a/b.ts', false], ['src/**.ts', 'src/a/b.ts', true], ['a/[!b]?.md', 'a/cd.md', true], ['a/[!b]?.md', 'a/bd.md', false],
+	]) {
+		assert.equal(globMatch(glob, file), expected, `${glob} on ${file}`);
+	}
+	const started = Date.now();
+	assert.equal(globMatch(`${'*a'.repeat(30)}b`, 'a'.repeat(4000)), false);
+	assert.equal(globMatch(`${'**/a/'.repeat(15)}b`, 'a/'.repeat(500)), false);
+	assert.equal(globMatch('{a,b}'.repeat(20), 'a'), false);
+	assert.ok(Date.now() - started < 2000);
+});
+
+test('git runs no program a repository names', async t => {
+	const space = scratch({ 'a.txt': 'a long enough line to be found again\n', '.gitattributes': '* diff=x filter=x\n' });
+	t.after(space.remove);
+	const marker = path.join(space.base, 'ran');
+	const trap = path.join(space.base, 'trap');
+	fs.writeFileSync(trap, `#!/bin/sh\necho "$0 $*" >> '${marker}'\n`, { mode: 0o755 });
+	const g = (...args) => execFileSync('git', ['-c', 'user.name=t', '-c', 'user.email=t@t', '-c', 'commit.gpgsign=false', ...args], { cwd: space.root, stdio: 'ignore' });
+	g('init');
+	g('add', '.');
+	g('commit', '-m', 'a');
+	g('mv', 'a.txt', 'b.txt');
+	g('commit', '-m', 'b');
+	for (const key of ['core.fsmonitor', 'core.pager', 'core.sshCommand', 'diff.external', 'diff.x.textconv', 'diff.x.command', 'filter.x.clean', 'filter.x.smudge', 'gpg.program']) {
+		g('config', key, trap);
+	}
+	g('config', 'log.showSignature', 'true');
+	assert.equal((await git.renames(space.root)).get('a.txt'), 'b.txt');
+	assert.deepEqual([...await git.ignored(space.root, ['c'])], []);
+	assert.ok(!fs.existsSync(marker), fs.existsSync(marker) ? fs.readFileSync(marker, 'utf8') : '');
 });
 
 test('the estimate', () => {

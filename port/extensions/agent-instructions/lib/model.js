@@ -59,7 +59,8 @@ async function walk(root, token) {
 async function readText(file) {
 	let handle;
 	try {
-		handle = await fs.promises.open(file, 'r');
+		// Without O_NONBLOCK, opening a named pipe waits for a writer.
+		handle = await fs.promises.open(file, fs.constants.O_RDONLY | (fs.constants.O_NONBLOCK ?? 0));
 		const stat = await handle.stat();
 		if (!stat.isFile()) {
 			return undefined;
@@ -196,4 +197,4 @@ async function buildModel(root, { home, env = process.env, openText = () => unde
 	return { root, names, dirs, files, outsideFiles, outside: await outsideLists(root, home, env) };
 }
 
-module.exports = { buildModel, walk, within, posixPath };
+module.exports = { buildModel, walk, readText, within, posixPath, MAX_READ };
