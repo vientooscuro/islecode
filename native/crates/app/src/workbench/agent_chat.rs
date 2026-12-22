@@ -399,6 +399,8 @@ pub(super) struct AgentChat {
     /// The databases as last asked, for the first screen.
     sources: source::Sources,
     pub(super) start: start::Start,
+    /// The newest card, whose header stays in view until the user scrolls.
+    reveal: std::rc::Rc<std::cell::Cell<Option<u64>>>,
     #[cfg(test)]
     drawn: std::cell::Cell<usize>,
     #[cfg(test)]
@@ -418,6 +420,7 @@ impl AgentChat {
             models: Default::default(),
             sources: Default::default(),
             start: start::Start::new(cx),
+            reveal: Default::default(),
             #[cfg(test)]
             drawn: Default::default(),
             #[cfg(test)]
@@ -478,6 +481,7 @@ impl AgentChat {
     fn reset_view(&mut self) {
         self.input_view = InputView::default();
         self.active_mut().unread = false;
+        self.reveal.take();
         self.start.row = 0;
         self.list.reset(self.active().turns.len());
         self.list.scroll_to_end();

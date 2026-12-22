@@ -371,6 +371,10 @@ impl Workbench {
             );
         }
         let mut row = div().w_full().min_w_0().px_3().py(px(ROW_PADDING)).flex().flex_col().gap_1().child(prompt).child(heading);
+        // The cards follow the prompt and the heading.
+        if let Some(card) = turn.cards.iter().position(|card| self.agent_chat.reveal.get() == Some(card.id)) {
+            row = self.agent_card_reveal(row, index, card + 2);
+        }
         for card in &turn.cards {
             row = row.child(self.agent_card(card, window, cx));
         }
@@ -417,6 +421,30 @@ impl Workbench {
             row = row.child(div().text_color(muted).text_size(px(11.)).child("Incomplete · Excluded From Follow-Ups"));
         }
         row.into_any_element()
+    }
+
+    /// Keeps the newest card's header in a short panel: the list follows its end, where a tall card shows its foot.
+    /// The user's own scroll ends it.
+    fn agent_card_reveal(&self, row: Div, turn: usize, child: usize) -> Div {
+        let (list, reveal) = (self.agent_chat.list.clone(), self.agent_chat.reveal.clone());
+        row.on_children_prepainted(move |children, window, cx| {
+            let (Some(first), Some(card)) = (children.first(), children.get(child)) else { return };
+            let (row, card) = (first.top() - px(ROW_PADDING), card.top());
+            let (list, reveal, view) = (list.clone(), reveal.clone(), window.current_view());
+            // The list's state is in use while it lays out its rows.
+            cx.defer(move |cx| {
+                if list.is_scrolled_to_end() == Some(false) {
+                    reveal.take();
+                } else if card < list.viewport_bounds().top() {
+                    reveal.take();
+                    list.scroll_to(gpui::ListOffset {
+                        item_ix: turn,
+                        offset_in_item: card - row - px(4.),
+                    });
+                    cx.notify(view);
+                }
+            });
+        })
     }
 
     fn agent_conversation(&self, window: &Window, cx: &mut Context<Self>) -> Div {

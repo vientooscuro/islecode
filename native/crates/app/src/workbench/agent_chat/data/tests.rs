@@ -480,6 +480,34 @@ fn a_question_from_the_databases_panel_only_fills_a_draft(cx: &mut TestAppContex
 }
 
 #[gpui::test]
+fn a_tall_card_keeps_its_header_in_a_short_panel(cx: &mut TestAppContext) {
+    let folder = Folder::new("agent-data-reveal");
+    let (wb, host, cx) = chat(&folder, cx);
+    let turn = working(&wb, cx);
+    let _answer = propose(&wb, &host, &turn, query(json!({ "title": "Orders" })), cx);
+    click("agents-query-show", cx);
+    let many: Vec<_> = (0..100).map(|i| json!([format!("Customer {i}")])).collect();
+    respond(
+        &host,
+        "query",
+        json!({ "columns": [{ "name": "Name" }], "rows": many, "truncated": false, "elapsed": 1 }),
+        cx,
+    );
+    let inside = |cx: &mut VisualTestContext| {
+        let view = wb.read_with(cx, |wb, _| wb.agent_chat.list.viewport_bounds());
+        let card = shown(cx, "agents-card").unwrap();
+        assert!(card.size.height > view.size.height, "the card is taller than the list: {card:?} in {view:?}");
+        card.top() >= view.top() && card.top() < view.bottom() - px(40.)
+    };
+    assert!(inside(cx));
+    wb.update(cx, |wb, cx| {
+        wb.agent_message(&turn.0, &turn.1, Message::Event(Event::Text("A line.\n".repeat(12))), cx)
+    });
+    cx.run_until_parked();
+    assert!(inside(cx), "the answer below does not push it away");
+}
+
+#[gpui::test]
 fn a_stop_a_timeout_or_a_removed_source_ends_the_query(cx: &mut TestAppContext) {
     let folder = Folder::new("agent-data-stop");
     let (wb, host, cx) = chat(&folder, cx);

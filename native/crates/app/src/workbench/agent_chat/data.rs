@@ -445,8 +445,13 @@ impl Workbench {
         let feedback = match result {
             _ if !attached => REMOVED.into(),
             Ok((loaded, feedback)) => {
-                turn.cards.push(Card::new(pending.query, pending.source, loaded, share));
+                let card = Card::new(pending.query, pending.source, loaded, share);
+                let id = card.id;
+                turn.cards.push(card);
                 release(session.cards_mut());
+                if self.agent_chat.active().key == key {
+                    self.agent_chat.reveal.set(Some(id));
+                }
                 feedback
             }
             Err(failure) => {
