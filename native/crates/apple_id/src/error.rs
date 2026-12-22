@@ -40,6 +40,8 @@ pub enum Error {
     CannotUpload,
     /// Apple's reason against this build.
     UploadRefused { message: String },
+    /// The build was reserved and sent by another account than the one signed in now.
+    OtherAccount,
     /// Apple may have taken the build, or its reservation, without saying so.
     UploadUnconfirmed { upload_id: Option<String> },
     /// The build is no readable `.ipa` or `.pkg`, or changed during the upload.
@@ -79,6 +81,7 @@ impl fmt::Display for Error {
             Error::UploadNotAvailable => "App Store Connect takes no upload from a signed-in account this way. Use an app-specific password or an API key.",
             Error::CannotUpload => "Your role may not upload builds of this app. The Account Holder or an Admin can change it in Users and Access of App Store Connect.",
             Error::UploadRefused { message } => return write!(f, "App Store Connect refused the build: {message}"),
+            Error::OtherAccount => "Another Apple Account sent this build. Sign in with that account to finish the upload.",
             Error::UploadUnconfirmed { .. } => "App Store Connect did not confirm the upload. Look for the build there before you upload it again.",
             Error::UnreadableBuild => "The build cannot be read. It has to be an .ipa or a .pkg that does not change during the upload.",
             Error::Cancelled => "The upload was cancelled.",

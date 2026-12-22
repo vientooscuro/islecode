@@ -88,10 +88,29 @@ pub struct SentUpload {
     checksum: String,
 }
 
+/// Why a commit failed.
+#[derive(Debug)]
+pub struct CommitError {
+    pub error: Error,
+    /// The build for another try, when nothing was asked of Apple yet. None once the request may have left, and for a
+    /// file that changed.
+    pub upload: Option<SentUpload>,
+}
+
+impl fmt::Display for CommitError {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        self.error.fmt(f)
+    }
+}
+
+impl std::error::Error for CommitError {}
+
 struct Reserved {
     upload_id: String,
     file_id: String,
     team_id: i64,
+    /// The account that reserved it.
+    email: String,
     path: PathBuf,
     file: File,
     stamp: Stamp,
@@ -280,20 +299,36 @@ impl Session {
         let body = json!({ "data": { "type": "buildUploadFiles", "attributes": attributes, "relationships": parent } });
         let reserved: Resource<FileAttributes> = self.upload_request(FILE, connect_request("POST", "/iris/v1/buildUploadFiles").json(&body))?;
         let operations = checked(reserved.attributes.upload_operations, stamp.length)?;
-        Ok(PendingUpload { reserved: Reserved { upload_id: upload.id, file_id: reserved.id, team_id, path: new.file.to_owned(), file, stamp }, operations })
+        Ok(PendingUpload { reserved: Reserved { upload_id: upload.id, file_id: reserved.id, team_id, email: self.account().email.clone(), path: new.file.to_owned(), file, stamp }, operations })
     }
 
     /// Hands the sent build over, and gives back the id for [`Self::build_upload`]. It stays out of App Store Connect when
-    /// the session is on another team by now, the file changed since the reservation, or `cancel` is set.
-    pub fn commit_upload(&mut self, sent: SentUpload, cancel: &AtomicBool) -> Result<String> {
-        let SentUpload { reserved, checksum } = sent;
+    /// the session is on another team or account by now, the file changed since the reservation, or `cancel` is set.
+    pub fn commit_upload(&mut self, sent: SentUpload, cancel: &AtomicBool) -> std::result::Result<String, CommitError> {
+        match self.may_commit(&sent, cancel) {
+            Ok(()) => self.commit(sent).map_err(|error| CommitError { error, upload: None }),
+            Err(error) => {
+                let upload = (error != Error::UnreadableBuild).then_some(sent);
+                Err(CommitError { error, upload })
+            }
+        }
+    }
+
+    fn may_commit(&mut self, sent: &SentUpload, cancel: &AtomicBool) -> Result<()> {
+        let reserved = &sent.reserved;
         self.confirm_team(reserved.team_id)?;
+        if !self.account().email.eq_ignore_ascii_case(&reserved.email) {
+            return Err(Error::OtherAccount);
+        }
         // The checksum is of the bytes as they went, so it would also fit a mix of an old and a new file.
         if Stamp::read(reserved.file.metadata())? != reserved.stamp || Stamp::read(std::fs::metadata(&reserved.path))? != reserved.stamp {
             return Err(Error::UnreadableBuild);
         }
-        cancelled(cancel)?;
+        cancelled(cancel)
+    }
 
+    fn commit(&mut self, sent: SentUpload) -> Result<String> {
+        let SentUpload { reserved, checksum } = sent;
         let checksums = json!({ "file": { "hash": checksum, "algorithm": "MD5" } });
         let attributes = json!({ "uploaded": true, "sourceFileChecksums": checksums });
         let body = json!({ "data": { "type": "buildUploadFiles", "id": reserved.file_id, "attributes": attributes } });

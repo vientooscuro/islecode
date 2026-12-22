@@ -68,7 +68,7 @@ fn commit(status: u16) -> Step {
 /// The three steps in one.
 fn upload_build(script: &Arc<Script>, session: &mut Session, new: &NewBuild, cancel: &AtomicBool, progress: &mut dyn FnMut(u64, u64)) -> Result<String> {
     let sent = session.reserve_upload(new, cancel)?.send(&**script, cancel, progress)?;
-    session.commit_upload(sent, cancel)
+    session.commit_upload(sent, cancel).map_err(|failed| failed.error)
 }
 
 fn upload(steps: Vec<Step>) -> (Arc<Script>, Result<String>, Vec<(u64, u64)>) {
@@ -297,9 +297,89 @@ fn a_sign_out_or_another_team_before_the_commit_ends_the_upload() {
         let (script, mut session, pending) = reserved(&build);
         let sent = send(pending);
         script.push(answer);
-        assert_eq!(session.commit_upload(sent, &AtomicBool::new(false)).unwrap_err(), expected);
+        assert_eq!(session.commit_upload(sent, &AtomicBool::new(false)).unwrap_err().error, expected);
         assert_eq!(script.finish().len(), 1);
     }
+}
+
+fn session_read(answer: Response) -> Step {
+    ("GET", "https://appstoreconnect.apple.com/olympus/v1/session".to_owned(), answer)
+}
+
+fn other_account() -> Step {
+    let user = json!({ "fullName": "Dev Example", "emailAddress": "second@example.com" });
+    session_read(body(200, json!({ "user": user, "provider": { "providerId": TEAM, "name": "Example" } })))
+}
+
+#[test]
+fn a_commit_that_never_left_gives_the_build_back() {
+    let build = Build::new(b"hello world");
+    let (script, mut session, pending) = reserved(&build);
+    let mut sent = send(pending);
+    let go = AtomicBool::new(false);
+    for (answer, expected) in [
+        (Err(TransportError::Unreachable), Error::Offline),
+        (Err(TransportError::Interrupted), Error::Interrupted),
+        (Ok(session_read(body(401, json!({})))), Error::SessionExpired),
+        (Ok(other_team()), Error::UnknownTeam),
+        (Ok(other_account()), Error::OtherAccount),
+    ] {
+        match answer {
+            Ok(step) => script.push(step),
+            Err(error) => script.fail(error),
+        }
+        let failed = session.commit_upload(sent, &go).unwrap_err();
+        assert_eq!(failed.error, expected);
+        sent = failed.upload.expect("the build for another try");
+        assert!(script.finish().len() <= 1);
+    }
+    script.push(olympus());
+    let failed = session.commit_upload(sent, &AtomicBool::new(true)).unwrap_err();
+    assert_eq!(failed.error, Error::Cancelled);
+    assert_eq!(script.finish().len(), 1);
+
+    script.push(olympus());
+    script.push(commit(200));
+    assert_eq!(session.commit_upload(failed.upload.unwrap(), &go).unwrap(), "U1");
+    script.finish();
+}
+
+#[test]
+fn a_commit_that_may_have_left_gives_nothing_back() {
+    let build = Build::new(b"hello world");
+    let unconfirmed = || Error::UploadUnconfirmed { upload_id: Some("U1".to_owned()) };
+    for (answer, expected) in [
+        (Ok(commit(504)), unconfirmed()),
+        (Err(TransportError::Interrupted), unconfirmed()),
+        (Err(TransportError::Unreachable), Error::Offline),
+        (Ok(commit(401)), Error::SessionExpired),
+        (Ok(commit(403)), Error::CannotUpload),
+    ] {
+        let (script, mut session, pending) = reserved(&build);
+        let sent = send(pending);
+        script.push(olympus());
+        match answer {
+            Ok(step) => script.push(step),
+            Err(error) => script.fail(error),
+        }
+        let failed = session.commit_upload(sent, &AtomicBool::new(false)).unwrap_err();
+        assert_eq!(failed.error, expected);
+        assert!(failed.upload.is_none());
+        script.finish();
+    }
+}
+
+#[test]
+fn a_changed_file_gives_nothing_back() {
+    let build = Build::new(b"hello world");
+    let (script, mut session, pending) = reserved(&build);
+    let sent = send(pending);
+    std::fs::write(&build.file, b"hello world, again").unwrap();
+    script.push(olympus());
+    let failed = session.commit_upload(sent, &AtomicBool::new(false)).unwrap_err();
+    assert_eq!(failed.error, Error::UnreadableBuild);
+    assert!(failed.upload.is_none());
+    script.finish();
 }
 
 #[test]
