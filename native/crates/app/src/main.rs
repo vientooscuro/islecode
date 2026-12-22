@@ -16,6 +16,7 @@ mod cli_process;
 mod backups;
 mod brackets;
 mod bulk_edit_preview;
+mod clean_build;
 mod clipboard;
 mod code_font;
 mod codicons;

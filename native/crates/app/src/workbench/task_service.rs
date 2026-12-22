@@ -85,6 +85,8 @@ pub struct TaskService {
     /// Tasks the host referred to by id (`$executeTask` with a DTO), for `$getTaskExecution`.
     known: HashMap<String, Task>,
     pub(super) active: Vec<ActiveTask>,
+    /// Clean Build Folder runs one at a time.
+    pub(super) cleaning: bool,
     /// Direct commands in ordinary terminals, in launch order. No command text is retained.
     shell_builds: Vec<(u32, BuildProgress)>,
     /// The last task a user ran, for `reRunTask`.

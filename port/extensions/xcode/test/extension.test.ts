@@ -191,6 +191,7 @@ test('xcode keymap only through the setting', () => {
 	const { keybindings } = require('../package.json').contributes;
 	expect(keybindings.map((k: any) => k.key)).toEqual(['cmd+r', 'cmd+b', 'cmd+u', 'cmd+.', 'cmd+shift+k']);
 	for (const k of keybindings) expect(k.when).toContain('config.rscode.xcode.keymap == xcode');
+	expect(keybindings.at(-1).command).toBe('rscode.cleanBuildFolder');
 });
 
 test('an absent pinned workspace cannot redirect Build or Clean to the first project', async () => {

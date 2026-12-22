@@ -18,7 +18,7 @@ const LINE: f32 = 19.;
 pub(in crate::workbench) fn lldb_input_keys() -> Vec<Item> {
     [
         ("shift+enter", NEW_LINE, "isleLLDBInputFocus"),
-        // The Islands Push shortcut shares the editor's Delete Line chord.
+        // Clean Build Folder, and Push outside macOS, share the editor's Delete Line chord.
         ("secondary-shift-k", "editor.action.deleteLines", "isleLLDBInputFocus"),
         ("alt+up", FOCUS_RESULT, "isleLLDBInputFocus && isleLLDBHasResults && !suggestWidgetVisible"),
     ].into_iter().map(|(keys, command, when)| Item::new(parse_keybinding(&primary_keys(keys)), command, None, Expr::deserialize(when), true)).collect()

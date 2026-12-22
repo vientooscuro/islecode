@@ -825,9 +825,9 @@
 				"when": "rscode.xcode.active && config.rscode.xcode.keymap == xcode"
 			},
 			{
-				"command": "rscode.xcode.clean",
+				"command": "rscode.cleanBuildFolder",
 				"key": "cmd+shift+k",
-				"when": "rscode.xcode.active && config.rscode.xcode.keymap == xcode"
+				"when": "rscode.xcode.active && config.rscode.xcode.keymap == xcode && !terminalFocus"
 			}
 		],
 		"debuggers": [
@@ -886,7 +886,7 @@
 					],
 					"enumDescriptions": [
 						"Keep the editor key bindings.",
-						"Use Xcode key bindings: Cmd+R run, Cmd+B build, Cmd+U test, Cmd+. stop, Cmd+Shift+K clean."
+						"Use Xcode key bindings: Cmd+R run, Cmd+B build, Cmd+U test, Cmd+. stop, Cmd+Shift+K clean the build folder."
 					],
 					"default": "vscode",
 					"description": "Key bindings of the Xcode commands."
