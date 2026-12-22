@@ -4,10 +4,14 @@
 use std::collections::{BTreeSet, HashMap, HashSet};
 use std::io::{Read, Write};
 use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::time::Duration;
 
 use super::{CommitRequest, GitCommand, GitError, Repository, Status, io_error, nul_separated, refused};
 
 const TRANSACTION: &str = include_str!("check-commit.sh");
+/// How often a commit looks for the question of its hook.
+const ASKED_POLL: Duration = Duration::from_millis(30);
 
 /// A private directory rather than a predictable temporary index: copying the index must never follow a link.
 pub(super) struct Session(pub PathBuf);
@@ -25,6 +29,28 @@ impl Session {
 
     pub fn file(&self, name: &str) -> Result<String, GitError> {
         self.0.join(name).into_os_string().into_string().map_err(|_| refused("The repository path is not UTF-8."))
+    }
+
+    /// Runs git, and answers its hook when that asks about a tree (check-commit.sh).
+    pub fn answering<T>(&self, approve: &(dyn Fn(&str) -> bool + Sync), run: impl FnOnce() -> T) -> T {
+        let done = AtomicBool::new(false);
+        std::thread::scope(|scope| {
+            let answers = scope.spawn(|| {
+                while !done.load(Ordering::Acquire) {
+                    if let Ok(tree) = std::fs::read_to_string(self.0.join("asked")) {
+                        let answer = if approve(tree.trim()) { "yes" } else { "no" };
+                        // Whole at once: the hook reads it as soon as it is there.
+                        let _ = std::fs::write(self.0.join("answer.new"), answer).and_then(|()| std::fs::rename(self.0.join("answer.new"), self.0.join("answer")));
+                        return;
+                    }
+                    std::thread::park_timeout(ASKED_POLL);
+                }
+            });
+            let result = run();
+            done.store(true, Ordering::Release);
+            answers.thread().unpark();
+            result
+        })
     }
 
     pub fn accepted(&self) -> Option<String> {
@@ -140,7 +166,7 @@ impl Repository {
         Ok(())
     }
 
-    pub(super) fn guard_selection(&self, command: GitCommand, request: &CommitRequest, status: &Status, session: &Session, staging: &str, exact_index: bool) -> Result<GitCommand, GitError> {
+    pub(super) fn guard_selection(&self, command: GitCommand, request: &CommitRequest, status: &Status, session: &Session, staging: &str, exact_index: bool) -> Result<(GitCommand, String, String), GitError> {
         let tree = self.text(&GitCommand::query(["write-tree"]).env("GIT_INDEX_FILE", staging))?;
         let base = match &status.head {
             Some(head) => head.clone(),
@@ -156,9 +182,10 @@ impl Repository {
             .env("RSCODE_CHECK_DIR", session.0.to_string_lossy())
             .env("RSCODE_CHECK_REF", reference)
             .env("RSCODE_CHECK_HEAD", status.head.clone().unwrap_or_else(|| "0".repeat(tree.len())))
-            .env("RSCODE_CHECK_TREE", tree)
+            .env("RSCODE_CHECK_TREE", tree.clone())
             .env("RSCODE_EXACT_INDEX", if exact_index { "1" } else { "0" })
-            .env("RSCODE_CHECK_BASE", base)
+            .env("RSCODE_CHECK_BASE", base.clone())
+            .env("RSCODE_CHECK_ASKS", "0")
             .env("RSCODE_CHECK_EDITOR", executable)
             .env("RSCODE_CHECK_TEST", if cfg!(test) { "1" } else { "0" });
         write_script(Path::new(&guard), TRANSACTION)?;
@@ -170,7 +197,7 @@ impl Repository {
             .env("GIT_CONFIG_KEY_1", "hook.rscode-check.command")
             .env("GIT_CONFIG_VALUE_1", "sh \"$RSCODE_CHECK_DIR/reference-transaction\"");
         if self.text(&install(GitCommand::query(["hook", "list", "reference-transaction"]))).is_ok_and(|list| list.lines().any(|line| line == "rscode-check")) {
-            return Ok(install(command).env("RSCODE_FORWARD_HOOKS", ""));
+            return Ok((install(command).env("RSCODE_FORWARD_HOOKS", ""), tree, base));
         }
         // Older Git only knows hooks in a directory. Forward installed hooks by their original paths so a hook
         // looking for its siblings relative to $0 still finds them.
@@ -180,7 +207,8 @@ impl Repository {
                 write_script(&session.0.join(name), &format!("#!/bin/sh\nhook=\"$RSCODE_FORWARD_HOOKS/{name}\"\nif test -x \"$hook\"; then exec \"$hook\" \"$@\"; fi\n"))?;
             }
         }
-        Ok(command.env("GIT_CONFIG_COUNT", "1").env("GIT_CONFIG_KEY_0", "core.hooksPath").env("GIT_CONFIG_VALUE_0", session.0.to_string_lossy()).env("RSCODE_FORWARD_HOOKS", hooks.to_string_lossy()))
+        let command = command.env("GIT_CONFIG_COUNT", "1").env("GIT_CONFIG_KEY_0", "core.hooksPath").env("GIT_CONFIG_VALUE_0", session.0.to_string_lossy()).env("RSCODE_FORWARD_HOOKS", hooks.to_string_lossy());
+        Ok((command, tree, base))
     }
 }
 

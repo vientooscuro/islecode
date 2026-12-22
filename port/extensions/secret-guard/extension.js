@@ -12,7 +12,9 @@ const { moveToEnv, placeholder, variableName } = require('./lib/fix');
 const { addToEnv } = require('./lib/env');
 
 const CMD = command => `rscode.secretGuard.${command}`;
+const CHECK = '_isle.secrets.check';
 const SOURCE = 'Secret Guard';
+const MAX_FINDINGS = 200;
 const NOISY = /[\\/](\.git|node_modules|target|dist|build|\.venv)[\\/]/;
 
 const count = (n, one) => `${n} ${one}${n === 1 ? '' : 's'}`;
@@ -352,6 +354,40 @@ exports.activate = (context, vscode = require('vscode')) => {
 		return results;
 	}
 
+	/**
+	 * What the app's Commit and Git windows and Push dialog ask before git runs (commit_check.rs). The answer has kinds and places only.
+	 * An error means "not checked" to them, so none is swallowed here.
+	 */
+	async function check({ kind, root, tree, range } = {}, token) {
+		if (typeof root !== 'string' || !path.isAbsolute(root) || (kind !== 'commit' && kind !== 'push')) {
+			throw new Error('Unknown request.');
+		}
+		if (!vscode.workspace.getConfiguration('secretGuard', vscode.Uri.file(root)).get('enabled', true)) {
+			return { findings: [], off: true };
+		}
+		const controller = new AbortController();
+		const cancelled = token?.onCancellationRequested?.(() => controller.abort());
+		const signal = AbortSignal.any([controller.signal, abort.signal]);
+		try {
+			const found = kind === 'commit' ? await changes.proposed(root, tree, range?.bases, signal) : await changes.inCommits(root, range?.commits, signal);
+			const seen = new Set();
+			const findings = [];
+			for (const { value, file, line, what, doubtful, commit } of found) {
+				const id = hash(value);
+				// One value of one file is one finding, however many commits move it.
+				const key = kind === 'push' ? `${file}\0${id}` : `${file}\0${line}\0${id}`;
+				if (!allowed.has(id) && !seen.has(key)) {
+					seen.add(key);
+					findings.push({ severity: doubtful ? 'warn' : 'block', message: doubtful ? `Possible ${what}, wrong checksum` : what, path: file, line: line + 1, ...(commit && { commit: commit.hash }) });
+				}
+			}
+			findings.sort((a, b) => (a.severity === 'warn') - (b.severity === 'warn'));
+			return { findings: findings.slice(0, MAX_FINDINGS) };
+		} finally {
+			cancelled?.dispose?.();
+		}
+	}
+
 	const watcher = vscode.workspace.createFileSystemWatcher('**/*');
 	const changed = uri => NOISY.test(uri.fsPath) || schedule();
 	context.subscriptions.push(
@@ -362,6 +398,7 @@ exports.activate = (context, vscode = require('vscode')) => {
 		vscode.workspace.onDidChangeConfiguration(event => event.affectsConfiguration('secretGuard') && schedule()),
 		vscode.window.onDidChangeWindowState(state => state.focused && schedule()),
 		vscode.languages.registerCodeActionsProvider({ scheme: 'file' }, actions, { providedCodeActionKinds: [vscode.CodeActionKind.QuickFix] }),
+		vscode.commands.registerCommand(CHECK, check),
 		vscode.commands.registerCommand(CMD('scanChanges'), guarded(show)),
 		vscode.commands.registerCommand(CMD('show'), guarded(show)),
 		vscode.commands.registerCommand(CMD('scanUnpushed'), guarded(scanUnpushed)),

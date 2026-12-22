@@ -11,8 +11,8 @@ use serde_json::Value;
 use super::{Workbench, draw::ROW_HEIGHT};
 use crate::git_command::GitRunner;
 use crate::git_commit::{Kind, Outgoing, PushRequest, PushTags, RepoPath, Repository, Target, one_line};
-use crate::notifications::{Notification, Severity};
 use crate::quick_input::{Entry, Item, Kind as InputKind, QuickInput};
+use crate::workbench::commit_check::{Stop, Surface};
 use crate::workbench::hover::HoverOptions;
 
 pub(super) const RUN: &str = "rscode.push.push";
@@ -45,6 +45,11 @@ struct PushRepository {
 impl PushDialog {
     pub fn new(cx: &mut gpui::App) -> Self {
         PushDialog { repositories: Vec::new(), selected: None, tags: PushTags::None, generation: 0, busy: None, error: None, focus: cx.focus_handle().tab_stop(true), scroll: UniformListScrollHandle::new(), files_scroll: UniformListScrollHandle::new() }
+    }
+
+    #[cfg(test)]
+    pub fn is_idle(&self) -> bool {
+        self.busy.is_none()
     }
 
     pub fn reset(&mut self) {
@@ -219,17 +224,36 @@ impl Workbench {
         let generation = self.commit.push.generation;
         self.commit.push.busy = Some("Pushing...");
         self.commit.push.error = None;
-        let pushed = cx.background_executor().spawn(async move {
-            let mut pushed = Vec::new();
-            for (repository, request) in requests {
-                match repository.push(&request) {
-                    Ok(()) => pushed.push(format!("{} to {}/{}", request.branch, request.target.remote, request.target.branch)),
-                    Err(error) => return (pushed, Some(error)),
+        let sent = requests.clone();
+        let leaving = move || sent.into_iter().map(|(repository, request)| repository.leaving(&request).map(|(commits, more)| (repository, commits, more))).collect();
+        let checked = self.check_push(Surface::Push, leaving, cx);
+        let pushed = cx.spawn(async move |workbench, cx| {
+            let note = match checked.await {
+                Ok(note) => note,
+                Err(Stop::Cancelled) => return None,
+                Err(Stop::Failed(error)) => return Some((Vec::new(), Some(error), None)),
+            };
+            // A closed dialog takes its push back as long as nothing was sent.
+            workbench.read_with(cx, |workbench, _| workbench.commit.push.generation == generation && workbench.workspace_trust.is_trusted()).ok().filter(|current| *current)?;
+            let push = async move {
+                let mut pushed = Vec::new();
+                for (repository, request) in requests {
+                    match repository.push(&request) {
+                        Ok(()) => pushed.push(format!("{} to {}/{}", request.branch, request.target.remote, request.target.branch)),
+                        Err(error) => return Some((pushed, Some(error), note)),
+                    }
                 }
-            }
-            (pushed, None)
+                Some((pushed, None, note))
+            };
+            cx.background_executor().spawn(push).await
         });
-        self.await_in_window(pushed, window, cx, move |workbench, (pushed, failed), window, cx| {
+        self.await_in_window(pushed, window, cx, move |workbench, answer, window, cx| {
+            let Some((pushed, failed, note)) = answer else {
+                if workbench.commit.push.generation == generation {
+                    workbench.commit.push.busy = None;
+                }
+                return cx.notify();
+            };
             if workbench.commit.push.generation != generation {
                 if let Some(error) = failed {
                     workbench.notify_error(error.message);
@@ -238,7 +262,7 @@ impl Workbench {
             }
             workbench.commit.push.busy = None;
             if !pushed.is_empty() {
-                workbench.notify(Notification::new(Severity::Info, format!("Pushed {}.", pushed.join(", "))));
+                workbench.notify_sent(format!("Pushed {}.", pushed.join(", ")), note);
             }
             match failed {
                 None => workbench.close_push_window(window, cx),
@@ -556,7 +580,7 @@ impl Workbench {
             .gap(px(8.))
             .px(px(14.))
             .child(self.action_bar_item(BUTTON_BAR, "push-tags", tags, cx))
-            .child(div().flex_1().min_w_0().truncate().text_color(self.color("descriptionForeground")).children(dialog.busy))
+            .child(self.busy_text(Surface::Push, dialog.busy, cx))
             .child(self.commit_text_button(BUTTON_BAR, CANCEL, "Cancel", false, true, cx))
             .child(self.commit_text_button(BUTTON_BAR, FORCE, "Force With Lease...", false, enabled && force, cx))
             .child(self.commit_text_button(BUTTON_BAR, RUN, "Push", true, enabled, cx))

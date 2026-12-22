@@ -1,0 +1,16 @@
+diff --git a/src/vs/workbench/api/common/extHostCommands.ts b/src/vs/workbench/api/common/extHostCommands.ts
+index df21579..79a8e93 100644
+--- a/src/vs/workbench/api/common/extHostCommands.ts
++++ b/src/vs/workbench/api/common/extHostCommands.ts
+@@ -159,6 +159,11 @@ export class ExtHostCommands implements ExtHostCommandsShape {
+ 			throw new Error('invalid id');
+ 		}
+ 
++		// The app's own windows trust the answers of these commands.
++		if (id.trim().startsWith('_isle.') && extension && !extension.isBuiltin) {
++			throw new Error(`command '${id}' is reserved for built-in extensions`);
++		}
++
+ 		if (this._commands.has(id)) {
+ 			throw new Error(`command '${id}' already exists`);
+ 		}

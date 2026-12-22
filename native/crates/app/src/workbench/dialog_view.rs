@@ -18,6 +18,10 @@ use crate::notifications::{Node, parse_linked_text};
 /// the 1px border each side.
 const MIN_WIDTH: f32 = 450.;
 const ISLAND_PADDING: f32 = 20.;
+/// A path and its note on one line, and eight rows before they scroll.
+const LINKS_MIN_WIDTH: f32 = 560.;
+const LINKS_HEIGHT: f32 = 8. * LINK_HEIGHT;
+const LINK_HEIGHT: f32 = 26.;
 const ISLAND_RADIUS: f32 = 18.;
 /// `.dialog-buttons`' margin-left: long button rows align with the message text.
 const BUTTONS_MARGIN_LEFT: f32 = 67.;
@@ -99,6 +103,12 @@ pub struct CustomDialog {
     pub cancel: Option<usize>,
 }
 
+/// A row under the text that closes the dialog as a button does: the first one counts after the last button.
+pub struct DialogLink {
+    pub label: String,
+    pub note: String,
+}
+
 pub struct DialogResult {
     pub button: usize,
     pub checkbox_checked: bool,
@@ -109,6 +119,7 @@ pub struct DialogResult {
 pub(super) struct ShownDialog {
     pub(super) dialog: CustomDialog,
     pub(super) checked: bool,
+    links: Vec<DialogLink>,
     /// The buttons' labels and access keys, in the caller's order.
     mnemonics: Vec<ButtonMnemonic>,
     /// dialog.css `.show-mnemonics`: the access keys are underlined while Alt is held.
@@ -160,9 +171,15 @@ impl Workbench {
         let inputs = dialog.inputs.iter().map(|input| ShownInput { input: InputBox::new(input.value.clone()), view: InputView::default(), focus: cx.focus_handle() }).collect();
         let mac = crate::keybindings::OS == crate::keybindings::Os::Macintosh;
         let mnemonics = dialog.buttons.iter().map(|button| parse_button_mnemonic(&button.label, mac)).collect();
-        self.dialogs.push(ShownDialog { checked: dialog.checkbox_checked, dialog, mnemonics, show_mnemonics: false, focused: 0, reply, inputs, message_scroll: Default::default(), window: None });
+        self.dialogs.push(ShownDialog { checked: dialog.checkbox_checked, links: Vec::new(), dialog, mnemonics, show_mnemonics: false, focused: 0, reply, inputs, message_scroll: Default::default(), window: None });
         cx.notify();
         receiver
+    }
+
+    pub(super) fn show_link_dialog(&mut self, dialog: CustomDialog, links: Vec<DialogLink>, cx: &mut Context<Self>) -> oneshot::Receiver<DialogResult> {
+        let answer = self.show_custom_dialog(dialog, cx);
+        self.dialogs.last_mut().expect("just pushed").links = links;
+        answer
     }
 
     /// Return in the dialog that was just asked for presses its Cancel.
@@ -338,7 +355,8 @@ impl Workbench {
             buttons_width += label_width.max(detail_width) + 8.;
             buttons = buttons.child(self.dialog_button(index, button, shown, shown.inputs.len() + index == focused, cx));
         }
-        let width = (buttons_width + if island { 2. * ISLAND_PADDING } else { 10. }).max(MIN_WIDTH).min(f32::from(window.viewport_size().width) * 0.9);
+        let min_width = if shown.links.is_empty() { MIN_WIDTH } else { LINKS_MIN_WIDTH };
+        let width = (buttons_width + if island { 2. * ISLAND_PADDING } else { 10. }).max(min_width).min(f32::from(window.viewport_size().width) * 0.9);
         // The details are markdown paragraphs, whose 13px margins also sit below the last one.
         let mut body = div().flex().flex_col().when(!dialog.details.is_empty(), |body| body.mb(px(13.)));
         if let Some(detail) = &dialog.detail {
@@ -346,6 +364,10 @@ impl Workbench {
         }
         for (index, detail) in dialog.details.iter().filter(|detail| !detail.is_empty()).enumerate() {
             body = body.child(div().mt(px(13.)).child(self.dialog_markdown(index, detail, cx)));
+        }
+        if !shown.links.is_empty() {
+            let links = shown.links.iter().enumerate().map(|(index, link)| self.dialog_link(dialog.buttons.len() + index, link, cx));
+            body = body.child(div().id("dialog-links").mt(px(12.)).max_h(px(LINKS_HEIGHT)).overflow_y_scroll().flex().flex_col().children(links.collect::<Vec<_>>()));
         }
         // dialog.css `.dialog-message-input`: 15px above each input, which fills the row.
         let inputs = dialog.inputs.iter().enumerate().map(|(index, input)| {
@@ -500,6 +522,28 @@ impl Workbench {
             .child(text_button)
             .children(button.detail.clone().map(|detail| div().px(px(20.)).py(px(4.)).text_size(px(11.)).italic().flex().justify_center().whitespace_nowrap().child(detail)))
             .on_click(cx.listener(move |workbench, _: &ClickEvent, _, cx| workbench.close_custom_dialog(index, cx)))
+            .into_any_element()
+    }
+
+    fn dialog_link(&self, answer: usize, link: &DialogLink, cx: &mut Context<Self>) -> AnyElement {
+        div()
+            .id(("dialog-link", answer))
+            .debug_selector(move || format!("dialog-link-{answer}"))
+            .role(gpui::Role::Link)
+            .aria_label(format!("{}, {}", link.label, link.note))
+            .h(px(LINK_HEIGHT))
+            .flex_none()
+            .px(px(6.))
+            .mx(px(-6.))
+            .flex()
+            .items_center()
+            .gap(px(10.))
+            .rounded(px(self.ui_radius(4.)))
+            .cursor_pointer()
+            .hover(|row| row.bg(self.color("list.hoverBackground")))
+            .child(div().min_w_0().truncate().text_ellipsis_start().text_color(self.color("textLink.foreground")).child(link.label.clone()))
+            .child(div().flex_none().max_w(gpui::relative(0.6)).truncate().text_color(self.color("descriptionForeground")).child(link.note.clone()))
+            .on_click(cx.listener(move |workbench, _: &ClickEvent, _, cx| workbench.close_custom_dialog(answer, cx)))
             .into_any_element()
     }
 

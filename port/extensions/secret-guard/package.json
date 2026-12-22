@@ -13,7 +13,8 @@
 	],
 	"main": "./extension.js",
 	"activationEvents": [
-		"onLanguage"
+		"onLanguage",
+		"onCommand:_isle.secrets.check"
 	],
 	"capabilities": {
 		"untrustedWorkspaces": {
@@ -29,7 +30,7 @@
 				"secretGuard.enabled": {
 					"type": "boolean",
 					"default": true,
-					"scope": "resource",
+					"scope": "application",
 					"description": "Check the added lines of the repository for keys, tokens and passwords."
 				}
 			}

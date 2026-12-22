@@ -390,6 +390,50 @@ fn working_copy_amend_is_pinned_to_the_displayed_branch_and_head(cx: &mut TestAp
     assert_eq!(test.git(&["log", "-1", "--format=%s", "main"]), "four");
 }
 
+/// The staged tree, not the file on disk, is what the check gets. The host of `window` is gone, which is no check.
+#[gpui::test]
+fn working_copy_commits_only_a_checked_tree(cx: &mut TestAppContext) {
+    cx.executor().allow_parking();
+    let test = repository("checked index");
+    test.write("new.rs", "staged");
+    test.git(&["add", "new.rs"]);
+    test.write("new.rs", "on disk");
+    let (workbench, cx) = window(&test, cx);
+    run(&workbench, TOGGLE, cx);
+    click("git-working-row", cx);
+    let (sender, host) = std::sync::mpsc::channel();
+    let gone = workbench.update(cx, |workbench, _| {
+        workbench.skip_dialogs = false;
+        std::mem::replace(&mut workbench.host, HostSync::new(sender))
+    });
+    let commit = |cx: &mut VisualTestContext| {
+        act(&workbench, cx, |workbench, _, cx| workbench.edit_git_field(GitField::Summary, |input| input.set_value("Reviewed".into()), cx));
+        let bounds = cx.debug_bounds("git-working-commit").unwrap();
+        cx.simulate_click(bounds.center(), Modifiers::none());
+        cx.run_until_parked();
+    };
+    commit(cx);
+    let asked = host.try_iter().find(|message| message.method == "$activateByEvent" && message.args[0] == "onCommand:_isle.secrets.check").unwrap();
+    let _ = asked.reply.unwrap().send(Ok(Value::Null));
+    cx.run_until_parked();
+    let asked = host.try_iter().find(|message| message.method == "$executeContributedCommand").unwrap();
+    assert_eq!(test.git(&["show", &format!("{}:new.rs", asked.args[1]["tree"].as_str().unwrap())]), "staged");
+    cx.executor().advance_clock(Duration::from_millis(350));
+    cx.run_until_parked();
+    assert_eq!(messages(&workbench, cx), ["Checking for secrets..."]);
+    let _ = asked.reply.unwrap().send(Ok(json!({ "findings": [{ "severity": "block", "message": "GitHub token", "path": "new.rs", "line": 1 }] })));
+    settle(cx);
+    assert_eq!(messages(&workbench, cx), Vec::<String>::new());
+    workbench.update(cx, |workbench, cx| workbench.close_custom_dialog(2, cx));
+    settle(cx);
+    assert_eq!(test.git(&["log", "-1", "--format=%s"]), "four");
+    workbench.update(cx, |workbench, _| workbench.host = gone);
+    commit(cx);
+    settle(cx);
+    assert_eq!(test.git(&["log", "-1", "--format=%s"]), "Reviewed");
+    assert!(messages(&workbench, cx).iter().any(|message| message.starts_with("Secrets were not checked: Secret Guard did not answer. Committed")));
+}
+
 #[gpui::test]
 fn working_copy_refuses_new_staged_files_and_keeps_the_summary(cx: &mut TestAppContext) {
     cx.executor().allow_parking();
