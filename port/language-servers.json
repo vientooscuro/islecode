@@ -34,7 +34,7 @@
 	"mads-hartmann.bash-ide-vscode": {"languages": ["shellscript"], "uuid": "b1b0f283-8246-4e90-832e-a6c409d378d1", "publisherId": "f40c9497-3e29-43d8-954d-e60d92bc26f0"},
 	"mathworks.language-matlab": {"languages": ["matlab"], "uuid": "a41a2325-daf7-4cf4-beee-6c76190ad9fc", "publisherId": "77ca8d5e-8b29-492a-8efb-4bd3de0c10c2"},
 	"ms-dotnettools.vscode-dotnet-runtime": {"languages": [], "uuid": "1aab81a1-b3d9-4aef-976b-577d5d90fe3f", "publisherId": "d05e23de-3974-4ff0-8d47-23ee77830092"},
-	"ms-mssql.mssql": {"languages": ["sql"], "uuid": "4bf45e86-a448-4531-8c01-ef33f4536306", "publisherId": "60b3df88-4640-44d4-a7e5-6ba8004700bb", "dependencies": ["vscode.sql"]},
+	"ms-mssql.mssql": {"languages": ["tsql"], "uuid": "4bf45e86-a448-4531-8c01-ef33f4536306", "publisherId": "60b3df88-4640-44d4-a7e5-6ba8004700bb", "dependencies": ["vscode.sql"]},
 	"ms-vscode.cmake-tools": {"languages": ["cmake"], "uuid": "7c889349-8749-43d4-8b5e-08939936d7f4", "publisherId": "5f5636e7-69ed-4afe-b5d6-8d231fb3d3ee"},
 	"ms-vscode.powershell": {"languages": ["powershell"], "uuid": "40d39ce9-c381-47a0-80c8-a6661f731eab", "publisherId": "5f5636e7-69ed-4afe-b5d6-8d231fb3d3ee", "dependencies": ["vscode.powershell"]},
 	"muhammad-sammy.csharp": {"languages": ["csharp", "aspnetcorerazor"], "uuid": "57b4ceec-c35a-4a96-ab38-23c6338df406", "publisherId": "cc79407d-f6d2-4535-9bd9-920d8557403d", "dependencies": ["ms-dotnettools.vscode-dotnet-runtime"]},
