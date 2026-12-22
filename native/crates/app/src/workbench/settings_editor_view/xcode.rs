@@ -98,6 +98,8 @@ enum Question {
 
 struct Item {
     label: String,
+    /// Under the label.
+    note: String,
     checked: bool,
     choice: Choice,
     /// A line above it: another question starts.
@@ -106,7 +108,7 @@ struct Item {
 
 impl Item {
     fn new(label: impl Into<String>, checked: bool, choice: Choice) -> Self {
-        Item { label: label.into(), checked, choice, starts_group: false }
+        Item { label: label.into(), note: String::new(), checked, choice, starts_group: false }
     }
 }
 
@@ -556,9 +558,9 @@ impl Workbench {
             Choice::Use(chosen) if xcode.locations.ready().and_then(Locations::selected_xcode) == Some(&chosen) => {}
             Choice::Use(xcode) => {
                 let message = format!("Use {} for the command line tools?", xcode.title());
-                let detail = "Every app on this Mac that runs xcodebuild and the other command line tools gets this version. macOS asks for an administrator, and RSCode never sees the password.";
+                let detail = format!("{}\n\nEvery app on this Mac that runs xcodebuild and the other command line tools gets this version. macOS asks for an administrator, and {} never sees the password.", xcode.app.display(), config::product::name_long());
                 let call = model::switch_tools(&xcode.developer_dir());
-                self.confirm_xcode(&message, detail, "Switch", window, cx, move |workbench, _, cx| workbench.change_xcode(vec![call], XcodePage::Locations, None, cx));
+                self.confirm_xcode(&message, &detail, "Switch", window, cx, move |workbench, _, cx| workbench.change_xcode(vec![call], XcodePage::Locations, None, cx));
             }
             Choice::Reveal(path) => self.run_xcode_tool(reveal(&path), cx),
             Choice::Delete(id) => {
@@ -738,7 +740,7 @@ impl Workbench {
                 .id(("xcode-choice", index))
                 .debug_selector(|| format!("xcode-choice-{}", item.label))
                 .role(gpui::Role::MenuItem)
-                .aria_label(item.label.clone())
+                .aria_label(format!("{} {}", item.label, item.note).trim_end().to_owned())
                 .aria_selected(item.checked)
                 .mx(px(6.))
                 .px(px(8.))
@@ -753,7 +755,7 @@ impl Workbench {
                     false => row.hover(|row| row.bg(self.color("list.hoverBackground"))),
                 })
                 .child(div().w(px(14.)).flex_none().when(item.checked, |mark| mark.child(self.icon("check", 14., 14., self.foreground_or("icon.foreground")))))
-                .child(div().flex_1().min_w_0().truncate().child(item.label.clone()))
+                .child(div().flex_1().min_w_0().child(div().truncate().child(item.label.clone())).when(!item.note.is_empty(), |text| text.child(div().text_size(px(12.)).when(!active, |note| note.text_color(dimmed)).child(item.note.clone()))))
                 .on_click(cx.listener(move |workbench, _, window, cx| {
                     cx.stop_propagation();
                     workbench.choose_xcode(choice.clone(), window, cx);

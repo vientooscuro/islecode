@@ -60,7 +60,7 @@ pub(super) fn popup(locations: &Locations, control: &Control) -> Option<XcodePop
         ],
         Control::CommandLineTools => {
             let current = locations.selected_xcode();
-            locations.xcodes.iter().map(|xcode| Item::new(xcode.title(), Some(xcode) == current, Choice::Use(xcode.clone()))).collect()
+            locations.xcodes.iter().map(|xcode| Item { note: xcode.app.display().to_string(), ..Item::new(xcode.title(), Some(xcode) == current, Choice::Use(xcode.clone())) }).collect()
         }
         _ => return None,
     };

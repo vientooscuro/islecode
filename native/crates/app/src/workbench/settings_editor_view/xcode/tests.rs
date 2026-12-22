@@ -210,10 +210,13 @@ fn the_command_line_tools_switch_after_a_question(cx: &mut TestAppContext) {
         click("xcode-choice-Xcode 26.6 (17F109)", cx);
     };
     click("xcode-tools", cx);
+    let notes = workbench.read_with(cx, |workbench, _| if let Some(Popup::Xcode(popup)) = &workbench.settings_editor.popup { popup.items.iter().map(|item| item.note.clone()).collect::<Vec<_>>() } else { Vec::new() });
+    assert_eq!(notes, [XCODE, OLDER]);
     click("xcode-choice-Xcode 27.3 (27C47)", cx);
     assert!(workbench.read_with(cx, |workbench, _| workbench.dialog_texts().is_none()), "the one in use needs no switch");
     let question = "Use Xcode 26.6 (17F109) for the command line tools?";
     choose(cx);
+    assert!(workbench.read_with(cx, |workbench, _| workbench.dialog_texts().unwrap().1.starts_with(&format!("{OLDER}\n"))), "two Xcodes can have one version");
     answer(&workbench, question, 1, cx);
     assert!(changes(&tools).is_empty(), "Cancel switches nothing");
     choose(cx);
