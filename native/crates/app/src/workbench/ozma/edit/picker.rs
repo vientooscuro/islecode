@@ -529,7 +529,7 @@ impl Workbench {
             .text_size(px(14.))
             .shadow_lg()
             .border_1()
-            .border_color(p.control)
+            .border_color(p.border)
             .rounded(px(10.))
             .p(px(SMALL))
             .child(div().flex().h(px(32.)).child(self.ozma_input_field(view, window, cx)));

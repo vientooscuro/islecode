@@ -1,4 +1,4 @@
-use super::super::design::{EDGE, FieldLook, HAIR, SMALL, TIGHT};
+use super::super::design::{EDGE, FieldLook, HAIR, PANEL_HEADER, SMALL, TIGHT};
 use super::super::{Workbench, model::label};
 use super::{Layout, Model, View, navigation};
 use gpui::{AnyElement, Context, FontWeight, Role, Window, div, prelude::*, px};
@@ -105,7 +105,7 @@ impl Workbench {
             .gap(px(TIGHT))
             .when(form, |d| d.pl(px(EDGE)).pr(px(SMALL)))
             .when(!form, |d| d.px(px(SMALL)))
-            .min_h(px(34.))
+            .min_h(px(PANEL_HEADER))
             .when(form, |d| d.flex_wrap().py(px(HAIR)))
             .child(div().flex_1().min_w_0()
                 .when(form, |d| d.min_w(px(96.)).line_height(px(18.)))

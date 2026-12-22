@@ -303,7 +303,7 @@ impl Workbench {
             .gap(px(TIGHT))
             .when(!editorial, |el| el.p(px(7.)))
             .when(editorial, |el| {
-                el.when(native, |el| el.min_h(px(CONTROL + TIGHT)).py(px(TIGHT)).px(px(EDGE)).line_height(px(17.)))
+                el.when(native, |el| el.min_h(px(design::PANEL_HEADER)).py(px(TIGHT)).px(px(EDGE)).line_height(px(17.)))
                     .when(!native, |el| el.h(px(38.)).px(px(16.)))
                     .border_b_1()
                     .border_color(p.border)

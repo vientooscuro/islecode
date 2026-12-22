@@ -6,8 +6,7 @@ mod buttons;
 mod cache;
 mod chrome;
 mod delimited;
-// The surfaces adopt the names one by one.
-#[allow(dead_code)]
+#[allow(dead_code, reason = "a scale is complete before every step of it has a user")]
 mod design;
 mod edit;
 mod export;

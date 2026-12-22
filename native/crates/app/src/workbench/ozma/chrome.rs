@@ -2,7 +2,7 @@
 //! how many CRM commands stay inline. Their menus consume the remaining suffix.
 use super::design::{self, Typeset};
 use super::{Layout, Model, Phase, View, Workbench};
-use crate::workbench::{islands, part_view::redraw_after_frame};
+use crate::workbench::part_view::redraw_after_frame;
 use gpui::{AnyElement, Context, Div, FontWeight, Role, SharedString, Stateful, Window, canvas, div, prelude::*, px};
 use std::cell::Cell;
 
@@ -120,7 +120,7 @@ impl Workbench {
         };
         // The native design has the path and these two buttons in its own header.
         let header = (!native).then(|| {
-            row().h(px(islands::HEADER_HEIGHT)).px(px(design::EDGE)).gap(px(design::SMALL))
+            row().h(px(design::TOOLBAR)).px(px(design::EDGE)).gap(px(design::SMALL))
                 .bg(p.header).border_b_1().border_color(p.card_border)
                 .child(self.icon("layers", 16., 15., p.muted))
                 .child(self.ozma_modal_path(view).flex_1())
@@ -132,14 +132,14 @@ impl Workbench {
             .on_click(|_, _, cx| cx.stop_propagation())
             .flex().flex_col().min_w_0().min_h_0().w_full().max_w(px(wanted)).overflow_hidden().bg(p.page)
             .map(|d| if fits { d.flex_initial() } else if view.model.is_none() && native { d.h(px(260.)).flex_initial() } else { d.flex_1() })
-            .when(wide, |d| d.rounded(px(islands::CARD_RADIUS)).border_1().border_color(p.card_border).shadow_lg())
+            .when(wide, |d| d.rounded(px(design::CARD_RADIUS)).border_1().border_color(p.card_border).shadow_lg())
             .children(header).child(body).children(self.ozma_window_footer(view, cx));
         let scrim = gpui::rgba(if self.theme.kind.is_light() { 0x1018202e } else { 0x0000006b });
         div().id("ozma-modal-scrim").relative().flex().flex_col().items_center().justify_center().flex_1().min_w_0().min_h_0().overflow_hidden()
             .bg(p.page)
             .children(view.cache.backdrop().map(|b| self.ozma_backdrop(b, view.design)))
             .child(div().absolute().inset_0().bg(scrim))
-            .when(wide, |d| d.px(px(width * 0.045)).py(px(design::EDGE * 2.)))
+            .when(wide, |d| d.px(px(width * 0.045)).py(px(design::WIDE)))
             .on_click(self.ozma_listener(cx, |wb, _: &gpui::ClickEvent, window, cx| wb.ozma_close_modal(window, cx)))
             .child(measure).child(card).into_any_element()
     }
@@ -208,9 +208,9 @@ impl Workbench {
         };
         div().absolute().inset_0().flex().flex_col().overflow_hidden().text_color(p.text).text_size(px(13.)).line_height(px(18.))
             .px(px(design::EDGE)).pt(px(design::TIGHT)).pb(px(design::EDGE)).gap(px(design::SMALL))
-            .child(row().h(px(islands::HEADER_HEIGHT)).text_size(px(16.)).font_weight(FontWeight::SEMIBOLD).child(picture.title.clone()))
+            .child(row().h(px(design::TOOLBAR)).text_size(px(16.)).font_weight(FontWeight::SEMIBOLD).child(picture.title.clone()))
             .when(!picture.columns.is_empty(), |d| {
-                d.child(div().flex().flex_col().flex_1().min_h_0().overflow_hidden().rounded(px(islands::CARD_RADIUS)).border_1().border_color(p.card_border).bg(p.surface)
+                d.child(div().flex().flex_col().flex_1().min_h_0().overflow_hidden().rounded(px(design::CARD_RADIUS)).border_1().border_color(p.card_border).bg(p.surface)
                     .child(cells(picture.columns.iter().map(|c| c.0.clone()).collect()).h(px(design.row_height(true, false))).bg(p.header).font_weight(FontWeight::SEMIBOLD).text_size(px(12.)))
                     .children(picture.rows.iter().map(|texts| cells(texts.clone()).h(px(picture.row_height)))))
             })
@@ -222,7 +222,7 @@ impl Workbench {
         let table = layout == Layout::Table && !expanded;
         let split = width < if table { 800. } else { 640. };
         let compact = width < 540. || view.dirty() && width < 1050. || !view.grid.selected.is_empty() && width < 1150.;
-        let mut first = row().h(px(islands::HEADER_HEIGHT)).child(self.ozma_heading(view, layout, title, width, cx));
+        let mut first = row().h(px(design::TOOLBAR)).child(self.ozma_heading(view, layout, title, width, cx));
         if view.model.is_some() && (view.dirty() || view.can_reconcile()) && !view.saves_in_footer() {
             first = self.ozma_context(first, view, width < 700., cx);
         }
@@ -324,9 +324,8 @@ impl Workbench {
                 .debug_selector(|| "ozma-title".into())
                 .min_w_0()
                 .truncate()
-                .text_size(px(16.))
-                .line_height(px(21.))
-                .font_weight(FontWeight::SEMIBOLD)
+                .type_size(design::TITLE)
+                .font_weight(design::STRONG)
                 .tooltip(self.title_tooltip(title.to_owned()))
                 .child(title.to_owned()),
         );
