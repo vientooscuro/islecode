@@ -108,4 +108,32 @@ function formatBytes(bytes) {
 	return bytes >= 1024 * 1024 ? `${Math.round((bytes / (1024 * 1024)) * 10) / 10} MB` : `${Math.round(bytes / 1024)} KB`;
 }
 
-module.exports = { SCHEME, LogStore, logLocation, parseLogQuery, formatBytes };
+/**
+ * One fold per step: from its `=== job › step ===` header, or a `▸ Run` group when gh cannot name the steps, to the
+ * next one.
+ */
+function stepFolds(lines) {
+	const folds = [];
+	let start;
+	const close = end => {
+		if (start !== undefined && end > start) {
+			folds.push({ start, end });
+		}
+	};
+	lines.forEach((line, index) => {
+		const header = /^=== .+ ===$/.test(line);
+		if (header || line.startsWith('\u25b8 Run ')) {
+			// The blank line before a header stays outside.
+			close(index - (header ? 2 : 1));
+			start = index;
+		}
+	});
+	let end = lines.length - 1;
+	while (end > 0 && !lines[end]) {
+		end--;
+	}
+	close(end);
+	return folds;
+}
+
+module.exports = { stepFolds, SCHEME, LogStore, logLocation, parseLogQuery, formatBytes };

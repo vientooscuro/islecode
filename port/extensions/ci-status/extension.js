@@ -7,7 +7,8 @@ const path = require('path');
 const { createGh, MESSAGES } = require('./lib/gh');
 const { Controller } = require('./lib/controller');
 const { Poller } = require('./lib/poller');
-const { LogStore, SCHEME, logLocation } = require('./lib/logs');
+const { LogStore, SCHEME, logLocation, stepFolds } = require('./lib/logs');
+const { createExplain } = require('./lib/explain');
 const { statusText } = require('./lib/model');
 const { slug } = require('./lib/remotes');
 
@@ -27,6 +28,7 @@ function settings() {
 		logMaxBytes: clamp(config.get('logMaxSizeMB'), 1, 500, 10) * 1024 * 1024,
 		notify: config.get('notifyOnFailure') ?? true,
 		statusBar: config.get('statusBar') ?? true,
+		problems: config.get('problems') ?? true,
 		ghPath: config.get('ghPath') || 'gh',
 	};
 }
@@ -67,7 +69,24 @@ exports.activate = context => {
 		onFailure: run => void notifyFailure(run),
 	});
 	const poller = new Poller({ refresh: () => controller.refresh(), intervals: () => settings() });
-	const provider = new (require('./lib/view').RunsProvider)(controller);
+	let discovered;
+	const explain = createExplain({
+		gh,
+		git: args => execGit(root, args),
+		folder: root,
+		controller,
+		settings,
+		head: async () => gitRepository?.state.HEAD?.commit ?? ((await execGit(root, ['rev-parse', 'HEAD']).catch(() => '')).trim() || undefined),
+		ready: async () => {
+			await discovered;
+			if (controller.repo && !controller.loaded) {
+				await poller.refreshNow();
+			}
+		},
+		openLog: node => openLog(node, false),
+		onChange: () => update(),
+	});
+	const provider = new (require('./lib/view').RunsProvider)(controller, Date.now, explain.failures);
 	const treeView = vscode.window.createTreeView(VIEW, { treeDataProvider: provider, showCollapseAll: true });
 	const status = vscode.window.createStatusBarItem('rscode.ciStatus', vscode.StatusBarAlignment.Left, 40);
 	status.name = 'CI Status';
@@ -109,12 +128,14 @@ exports.activate = context => {
 				Object.assign(status, { text: '$(github) CI', tooltip: `CI Status: loading the runs of ${slug(controller.repo)}` });
 			} else {
 				const { text, tooltip } = statusText(scope, summary);
-				Object.assign(status, { text, tooltip: `${tooltip}${problem ? `\n${problem.message}` : ''}\n${slug(controller.repo)}` });
+				const cause = summary.state === 'failure' && explain.firstCause(summary.run.id);
+				Object.assign(status, { text, tooltip: `${tooltip}${cause ? `\nFirst cause: ${cause}` : ''}${problem ? `\n${problem.message}` : ''}\n${slug(controller.repo)}` });
 			}
 			status.show();
 		}
 		provider.refresh();
 		updateActivity();
+		void explain.sync();
 	}
 
 	function updateActivity() {
@@ -126,10 +147,13 @@ exports.activate = context => {
 		if (!settings().notify) {
 			return;
 		}
+		const why = 'Show CI Failure';
 		const failed = 'View Failed Steps Log';
 		const browser = 'Open in Browser';
-		const choice = await vscode.window.showErrorMessage(`${run.workflow} #${run.number} failed on ${run.branch}: ${run.title}`, failed, browser);
-		if (choice === failed) {
+		const choice = await vscode.window.showErrorMessage(`${run.workflow} #${run.number} failed on ${run.branch}: ${run.title}`, why, failed, browser);
+		if (choice === why) {
+			await explain.showFailure();
+		} else if (choice === failed) {
 			await openLog({ type: 'run', run }, true);
 		} else if (choice === browser) {
 			await vscode.env.openExternal(vscode.Uri.parse(run.url));
@@ -205,7 +229,14 @@ exports.activate = context => {
 		treeView,
 		status,
 		logChanged,
-		{ dispose: () => ((disposed = true), poller.dispose(), logs.dispose()) },
+		{ dispose: () => ((disposed = true), poller.dispose(), logs.dispose(), explain.dispose()) },
+		vscode.languages.registerFoldingRangeProvider({ scheme: SCHEME }, { provideFoldingRanges: document => stepFolds(document.getText().split('\n')).map(fold => new vscode.FoldingRange(fold.start, fold.end)) }),
+		// Closing a failure stops the download of its log.
+		treeView.onDidCollapseElement(({ element }) => explain.failures.cancel({ jobId: element.job?.id, runId: element.type === 'run' ? element.run.id : undefined })),
+		vscode.commands.registerCommand(CMD('showFailure'), () => explain.showFailure()),
+		vscode.commands.registerCommand(CMD('openCause'), node => explain.openCause(node)),
+		vscode.commands.registerCommand(CMD('copySummary'), node => explain.copySummary(node)),
+		vscode.commands.registerCommand(CMD('sendToAgents'), node => explain.sendToAgents(node)),
 		vscode.workspace.registerTextDocumentContentProvider(SCHEME, { onDidChange: logChanged.event, provideTextDocumentContent: uri => logs.text(uri.toString(), uri.query) }),
 		vscode.workspace.onDidCloseTextDocument(document => document.uri.scheme === SCHEME && logs.close(document.uri.toString())),
 		treeView.onDidChangeVisibility(() => updateActivity()),
@@ -293,8 +324,13 @@ exports.activate = context => {
 			gitRepository = repository;
 			let head = repository.state.HEAD?.name;
 			let remotes = remotesOf(repository);
+			let commit = repository.state.HEAD?.commit;
 			disposables.push(
 				repository.state.onDidChange(() => {
+					if (repository.state.HEAD?.commit !== commit) {
+						commit = repository.state.HEAD?.commit;
+						void explain.sync();
+					}
 					const nextRemotes = remotesOf(repository);
 					if (nextRemotes !== remotes) {
 						remotes = nextRemotes;
@@ -311,7 +347,9 @@ exports.activate = context => {
 	}
 
 	update();
-	void controller.discover().then(() => {
+	void explain.hasAgents().then(value => setContext('rscode.ciStatus.agents', value), () => {});
+	discovered = controller.discover();
+	void discovered.then(() => {
 		update();
 		return watchGit().catch(() => {});
 	});
