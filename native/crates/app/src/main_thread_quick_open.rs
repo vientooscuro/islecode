@@ -87,6 +87,8 @@ pub enum Owner {
     MeteredConnection,
     /// Preferences: Select Keymap.
     Keymap,
+    /// New Scratch File, with each item's file extension.
+    Scratch(Vec<String>),
     /// A pick or input of the debug start flow, answered with the picked handle or the typed value.
     Debug(Option<futures::channel::oneshot::Sender<Option<String>>>),
     /// A task picker (run, build, test, terminate, restart).
@@ -265,6 +267,7 @@ impl Workbench {
             Owner::NewFile(_) => self.new_file_picker_event(id, event, window, cx),
             Owner::MeteredConnection => self.metered_connection_picker_event(id, event, window, cx),
             Owner::Keymap => self.keymap_picker_event(id, event, window, cx),
+            Owner::Scratch(_) => self.scratch_picker_event(id, event, window, cx),
             Owner::GoToMatch => self.go_to_match_event(id, event, window, cx),
             Owner::EditorStatus(_) => self.editor_status_event(id, event, window, cx),
             Owner::ResizeColumn(_) => self.resize_column_event(id, event, window, cx),

@@ -396,6 +396,7 @@
 			{"command":"editor.action.sourceAction","mac":"cmd+n","win":"alt+insert","linux":"alt+insert","when":"config.rscode.keymap == 'idea' && editorHasCodeActionsProvider && editorTextFocus && !editorReadonly && !suggestWidgetVisible && !commentEditorFocused && !isMergeEditor && !scmRepository && !notebookEditorFocused && !isCompositeNotebook"},
 			{"command":"explorer.newFile","mac":"ctrl+alt+n","win":"ctrl+alt+insert","linux":"ctrl+alt+insert","when":"config.rscode.keymap == 'idea' && filesExplorerFocus && foldersViewVisible && !inputFocus"},
 			{"command":"workbench.action.files.newUntitledFile","mac":"shift+cmd+n","win":"ctrl+shift+alt+insert","linux":"ctrl+shift+alt+insert","when":"config.rscode.keymap == 'idea' && !terminalFocus"},
+			{"command":"rscode.scratch.new","mac":"shift+cmd+n","win":"ctrl+shift+alt+insert","linux":"ctrl+shift+alt+insert","when":"config.rscode.keymap == 'idea' && config.rscode.design == 'islands' && !terminalFocus"},
 			{"command":"editor.action.insertSnippet","mac":"cmd+j","win":"ctrl+j","linux":"ctrl+j","when":"config.rscode.keymap == 'idea' && editorTextFocus && !editorReadonly"},
 			{"command":"editor.action.surroundWithSnippet","linux":"ctrl+alt+t","when":"config.rscode.keymap == 'idea' && editorTextFocus && !editorReadonly && editorHasSelection"},
 			{"command":"editor.action.surroundWithSnippet","mac":"alt+cmd+t","win":"ctrl+alt+t","linux":"ctrl+shift+alt+b","when":"config.rscode.keymap == 'idea' && editorTextFocus && !editorReadonly && editorHasSelection"},

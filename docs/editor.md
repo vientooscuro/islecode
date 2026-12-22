@@ -59,6 +59,8 @@ Undo is one service for the window (`app/src/undo_redo.rs`). A model pushes its 
 
 Hover, completion, code actions, rename and the others are requests to the extension host. The workbench asks through `app/src/host_sync.rs::call` and draws the answer: `app/src/workbench/content_hover.rs`, `app/src/workbench/suggest_controller.rs`, `app/src/workbench/code_actions.rs`, `app/src/workbench/rename.rs`. Request timing follows upstream's debounce (`app/src/language_feature_debounce.rs`).
 
+In the Islands design an extension's hover also carries the documentation card of `app/src/workbench/content_hover/documentation.rs`. It asks for the definition beside the hover providers and is added when it arrives. The header and footer sit inside the first and last rows with an extension's text, so the parts keep their count and focus order.
+
 A late answer is handled as the feature's upstream controller handles it: dropped after a version check, or moved through the model's edit log. A request made with `app/src/host_sync.rs::call_cancellable` is cancelled in the host when its receiver is dropped.
 
 ## The budget

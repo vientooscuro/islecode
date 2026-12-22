@@ -54,6 +54,8 @@ pub struct ExplorerState {
     /// A centered reveal asked for before the tree's first layout, which waits for its height.
     pub reveal_after_layout: bool,
     pub find: ExplorerFind,
+    /// The Islands design's External Libraries and Scratches and Consoles.
+    pub blocks: crate::project_blocks::ProjectBlocks,
     pub type_navigation: super::type_navigation::TypeNavigation,
     /// `explorerResourceAvailableEditorIds` of the focused item, by its path. explorerView.ts `setContextKeys` resolves
     /// them when the focus moves and before the context menu shows, not on every read of the keys: a frame takes the
@@ -83,8 +85,8 @@ pub struct RootDrop {
 }
 
 impl ExplorerState {
-    pub fn new(cx: &mut gpui::App) -> Self {
-        ExplorerState { focus: cx.focus_handle().tab_stop(true), input: InputView::default(), input_focus: cx.focus_handle(), edit: None, drop_target: None, root_drop: None, expand_timer: None, scroll: ScrollHandle::new(), reveal_after_layout: false, find: ExplorerFind::new(cx), type_navigation: Default::default(), available_editor_ids: Default::default(), #[cfg(test)] editor_ids_lookups: Default::default() }
+    pub fn new(scratches: PathBuf, cx: &mut gpui::App) -> Self {
+        ExplorerState { blocks: crate::project_blocks::ProjectBlocks::new(scratches), focus: cx.focus_handle().tab_stop(true), input: InputView::default(), input_focus: cx.focus_handle(), edit: None, drop_target: None, root_drop: None, expand_timer: None, scroll: ScrollHandle::new(), reveal_after_layout: false, find: ExplorerFind::new(cx), type_navigation: Default::default(), available_editor_ids: Default::default(), #[cfg(test)] editor_ids_lookups: Default::default() }
     }
 }
 
@@ -181,6 +183,7 @@ impl Workbench {
             if let Some(tree) = workbench.folder.as_mut() {
                 tree.collapse_folders();
             }
+            workbench.explorer.blocks.collapse_all();
             cx.notify();
             Outcome::done()
         });
@@ -377,6 +380,7 @@ impl Workbench {
             context.insert("treeElementHasChild".into(), json!(focused_row.has_child));
             context.insert("treeElementHasParent".into(), json!(row.depth > 1));
         }
+        self.block_row_context(context);
         // Without a focused row the keys describe the last workspace folder, a root.
         // A workspace without folders has no root to describe.
         let Some(stat) = tree.focused.clone().or_else(|| tree.workspace.folders.last().map(|folder| folder.fs_path().to_path_buf())) else { return };
@@ -877,6 +881,9 @@ impl Workbench {
 
     /// `moveFileToTrashHandler` and `deleteFileHandler`: the selection without the workspace folders.
     fn delete_explorer_items(&mut self, use_trash: bool, window: &mut Window, cx: &mut Context<Self>) -> Outcome {
+        if self.delete_focused_block_row(use_trash, window, cx) {
+            return Outcome::done();
+        }
         let Some(tree) = self.folder.as_ref() else { return Outcome::done() };
         let stats: Vec<PathBuf> = tree.context(true, false).into_iter().filter(|stat| !tree.is_root(stat)).collect();
         if stats.is_empty() {
@@ -1545,7 +1552,7 @@ fn collect_merge_file_edits(source: &Path, target: &Path, copy: bool, edits: &mu
 
 /// `deleteFiles`: asks about unsaved changes, then for confirmation (`explorer.confirmDelete`), then deletes;
 /// a failure offers to delete permanently, or to retry.
-async fn delete_files(workbench: WeakEntity<Workbench>, cx: &mut AsyncWindowContext, items: Vec<(PathBuf, files::Resource, bool)>, mut use_trash: bool) {
+pub(super) async fn delete_files(workbench: WeakEntity<Workbench>, cx: &mut AsyncWindowContext, items: Vec<(PathBuf, files::Resource, bool)>, mut use_trash: bool) {
     let deleted: Vec<Deleted> = items.iter().map(|(path, _, is_dir)| Deleted { name: file_name(path), is_dir: *is_dir }).collect();
     let mut skip_confirm = false;
     let mut ignore_if_not_exists = false;

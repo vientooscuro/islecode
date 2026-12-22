@@ -147,6 +147,11 @@ impl FileIconTheme {
         self.icon(self.definition_id("", language_id, kind)?, font_size, line_height, foreground)
     }
 
+    /// An icon of the theme that no file or folder is given, by its definition's id.
+    pub fn named_icon(&self, id: &str, line_height: f32, foreground: Rgba) -> Option<Div> {
+        self.definitions.contains_key(id).then(|| self.icon(id, 13., line_height, foreground)).flatten()
+    }
+
     fn icon(&self, id: &str, font_size: f32, line_height: f32, foreground: Rgba) -> Option<Div> {
         let definition = &self.definitions[id];
         let label_box = || div().relative().w(px(16.)).h(px(line_height)).flex_none();

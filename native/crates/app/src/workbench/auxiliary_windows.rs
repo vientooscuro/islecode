@@ -592,11 +592,11 @@ impl Workbench {
         let hover = self.hover_widget(window, cx);
         let mut overlays: Vec<AnyElement> = Vec::new();
         overlays.extend(quick_input.map(|widget| super::webview_panels::over_webviews(div().absolute().top_0().left_0().child(widget))));
-        overlays.extend(context_menu.map(super::webview_panels::over_webviews));
+        overlays.extend(context_menu.map(|menu| gpui::deferred(menu).with_priority(2).into_any_element()));
         overlays.extend(dialog.map(super::webview_panels::over_webviews));
         overlays.extend(action_widget.map(super::webview_panels::over_webviews));
         // As the main window's, above the overlays it belongs to (a dialog's close button) and the webviews.
-        overlays.extend(hover.map(super::webview_panels::over_webviews));
+        overlays.extend(hover.map(|hover| gpui::deferred(hover).with_priority(2).into_any_element()));
         overlays
     }
 

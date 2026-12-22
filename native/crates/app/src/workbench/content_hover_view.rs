@@ -198,6 +198,7 @@ impl Workbench {
         let focused_part = self.focused_hover_part_index(window);
         let focused_stop = self.focused_hover_stop(window);
         let stop_in = |index: usize| focused_stop.filter(|(part, _)| *part == index).map(|(_, stop)| stop);
+        let card = shown.documentation().and_then(|documentation| Some((documentation, super::content_hover::documentation::card_rows(&parts)?)));
         let mut rows = Vec::new();
         for (index, part) in parts.iter().enumerate() {
             let stop = stop_in(index);
@@ -221,7 +222,17 @@ impl Workbench {
                 }
             };
             let copy_text = part.copy_content.clone().unwrap_or(copy_text);
-            rows.push(self.hover_row_with_copy(row, index, copy_text, focused_part == Some(index), stop == Some(PartStop::Copy), cx));
+            let row = self.hover_row_with_copy(row, index, copy_text, focused_part == Some(index), stop == Some(PartStop::Copy), cx);
+            // The Islands card adds to the extensions' rows, so the parts keep their count and focus order.
+            rows.push(match card {
+                Some((documentation, (first, last))) if (first..=last).contains(&index) => div()
+                    .flex()
+                    .flex_col()
+                    .when(index == first, |card| card.child(self.documentation_header(documentation, stop, font.line_height, cx)))
+                    .child(div().pl(px(4.)).child(row))
+                    .when(index == last, |card| card.child(self.documentation_footer(documentation, stop, font.line_height, cx))),
+                _ => row,
+            });
         }
         let first_marker = parts.iter().find_map(|part| match &part.content {
             PartContent::Marker(marker) => Some(marker.clone()),

@@ -1,6 +1,8 @@
 //! contentHoverController.ts, contentHoverWidgetWrapper.ts and hoverOperation.ts: the hover over the editor's
 //! text, from the problem markers and unicode highlights under the mouse and the extensions' hover providers.
 
+pub(super) mod documentation;
+
 use std::cell::Cell;
 use std::collections::HashMap;
 use std::rc::Rc;
@@ -75,6 +77,10 @@ pub(super) enum PartStop {
     Copy,
     ViewProblem,
     QuickFix,
+    /// The Islands documentation card's link, Edit Source and More.
+    DocumentationModule,
+    DocumentationSource,
+    DocumentationMore,
 }
 
 /// `HoverRangeAnchor` on one model line: the chars `start..end`, or the empty range at a position.
@@ -134,6 +140,7 @@ struct Operation {
     state: State,
     pending_providers: usize,
     parts: Vec<Part>,
+    documentation: Option<documentation::Documentation>,
     serial: usize,
     _tasks: Vec<Task<()>>,
 }
@@ -191,6 +198,7 @@ pub(super) enum PartContent {
 pub(super) struct Shown {
     pub anchor: Anchor,
     pub parts: Vec<Part>,
+    documentation: Option<documentation::Documentation>,
     complete: bool,
     keyboard: bool,
     initial_mouse: Option<Point<f32>>,
@@ -409,6 +417,7 @@ impl Workbench {
     }
 
     pub(super) fn register_content_hover_commands(&mut self) {
+        self.register_documentation_commands();
         // hoverActions.ts ShowOrFocusHoverAction: `focus` is noAutoFocus, focusIfVisible (the default),
         // autoFocusImmediately, or `true` for autoFocusImmediately.
         self.commands.register("editor.action.showHover", |workbench, args, window, cx| {
@@ -581,6 +590,7 @@ impl Workbench {
         let Some(shown) = &self.content_hover.shown else { return Vec::new() };
         let mut parts: Vec<&Part> = shown.parts.iter().collect();
         parts.sort_by_key(|part| (part.participant, part.ordinal));
+        let card = shown.documentation.as_ref().and_then(|documentation| Some((documentation, documentation::card_rows(&parts)?)));
         let mut stops = Vec::new();
         let Some(part) = parts.get(index) else {
             // The status bar, of the first marker.
@@ -593,6 +603,9 @@ impl Workbench {
             }
             return stops;
         };
+        if card.as_ref().is_some_and(|(documentation, (first, _))| *first == index && documentation.module.is_none()) {
+            stops.push(PartStop::DocumentationModule);
+        }
         match &part.content {
             PartContent::Markdown(contents) => {
                 if part.source.as_ref().is_some_and(|source| source.supports(1) || source.supports(-1)) {
@@ -609,6 +622,9 @@ impl Workbench {
             PartContent::ColorPicker | PartContent::InlineCompletions => return stops,
         }
         stops.push(PartStop::Copy);
+        if card.is_some_and(|(_, (_, last))| last == index) {
+            stops.extend([PartStop::DocumentationSource, PartStop::DocumentationMore]);
+        }
         stops
     }
 
@@ -647,7 +663,7 @@ impl Workbench {
             }
             (PartStop::ViewProblem, _) => self.view_problem_from_hover(&marker.expect("the status bar's marker"), window, cx),
             (PartStop::QuickFix, _) => self.show_marker_quick_fixes(cx),
-            _ => return false,
+            (stop, _) => return self.run_documentation_stop(stop, window, cx),
         }
         true
     }
@@ -772,8 +788,9 @@ impl Workbench {
         }
         let parts = shown.parts.iter().filter(|part| part.start.column <= anchor.start && part.end.column >= anchor.end).cloned().collect();
         let complete = shown.complete;
+        let documentation = shown.documentation.clone();
         let scroll = self.editor_scroll(anchor.model_id);
-        self.set_content_hover_result(Some(Shown { anchor, parts, complete, keyboard: source == HoverSource::Keyboard, initial_mouse: mouse, closest_distance: None, scroll }), cx);
+        self.set_content_hover_result(Some(Shown { anchor, parts, documentation, complete, keyboard: source == HoverSource::Keyboard, initial_mouse: mouse, closest_distance: None, scroll }), cx);
         self.start_hover_operation(anchor, mode, source, focus, false, mouse, cx);
         true
     }
@@ -807,7 +824,7 @@ impl Workbench {
         self.content_hover.serial += 1;
         let serial = self.content_hover.serial;
         let state = if mode == Mode::Delayed { State::FirstWait } else { State::WaitingForAsync };
-        self.content_hover.operation = Some(Operation { anchor, source, insist, focus, initial_mouse: mouse, state, pending_providers: 0, parts: Vec::new(), serial, _tasks: Vec::new() });
+        self.content_hover.operation = Some(Operation { anchor, source, insist, focus, initial_mouse: mouse, state, pending_providers: 0, parts: Vec::new(), documentation: None, serial, _tasks: Vec::new() });
         if mode == Mode::Immediate {
             self.trigger_async_hover(serial, cx);
             self.trigger_sync_hover(serial, cx);
@@ -840,6 +857,7 @@ impl Workbench {
     fn trigger_async_hover(&mut self, serial: usize, cx: &mut Context<Self>) {
         let Some((anchor, source)) = self.operation(serial).map(|operation| (operation.anchor, operation.source)) else { return };
         let mut calls = Vec::new();
+        let mut documentation = None;
         let mut color_hover = None;
         if let Some(editor) = self.hover_editor(anchor.model_id) {
             let uri = editor.document().uri();
@@ -851,6 +869,9 @@ impl Workbench {
                 let args = vec![json!(registration.handle), uri.clone(), position.clone(), json!({})];
                 let source = ProviderHover { handle: registration.handle, position: position.clone(), hover: Value::Null };
                 calls.push((ordinal, source, self.host.call_cancellable("ExtHostLanguageFeatures", "$provideHover", args)));
+            }
+            if !calls.is_empty() {
+                documentation = self.request_documentation(serial, anchor, position, cx);
             }
             // hoverColorPickerParticipant.ts `computeAsync`: the color decoration at the anchor.
             let position = Position::new(anchor.line, anchor.start);
@@ -875,7 +896,7 @@ impl Workbench {
         }
         let Some(operation) = self.operation(serial) else { return };
         operation.pending_providers = tasks.len();
-        operation._tasks.extend(tasks);
+        operation._tasks.extend(tasks.into_iter().chain(documentation));
         if operation.state == State::FirstWait {
             operation.state = State::SecondWait;
         }
@@ -973,6 +994,7 @@ impl Workbench {
         }
         let anchor = operation.anchor;
         let mut parts = operation.parts.clone();
+        let documentation = operation.documentation.clone();
         if operation.state == State::WaitingForAsyncShowingLoading {
             let (start, end) = (Position::new(anchor.line, anchor.start), Position::new(anchor.line, anchor.end));
             parts.push(Part { participant: Participant::Markdown, ordinal: LOADING_ORDINAL, start, end, content: PartContent::Markdown(vec![json!({ "value": crate::nls::localize_key(Some("vs/editor/contrib/hover/browser/markdownHoverParticipant#modesContentHover.loading"), "Loading...") })]), source: None, copy_content: None });
@@ -980,7 +1002,7 @@ impl Workbench {
         let complete = operation.state == State::Idle;
         let (insist, focus, keyboard, initial_mouse) = (operation.insist, operation.focus, operation.source == HoverSource::Keyboard, operation.initial_mouse);
         let scroll = self.editor_scroll(anchor.model_id);
-        let result = || Shown { anchor, parts: parts.clone(), complete, keyboard, initial_mouse, closest_distance: None, scroll };
+        let result = || Shown { anchor, parts: parts.clone(), documentation: documentation.clone(), complete, keyboard, initial_mouse, closest_distance: None, scroll };
         if !self.content_hover.shown.as_ref().is_some_and(|shown| shown.complete) {
             self.set_content_hover_result(Some(result()), cx);
             self.content_hover.focus_on_show |= focus;

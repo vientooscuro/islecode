@@ -113,7 +113,7 @@ fn show_markdown(workbench: &gpui::Entity<Workbench>, cx: &mut gpui::VisualTestC
         let (start, end) = (Position::new(0, 0), Position::new(0, 4));
         let part = Part { participant: Participant::Markdown, ordinal: 0, start, end, content: PartContent::Markdown(vec![json!({ "value": markdown })]), source: None, copy_content: None };
         let anchor = Anchor { model_id, line: 0, start: 0, end: 4 };
-        workbench.set_content_hover_result(Some(Shown { anchor, parts: vec![part], complete: true, keyboard: true, initial_mouse: None, closest_distance: None, scroll: (0., 0.) }), cx);
+        workbench.set_content_hover_result(Some(Shown { anchor, parts: vec![part], documentation: None, complete: true, keyboard: true, initial_mouse: None, closest_distance: None, scroll: (0., 0.) }), cx);
     });
     for _ in 0..3 {
         cx.update(|window, _| window.refresh());
@@ -205,7 +205,7 @@ fn the_copy_button_copies_a_links_url(cx: &mut TestAppContext) {
         let anchor = Anchor { model_id: editor.model_id, line: 0, start: 0, end: 4 };
         let parts = workbench.link_hover_parts(editor, anchor);
         assert_eq!(parts.len(), 1, "the worker finds the link");
-        workbench.set_content_hover_result(Some(Shown { anchor, parts, complete: true, keyboard: true, initial_mouse: None, closest_distance: None, scroll: (0., 0.) }), cx);
+        workbench.set_content_hover_result(Some(Shown { anchor, parts, documentation: None, complete: true, keyboard: true, initial_mouse: None, closest_distance: None, scroll: (0., 0.) }), cx);
     });
     for _ in 0..3 {
         cx.update(|window, _| window.refresh());
@@ -869,7 +869,7 @@ fn a_tall_hover_above_a_line_sits_flush_with_the_line(cx: &mut TestAppContext) {
         let (start, end) = (Position::new(anchor_line, 0), Position::new(anchor_line, 4));
         let part = Part { participant: Participant::Markdown, ordinal: 0, start, end, content: PartContent::Markdown(vec![json!({ "value": markdown })]), source: None, copy_content: None };
         let anchor = Anchor { model_id, line: anchor_line, start: 0, end: 4 };
-        workbench.set_content_hover_result(Some(Shown { anchor, parts: vec![part], complete: true, keyboard: true, initial_mouse: None, closest_distance: None, scroll: (0., 0.) }), cx);
+        workbench.set_content_hover_result(Some(Shown { anchor, parts: vec![part], documentation: None, complete: true, keyboard: true, initial_mouse: None, closest_distance: None, scroll: (0., 0.) }), cx);
     });
     for _ in 0..4 {
         cx.update(|window, _| window.refresh());

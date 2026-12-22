@@ -214,7 +214,10 @@ export const mapping: Record<string, Rule | Rule[]> = {
 	],
 	Generate: { command: 'editor.action.sourceAction', when: `editorHasCodeActionsProvider && ${ENTER}`, keepDefault: true },
 	NewElementSamePlace: { command: 'explorer.newFile', when: EXPLORER },
-	NewScratchFile: { command: 'workbench.action.files.newUntitledFile', when: ANYWHERE },
+	NewScratchFile: [
+		{ command: 'workbench.action.files.newUntitledFile', when: ANYWHERE },
+		{ command: 'rscode.scratch.new', when: "config.rscode.design == 'islands'" },
+	],
 	InsertLiveTemplate: { command: 'editor.action.insertSnippet', when: EDIT },
 	SurroundWith: { command: 'editor.action.surroundWithSnippet', when: SELECTION },
 	SurroundWithLiveTemplate: { command: 'editor.action.surroundWithSnippet', when: SELECTION },

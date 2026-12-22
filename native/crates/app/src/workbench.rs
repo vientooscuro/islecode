@@ -148,6 +148,7 @@ mod input_box_view;
 mod keybindings_editor_view;
 mod keyboard;
 pub mod keymap_picker;
+pub(crate) mod project_blocks_view;
 mod markdown_document;
 mod markdown_view;
 mod text_selection;
@@ -868,7 +869,8 @@ impl Render for Workbench {
             .children(notifications.map(webview_panels::over_webviews))
             .children(accessible_view.map(webview_panels::over_webviews))
             .children(self.symbol_form(window, cx).map(webview_panels::over_webviews))
-            .children(context_menu.map(webview_panels::over_webviews))
+            // Above the content widgets too: the documentation card opens a menu.
+            .children(context_menu.map(|menu| gpui::deferred(menu).with_priority(2)))
             .children(dialog.map(webview_panels::over_webviews))
             .children(action_widget.map(webview_panels::over_webviews))
             // Above the editor's deferred content widgets (priority 1), as the debug hover's eye button's "Click to expand".
@@ -908,6 +910,7 @@ impl Render for Workbench {
 impl Workbench {
     pub fn new(theme: Theme, app_root: PathBuf, workspace: Option<Workspace>, languages: Languages, settings: Arc<Mutex<Settings>>, host: HostSync, cx: &mut Context<Self>) -> Self {
         let accessibility = accessibility::AccessibilityState::new(&app_root, cx);
+        let scratches = settings.lock().unwrap().user_home().join("scratches");
         let mut workbench = Workbench {
             theme,
             color_themes: Vec::new(),
@@ -1069,7 +1072,7 @@ impl Workbench {
             smooth_scrolling: None,
             quick_inputs: quick_input_view::QuickInputs::new(cx),
             quick_access: quick_access::QuickAccess::default(),
-            explorer: explorer_actions::ExplorerState::new(cx),
+            explorer: explorer_actions::ExplorerState::new(scratches, cx),
             side_bar_view: search_view::SideBarView::Explorer,
             search: search_view::SearchView::new(cx),
             list_scrolls: Default::default(),
@@ -1324,6 +1327,7 @@ impl Workbench {
         workbench.register_view_focus_commands();
         workbench.register_part_navigation_commands();
         workbench.register_islands_commands();
+        workbench.register_project_block_commands();
         workbench.register_xcode_navigation();
         workbench.register_tool_window_commands();
         workbench.register_keymap_commands();
@@ -2261,8 +2265,11 @@ impl Workbench {
             _ => None,
         };
         let has_folder_icons = self.file_icons.as_ref().is_some_and(FileIconTheme::has_folder_icons);
-        let active: Vec<usize> = tree_rows.iter().enumerate().filter(|(_, row)| tree.focused.as_ref() == Some(&row.path) || tree.selected.contains(&row.path)).map(|(index, _)| index).collect();
-        let guides = self.tree_guides(list_scroll::ListId::Explorer, tree_rows.iter().map(|row| row.depth).collect(), &active, window);
+        let blocks = self.project_block_rows();
+        let focused_block = self.focused_block_row();
+        let active: Vec<usize> = tree_rows.iter().enumerate().filter(|(_, row)| tree.focused.as_ref() == Some(&row.path) || tree.selected.contains(&row.path)).map(|(index, _)| index).chain(focused_block.map(|index| tree_rows.len() + index)).collect();
+        let depths = tree_rows.iter().map(|row| row.depth).chain(blocks.iter().map(|row| row.depth)).collect();
+        let guides = self.tree_guides(list_scroll::ListId::Explorer, depths, &active, window);
         // abstractTree.ts `AbstractFindController`: its 30px paddingTop keeps the sticky rows away while find is open.
         let sticky = if self.explorer.find.is_open() { Vec::new() } else { self.tree_sticky_rows(list_scroll::ListId::Explorer, &tree_rows.iter().map(|row| row.depth).collect::<Vec<_>>()) };
         let sticky_rows: Vec<_> = sticky.iter().map(|sticky| (sticky.index, tree_rows[sticky.index].clone())).collect();
@@ -2465,11 +2472,18 @@ impl Workbench {
                 })
         };
         // listView.ts renders only the rows in the viewport, which the window's height bounds; padding stands for the rest.
-        let first = ((-scroll_offset / row_height) as usize).min(tree_rows.len());
-        let last = (first + (f32::from(window.viewport_size().height) / row_height) as usize + 2).min(tree_rows.len());
-        let (above, below, height) = (px(first as f32 * row_height), px((tree_rows.len() - last) as f32 * row_height), px(tree_rows.len() as f32 * row_height));
-        let rows: Vec<_> = (first..last).map(|index| render_row((index, tree_rows[index].clone()), false)).collect();
+        let count = tree_rows.len() + blocks.len();
+        let first = ((-scroll_offset / row_height) as usize).min(count);
+        let last = (first + (f32::from(window.viewport_size().height) / row_height) as usize + 2).min(count);
+        let (above, below, height) = (px(first as f32 * row_height), px((count - last) as f32 * row_height), px(count as f32 * row_height));
+        let tree_end = last.min(tree_rows.len());
+        let mut rows: Vec<_> = (first.min(tree_end)..tree_end).map(|index| render_row((index, tree_rows[index].clone()), false).into_any_element()).collect();
         let sticky_elements = sticky_rows.into_iter().map(|row| render_row(row, true).into_any_element()).collect();
+        let block_inset = twistie_left - 11. - self.project_block_outdent();
+        rows.extend((first.max(tree_rows.len())..last).map(|index| {
+            let row = index - tree_rows.len();
+            self.project_block_row(index, &blocks[row], (focused_block == Some(row), tree_focused), guides.row(index, block_inset), cx)
+        }));
         let sticky_container = self.tree_sticky_container(list_scroll::ListId::Explorer, &sticky, sticky_elements, cx);
         // explorerView.ts `setEditable`: no horizontal scrolling while a name is edited.
         let horizontal = self.horizontal_scrolling(list_scroll::ListId::Explorer) && self.explorer.edit.is_none();
@@ -2500,7 +2514,7 @@ impl Workbench {
                         false => div().flex_none().relative().h(height).children(rows.into_iter().zip(first..).map(|(row, index)| div().absolute().top(px(index as f32 * row_height)).left_0().right_0().h(px(row_height)).flex().flex_col().child(row))),
                     })
                     .child(self.explorer_empty_area(cx)),
-                ).child(self.list_scroll_layer(list_scroll::ListId::Explorer, cx)).children(sticky_container).children(self.high_contrast_list_outline(tree_focused, tree.focused.is_some())).children(self.explorer_find_widget(window, cx)).into_any_element() }
+                ).child(self.list_scroll_layer(list_scroll::ListId::Explorer, cx)).children(sticky_container).children(self.high_contrast_list_outline(tree_focused, tree.focused.is_some() || focused_block.is_some())).children(self.explorer_find_widget(window, cx)).into_any_element() }
     }
 
     /// The Explorer's `ViewPaneContainer`: Open Editors while shown, the folder's or the empty window's view, Outline

@@ -75,6 +75,9 @@ impl Workbench {
 
     /// Runs one of `EXPLORER_LIST_COMMANDS`; `navigate` then reveals the focused row at the nearest edge.
     pub(super) fn run_explorer_list_command(&mut self, id: &str, window: &mut Window, cx: &mut Context<Self>) {
+        if self.run_block_list_command(id, window, cx) {
+            return;
+        }
         let Some(tree) = self.folder.as_mut() else { return };
         let rows = tree.rows();
         if rows.is_empty() {

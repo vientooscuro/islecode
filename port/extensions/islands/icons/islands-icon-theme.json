@@ -24,6 +24,9 @@
 		"json": {
 			"iconPath": "./json.svg"
 		},
+		"libraries": {
+			"iconPath": "./libraries.svg"
+		},
 		"markdown": {
 			"iconPath": "./markdown.svg"
 		},
@@ -32,6 +35,9 @@
 		},
 		"rust": {
 			"iconPath": "./rust.svg"
+		},
+		"scratches": {
+			"iconPath": "./scratches.svg"
 		},
 		"shell": {
 			"iconPath": "./shell.svg"

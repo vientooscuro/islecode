@@ -244,6 +244,7 @@ impl Workbench {
         let first_changed = tree.workspace.folders.first().map(uri) != workspace.folders.first().map(uri);
         tree.workspace = workspace.clone();
         tree.invalidate_rows();
+        self.explorer.blocks.forget_libraries();
         self.cancel_agent_jobs();
         self.host.send_workspace_data(&workspace);
         self.configuration_changed(change, before, cx);
