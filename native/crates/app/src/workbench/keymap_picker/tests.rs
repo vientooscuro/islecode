@@ -362,9 +362,9 @@ fn a_tool_window_key_closes_its_own_card() {
     let git = context("idea", &["listFocus", "panelFocus", "rscode.gitWindowFocus"]);
     assert_eq!(["cmd+r", "cmd+9", "shift+escape"].map(|key| press(&resolver, &git, key)), ["rscode.git.refresh", "rscode.toolWindow.git", "workbench.action.closePanel"]);
     let mut push = context("idea", EDITOR);
-    assert_eq!(press(&resolver, &push, "cmd+shift+k"), "git.push");
+    assert_eq!(press(&resolver, &push, "ctrl+shift+k"), "git.push");
     push.insert("config.rscode.design".into(), json!("islands"));
-    assert_eq!(press(&resolver, &push, "cmd+shift+k"), "rscode.git.push");
+    assert_eq!(press(&resolver, &push, "ctrl+shift+k"), "rscode.git.push");
 }
 
 #[test]

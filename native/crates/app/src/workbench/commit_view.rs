@@ -99,7 +99,8 @@ pub(super) fn keybindings() -> Vec<Keybinding> {
         ("cmd-k", "workbench.action.terminal.clear", "terminalFocus && !accessibilityModeEnabled && terminalProcessSupported"),
         #[cfg(target_os = "macos")]
         ("cmd-k", "workbench.action.terminal.clear", "terminalFocus && !accessibilityModeEnabled && terminalHasBeenCreated"),
-        ("secondary-shift-k", PUSH, "!terminalFocus"),
+        // Cmd+Shift+K is Clean Build Folder on macOS.
+        ("ctrl-shift-k", PUSH, "!terminalFocus"),
         ("secondary-enter", COMMIT, "commitFocus"),
         ("secondary-alt-k", COMMIT_AND_PUSH, "commitFocus"),
         ("secondary-d", SHOW_DIFF, "commitTreeFocus"),
