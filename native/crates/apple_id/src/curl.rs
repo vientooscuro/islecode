@@ -45,15 +45,7 @@ impl Transport for CurlTransport {
     fn send(&self, request: &Request) -> Result<Response, TransportError> {
         let mut config = config(request, &(self.proxy)(&request.url), self.protocol).ok_or(TransportError::Unreachable)?;
         config.push_str("compressed\nmax-time = 60\n");
-        // `-q` comes first, or curl reads the user's ~/.curlrc, which could log or redirect the request.
-        let mut child = Command::new(CURL)
-            .args(["-q", "--config", "-"])
-            .env_remove("SSLKEYLOGFILE")
-            .stdin(Stdio::piped())
-            .stdout(Stdio::piped())
-            .stderr(Stdio::null())
-            .spawn()
-            .map_err(|_| TransportError::Unreachable)?;
+        let mut child = curl("-").stderr(Stdio::null()).spawn().map_err(|_| TransportError::Unreachable)?;
         // A curl that ended early says why in its exit code.
         let _ = child.stdin.take().expect("piped stdin").write_all(config.as_bytes());
         let mut answer = Zeroizing::new(Vec::new());
@@ -73,14 +65,7 @@ impl Transport for CurlTransport {
         config.push_str("http1.1\nupload-file = \"-\"\nheader = \"Transfer-Encoding:\"\nheader = \"Expect:\"\nspeed-limit = 1\nspeed-time = 60\n");
         option(&mut config, "header", &format!("Content-Length: {length}"));
         let (config_reader, mut config_writer) = std::io::pipe().map_err(|_| TransportError::Unreachable)?;
-        let mut child = Command::new(CURL)
-            .args(["-q", "--config", "/dev/fd/2"])
-            .env_remove("SSLKEYLOGFILE")
-            .stdin(Stdio::piped())
-            .stdout(Stdio::piped())
-            .stderr(config_reader)
-            .spawn()
-            .map_err(|_| TransportError::Unreachable)?;
+        let mut child = curl("/dev/fd/2").stderr(config_reader).spawn().map_err(|_| TransportError::Unreachable)?;
         let _ = config_writer.write_all(config.as_bytes());
         drop(config_writer);
         let mut stdin = child.stdin.take().expect("piped stdin");
@@ -122,6 +107,17 @@ fn outcome(status: ExitStatus, answer: &[u8]) -> Result<Response, TransportError
         Some(5 | 6 | 7 | 35 | 60 | 97) => Err(TransportError::Unreachable),
         _ => Err(TransportError::Interrupted),
     }
+}
+
+/// `-q` comes first, or curl reads the user's ~/.curlrc, which could log or redirect the request. An environment that a
+/// project sets must not choose who can read the session: a company's root belongs in the system's trust store.
+fn curl(config: &str) -> Command {
+    let mut command = Command::new(CURL);
+    command.args(["-q", "--config", config]).stdin(Stdio::piped()).stdout(Stdio::piped());
+    ["SSLKEYLOGFILE", "CURL_CA_BUNDLE", "SSL_CERT_FILE", "SSL_CERT_DIR"].iter().for_each(|name| {
+        command.env_remove(name);
+    });
+    command
 }
 
 /// None when a value would end its line, or its header.
@@ -234,6 +230,15 @@ mod tests {
             assert!(config.lines().any(|found| found == line), "{line}");
         }
         assert!(!config.contains("location"));
+    }
+
+    #[test]
+    fn the_environment_adds_no_root_and_no_key_log() {
+        let command = curl("-");
+        assert_eq!(command.get_args().next().unwrap(), "-q");
+        for name in ["SSLKEYLOGFILE", "CURL_CA_BUNDLE", "SSL_CERT_FILE", "SSL_CERT_DIR"] {
+            assert!(command.get_envs().any(|variable| variable == (name.as_ref(), None)), "{name}");
+        }
     }
 
     #[test]
