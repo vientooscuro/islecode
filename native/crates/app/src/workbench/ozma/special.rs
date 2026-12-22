@@ -303,7 +303,7 @@ mod tests {
         for (surface, text) in [(rgb(0xffffff), rgb(0x25272a)), (rgb(0x191a1c), rgb(0xd5d7dd))] {
             let p = Palette {
                 surface, text, page: surface, header: surface, hover: surface, border: text, card_border: text, focus: text,
-                input: surface, control: text, muted: text, accent: text, link: text, on_accent: surface, selected: surface,
+                input: surface, input_focused: surface, field_line: text, focus_line: text, error_line: text, control: text, muted: text, accent: text, link: text, on_accent: surface, selected: surface,
             };
             let option = json!({"background":"#e0234e","foreground":"#e0234e"});
             let (fill, ink, _) = chip_colors(&p, &option, true, false);

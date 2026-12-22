@@ -646,7 +646,7 @@ impl Workbench {
             .into_any_element()
     }
 
-    pub(in crate::workbench::ozma) fn ozma_input(&self, view: &View, window: &Window, cx: &mut Context<Self>) -> AnyElement {
+    pub(in crate::workbench::ozma) fn ozma_input(&self, view: &View, window: &Window, cx: &mut Context<Self>) -> Option<AnyElement> {
         let edit = view.text_edit.as_ref();
         let label = edit
             .and_then(|e| {
@@ -658,7 +658,7 @@ impl Workbench {
                     .or_else(|| m.column_info[e.target.col]["name"].as_str())
             })
             .unwrap_or("Field");
-        let Some(edit) = edit else { return self.ozma_input_field(view, window, cx) };
+        let Some(edit) = edit else { return Some(self.ozma_input_field(view, window, cx)) };
         let hint = if edit.multiline {
             if cfg!(target_os = "macos") { "⌘↵" } else { "Ctrl+Enter" }
         } else {
@@ -689,7 +689,7 @@ impl Workbench {
         // Enter, Escape and a click elsewhere finish a line of text. A bar would only push the page down.
         let place = view.design.native() && !edit.expanded && (edit.inline || view.inline_note());
         if place && !edit.multiline {
-            return div().into_any_element();
+            return None;
         }
         let p = self.ozma_palette();
         let caption = div().flex_1().truncate().when(place, |d| d.pr(px(SMALL)).text_color(p.muted)).child(format!("{label} · {kind}"));
@@ -711,7 +711,7 @@ impl Workbench {
         bar = bar
             .child(self.ozma_button("ozma-cancel", "Cancel", false, cx, |wb, w, cx| wb.ozma_finish_input(None, w, cx)))
             .child(self.ozma_button("ozma-apply", format!("Apply  {hint}"), true, cx, |wb, w, cx| wb.ozma_finish_input(Some(false), w, cx)));
-        div()
+        let editor = div()
             .id("ozma-editor")
             .flex()
             .flex_col()
@@ -731,7 +731,8 @@ impl Workbench {
                     d.child(self.ozma_input_field(view, window, cx))
                 }
             })
-            .into_any_element()
+            .into_any_element();
+        Some(editor)
     }
 }
 

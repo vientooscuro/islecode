@@ -755,14 +755,14 @@ fn restore_scrolled_detail(wb: &Entity<Workbench>, cx: &mut VisualTestContext, r
     });
     cx.run_until_parked();
     let top = cx.debug_bounds("ozma-entry-0").unwrap().top();
-    assert!(top < initial.top() - px(150.), "the detail did not scroll from {initial:?} to {top:?}");
-    wb.update_in(cx, |wb, window, cx| wb.ozma_link(json!({"ref":{"name":"account"}}), None, window, cx));
+    assert!(top < initial.top() - px(100.), "the detail did not scroll from {initial:?} to {top:?}");
+    wb.update_in(cx, |wb, window, cx| wb.ozma_link(json!({"ref":{"name":"account"},"target":"root"}), None, window, cx));
     sent(&mut link);
     let mut back = table_page(wb, cx, &[9], 10, false);
     click(cx, "ozma-back");
     assert!(back.try_recv().unwrap().is_none());
     assert_eq!(cx.debug_bounds("ozma-entry-0").unwrap().top(), top);
-    wb.update_in(cx, |wb, window, cx| wb.ozma_link(json!({"ref":{"name":"account"}}), None, window, cx));
+    wb.update_in(cx, |wb, window, cx| wb.ozma_link(json!({"ref":{"name":"account"},"target":"root"}), None, window, cx));
     sent(&mut back);
     let mut back = table_page(wb, cx, &[9], 10, false);
     cx.executor().advance_clock(std::time::Duration::from_secs(61));

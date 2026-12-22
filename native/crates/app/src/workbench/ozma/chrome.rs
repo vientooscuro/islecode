@@ -137,7 +137,7 @@ impl Workbench {
         let scrim = gpui::rgba(if self.theme.kind.is_light() { 0x1018202e } else { 0x0000006b });
         div().id("ozma-modal-scrim").relative().flex().flex_col().items_center().justify_center().flex_1().min_w_0().min_h_0().overflow_hidden()
             .bg(p.page)
-            .children(view.modals.first().and_then(|m| m.backdrop.as_ref()).map(|b| self.ozma_backdrop(b, view.design)))
+            .children(view.cache.backdrop().map(|b| self.ozma_backdrop(b, view.design)))
             .child(div().absolute().inset_0().bg(scrim))
             .when(wide, |d| d.px(px(width * 0.045)).py(px(design::EDGE * 2.)))
             .on_click(self.ozma_listener(cx, |wb, _: &gpui::ClickEvent, window, cx| wb.ozma_close_modal(window, cx)))
@@ -256,9 +256,9 @@ impl Workbench {
                     (false, true) => 755.,
                     (false, false) => 520.,
                 };
-                let mut reserve = base + modes + if view.modals.is_empty() { 0. } else { 64. };
+                let mut reserve = base + modes + if view.modals.is_empty() { 0. } else { 24. };
                 if !split {
-                    if view.dirty() {
+                    if view.dirty() && !view.saves_in_footer() {
                         reserve += 180.;
                     }
                     if view.live.status().is_some() && width >= 960. {

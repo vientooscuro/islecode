@@ -131,7 +131,8 @@ impl Workbench {
         let scope = model.scope;
         let id = model.ui_id("ozma-create-link");
         let native = scope == 0 && view.design.native();
-        let primary = !view.create_in_tab(scope);
+        // A window has one primary action, Save in its footer.
+        let primary = !view.create_in_tab(scope) && !view.saves_in_footer();
         let face = |title| {
             if native {
                 self.ozma_new_face(id.clone(), title, "add", primary, compact)

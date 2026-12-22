@@ -590,7 +590,7 @@ impl Workbench {
                 let insert = |wb: &mut Self, w: &mut Window, cx: &mut Context<Self>| wb.ozma_insert(Vec::new(), w, cx);
                 toolbar = toolbar.child(if view.design.native() {
                     let (title, icon) = if model.has_creation() { ("Add Entry", "insert") } else { ("New Record", "add") };
-                    self.ozma_new_face("ozma-new".into(), title, icon, !view.dirty(), compact)
+                    self.ozma_new_face("ozma-new".into(), title, icon, !view.dirty() && !view.saves_in_footer(), compact)
                         .on_click(self.ozma_listener(cx, move |wb, _: &ClickEvent, w, cx| insert(wb, w, cx)))
                 } else {
                     self.ozma_button_control(
@@ -954,7 +954,7 @@ impl Workbench {
             .when(!table_card, |d| d.gap(px(6.)));
         if view.text_edit.is_some() {
             if !view.composing_comment() {
-                body = body.child(self.ozma_input(view, window, cx));
+                body = body.children(self.ozma_input(view, window, cx));
                 if view.expanded_note() {
                     return body.into_any_element();
                 }

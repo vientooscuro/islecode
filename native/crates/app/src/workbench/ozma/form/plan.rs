@@ -8,7 +8,7 @@ const BLOCK_MIN: f32 = 320.;
 const BESIDE_MIN: f32 = 340.;
 const COLUMNS_MIN: f32 = 640.;
 /// One column of fields. Longer inputs are harder to scan than an empty margin.
-const COLUMN_MAX: f32 = 720.;
+const COLUMN_MAX: f32 = 800.;
 pub(in crate::workbench::ozma) const FORM_MAX: f32 = 1600.;
 
 pub(in crate::workbench::ozma) struct Plan {

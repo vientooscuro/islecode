@@ -698,6 +698,7 @@ impl View {
     }
 
     pub(super) fn require_reload(&mut self, scope: usize, message: String, cx: &mut Context<Workbench>) {
+        self.cache.clear();
         self.drop_filters();
         self.finish_page(scope, Some(PageMove::Reload));
         // A hidden overlay must not keep the old field as a copy target or

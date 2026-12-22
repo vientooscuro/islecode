@@ -188,6 +188,8 @@ impl Workbench {
                     .items_center()
                     .justify_between()
                     .gap(px(SMALL))
+                    // The tools leave during a read. The fields below must not follow.
+                    .when(native, |d| d.min_h(px(CONTROL)))
                     .px(px(if native { EDGE } else { 10. }))
                     .child(
                         div()

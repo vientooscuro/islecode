@@ -238,6 +238,7 @@ impl Workbench {
                 })
             })
             .id(key.clone())
+            .debug_selector(|| key.clone())
             .role(Role::Group)
             .aria_label(title)
             .when(expanded, |el| el.flex_1().min_h_0())

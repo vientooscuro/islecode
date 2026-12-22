@@ -12,7 +12,6 @@ pub(in crate::workbench::ozma) struct Modal {
     parent: usize,
     caption: String,
     generation: u64,
-    pub(in crate::workbench::ozma) backdrop: Option<Backdrop>,
 }
 
 /// The visible part of the table a window was opened from. Its page moves to the cache or goes
@@ -105,13 +104,6 @@ impl View {
             && self.model.as_ref().is_some_and(|m| m.rows.len() == 1 && (self.layout == Layout::Form || self.detail.is_some()))
     }
 
-    // An access change may hide the rows a window was opened from.
-    pub(in crate::workbench::ozma) fn drop_backdrops(&mut self) {
-        for modal in &mut self.modals {
-            modal.backdrop = None;
-        }
-    }
-
     // No record bodies or arguments in the path. Don't retain an unbounded
     // server caption or show an old title after access or schema changes.
     fn mark_window(&mut self, parent: usize) {
@@ -127,8 +119,12 @@ impl View {
             Some((end, _)) => format!("{}…", &title[..end]),
             None => title.to_owned(),
         };
-        let backdrop = self.model.as_ref().filter(|_| parent == self.history.len() && !self.cache.stale).map(|m| Backdrop::of(self, m, &caption));
-        self.modals.push(Modal { parent, caption, generation: self.cache.generation, backdrop });
+        // Only the page under the first window is drawn.
+        if self.modals.is_empty() {
+            let backdrop = self.model.as_ref().filter(|_| parent == self.history.len() && !self.cache.stale).map(|m| Backdrop::of(self, m, &caption));
+            self.cache.set_backdrop(backdrop);
+        }
+        self.modals.push(Modal { parent, caption, generation: self.cache.generation });
     }
 
     pub(in crate::workbench::ozma) fn modal_path(&self) -> String {
@@ -149,6 +145,9 @@ impl View {
     pub(super) fn pop_location(&mut self) -> Option<Location> {
         if self.at_modal_start() {
             self.modals.pop();
+            if self.modals.is_empty() {
+                self.cache.set_backdrop(None);
+            }
         }
         self.history.pop()
     }
@@ -166,6 +165,7 @@ impl View {
         if target == WindowTarget::Top && let Some(first) = self.modals.first() {
             self.discard_inner_routes(first.parent);
             self.modals.clear();
+            self.cache.set_backdrop(None);
             return Some(true);
         }
         if !target.opens(self) {
@@ -284,12 +284,13 @@ impl Workbench {
         let view = self.ozma.as_ref().expect("an open window");
         let ticket = view.ticket();
         let title = view.page_title().to_owned();
-        let mut prompt = view::dialog(
-            format!("Do you want to save the changes you made to {title}?"),
-            "Your changes will be lost if you don't save them.".into(), None, "Save",
-        );
+        let (message, detail) = crate::workbench::actions::save_confirm_text(&[title]);
+        let mut prompt = view::dialog(message, detail, None, "Save");
         prompt.icon = "warning";
-        prompt.buttons.insert(1, DialogButton { label: "Don't Save".into(), detail: None });
+        prompt.buttons.insert(1, DialogButton {
+            label: crate::nls::localize_key(Some("vs/workbench/services/dialogs/browser/abstractFileDialogService#dontSave"), "Do&&n't Save").into_owned(),
+            detail: None,
+        });
         prompt.cancel = Some(2);
         let answer = self.show_custom_dialog(prompt, cx);
         cx.spawn_in(window, async move |wb, cx| {
@@ -328,6 +329,7 @@ impl Workbench {
     pub(in crate::workbench::ozma) fn ozma_expand_modal(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         if let Some(view) = self.ozma.as_mut().filter(|v| v.idle()) {
             view.modals.clear();
+            view.cache.set_backdrop(None);
             view.frames.hide();
             window.focus(&self.editor_focus, cx);
             cx.notify();
