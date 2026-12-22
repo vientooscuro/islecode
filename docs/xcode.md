@@ -187,6 +187,7 @@ Xcode: Analyze Binary Size... (also in the Product menu) builds the scheme with 
 - **Trap:** a Debug app is a stub that loads `<app>.debug.dylib`. Both links write the same map file, so without the second setting the page would show the stub.
 - Sizes are bytes of the binary file for one architecture, before the App Store's compression. Resources are not in them, nor is zero-fill memory such as `__bss`.
 - The text of string literals is never shown, only their size.
+- The list has the binaries of the scheme's targets and those inside its products. The folder also keeps maps of other schemes. A Swift package linked into the app is one row: Xcode merges its objects into one file first.
 
 ## Check a change
 

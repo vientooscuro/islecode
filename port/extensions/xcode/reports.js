@@ -159,13 +159,17 @@ function register(env) {
 		if (!active || !waiting.length) return;
 		const { anchor, locate } = require('./lib/link-source');
 		for (const issue of waiting) issue.link.asked = true;
+		const sources = new Map();
 		for (const issue of waiting) {
 			const { link, project } = issue;
-			const source = await locate(link, active.roots).catch(() => undefined);
+			const source = await locate(link, active.roots, sources).catch(() => undefined);
 			const owner = active.containers?.find(item => item.path.endsWith('.xcodeproj') && projectName(item) === project);
 			const fallback = !source && owner && await anchor(link, owner.path, active.roots).catch(() => undefined);
 			if (entry !== entries[0] || scope !== active || disposed) return;
-			if (source || fallback) entry.log.locate(issue, { source, anchor: fallback || undefined });
+			if (!source && !fallback) continue;
+			entry.log.locate(issue, { source, anchor: fallback || undefined });
+			dirtyIssues = true;
+			schedule();
 		}
 		dirtyIssues = true;
 		flush(editor.selected === entry);

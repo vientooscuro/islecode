@@ -22,26 +22,28 @@ function readable(symbol) {
 	return { noun: 'symbol', name: /^_\w+$/.test(symbol) && !symbol.startsWith('__Z') ? symbol.slice(1) : symbol };
 }
 
-/** `/x/libFoo.a[3](Bar.o)` and `/x/Bar.o` are both `Bar.o`. */
-function objectName(raw) {
-	return path.posix.basename(/\(([^()]+)\)$/.exec(raw)?.[1] ?? raw);
+/** `/x/Bar.o` is `Bar.o`; `/x/libFoo.a[3](Bar.o)` is too, of the library `libFoo.a`. */
+function objectOf(raw) {
+	const member = /^(.*?)(?:\[[^\]]*\])*\(([^()]+)\)$/.exec(raw);
+	return member ? { name: path.posix.basename(member[2]), library: path.posix.basename(member[1]) } : { name: path.posix.basename(raw) };
 }
+const objectText = ({ name, library }) => clip(name, 60) + (library ? ` of ${clip(library, 60)}` : '');
 
 function undefinedIssue({ symbol, uses, count, similar }) {
 	const { noun, name } = readable(symbol);
 	const [first] = uses;
-	const by = first ? `, used ${first.user ? `by ${clip(readable(first.user).name, 90)} ` : ''}in ${clip(first.object, 60)}` : '';
+	const by = first ? `, used ${first.user ? `by ${clip(readable(first.user).name, 90)} ` : ''}in ${objectText(first.object)}` : '';
 	const others = count > 1 ? ` and ${count - 1} more ${count === 2 ? 'place' : 'places'}` : '';
 	const hint = similar ? `Did you mean ${clip(readable(similar).name, 60)}?` : 'Add the file, package or framework that defines it to the target.';
 	return {
 		severity: 'error', message: `Undefined ${noun}: ${clip(name, 140)}${by}${others}. ${hint}`,
-		link: { kind: 'undefined', name: symbol, objects: [...new Set(uses.map(use => use.object))] },
+		link: { kind: 'undefined', name: symbol, objects: [...new Map(uses.map(use => [objectText(use.object), use.object])).values()] },
 	};
 }
 
 function duplicateIssue({ symbol, objects }) {
 	const { noun, name } = readable(symbol);
-	const files = objects.map(object => clip(object, 60));
+	const files = objects.map(objectText);
 	const where = files.length > 1 ? `${files.slice(0, -1).join(', ')} and ${files.at(-1)}` : files[0] ?? 'several files';
 	return {
 		severity: 'error', message: `Duplicate ${noun}: ${clip(name, 140)}, defined in ${where}. Keep one definition or make the others private.`,
@@ -84,13 +86,15 @@ function createLinkParser() {
 				const use = /^\s+(?:(.*\S) )?in (\S.*)$/.exec(line);
 				if (similar) entry.similar = similar[1];
 				else entry.count++;
-				if (!similar && use && entry.uses.length < MAX_OBJECTS) entry.uses.push({ user: use[1], object: objectName(use[2]) });
+				if (!similar && use && entry.uses.length < MAX_OBJECTS) entry.uses.push({ user: use[1], object: objectOf(use[2]) });
 				return { issues: [], handled: true };
 			}
 		} else if (block === 'duplicate' && /^ {2,}\S/.test(line)) {
-			if (entry.objects.length < MAX_OBJECTS) entry.objects.push(objectName(line.trim()));
+			if (entry.objects.length < MAX_OBJECTS) entry.objects.push(objectOf(line.trim()));
 			return { issues: [], handled: true };
 		}
+		// stderr of xcodebuild can fall into a block. Only the linker's next line, a step or a gap ends it.
+		if (block && !/^(?:$|ld: |clang|Ld |Undefined symbol|duplicate symbol |\/.+?\.xcodeproj: )/.test(line)) return { issues: [], handled: false };
 		const issues = close();
 		block = undefined;
 		if (/^Undefined symbols?(?: for architecture \S+)?:$/.test(line)) {
@@ -125,10 +129,11 @@ function createLinkParser() {
 			reported = true;
 			issues.push({ severity: 'error', message: other[1] });
 		}
+		if (/^ld: (?:fatal )?error:/.test(body)) reported = true;
 		return { issues, handled: !!other };
 	}
 
 	return { feed };
 }
 
-module.exports = { createLinkParser, objectName, readable, PREFIX };
+module.exports = { createLinkParser, readable, PREFIX };

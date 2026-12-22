@@ -49,15 +49,31 @@ test('identifier is the word a source uses', () => {
 
 test('the place is the use, not the declaration or a comment', async () => {
 	add('App/Tally.m', '#import "Tally.h"\nextern void missing_c(void);\n// missing_c is gone\nvoid run(void) { missing_c(); }\n');
-	expect(await locate({ kind: 'undefined', name: '_missing_c', objects: ['Tally.o'] }, [root])).toEqual({ root: 0, relative: 'App/Tally.m', line: 4, column: 18 });
+	expect(await locate({ kind: 'undefined', name: '_missing_c', objects: [{ name: 'Tally.o' }] }, [root])).toEqual({ root: 0, relative: 'App/Tally.m', line: 4, column: 18 });
 	const hashed = 'Tally-0123456789abcdef0123456789abcdef.o';
-	expect(await locate({ kind: 'undefined', name: '_unseen', objects: [hashed] }, [root])).toMatchObject({ relative: 'App/Tally.m', line: 1 });
+	expect(await locate({ kind: 'undefined', name: '_unseen', objects: [{ name: hashed }] }, [root])).toMatchObject({ relative: 'App/Tally.m', line: 1 });
 });
 
 test('two sources of one name are not guessed between, and a name with glob characters is not searched', async () => {
 	add('A/Item.swift', 'gone()');
 	add('B/Item.swift', 'gone()');
-	expect(await locate({ kind: 'undefined', name: '_gone', objects: ['Item.o', '{a,b}*.o'] }, [root])).toBeUndefined();
+	expect(await locate({ kind: 'undefined', name: '_gone', objects: [{ name: 'Item.o' }, { name: '{a,b}*.o' }] }, [root])).toBeUndefined();
+});
+
+test('a library built elsewhere is not taken for a source of the same name', async () => {
+	add('App/Utils.swift', 'func helper() {}\n');
+	const link = { kind: 'undefined', name: '_vendorOnly', objects: [{ name: 'Utils.o', library: 'libVendor.a' }] };
+	expect(await locate(link, [root])).toBeUndefined();
+	expect(await locate({ ...link, name: '_helper' }, [root])).toMatchObject({ relative: 'App/Utils.swift', line: 1 });
+});
+
+test('many symbols of one object search the workspace once', async () => {
+	add('App/Tally.m', 'run();\n');
+	const find = vscode.workspace.findFiles as any, search = mock(find);
+	replace(vscode.workspace, 'findFiles', search);
+	const sources = new Map();
+	for (let i = 0; i < 50; i++) await locate({ kind: 'undefined', name: `_s${i}`, objects: [{ name: 'Tally.o' }] }, [root], sources);
+	expect(search).toHaveBeenCalledTimes(1);
 });
 
 test('a missing library is anchored at its line of the project file', async () => {

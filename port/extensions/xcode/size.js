@@ -27,21 +27,33 @@ async function chooseConfiguration(env, { scheme, configuration }) {
 	return picked?.label;
 }
 
-/** The link maps of a build, from the settings it was made with. xcodebuild deletes them with the next build without a map. */
-async function linkMaps(text) {
-	const found = new Set();
-	const places = new Set(JSON.parse(text).map(({ buildSettings: s }) => s?.OBJROOT && JSON.stringify([s.OBJROOT, `${s.CONFIGURATION}${s.EFFECTIVE_PLATFORM_NAME ?? ''}`])).filter(Boolean));
+/**
+ * The link maps of a build, from the settings it was made with. The folder also keeps those of other schemes, so a target
+ * the settings do not name, as an implicit dependency, counts only when its binary is inside a product they do name.
+ */
+async function linkMaps(settings) {
+	const found = [];
+	const targets = new Set(settings.map(s => s.TARGET_TEMP_DIR));
+	const shipped = new Set();
+	for (const s of settings) {
+		if (!s.TARGET_BUILD_DIR || !s.WRAPPER_NAME) continue;
+		for (const name of await fs.readdir(path.join(s.TARGET_BUILD_DIR, s.WRAPPER_NAME), { recursive: true }).catch(() => [])) shipped.add(path.basename(name));
+	}
+	const places = new Set(settings.map(s => s.OBJROOT && JSON.stringify([s.OBJROOT, `${s.CONFIGURATION}${s.EFFECTIVE_PLATFORM_NAME ?? ''}`])).filter(Boolean));
 	const list = async (dir, ending) => (await fs.readdir(dir).catch(() => [])).filter(name => name.endsWith(ending)).map(name => path.join(dir, name));
 	for (const place of places) {
 		const [root, products] = JSON.parse(place);
 		// <OBJROOT>/<project>.build/<configuration><platform>/<target>.build/<product>-LinkMap-<variant>-<arch>.txt
 		for (const project of await list(root, '.build')) {
 			for (const target of await list(path.join(project, products), '.build')) {
-				for (const file of await list(target, '.txt')) if (path.basename(file).includes('-LinkMap-')) found.add(file);
+				for (const file of await list(target, '.txt')) {
+					const product = /^(.+)-LinkMap-[^-]+-[^-]+\.txt$/.exec(path.basename(file))?.[1];
+					if (product && (targets.has(target) || shipped.has(product))) found.push(file);
+				}
 			}
 		}
 	}
-	return [...found];
+	return found;
 }
 
 /** Swift and C++ names as the source spells them; a name that is neither stays. */
@@ -93,7 +105,11 @@ function createPanel(env) {
 		}
 		if (message.type === 'open') {
 			const source = await require('./lib/link-source').sourceOf(file.name, folders()).catch(() => undefined);
-			if (source) return vscode.window.showTextDocument(vscode.Uri.file(source));
+			try {
+				if (source) return await vscode.window.showTextDocument(vscode.Uri.file(source));
+			} catch {
+				// Deleted since the search, or not a text file: the message below says enough.
+			}
 			return vscode.window.showInformationMessage(`The workspace has no single source file for ${file.name}.`);
 		}
 	}
@@ -135,14 +151,17 @@ async function analyze(env, panel) {
 			const settings = await ui.runner(env, signal).capture('xcodebuild', [...args, '-showBuildSettings', '-json'], { cwd: env.root, env: environment });
 			if (settings.aborted || signal.aborted) return;
 			if (settings.code !== 0) throw new Error('xcodebuild could not say where it put the link maps.');
+			const targets = JSON.parse(settings.stdout).map(entry => entry.buildSettings ?? {});
 			const binaries = [];
-			for (const file of await linkMaps(settings.stdout)) {
+			for (const file of await linkMaps(targets)) {
 				const map = await readLinkMap(file, signal);
+				// A package's objects are merged into one file, which is linked into the app and counted there.
+				if (map.path.endsWith('.o') || !await fs.stat(map.path).catch(() => undefined)) continue;
 				binaries.push({ ...map, name: path.basename(map.path) });
 			}
 			if (!binaries.length) throw new Error('This build linked no app, framework or extension, so there is no size to show.');
 			// The symbols of an unoptimized build are larger than what is shipped, and the page says so.
-			const optimized = !JSON.parse(settings.stdout).some(({ buildSettings: s }) => s?.SWIFT_OPTIMIZATION_LEVEL === '-Onone' || s?.GCC_OPTIMIZATION_LEVEL === '0');
+			const optimized = !targets.some(s => s.SWIFT_OPTIMIZATION_LEVEL === '-Onone' || s.GCC_OPTIMIZATION_LEVEL === '0');
 			binaries.sort((a, b) => b.total - a.total || a.name.localeCompare(b.name));
 			panel.show({ id: makeNonce(), scheme, configuration, optimized, binaries });
 		},

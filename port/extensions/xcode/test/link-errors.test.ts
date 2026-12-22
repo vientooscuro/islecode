@@ -31,7 +31,7 @@ test('an undefined symbol names itself and its user, once for every architecture
 		'Undefined class: Gone, used in Tally.o. Add the file, package or framework that defines it to the target.',
 		'Undefined symbol: missing_c, used by callsMissing in Tally.o and 2 more places. Add the file, package or framework that defines it to the target.',
 	]);
-	expect(issues[2]).toMatchObject({ severity: 'error', target: 'JourneyApp', link: { kind: 'undefined', name: '_missing_c', objects: ['Tally.o', 'Other.o'] } });
+	expect(issues[2]).toMatchObject({ severity: 'error', target: 'JourneyApp', link: { kind: 'undefined', name: '_missing_c', objects: [{ name: 'Tally.o' }, { name: 'Other.o', library: 'libKit.a' }] } });
 	expect(log.rows.filter((row: any) => row.text.startsWith('Link'))).toHaveLength(2);
 });
 
@@ -43,7 +43,7 @@ test('a long mangled name is not taken for a secret and ld\'s suggestion is pass
 
 test('a duplicate symbol names its files without their folders', () => {
 	expect(messages(`duplicate symbol '_twice' in:\n    /Users/someone/dd/d1.o\n    /Users/someone/dd/libKit.a[2](d2.o)\nduplicate symbol '_again' in:\n    /Users/someone/dd/d1.o\n    /Users/someone/dd/d2.o\nld: 2 duplicate symbols\n${FAILED}`)).toEqual([
-		'error: Duplicate symbol: twice, defined in d1.o and d2.o. Keep one definition or make the others private.',
+		'error: Duplicate symbol: twice, defined in d1.o and d2.o of libKit.a. Keep one definition or make the others private.',
 		'error: Duplicate symbol: again, defined in d1.o and d2.o. Keep one definition or make the others private.',
 	]);
 });
@@ -65,6 +65,24 @@ test('warnings behind the project prefix are read, and the summary stands only w
 test('an indented line outside a block and a step after one are left to the report', () => {
 	const log = read(`      _main in main.o\nUndefined symbols for architecture arm64:\n  "_a", referenced from:\n      _b in b.o\n${LD}`);
 	expect(log.rows.map((row: any) => row.severity ?? row.text)).toEqual(['error', 'Link JourneyApp.debug.dylib']);
+});
+
+test('a line of stderr inside a block does not lose the symbols after it', () => {
+	const text = undefinedBlock('arm64').split('\n');
+	text.splice(3, 0, '2026-12-22 10:00:00.000 xcodebuild[1:2] Something else');
+	text.splice(5, 0, 'warning: another task');
+	expect(messages(text.join('\n')).map(message => message.split(',')[0]).sort()).toEqual([
+		'error: Undefined class: Gone', 'error: Undefined symbol: Foo.bar() -> Swift.Int', 'error: Undefined symbol: missing_c', 'warning: another task',
+	]);
+});
+
+test('a symbol with other users on another architecture is still one issue', () => {
+	const block = (arch: string, uses: string[]) => `Undefined symbols for architecture ${arch}:\n  "_g", referenced from:\n${uses.map(use => `      ${use} in a.o`).join('\n')}\nld: symbol(s) not found for architecture ${arch}`;
+	expect(messages([LD, block('x86_64', ['_m', '_sse']), LD, block('arm64', ['_m'])].join('\n'))).toHaveLength(1);
+});
+
+test('an error ld calls one needs no summary', () => {
+	expect(messages([LD, 'ld: error: something bad', FAILED].join('\n'))).toEqual(['error: something bad']);
 });
 
 test('readable keeps C++ names and strips what the C compiler adds', () => {

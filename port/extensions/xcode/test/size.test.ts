@@ -1,5 +1,5 @@
 import { afterEach, beforeEach, expect, mock, test } from 'bun:test';
-import { copyFileSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, writeFileSync } from 'node:fs';
+import { mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { reset, state, vscode } from './vscode-mock';
@@ -8,12 +8,16 @@ mock.module('vscode', () => vscode);
 const exec = require('../lib/exec');
 const { register, demangle } = require('../size');
 const originals = { ...exec };
-let root: string, env: any, disposables: any[], builds: string[][], captures: string[][], buildCode: number, writesMap: boolean;
+let root: string, maps: string, env: any, disposables: any[], builds: string[][], captures: string[][], buildCode: number, writesMap: boolean;
 const restored: (() => void)[] = [];
 function replace(object: any, key: string, value: any) {
 	const before = object[key];
 	object[key] = value;
 	restored.push(() => before === undefined ? delete object[key] : object[key] = before);
+}
+function writeMap(dir: string, product: string, binary: string) {
+	mkdirSync(dir, { recursive: true });
+	writeFileSync(join(dir, `${product}-LinkMap-normal-arm64.txt`), readFileSync(join(import.meta.dir, 'fixtures/link-map.txt'), 'utf8').replace(/^# Path: .*/, `# Path: ${join(root, binary)}`));
 }
 const analyze = () => state.registered.get('rscode.xcode.analyzeSize')!();
 let panel: any, posted: any[], receive: (message: any) => any;
@@ -24,8 +28,11 @@ beforeEach(() => {
 	const schemes = join(root, 'App.xcodeproj/xcshareddata/xcschemes');
 	mkdirSync(schemes, { recursive: true });
 	writeFileSync(join(schemes, 'App.xcscheme'), '<Scheme><LaunchAction buildConfiguration = "Debug"/><ArchiveAction buildConfiguration = "Release"/></Scheme>');
-	const maps = join(root, 'obj/App.build/Release-iphonesimulator/App.build');
+	maps = join(root, 'obj/App.build/Release-iphonesimulator/App.build');
 	mkdirSync(maps, { recursive: true });
+	mkdirSync(join(root, 'products/App.app/Frameworks/Kit.framework'), { recursive: true });
+	writeFileSync(join(root, 'products/App.app/App'), '');
+	writeFileSync(join(root, 'products/App.app/Frameworks/Kit.framework/Kit'), '');
 	builds = [];
 	captures = [];
 	buildCode = 0;
@@ -36,13 +43,13 @@ beforeEach(() => {
 	state.config['sweetpad.build.destination'] = { type: 'iOSSimulator', id: 'iossimulator-123', name: 'iPhone Air' };
 	exec.run = async (_: string, args: string[]) => {
 		builds.push(args);
-		if (writesMap) copyFileSync(join(import.meta.dir, 'fixtures/link-map.txt'), join(maps, 'App-LinkMap-normal-arm64.txt'));
+		if (writesMap) writeMap(maps, 'App', 'products/App.app/App');
 		return { code: buildCode, aborted: false };
 	};
 	exec.capture = async (_: string, args: string[]) => {
 		captures.push(args);
 		if (args.includes('-list')) return { code: 0, stdout: JSON.stringify({ project: { name: 'App', schemes: ['App'], configurations: ['Debug', 'Release'], targets: ['App'] } }) };
-		if (args.includes('-showBuildSettings')) return { code: 0, stdout: JSON.stringify([{ buildSettings: { OBJROOT: join(root, 'obj'), CONFIGURATION: 'Release', EFFECTIVE_PLATFORM_NAME: '-iphonesimulator', SWIFT_OPTIMIZATION_LEVEL: '-O' } }]) };
+		if (args.includes('-showBuildSettings')) return { code: 0, stdout: JSON.stringify([{ buildSettings: { OBJROOT: join(root, 'obj'), TARGET_TEMP_DIR: maps, TARGET_BUILD_DIR: join(root, 'products'), WRAPPER_NAME: 'App.app', CONFIGURATION: 'Release', EFFECTIVE_PLATFORM_NAME: '-iphonesimulator', SWIFT_OPTIMIZATION_LEVEL: '-O' } }]) };
 		if (args[0] === 'swift-demangle') return { code: 0, stdout: args.slice(3).map(() => 'ContentView.body.getter\n').join('') };
 		throw new Error('unexpected ' + args[0]);
 	};
@@ -85,7 +92,19 @@ test('measures the configuration Archive uses, with a link map and without the d
 	await receive({ type: 'ready' });
 	expect(posted[0]).toMatchObject({ type: 'state', scheme: 'App', configuration: 'Release', optimized: true, binaries: [{ name: 'App', arch: 'arm64', total: 0x4c0 }] });
 	expect(posted[0].groups[0]).toEqual({ name: 'App', kind: 'target', size: 0x1a0, files: [{ name: 'Tally.o', size: 0x120 }, { name: 'ContentView.o', size: 0x80 }] });
-	expect(JSON.stringify(posted[0])).not.toContain('/dd/');
+	expect(JSON.stringify(posted[0])).not.toContain(root);
+});
+
+test('only binaries of this build are listed: not another scheme, a deleted target or a merged package', async () => {
+	const beside = (target: string) => join(maps, `../${target}.build`);
+	writeMap(beside('Kit'), 'Kit', 'products/App.app/Frameworks/Kit.framework/Kit');
+	writeMap(beside('OldTool'), 'OldTool', 'products/App.app/App');
+	writeMap(maps, 'Gone', 'products/Gone');
+	writeFileSync(join(root, 'products/Networking.o'), '');
+	writeMap(maps, 'Networking', 'products/Networking.o');
+	await analyze();
+	await receive({ type: 'ready' });
+	expect(posted[0].binaries.map((item: any) => item.name)).toEqual(['App', 'Kit']);
 });
 
 test('the page gets readable symbols, opens a source and is refused anything else', async () => {
@@ -101,6 +120,9 @@ test('the page gets readable symbols, opens a source and is refused anything els
 	expect(state.opened).toEqual([source]);
 	await receive({ type: 'open', id, binary: 0, group: 0, file: 0 });
 	expect(state.messages.at(-1)).toContain('no single source file for Tally.o');
+	replace(vscode.window, 'showTextDocument', async () => { throw new Error('gone'); });
+	await receive({ type: 'open', id, binary: 0, group: 0, file: 1 });
+	expect(state.messages.at(-1)).toContain('no single source file for ContentView.o');
 	const count = posted.length;
 	for (const message of [null, { type: 'symbols', id: 'old', binary: 0, group: 0, file: 0 }, { type: 'symbols', id, binary: 0, group: '__proto__', file: 0 }, { type: 'select', id, binary: 9 }, { type: 'open', id, binary: 0, group: 0, file: 99 }]) await receive(message);
 	expect(posted).toHaveLength(count);

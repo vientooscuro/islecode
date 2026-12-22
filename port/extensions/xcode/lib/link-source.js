@@ -52,17 +52,25 @@ function lineOf(text, word, boundary = '[\\p{L}\\p{N}_]') {
 	return fallback;
 }
 
-/** The place in a source that needs the symbol, or defines it a second time. */
-async function locate(link, roots) {
+/**
+ * The place in a source that needs the symbol, or defines it a second time. `sources` keeps what was found for an object:
+ * a missing framework leaves hundreds of symbols, all used by the same few objects.
+ */
+async function locate(link, roots, sources = new Map()) {
 	const word = identifier(link.name);
 	let first;
 	// The last object of a duplicate is the one added later.
 	for (const object of link.kind === 'duplicate' ? [...link.objects].reverse() : link.objects) {
-		const file = await sourceOf(object, roots).catch(() => undefined);
+		const { name, library } = object;
+		if (!sources.has(name)) {
+			sources.set(name, sourceOf(name, roots).then(async file => file && { file, text: await readText(file) }).catch(() => undefined));
+		}
+		const { file, text } = await sources.get(name) ?? {};
 		if (!file) continue;
-		const place = word && lineOf(await readText(file).catch(() => ''), word);
+		const place = word && lineOf(text, word);
 		if (place) return sourceAt(roots, file, place.line, place.column);
-		first ??= sourceAt(roots, file, 1, 1);
+		// A library built elsewhere can have a file of the same name. Only the symbol itself proves it is this one.
+		if (!library) first ??= sourceAt(roots, file, 1, 1);
 	}
 	return first;
 }

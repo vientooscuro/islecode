@@ -204,7 +204,8 @@ function createLog({ roots, cwd, project, onStep }) {
 		const target = text(issue.target ?? suffix?.[1], 96);
 		const group = target ? { project: text(issue.project ?? suffix?.[2], 96) || project, target } : current;
 		const value = { project, ...group, severity: issue.severity, message, source };
-		const key = issueKey(value, true);
+		// The users of a symbol can differ by architecture. It is one failure all the same.
+		const key = issue.link ? JSON.stringify([issue.link.kind, issue.link.name, value.project, value.target]) : issueKey(value, true);
 		if (issues.has(key)) return;
 		const row = add({ ...test, text: message, location: location(source), severity: issue.severity }, group);
 		if (row) {

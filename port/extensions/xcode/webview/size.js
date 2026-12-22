@@ -61,7 +61,7 @@
 			head.setAttribute('aria-expanded', String(open));
 			children?.remove();
 			children = undefined;
-			if (open) box.append(children = build());
+			if (open) box.append(children = build(render));
 		}
 		const head = row(item, max, () => {
 			forced = false;
@@ -78,7 +78,7 @@
 	function fileRow(groupIndex, index, group, max) {
 		const file = group.files[index];
 		const key = `${state.selected}/${groupIndex}/${index}`;
-		const { box, head, render } = expandable(key, file, max, () => {
+		const { box, head } = expandable(key, file, max, render => {
 			const list = node('div', 'children');
 			const answer = symbols.get(key);
 			if (!answer) {
@@ -100,7 +100,7 @@
 		const line = node('div', 'line');
 		head.replaceWith(line);
 		line.append(head);
-		if (file.name.endsWith('.o') && (group.kind === 'target' || group.kind === 'library')) {
+		if (group.kind === 'target' && file.name.endsWith('.o')) {
 			const open = node('button', 'quiet open', 'Open Source');
 			open.setAttribute('aria-label', `Open Source of ${file.name}`);
 			open.onclick = () => post('open', { group: groupIndex, file: index });
