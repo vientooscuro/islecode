@@ -2,7 +2,7 @@
   "name": "databases",
   "displayName": "Databases",
   "description": "Browse and query PostgreSQL, MySQL, MariaDB, MongoDB, SQLite, OzmaDB, and CSV or JSON files.",
-  "version": "1.6.0",
+  "version": "1.7.0",
   "publisher": "rscode",
   "license": "LicenseRef-IsleCode-1.1",
   "engines": {
@@ -15,6 +15,7 @@
     }
   },
   "activationEvents": [
+    "workspaceContains:.islecode/database.json",
     "onCommand:rscode.databases.open",
     "onCommand:rscode.databases.openData",
     "onCommand:rscode.databases.ozmaEditor",
@@ -34,6 +35,52 @@
         "title": "Open as Data",
         "category": "Databases",
         "icon": "$(table)"
+      },
+      {
+        "command": "rscode.databases.newQuery",
+        "title": "New Query",
+        "category": "Databases",
+        "icon": "$(new-file)"
+      },
+      {
+        "command": "rscode.databases.runQuery",
+        "title": "Run Query",
+        "category": "Databases",
+        "icon": "$(play)"
+      },
+      {
+        "command": "rscode.databases.addConnection",
+        "title": "Add Connection...",
+        "category": "Databases",
+        "icon": "$(add)"
+      },
+      {
+        "command": "rscode.databases.refreshTree",
+        "title": "Refresh Database Objects",
+        "category": "Databases",
+        "icon": "$(refresh)"
+      },
+      {
+        "command": "rscode.databases.openObject",
+        "title": "Open",
+        "category": "Databases"
+      },
+      {
+        "command": "rscode.databases.connect",
+        "title": "Connect",
+        "category": "Databases",
+        "icon": "$(plug)"
+      },
+      {
+        "command": "rscode.databases.disconnect",
+        "title": "Disconnect",
+        "category": "Databases",
+        "icon": "$(debug-disconnect)"
+      },
+      {
+        "command": "rscode.databases.openProjectFile",
+        "title": "Open Project File",
+        "category": "Databases"
       }
     ],
     "menus": {
@@ -42,6 +89,31 @@
           "command": "rscode.databases.open",
           "when": "view == workbench.explorer.fileView",
           "group": "navigation@5"
+        },
+        {
+          "command": "rscode.databases.newQuery",
+          "when": "view == rscode.databases.project",
+          "group": "navigation@1"
+        },
+        {
+          "command": "rscode.databases.refreshTree",
+          "when": "view == rscode.databases.project",
+          "group": "navigation@2"
+        },
+        {
+          "command": "rscode.databases.addConnection",
+          "when": "view == rscode.databases.project",
+          "group": "1_connection@1"
+        },
+        {
+          "command": "rscode.databases.disconnect",
+          "when": "view == rscode.databases.project",
+          "group": "1_connection@2"
+        },
+        {
+          "command": "rscode.databases.open",
+          "when": "view == rscode.databases.project",
+          "group": "1_connection@3"
         }
       ],
       "explorer/context": [
@@ -55,8 +127,95 @@
           "when": "resourceScheme == file && resourceExtname =~ /^\\.(csv|tsv|json|ndjson|jsonl)$/i || resourceScheme == file && explorerResourceIsFolder",
           "group": "navigation@9"
         }
+      ],
+      "commandPalette": [
+        {
+          "command": "rscode.databases.newQuery",
+          "when": "rscode.databaseProject"
+        },
+        {
+          "command": "rscode.databases.addConnection",
+          "when": "rscode.databaseProject"
+        },
+        {
+          "command": "rscode.databases.refreshTree",
+          "when": "rscode.databaseProject"
+        },
+        {
+          "command": "rscode.databases.disconnect",
+          "when": "rscode.databaseProject"
+        },
+        {
+          "command": "rscode.databases.openProjectFile",
+          "when": "rscode.databaseProject"
+        },
+        {
+          "command": "rscode.databases.runQuery",
+          "when": "rscode.databaseProject && editorLangId =~ /^(sql|funql)$/"
+        },
+        {
+          "command": "rscode.databases.openObject",
+          "when": "false"
+        },
+        {
+          "command": "rscode.databases.connect",
+          "when": "false"
+        }
+      ],
+      "view/item/context": [
+        {
+          "command": "rscode.databases.newQuery",
+          "when": "view == rscode.databases.project && viewItem == queries",
+          "group": "inline"
+        },
+        {
+          "command": "rscode.databases.disconnect",
+          "when": "view == rscode.databases.project && viewItem == connection",
+          "group": "inline"
+        },
+        {
+          "command": "rscode.databases.openObject",
+          "when": "view == rscode.databases.project && viewItem =~ /^object/",
+          "group": "1_open@1"
+        },
+        {
+          "command": "rscode.databases.newQuery",
+          "when": "view == rscode.databases.project && viewItem == object.data",
+          "group": "1_open@2"
+        }
+      ],
+      "editor/title/run": [
+        {
+          "command": "rscode.databases.runQuery",
+          "when": "rscode.databaseProject && resourceLangId =~ /^(sql|funql)$/",
+          "group": "navigation@1"
+        }
       ]
-    }
+    },
+    "views": {
+      "explorer": [
+        {
+          "id": "rscode.databases.project",
+          "name": "Database",
+          "icon": "$(database)",
+          "when": "rscode.databaseProject"
+        }
+      ]
+    },
+    "viewsWelcome": [
+      {
+        "view": "rscode.databases.project",
+        "contents": "This project has no database yet.\n[Connect a Database](command:rscode.databases.addConnection)"
+      }
+    ],
+    "keybindings": [
+      {
+        "command": "rscode.databases.runQuery",
+        "key": "ctrl+enter",
+        "mac": "cmd+enter",
+        "when": "rscode.databaseProject && editorTextFocus && editorLangId =~ /^(sql|funql)$/"
+      }
+    ]
   },
   "dependencies": {
     "mongodb": "6.22.0",

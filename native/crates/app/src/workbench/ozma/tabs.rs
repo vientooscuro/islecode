@@ -276,6 +276,13 @@ impl Workbench {
             && (self.context_menu.is_some() || self.ozma.as_ref().is_some_and(|v| matches!(v.phase, Phase::Choosing(_))))
     }
 
+    /// The schema and the name of the UserView in the active editor, then its connection.
+    pub(in crate::workbench) fn open_user_view(&self) -> Option<(String, String)> {
+        let tab = TabId::of(self.editors.active()?)?;
+        let (name, connection) = self.ozma.get(tab)?.title.split_once(" · ")?;
+        Some((name.to_owned(), connection.trim_end_matches(" · Draft").to_owned()))
+    }
+
     pub(in crate::workbench) fn ozma_tab_name(&self, tab: TabId) -> String {
         if self.workspace_trust.is_trusted() && let Some(name) = self.ozma.name(tab) {
             return name;

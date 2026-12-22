@@ -24,6 +24,7 @@ const NEW_TAB_BUTTON: i64 = 0;
 #[derive(Clone)]
 enum Pick {
     OpenFolder,
+    NewDatabase,
     /// A project of this window.
     Tab(EntityId),
     /// An entry of the recently opened list.
@@ -51,8 +52,9 @@ impl Workbench {
             drop(self.execute_command("workbench.action.openRecent", Vec::new(), window, cx));
             return;
         }
-        let mut picks = vec![Pick::OpenFolder];
+        let mut picks = vec![Pick::OpenFolder, Pick::NewDatabase];
         let mut entries = vec![Entry::Item(Item { handle: 0, label: "Open Folder...".into(), icon: Some("folder-opened".into()), always_show: true, ..Item::default() })];
+        entries.push(Entry::Item(Item { handle: 1, label: "New Database Project...".into(), icon: Some("database".into()), ..Item::default() }));
 
         // One project has no tabs, so its entry comes from the workbench itself.
         let current = cx.entity_id();
@@ -117,6 +119,7 @@ impl Workbench {
                         let command = if add { "workbench.action.openProjectTab" } else { "workbench.action.files.openFolder" };
                         drop(self.execute_command(command, Vec::new(), window, cx));
                     }
+                    Pick::NewDatabase => self.ask_database_project(add, window, cx),
                     Pick::Tab(project) => self.activate_project_tab(project, window, cx),
                     Pick::Recent(entry) => self.open_recent_project(&entry, add, force_new_window, window, cx),
                 }

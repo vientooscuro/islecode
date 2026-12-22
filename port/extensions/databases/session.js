@@ -64,6 +64,7 @@ function create(host, { profile, password, name }) {
 		clearTimeout(timer);
 		clearTimeout(idle);
 		const busy = agents?.reset(reason);
+		session.pending?.owner?.settle?.({ error: reason, hint: reason });
 		for (const view of userViews) view.dispose();
 		userViews.clear();
 		opening.clear();

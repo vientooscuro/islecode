@@ -89,7 +89,7 @@ function tokenize(text, engine) {
 		}
 		unfinished();
 	};
-	const push = (type, value, escaped) => tokens.push({ type, value, escaped });
+	const push = (type, value, escaped) => tokens.push({ type, value, escaped, at: i });
 	const ends = (at, pattern) => {
 		if (pattern.test(text[at] ?? '')) refuse('A number runs into a word. Separate them with a space.');
 	};
@@ -279,4 +279,19 @@ function firstWord(text, engine) {
 	return tokenize(text, engine).find(token => !punct(token, '('))?.value;
 }
 
-module.exports = { checkStatement, checkFilter, refusal, firstWord };
+// The statement around `offset`, without its semicolon. Text that does not parse is returned whole:
+// the check that follows says what is wrong with it.
+function statementAt(text, offset, engine) {
+	let ends;
+	try { ends = tokenize(text, engine).filter(token => punct(token, ';')).map(token => token.at); } catch { return text; }
+	let from = 0;
+	for (const end of [...ends, text.length]) {
+		const part = text.slice(from, end);
+		// After the last semicolon there is often nothing but space: that is still the statement before it.
+		if (offset <= end || !text.slice(end + 1).trim()) return part.trim();
+		from = end + 1;
+	}
+	return text;
+}
+
+module.exports = { checkStatement, checkFilter, refusal, firstWord, statementAt };

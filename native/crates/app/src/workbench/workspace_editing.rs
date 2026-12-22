@@ -417,6 +417,7 @@ impl Workbench {
 
         // explorerView.ts `setTreeInput`: a new input without view state, its first five roots expanded.
         self.folder = Some(crate::explorer::FileTree::new(workspace.clone(), self.settings.clone()));
+        self.database_project = super::database_project::is_workspace(&workspace);
         self.workspace_folders_changed(&change, before, None, cx);
         let empty_window_trusted = self.setting("security.workspace.trust.emptyWindow") == true;
         if self.workspace_trust.set_workspace(&workspace, &mut self.workspace_storage.lock().unwrap(), empty_window_trusted) {

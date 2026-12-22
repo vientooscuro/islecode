@@ -372,9 +372,10 @@ impl Workbench {
     }
 
     pub(super) fn layout_explorer_panes(&mut self, height: f32, cx: &mut Context<Self>) {
-        let selector = self.project_selector_available();
-        let first = if selector && self.prefer_xcode_project() {
-            super::islands::XCODE_VIEW
+        let navigator = self.project_navigator();
+        let selector = navigator.is_some();
+        let first = if let Some(id) = navigator.filter(|_| self.prefers_project_navigator()) {
+            id
         } else if self.workspace().is_some_and(|workspace| !workspace.folders.is_empty()) {
             FILE_VIEW
         } else {
@@ -384,8 +385,8 @@ impl Workbench {
             .filter(|&id| id == FILE_VIEW || (selector && id == first) || !self.view_hidden("explorer", id))
             .filter(|&id| id != OUTLINE_VIEW || !self.splits_tool_windows());
         // viewsExtensionPoint.ts `showCollapsed`: an extension's view in the Explorer or Source Control starts collapsed.
-        let others = self.shown_tree_views().into_iter().filter(|&id| !selector || id != super::islands::XCODE_VIEW);
-        let explorer = built_in.map(|id| (id, id != first && id != OPEN_EDITORS_VIEW)).chain(others.map(|id| (id, true))).collect();
+        let others = self.shown_tree_views().into_iter().filter(|&id| navigator != Some(id));
+        let explorer = built_in.map(|id| (id, id != first && id != OPEN_EDITORS_VIEW)).chain(others.map(|id| (id, id != super::database_project::VIEW))).collect();
         self.layout_container(PaneContainer::Explorer, height, explorer, cx);
         self.limit_open_editors_pane();
     }
@@ -486,8 +487,8 @@ impl Workbench {
         let global_state = self.views_visibility_state(container.key());
         // The former bottom section can have a stored order, small height and collapsed state.
         // Both navigators now occupy the same slot, leaving Open Editors and Timeline in place.
-        let selector = container == PaneContainer::Explorer && self.project_selector_available();
-        let storage_key = |id: &'static str| if selector && id == super::islands::XCODE_VIEW { FILE_VIEW } else { id };
+        let navigator = self.project_navigator().filter(|_| container == PaneContainer::Explorer);
+        let storage_key = |id: &'static str| if navigator == Some(id) { FILE_VIEW } else { id };
         let order = |id| global_state.iter().find(|view| view["id"] == storage_key(id)).and_then(|view| view["order"].as_f64());
         descriptors.sort_by(|a, b| order(a.0).unwrap_or(f64::MAX).total_cmp(&order(b.0).unwrap_or(f64::MAX)));
         if container == PaneContainer::Debug && !horizontal {
@@ -503,7 +504,7 @@ impl Workbench {
             if let Some(size) = size {
                 panes.stored_sizes.insert(id.to_string(), size);
             }
-            let primary = selector && id == super::islands::XCODE_VIEW;
+            let primary = navigator == Some(id);
             pane_states.push((id, primary || !state["collapsed"].as_bool().unwrap_or(collapsed_by_default), size));
         }
         let mut view = PaneView::new(height, bottom_gap, &pane_states, horizontal);
@@ -519,15 +520,15 @@ impl Workbench {
         let panes = self.panes(container);
         let view = panes.view.as_ref().expect("stored after a layout");
         let mut workspace = serde_json::Map::new();
-        let selector = container == PaneContainer::Explorer && self.project_selector_available();
+        let navigator = self.project_navigator().filter(|_| container == PaneContainer::Explorer);
         // The hidden views keep their entries: `isHidden` is what keeps them out of the pane view.
-        let mut global: Vec<Value> = self.views_visibility_state(container.key()).into_iter().filter(|entry| !view.ids().iter().any(|&id| entry["id"] == id) && !(selector && entry["id"] == FILE_VIEW)).collect();
+        let mut global: Vec<Value> = self.views_visibility_state(container.key()).into_iter().filter(|entry| !view.ids().iter().any(|&id| entry["id"] == id) && !(navigator.is_some() && entry["id"] == FILE_VIEW)).collect();
         for (index, &id) in view.ids().iter().enumerate() {
             let mut state = json!({ "collapsed": !view.is_expanded(index), "isHidden": false });
             if let Some(size) = panes.stored_sizes.get(id) {
                 state["size"] = json!(size);
             }
-            let id = if selector && id == super::islands::XCODE_VIEW { FILE_VIEW } else { id };
+            let id = if navigator == Some(id) { FILE_VIEW } else { id };
             workspace.insert(id.to_string(), state);
             global.push(json!({ "id": id, "isHidden": false, "order": index }));
         }
@@ -695,7 +696,7 @@ impl Workbench {
         let horizontal = view.is_horizontal();
         let mut elements = Vec::new();
         for (index, (&id, pane)) in ids.iter().zip(ordered).enumerate() {
-            let header = if container == PaneContainer::Explorer && id == super::islands::XCODE_VIEW && self.xcode_project_shown() {
+            let header = if container == PaneContainer::Explorer && self.is_project_navigator(id) && self.project_navigator_shown() {
                 div()
             } else {
                 self.pane_header(container, index, id, &pane.title, pane.description, pane.actions.filter(|_| expanded[index]), pane.show_actions, expanded[index], ids.len(), window, cx)

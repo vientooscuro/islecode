@@ -45,8 +45,8 @@ pub(super) fn container_storage_id(container: &str) -> String {
 impl Workbench {
     /// `isViewDescriptorVisible`: the stored `isHidden`, else `hideByDefault`.
     pub(super) fn view_hidden(&self, container: &str, id: &str) -> bool {
-        if container == "explorer" && id == super::islands::XCODE_VIEW && self.project_selector_available() {
-            return !self.prefer_xcode_project();
+        if container == "explorer" && self.is_project_navigator(id) {
+            return !self.prefers_project_navigator();
         }
         let entries = self.views_visibility_state(container);
         match entries.iter().find(|entry| entry["id"] == id).and_then(|entry| entry["isHidden"].as_bool()) {
@@ -108,7 +108,7 @@ impl Workbench {
         let when_context = self.view_when_context();
         let selector = container == "explorer" && self.project_selector_available();
         for view in self.views_in(container_id) {
-            if selector && matches!(view.id, FILE_VIEW | super::islands::XCODE_VIEW) {
+            if selector && (view.id == FILE_VIEW || self.is_project_navigator(view.id)) {
                 continue;
             }
             // A view lists while its `when` holds, hidden or not.

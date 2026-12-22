@@ -18,14 +18,14 @@ use std::{sync::mpsc::Sender, time::Duration};
 pub(super) const COMMAND: &str = "_isle.databases.agent";
 pub(super) const SOURCES_TIMEOUT: Duration = Duration::from_secs(5);
 /// Over the extension's own limit, whose error says more.
-const REQUEST_TIMEOUT: Duration = Duration::from_secs(60);
+pub(super) const REQUEST_TIMEOUT: Duration = Duration::from_secs(60);
 /// Several queries, one after another for inputs of the same source, and the final one.
 const COMBINE_TIMEOUT: Duration = Duration::from_secs(90);
 const REMOVED: &str = "The user removed this data source. Answer now.";
 const GONE: &str = "The database connection is unavailable.";
 const LATE: &str = "The database did not answer in time.";
 const NO_HINT: &str = "The database reported an error. The user sees its text in the steps. It is hidden here because the rows are private.";
-const DENIED: &str = "Denied by user. Do not retry. Answer now.";
+pub(super) const DENIED: &str = "Denied by user. Do not retry. Answer now.";
 const FEEDBACK: usize = 32 * 1024;
 const RECENT: usize = 4 * 1024;
 
@@ -58,6 +58,8 @@ pub(super) enum Consent {
     Show,
     Share,
     ShareTurn,
+    /// Every read of these sources in this project, until the user takes it back on the chip.
+    ShareProject,
 }
 
 pub(super) enum Failure {
@@ -158,7 +160,7 @@ fn bounded(mut text: String, cut: bool) -> String {
     text
 }
 
-fn object_name(item: &Value) -> String {
+pub(super) fn object_name(item: &Value) -> String {
     let name = item["name"].as_str().unwrap_or_default();
     item["schema"]
         .as_str()
@@ -288,8 +290,10 @@ impl Workbench {
         session.notice = None;
         let origin = session.generation.clone();
         cx.spawn(async move |wb, cx| {
-            let found = resolve_all(&known.await.connected, &sources);
+            let known = known.await;
+            let found = resolve_all(&known.connected, &sources);
             let _ = wb.update(cx, |wb, cx| {
+                wb.agent_chat.sources.open = known.open;
                 let active = Arc::ptr_eq(&origin, &wb.agent_chat.active().generation);
                 let Some(session) = wb.agent_chat.chats.iter_mut().find(|s| Arc::ptr_eq(&s.generation, &origin)) else {
                     return;
@@ -317,18 +321,11 @@ impl Workbench {
     /// `agent_message` checked that `worker` still runs in this chat. A return drops the reply, which ends the turn.
     pub(super) fn agent_data_request(&mut self, key: &str, worker: &Arc<AtomicBool>, request: DataRequest, reply: Sender<String>, cx: &mut Context<Self>) {
         let Some(session) = self.agent_chat.find_mut(key) else { return };
-        let attached = session.attached(match &request {
-            DataRequest::Tables { source, .. } | DataRequest::Describe { source, .. } => std::slice::from_ref(source),
-            DataRequest::Query { sources, .. } => sources,
-        });
+        let attached = session.attached(request.sources());
         let (Some(job), Some(turn)) = (session.job.as_mut(), session.turns.last_mut()) else {
             return;
         };
-        let ids = match &request {
-            DataRequest::Tables { source, .. } | DataRequest::Describe { source, .. } => std::slice::from_ref(source),
-            DataRequest::Query { sources, .. } => sources,
-        };
-        let Some(sources) = attached.filter(|_| ids.iter().all(|id| job.sources.contains(id))) else {
+        let Some(sources) = attached.filter(|_| request.sources().iter().all(|id| job.sources.contains(id))) else {
             let _ = reply.send(REMOVED.into());
             return;
         };
@@ -358,7 +355,7 @@ impl Workbench {
                 } else {
                     format!("List Tables{place} · {filter}")
                 },
-                json!({ "type": "schema", "source": source, "filter": filter }),
+                json!({ "type": "schema", "source": source, "filter": filter, "all": self.database_project }),
                 object_list,
             ),
             DataRequest::Describe { source, items } => (
@@ -366,6 +363,12 @@ impl Workbench {
                 json!({ "type": "describe", "source": source, "items": items }),
                 object_columns,
             ),
+            request => {
+                if let Some(source) = sources.into_iter().next() {
+                    self.agent_project_request(key, worker, source, request, reply, cx);
+                }
+                return;
+            }
         };
         job.label = one_line(&label, 80);
         turn.actions.push(label);
@@ -409,6 +412,7 @@ impl Workbench {
                 Err(failure) => Some(failure.into_texts()),
             };
             let _ = wb.update(cx, |wb, cx| {
+                let granted = wb.agent_reads_granted(&pending.sources);
                 let permitted = wb.agent_chat.find(&key).is_some_and(|s| wb.agent_can_run(s) && !s.stopped());
                 let Some(session) = wb.agent_chat.find_mut(&key).filter(|_| permitted) else {
                     return;
@@ -423,10 +427,10 @@ impl Workbench {
                 if !attached {
                     let _ = pending.reply.send(REMOVED.into());
                 } else if let Some((error, hint)) = refusal {
-                    let shared = job.shares(&pending.sources);
+                    let shared = granted || job.shares(&pending.sources);
                     turn.actions.push(format!("Blocked · Query · {error}"));
                     let _ = pending.reply.send(format!("Query refused: {}", if shared { error } else { hint }));
-                } else if job.shares(&pending.sources) {
+                } else if granted || job.shares(&pending.sources) {
                     wb.run_agent_query(&key, &worker, pending, true, cx);
                 } else {
                     job.permission = Some(Approval {
@@ -453,7 +457,7 @@ impl Workbench {
             .and_then(|job| job.permission.as_ref())
             .is_some_and(|permission| match &permission.reply {
                 Answer::Query(pending) => session.holds(&pending.sources),
-                Answer::File(_) => false,
+                Answer::File(_) | Answer::Change(_) => false,
             });
         let Some(job) = session.job.as_mut() else { return };
         let Some(permission) = job.permission.take_if(|p| p.id == id && matches!(p.reply, Answer::Query(_))) else {
@@ -478,6 +482,9 @@ impl Workbench {
             job.share_rows.extend(pending.sources.iter().map(|source| source.id.clone()));
         }
         let worker = job.cancel.clone();
+        if consent == Consent::ShareProject {
+            self.set_agent_reads(&pending.sources, true);
+        }
         self.run_agent_query(key, &worker, pending, consent != Consent::Show, cx);
     }
 
@@ -729,6 +736,9 @@ impl Workbench {
             .child(button("agents-query-share", "Run and Share Rows", Consent::Share))
             .when(!pending.production(), |buttons| {
                 buttons.child(button("agents-query-share-turn", "Share Rows This Turn", Consent::ShareTurn))
+            })
+            .when(self.agent_grantable(&pending.sources), |buttons| {
+                buttons.child(button("agents-query-share-project", "Always in This Project", Consent::ShareProject))
             })
             .child(self.chip_button("agents-stop", "Stop", false, cx, |wb, _, cx| wb.stop_active_agent(cx)));
         let provider = provider_name(self.agent_chat.active().provider);

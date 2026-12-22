@@ -243,6 +243,7 @@ pub(super) fn accessibility_help_content(extension: &exthost::scan::ScannedExten
 
 impl Workbench {
     pub(crate) fn set_tree_views(&mut self, extensions: &[exthost::scan::ScannedExtension], cx: &mut Context<Self>) {
+        let navigator = self.project_navigator();
         let mut previous: Vec<_> = self.tree_views.containers.iter().map(|container| container.id.to_owned()).collect();
         previous.extend(self.tree_views.views.iter().map(|view| format!("{}.focus", view.id)));
         self.quick_access.menu.retain(|item| !previous.contains(&item.id));
@@ -278,6 +279,11 @@ impl Workbench {
             self.view_container_deregistered(part, active, cx);
         }
         self.named_layout_view_containers_removed(&shown);
+        // The tree in the Project slot came or went with its extension.
+        if self.project_navigator() != navigator && let Some(view) = &self.explorer_panes.view {
+            self.layout_explorer_panes(view.height(), cx);
+            self.sync_tree_views(cx);
+        }
     }
 
     /// The contributed views of the Explorer whose `when` holds, which it shows as panes.
@@ -671,7 +677,7 @@ impl Workbench {
             self.scrollable_handle(id).scroll_to_item(*index + usize::from(message.is_some()));
         }
         let group = gpui::SharedString::from(format!("tree-body-{id}"));
-        let project = id == super::islands::XCODE_VIEW && self.xcode_project_shown();
+        let project = self.is_project_navigator(id) && self.project_navigator_shown();
         let indent = if project { self.list_indent(super::list_scroll::ListId::Explorer) } else { self.tree_indent() };
         let guides = self.tree_guides_in_group(group.clone(), depths, &active).with_indent(indent);
         let inset = if project { super::islands::TREE_ROW_INSET } else { self.pane_row_inset() };

@@ -74,6 +74,8 @@ function choose(key) {
 		const hide = file || (ozma && ['port','tls'].includes(field)) || (field === 'auth' && key !== 'mongodb');
 		$(field + 'Field').hidden = hide;
 	}
+	$('saveField').hidden = project;
+	$('rememberField').hidden = file;
 	$('host').required = !file;
 	$('port').required = !file && !ozma;
 	$('port').value = ports[key] || '';
@@ -88,7 +90,7 @@ function choose(key) {
 	$('hint').textContent = data ? 'Choose CSV, TSV, JSON or NDJSON files, or a folder of them. Each file is a table. The files are only read, and their rows are not written to disk.'
 		: file ? 'Choose a local SQLite file. Queries can modify this file.'
 		: ozma ? 'Enter an OzmaCRM instance name or OzmaDB API URL. Supply a client ID for OAuth, or enter a bearer token at the next prompt. Leave the token blank for anonymous access.'
-		: 'Passwords stay in this session. ' + (key === 'mongodb' ? 'Use Extended JSON to filter documents.' : 'SQL statements run directly on this database.');
+		: 'A password is asked for next, and kept in the system keychain only if you choose Remember Password. ' + (key === 'mongodb' ? 'Use Extended JSON to filter documents.' : 'SQL statements run directly on this database.');
 	setBusy(false);
 }
 
@@ -100,7 +102,7 @@ for (const key of engines) {
 
 $('form').onsubmit = event => {
 	event.preventDefault();
-	const profile = { engine, tls: $('tls').checked };
+	const profile = { engine, tls: $('tls').checked, remember: !$('rememberField').hidden && $('save').checked && $('remember').checked };
 	for (const key of ['host','port','database','user','name','authSource']) profile[key] = $(key).value;
 	request('connect', { profile, save: $('save').checked });
 };
@@ -169,6 +171,7 @@ function connectionRow(profile, list, open) {
 		['Disconnect', () => post('disconnect', { session: profile.id })],
 	] : [
 		['Rename…', () => request('rename', { id: profile.id })],
+		...['sqlite', 'files'].includes(profile.engine) ? [] : [[profile.remember ? 'Forget Password' : 'Remember Password', () => request('remember', { id: profile.id })]],
 		[profile.production ? 'Remove Production Mark' : 'Mark as Production', () => request('production', { id: profile.id })],
 		['Forget…', () => request('forget', { id: profile.id })],
 	]));
@@ -315,6 +318,7 @@ function showHome(data) {
 	$('work').hidden = true;
 	$('home').hidden = false;
 	$('form').reset();
+	$('remember').checked = project;
 	fresh();
 	clearResults();
 	setRoster({ sessions: data.sessions ?? [], saved: data.profiles });

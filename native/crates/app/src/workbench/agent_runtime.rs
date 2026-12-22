@@ -19,7 +19,7 @@ pub(super) use media::ImageAttachment;
 mod capabilities;
 pub(super) use capabilities::provider_status;
 mod data;
-pub(super) use data::{DataRequest, Input, Presentation, Query, Source, ViewKind, check as check_query, hidden};
+pub(super) use data::{DataRequest, Input, Presentation, Project, Query, Source, ViewKind, check as check_query, hidden, nested_words};
 mod sql;
 pub(super) use sql::{Line as QueryLine, lines as query_lines};
 mod steps;
@@ -44,6 +44,8 @@ pub(super) struct Request {
     pub replay: Option<String>,
     /// The connected databases whose actions this request offers.
     pub sources: Vec<Source>,
+    /// A database project, whose chats can also open, save and propose changes.
+    pub project: Option<Project>,
 }
 
 pub(super) enum Event {
@@ -469,6 +471,9 @@ fn response_schema(request: &Request) -> String {
     }
     if !request.sources.is_empty() {
         actions.extend(["tables", "describe", "query", "combine"]);
+        if request.project.is_some() {
+            actions.extend(data::project_actions(&request.sources));
+        }
     }
     actions.push("answer");
     let text = serde_json::json!({ "type": "string" });
@@ -717,6 +722,7 @@ mod tests {
             worktree: None,
             replay: Some("local context".into()),
             sources: Vec::new(),
+            project: None,
         };
         let mut rotated = None;
         let scratch = Scratch::for_request(&mut request, &mut |event| {
@@ -778,6 +784,7 @@ mod tests {
                 worktree: None,
                 replay: Some("old messages".into()),
                 sources: Vec::new(),
+                project: None,
             };
             request.prepare_shared().unwrap();
             request.bind_origin(&Origin::Extension("extension".into())).unwrap();
@@ -824,6 +831,7 @@ mod tests {
             worktree: None,
             replay: Some("local transcript".into()),
             sources: Vec::new(),
+            project: None,
         };
         request.bind_origin(&Origin::Standalone(0)).unwrap();
         assert!(request.resume.is_some());
@@ -884,6 +892,7 @@ fn live_cancellation_stops_both_provider_processes() {
             resume: None,
             replay: None,
             sources: Vec::new(),
+            project: None,
             shared_root: None,
             worktree: None,
         };

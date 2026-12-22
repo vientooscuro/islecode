@@ -88,7 +88,7 @@ impl Default for Keybindings {
 
 /// The keys of `Workbench::view_when_context`: the workspace and trust keys over the borrowed keys extensions set.
 pub(in crate::workbench) struct ViewWhenContext<'a> {
-    workspace: [(&'static str, Value); 7],
+    workspace: [(&'static str, Value); 8],
     extension: &'a HashMap<String, Value>,
 }
 
@@ -707,7 +707,7 @@ impl Workbench {
 
     /// The workspace and trust keys of `key_context` (contextkeys.ts `WorkbenchContextKeysHandler`, workspace.contribution.ts
     /// `WorkspaceTrustContextKeys`).
-    fn workspace_context(&self) -> [(&'static str, Value); 7] {
+    fn workspace_context(&self) -> [(&'static str, Value); 8] {
         let workspace = self.workspace();
         let state = match workspace {
             None => "empty",
@@ -723,6 +723,7 @@ impl Workbench {
             ("remoteName", json!("")),
             ("isWorkspaceTrustEnabled", json!(self.workspace_trust.enabled)),
             ("isWorkspaceTrusted", json!(self.workspace_trust.is_trusted())),
+            ("rscode.databaseProject", json!(self.database_project)),
         ]
     }
 
