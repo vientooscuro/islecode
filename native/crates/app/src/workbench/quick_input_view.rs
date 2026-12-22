@@ -827,7 +827,11 @@ impl Workbench {
             Severity::Error => self.theme.color("inputValidation.errorBorder"),
             Severity::Ignore => None,
         };
-        let border = validation.or(focused.then(|| self.theme.color("focusBorder")).flatten()).or(self.theme.color("input.border"));
+        let border = match self.quiet_fields() {
+            // The only field of the widget has the focus as long as it shows: a line around it says nothing.
+            true => validation.map(|color| self.field_border(focused, Some(color), color)),
+            false => validation.or(focused.then(|| self.theme.color("focusBorder")).flatten()).or(self.theme.color("input.border")),
+        };
         let input_buttons: Vec<&Button> = input.buttons.iter().filter(|button| button.location == Some(3)).collect();
         let islands = self.islands_layout();
         let count = input.can_select_many.then(|| {
@@ -861,7 +865,7 @@ impl Workbench {
             .rounded(px(if islands { popover::FIELD_RADIUS } else { self.ui_radius(4.) }))
             .border_1()
             .border_color(border.unwrap_or(rgba(0x00000000)))
-            .bg(self.color("input.background"))
+            .bg(self.field_fill(focused))
             .text_color(self.foreground_or("input.foreground"))
             .when(input.can_select_many && !islands, |input_box| input_box.ml(px(5.)))
             .when(islands && input.kind == Kind::QuickPick, |input_box| input_box.child(self.icon("search", 16., 14., self.color("descriptionForeground")).ml(px(8.))))

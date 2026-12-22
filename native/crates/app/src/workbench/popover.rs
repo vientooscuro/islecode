@@ -25,6 +25,9 @@ const GAP: f32 = 6.;
 /// What a popover has besides its list: the border, the padding, the field and the progress bar.
 const FRAME_HEIGHT: f32 = 57.;
 const EMPTY_HEIGHT: f32 = 44.;
+/// The reasoning effort under the models, with the space over it.
+pub(super) const EFFORT_HEIGHT: f32 = 62.;
+const EFFORT_GAP: f32 = 6.;
 const EDGE: f32 = 8.;
 /// Where a popover goes when its button is gone.
 const TOP: f32 = 48.;
@@ -34,6 +37,8 @@ fn width(look: Look) -> f32 {
         Look::Branches => 480.,
         Look::Projects => 440.,
         Look::Choices => 320.,
+        Look::Menu => 380.,
+        Look::Models => 372.,
         Look::Quickly => 660.,
     }
 }
@@ -44,6 +49,7 @@ pub(super) fn usual_row_height(look: Look) -> f32 {
         Look::Branches => 46.,
         Look::Projects => 44.,
         Look::Choices => 30.,
+        Look::Menu | Look::Models => 44.,
         Look::Quickly => 52.,
     }
 }
@@ -51,14 +57,24 @@ pub(super) fn usual_row_height(look: Look) -> f32 {
 /// An action or a value without a second line.
 fn single_line(look: Look, row: &Row) -> bool {
     match look {
-        Look::Branches | Look::Quickly => row.item.detail.as_deref().is_none_or(str::is_empty),
+        Look::Branches | Look::Quickly | Look::Menu | Look::Models => row.item.detail.as_deref().is_none_or(str::is_empty),
         Look::Projects => row.item.description.as_deref().is_none_or(str::is_empty),
         Look::Choices => true,
     }
 }
 
+/// What stands under the list.
+fn foot_height(look: Look) -> f32 {
+    if look == Look::Models { EFFORT_HEIGHT + EFFORT_GAP } else { 0. }
+}
+
 fn item_height(look: Look, row: &Row) -> f32 {
-    if look != Look::Choices && single_line(look, row) { 34. } else { usual_row_height(look) }
+    match look {
+        Look::Models if single_line(look, row) => 28.,
+        Look::Menu if single_line(look, row) => 32.,
+        look if look != Look::Choices && single_line(look, row) => 34.,
+        look => usual_row_height(look),
+    }
 }
 
 /// The label over a section's first row: empty for a rule alone.
@@ -74,6 +90,7 @@ pub(super) fn max_height(look: Look, window: &Window) -> f32 {
     let height = f32::from(window.viewport_size().height);
     match look {
         Look::Quickly => (height * 0.58).clamp(usual_row_height(look), 11. * usual_row_height(look)),
+        Look::Menu | Look::Models => (height - 180.).clamp(usual_row_height(look), 560.),
         _ => (height - 180.).clamp(usual_row_height(look), 460.),
     }
 }
@@ -150,7 +167,7 @@ impl Workbench {
             true => f32::from(button.top()),
             false => f32::from(window.viewport_size().height - button.bottom()),
         };
-        (room - GAP - EDGE - FRAME_HEIGHT).min(most).max(usual_row_height(popover.look))
+        (room - GAP - EDGE - FRAME_HEIGHT - foot_height(popover.look)).min(most).max(usual_row_height(popover.look))
     }
 
     /// Runs a command whose quick inputs, until it finishes, hang from the button that ran it.
@@ -222,7 +239,7 @@ impl Workbench {
         let rows: f32 = input.order.iter().map(|row| row_height(look, &input.rows[*row])).sum();
         let list_height = if input.order.is_empty() { EMPTY_HEIGHT } else { rows.min(self.popover_list_height(popover, window, cx)) };
         let top = match anchor.filter(|button| opens_above(*button, window)) {
-            Some(button) => (f32::from(button.top()) - GAP - FRAME_HEIGHT - list_height).max(EDGE),
+            Some(button) => (f32::from(button.top()) - GAP - FRAME_HEIGHT - foot_height(look) - list_height).max(EDGE),
             None => top,
         };
         let muted = self.foreground_or("descriptionForeground");
@@ -293,8 +310,11 @@ impl Workbench {
                     .px(px(10.))
                     .rounded(px(FIELD_RADIUS))
                     .border_1()
-                    .border_color(severity.or(self.theme.color("contrastBorder")).unwrap_or(color_mix(foreground, 0.15, surface)))
-                    .bg(color_mix(foreground, 0.06, surface))
+                    .border_color(match severity {
+                        Some(color) => self.field_border(false, Some(color), color),
+                        None => self.theme.color("contrastBorder").unwrap_or(gpui::transparent_black().into()),
+                    })
+                    .bg(color_mix(foreground, 0.07, surface))
             }
         }
     }
@@ -345,6 +365,7 @@ impl Workbench {
             Look::Branches => self.branch_choice(row, &tones),
             Look::Projects => self.project_choice(row, &tones),
             Look::Choices => self.plain_choice(row, &tones),
+            Look::Menu | Look::Models => self.menu_choice(row, look, &tones),
             Look::Quickly => self.quickly_choice(row, &tones),
         };
         let buttons = (focused || hovered || row.item.buttons.iter().any(|button| button.always_visible)).then(|| self.popover_row_buttons(row, index, focused || hovered, text, cx));
@@ -494,6 +515,28 @@ impl Workbench {
             .gap(px(8.))
             .children(picture)
             .child(line_of(&row.item.label, &row.label_highlights, tones.highlight).flex_1())
+            .children(row.item.description.clone().map(|text| div().flex_none().text_size(px(12.)).text_color(tones.muted).child(text)))
+    }
+
+    /// A name over what it is for. The icons of a menu stand in one column, a model has none.
+    fn menu_choice(&self, row: &Row, look: Look, tones: &Tones) -> Div {
+        let file = row.item.file_icon.as_ref().and_then(|path| {
+            let icons = self.file_icons.as_ref()?;
+            icons.file_icon(path, self.languages.language_of(path, ""), self.theme.kind, 15., 20., tones.muted)
+        });
+        let icon = file.or_else(|| row.item.icon.as_deref().map(|icon| self.icon(icon, 20., 15., tones.muted)));
+        let picture = (look == Look::Menu || icon.is_some()).then(|| div().w(px(20.)).flex_none().children(icon));
+        let detail = row.item.detail.as_ref().filter(|detail| !detail.is_empty());
+        let name = line_of(&row.item.label, &row.label_highlights, tones.highlight).when(detail.is_some(), |name| name.font_weight(FontWeight::MEDIUM));
+        let detail = detail.map(|detail| line_of(detail, &row.detail_highlights, tones.highlight).text_size(px(12.)).text_color(tones.muted));
+        div()
+            .flex_1()
+            .min_w_0()
+            .flex()
+            .items_center()
+            .gap(px(10.))
+            .children(picture)
+            .child(div().flex_1().min_w_0().flex().flex_col().gap(px(1.)).child(name).children(detail))
             .children(row.item.description.clone().map(|text| div().flex_none().text_size(px(12.)).text_color(tones.muted).child(text)))
     }
 
