@@ -315,7 +315,10 @@ impl Job {
             // Whatever altool prints, the password and the private path are no part of it.
             let private = build.sealed.path.to_string_lossy().into_owned();
             result.map_err(|message| message.replace(password.expose(), "****").replace(&private, "the build"))?;
-            build.sealed.verify()
+            build.sealed.verify().map_err(|_| match action {
+                Altool::Upload => "The build changed while altool ran, so the build that was uploaded may not be the one you confirmed. Look at it in App Store Connect before you use it.".into(),
+                Altool::Validate => "The build changed while altool ran, so the result does not count.".into(),
+            })
         });
         run.await
     }

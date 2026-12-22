@@ -6,7 +6,7 @@ use std::fs::File;
 use std::io::Read;
 use std::os::unix::fs::FileExt;
 
-use icu_normalizer::ComposingNormalizerBorrowed;
+use icu_normalizer::DecomposingNormalizerBorrowed;
 
 const MAX_DIRECTORY: u64 = 64 << 20;
 const MAX_INFO: u64 = 1 << 20;
@@ -39,6 +39,12 @@ fn read_at(file: &File, at: u64, length: u64) -> Option<Vec<u8>> {
     Some(bytes)
 }
 
+/// A name as a disk or a reader that ignores case and Unicode form may see it. Upper case first: it takes the long s, the
+/// sharp s and the ligatures to plain letters.
+fn folded(name: &str) -> String {
+    DecomposingNormalizerBorrowed::new_nfd().normalize(&name.to_uppercase().to_lowercase()).into_owned()
+}
+
 /// The bytes of `Payload/<one app>.app/Info.plist`.
 pub fn info_plist(file: &File) -> Result<Vec<u8>, String> {
     let entries = directory(file).ok_or("The build is no readable .ipa.")?;
@@ -50,9 +56,8 @@ pub fn info_plist(file: &File) -> Result<Vec<u8>, String> {
         if entry.name.starts_with('/') || entry.name.contains(['\\', '\0']) || parts.iter().any(|part| matches!(*part, "" | "." | "..")) {
             return refuse("it has a file with an unsafe name");
         }
-        // As a Mac's disk sees names: in any case and Unicode form.
         let name = parts.join("/");
-        if !names.insert(ComposingNormalizerBorrowed::new_nfc().normalize(&name.to_lowercase()).into_owned()) {
+        if !names.insert(folded(&name)) {
             return refuse("two of its files have the same name");
         }
         if parts[0].eq_ignore_ascii_case("Payload") {
@@ -79,19 +84,23 @@ pub fn info_plist(file: &File) -> Result<Vec<u8>, String> {
 /// The central directory, which is what a reader goes by. Anything out of the ordinary gives None.
 fn directory(file: &File) -> Option<Vec<Entry>> {
     let length = file.metadata().ok()?.len();
-    // 22 bytes, then a comment of at most 65535.
-    let start = length.saturating_sub(22 + 0xffff);
-    let tail = read_at(file, start, length - start)?;
-    let ends: Vec<usize> = (0..tail.len().checked_sub(21)?).filter(|at| tail[*at..].starts_with(END) && number(&tail, at + 20, 2) == Some((tail.len() - at - 22) as u64)).collect();
-    // Two records that both reach the end of the file are two archives in one.
-    let [end] = ends[..] else { return None };
-    let end_at = start + end as u64;
-    let short = [(10, 2), (12, 4), (16, 4)].map(|(at, size)| (number(&tail, end + at, size), (1u64 << (8 * size)) - 1));
+    // Only an end record without a comment, as the last bytes of the file: then there is nothing to search for, and no
+    // reader can find another one.
+    let end_at = length.checked_sub(22)?;
+    let end = read_at(file, end_at, 22)?;
+    if !end.starts_with(END) || number(&end, 20, 2)? != 0 {
+        return None;
+    }
+    let short = [(10, 2), (12, 4), (16, 4)].map(|(at, size)| (number(&end, at, size), (1u64 << (8 * size)) - 1));
     let [(Some(count), count_max), (Some(size), size_max), (Some(offset), offset_max)] = short else { return None };
     let full = count == count_max || size == size_max || offset == offset_max;
-    let locator = end.checked_sub(20).map(|at| &tail[at..end]).filter(|bytes| bytes.starts_with(LOCATOR_64));
+    let before = match end_at.checked_sub(20) {
+        Some(at) => read_at(file, at, 20)?,
+        None => Vec::new(),
+    };
+    let locator = Some(&before[..]).filter(|bytes| bytes.starts_with(LOCATOR_64));
     // One disk, which holds all entries.
-    if number(&tail, end + 4, 4)? != 0 || number(&tail, end + 8, 2)? != count || full != locator.is_some() {
+    if number(&end, 4, 4)? != 0 || number(&end, 8, 2)? != count || full != locator.is_some() {
         return None;
     }
     let (count, size, offset, directory_end) = match locator {
@@ -231,6 +240,11 @@ mod tests {
         // The same letters in two Unicode forms.
         let forms = [INFO, ("Payload/A.app/\u{e9}", &b""[..]), ("Payload/A.app/e\u{301}", b"")];
         assert!(read(&forms, |_| {}).unwrap_err().contains("same name"));
+        // Letters that only a full case mapping makes the same: the long s, a ligature, the Kelvin sign.
+        assert!(read(&[INFO, ("Payload/A.app/Info.pli\u{17f}t", b"wrong")], |_| {}).unwrap_err().contains("same name"));
+        assert!(read(&[INFO, ("Payload/A.app/Info.pli\u{fb06}", b"wrong")], |_| {}).unwrap_err().contains("same name"));
+        assert_eq!(folded("\u{212a}\u{df}\u{fb01}"), "kssfi");
+        assert!(read(&[("Payload/A.app/Info.pli\u{17f}t", b"wrong")], |_| {}).unwrap_err().contains("no Info.plist"));
         assert!(read(&[("Payload/A.app/x", b"")], |_| {}).unwrap_err().contains("no Info.plist"));
     }
 
@@ -245,6 +259,21 @@ mod tests {
         assert!(read(&[INFO], |bytes| { let end = find(bytes, END); let record = bytes[end..].to_vec(); bytes[end + 20..end + 22].copy_from_slice(&22u16.to_le_bytes()); bytes.extend(record) }).is_err(), "two ends");
         assert!(read(&[INFO, ("Payload/A.app/x", b"")], |bytes| { let end = find(bytes, END); bytes[end + 10] = 1 }).is_err(), "the count");
         assert!(read(&[], |bytes| bytes.truncate(10)).is_err());
+    }
+
+    #[test]
+    fn the_end_record_is_the_end_of_the_file() {
+        for length in [1usize, 65535] {
+            let comment = |bytes: &mut Vec<u8>| {
+                let end = bytes.len() - 22;
+                bytes[end + 20..end + 22].copy_from_slice(&(length as u16).to_le_bytes());
+                bytes.extend(vec![b' '; length]);
+            };
+            assert!(read(&[INFO], comment).is_err(), "a comment of {length}");
+            assert!(read(&[INFO], |bytes| { widen(bytes, false, |_, _| {}); comment(bytes) }).is_err(), "a locator behind a comment of {length}");
+        }
+        assert!(read(&[INFO], |bytes| bytes.push(0)).is_err(), "a byte after the record");
+        assert!(read(&[INFO], |bytes| { let end = bytes.len() - 22; bytes[end + 20] = 1 }).is_err(), "a comment that is not there");
     }
 
     /// The end of the archive written again with ZIP64 records before it, and `fields` of the short one full.

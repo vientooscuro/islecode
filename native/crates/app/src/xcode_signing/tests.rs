@@ -228,6 +228,8 @@ pub(crate) struct Mac {
     /// What altool was asked, and its answer when it fails.
     pub(crate) altool: Arc<Mutex<Vec<Call>>>,
     pub(crate) altool_error: Arc<Mutex<Option<String>>>,
+    /// The build is replaced while altool runs.
+    pub(crate) altool_meets_change: Arc<Mutex<bool>>,
     /// The options of each export, and the error of the next.
     pub(crate) exports: Arc<Mutex<Vec<plist::Dictionary>>>,
     pub(crate) export_error: Arc<Mutex<Option<String>>>,
@@ -274,6 +276,9 @@ impl Tools for Mac {
             "/usr/bin/codesign" => return Ok(std::fs::read_to_string(Path::new(call.args.last().unwrap()).join("entitlements.xml")).unwrap_or_default()),
             "/usr/bin/xcrun" => {
                 self.altool.lock().unwrap().push(call.clone());
+                if *self.altool_meets_change.lock().unwrap() {
+                    std::fs::write(&call.args[2], "another build").unwrap();
+                }
                 return self.altool_error.lock().unwrap().clone().map_or(Ok(String::new()), |error| Err(format!("{error}: {}", call.args[2])));
             }
             _ => {}

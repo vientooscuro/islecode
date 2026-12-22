@@ -572,3 +572,16 @@ fn after_a_sign_out_no_password_is_kept_and_altool_does_not_run(cx: &mut TestApp
         fixture.cx.update(|window, _| window.remove_window());
     }
 }
+
+#[gpui::test]
+fn a_build_that_changes_while_altool_runs_is_told_plainly(cx: &mut TestAppContext) {
+    let mut fixture = fixture("altool-change", cx);
+    fixture.apple.0.lock().unwrap().no_uploads = true;
+    fixture.password.saved.lock().unwrap().insert("dev@example.com".into(), PASSWORD.into());
+    *fixture.mac.altool_meets_change.lock().unwrap() = true;
+    let request = fixture.archived("upload");
+    let answer = fixture.start(DISTRIBUTE, request).unwrap();
+    assert_eq!(fixture.answer(None).len(), 2);
+    let message = failed(answer);
+    assert!(message.contains("may not be the one you confirmed") && message.contains("App Store Connect"), "{message}");
+}
