@@ -264,7 +264,7 @@ fn cargo_deletes_what_was_checked_and_asks_about_all_but_its_own_target() {
 
     let (folder, outside) = (Folder::new("cargo"), Folder::new("cargo-victim"));
     let clean = |folder: &Folder| folder.plan("a.rs").unwrap().commands.remove(0);
-    let config = |text: String| drop(folder.write(".cargo/config.toml", &format!("[build]\n{text}\n")));
+    let config = |text: String| { folder.write(".cargo/config.toml", &format!("[build]\n{text}\n")); };
     folder.write("Cargo.toml", CARGO_TOML).write("lib.rs", "").write("src/kept.rs", "");
     let target = folder.0.join("target");
     let own = clean(&folder);
