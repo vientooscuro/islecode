@@ -41,7 +41,7 @@ fn copy_uses_visible_cells_and_leaves_text_commands_with_the_input(cx: &mut gpui
     assert_eq!(clipboard(cx), "Deal 0\tTag 0\n\"A\t\"\"B\"\"\nC\"\tTag 1\n");
     cx.simulate_keystrokes("left up f2");
     wb.update(cx, |wb, _| assert!(wb.ozma.as_ref().unwrap().text_edit.is_some()));
-    cx.simulate_keystrokes("cmd-a cmd-c");
+    cx.simulate_keystrokes(&crate::keybindings::primary_keys("secondary-a secondary-c"));
     assert_eq!(clipboard(cx), "Deal 0");
     cx.simulate_keystrokes("escape right ctrl-c");
     assert_eq!(clipboard(cx), "Tag 0\n");
@@ -123,7 +123,7 @@ fn child_range_excludes_inaccessible_cells_and_yields_to_search(cx: &mut gpui::T
     });
     click(cx, "ozma-child-1-input");
     cx.simulate_input("Query");
-    cx.simulate_keystrokes("cmd-a cmd-c");
+    cx.simulate_keystrokes(&crate::keybindings::primary_keys("secondary-a secondary-c"));
     assert_eq!(clipboard(cx), "Query");
 }
 

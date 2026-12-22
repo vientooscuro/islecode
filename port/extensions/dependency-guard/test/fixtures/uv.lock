@@ -1,0 +1,16 @@
+version = 1
+
+[[package]]
+name = "requests"
+version = "2.31.0"
+source = { registry = "https://pypi.org/simple" }
+
+[[package]]
+name = "sample"
+version = "0.1.0"
+source = { editable = "." }
+
+[[package]]
+name = "tool"
+version = "0.2.0"
+source = { git = "https://example.test/tool.git#abc" }

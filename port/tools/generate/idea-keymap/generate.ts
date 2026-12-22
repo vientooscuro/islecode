@@ -6,7 +6,7 @@
 //     with platform/, plugins/git4idea, plugins/github and plugins/terminal, at the commit of cgmanifest.json
 import { readFileSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
-import { extraBindings, mapping, native, pending, unmapped, type Rule } from './mapping.ts';
+import { extraBindings, mapping, moved, native, pending, unmapped, type Rule } from './mapping.ts';
 import { type Platform, readShortcuts, type Shortcuts } from './source.ts';
 
 const root = join(import.meta.dir, '../../../..');
@@ -95,7 +95,7 @@ const actions: [string, Rule[]][] = [...Object.entries(mapping).map(([action, en
 function place(shortcuts: Shortcuts, platform: Platform): Placed[] {
 	const placed: Placed[] = [];
 	for (const [action, rules] of actions) {
-		rules.forEach((rule, index) => shortcuts[action][platform].forEach((key, position) => {
+		rules.forEach((rule, index) => (moved[action]?.[platform] ?? shortcuts[action][platform]).forEach((key, position) => {
 			const when = condition(platform, action, rule, key);
 			if (when === undefined || (rule.firstKey && position > 0)) return;
 			const keepDefault = rules.some(rule => rule.keepDefault);

@@ -2,22 +2,28 @@
 <html lang="en">
 <head>
 <meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
 <meta http-equiv="Content-Security-Policy" content="default-src 'none'; style-src 'nonce-$nonce'; script-src 'nonce-$nonce'">
 <style nonce="$nonce">$css</style>
 </head>
 <body data-isle-design="$design">
 <svg width="0" height="0" aria-hidden="true"><defs>
 <symbol id="db" viewBox="0 0 24 24"><ellipse cx="12" cy="5" rx="8" ry="3"/><path d="M4 5v14c0 4 16 4 16 0V5M4 12c0 4 16 4 16 0"/></symbol>
+<symbol id="file" viewBox="0 0 24 24"><path d="M6 3h8l5 5v13H6zM14 3v5h5M9 13h7M9 17h7"/></symbol>
+<symbol id="documents" viewBox="0 0 24 24"><path d="M8 4H6c-2 0-1 7-3 8 2 1 1 8 3 8h2M16 4h2c2 0 1 7 3 8-2 1-1 8-3 8h-2"/></symbol>
 <symbol id="table" viewBox="0 0 24 24"><rect x="3" y="4" width="18" height="16" rx="2"/><path d="M3 10h18M3 15h18M10 10v10"/></symbol>
 <symbol id="code" viewBox="0 0 24 24"><path d="m7 7-5 5 5 5m10-10 5 5-5 5M14 4l-4 16"/></symbol>
+<symbol id="more" viewBox="0 0 24 24"><path d="M5 12h.01M12 12h.01M19 12h.01" stroke-width="3" stroke-linecap="round"/></symbol>
 </defs></svg>
 <div id="notice" role="alert" hidden></div>
 <main id="home" hidden>
-<header><svg><use href="#db"/></svg><h1>Databases</h1></header>
-<section id="saved" hidden><h2>Project Connections</h2><div id="profiles"></div></section>
-<form id="form">
-<h2>New Connection</h2>
-<div id="engines"></div>
+<header><svg aria-hidden="true"><use href="#db"/></svg><h1>Databases</h1><span class="spacer"></span><button id="new" type="button" class="secondary" aria-controls="form">New Connection</button></header>
+<section id="open" class="card" hidden aria-labelledby="openTitle"><h2 id="openTitle">Connected</h2><ul id="sessions" class="connections"></ul></section>
+<section id="saved" class="card" hidden aria-labelledby="savedTitle"><h2 id="savedTitle">Project Connections</h2><ul id="profiles" class="connections"></ul></section>
+<form id="form" aria-labelledby="formTitle">
+<h2 id="formTitle">New Connection</h2>
+<p id="empty">No saved connections yet. Choose an engine, enter its address and connect.</p>
+<div id="engines" role="group" aria-label="Engine"></div>
 <div id="fields">
 <label class="wide">Connection Name<input id="name" placeholder="Optional"></label>
 <label id="hostField"><span id="hostLabel">Host</span><input id="host" required></label>
@@ -25,34 +31,53 @@
 <label id="databaseField"><span id="databaseLabel">Database</span><input id="database"></label>
 <label id="userField"><span id="userLabel">User</span><input id="user"></label>
 <label id="authField">Authentication Database<input id="authSource" placeholder="Same as database"></label>
-<label id="tlsField" class="check"><input id="tls" type="checkbox" checked>Use TLS (Verified)</label>
+<label id="tlsField" class="check wide"><input id="tls" type="checkbox" checked>Use TLS (Verified)</label>
 </div>
 <p id="hint"></p>
-<footer><label class="check"><input type="checkbox" id="save" checked>Save in This Project</label><button class="primary" id="connect">Connect</button></footer>
+<footer><label class="check"><input type="checkbox" id="save" checked>Save in This Project</label><span class="spacer"></span><button type="button" id="cancelForm">Cancel</button><button class="primary" id="connect">Connect</button></footer>
 </form>
 </main>
 <div id="work" hidden>
-<header><button id="toggle" aria-label="Toggle Explorer"><svg viewBox="0 0 24 24" aria-hidden="true"><rect x="3" y="4" width="18" height="16" rx="2"/><path d="M9 4v16"/></svg></button><i></i><strong id="title"></strong><span id="engine"></span><span class="spacer"></span><button id="disconnect">Disconnect</button></header>
+<header><button type="button" id="toggle" class="icon" aria-label="Toggle Explorer" title="Toggle Explorer"><svg viewBox="0 0 24 24" aria-hidden="true"><rect x="3" y="4" width="18" height="16" rx="2"/><path d="M9 4v16"/></svg></button><button type="button" id="switcher" aria-haspopup="menu" aria-expanded="false" aria-controls="menu"><i aria-hidden="true"></i><strong id="title"></strong><svg viewBox="0 0 24 24" aria-hidden="true"><path d="m7 10 5 5 5-5"/></svg></button><span id="engine"></span><span id="production" class="badge" hidden>Production</span><small id="connecting" role="status"></small><span class="spacer"></span><button type="button" id="disconnect">Disconnect</button></header>
 <div id="layout">
-<aside>
-<header><h2>Explorer</h2><span class="spacer"></span><button id="refresh" title="Refresh Catalog" aria-label="Refresh Catalog"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M20 10a8 8 0 1 0 0 4M20 4v6h-6"/></svg></button></header>
+<aside aria-label="Explorer">
+<header><h2>Explorer</h2><span class="spacer"></span><button type="button" id="refresh" class="icon" title="Refresh Catalog" aria-label="Refresh Catalog"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M20 10a8 8 0 1 0 0 4M20 4v6h-6"/></svg></button></header>
 <input type="search" id="search" placeholder="Filter objects…" aria-label="Filter objects">
-<nav id="objects"></nav>
+<nav id="objects" aria-label="Database objects"></nav>
 </aside>
 <article>
-<section>
-<header><select id="mode" aria-label="Language"></select><span class="spacer"></span><button id="restore" hidden>Restore Draft</button><button id="crm">Open UserView</button><button id="source">Edit Source</button><button id="publish">Publish…</button><button id="editor" title="Open a Copy in IsleCode">Open in Editor</button></header>
+<section class="editor" aria-label="Query">
+<header><select id="mode" aria-label="Language"></select><span class="spacer"></span><button type="button" id="restore" hidden>Restore Draft</button><button type="button" id="crm">Open UserView</button><button type="button" id="source">Edit Source</button><button type="button" id="publish">Publish…</button><button type="button" id="editor" title="Open a Copy in IsleCode">Open in Editor</button></header>
 <div id="codeArea"><pre id="paint" aria-hidden="true"></pre><textarea wrap="off" id="query" aria-label="Query" spellcheck="false" autocapitalize="off"></textarea></div>
-<footer><small id="context"></small><span class="spacer"></span><button id="validate">Validate</button><button id="run" class="primary"></button></footer>
+<footer><small id="context"></small><span class="spacer"></span><button type="button" id="validate">Validate</button><button type="button" id="run" class="primary"></button></footer>
 </section>
-<section class="results">
-<header><h2>Results</h2><small id="stats" role="status"></small><span class="spacer"></span><button id="presentation" hidden>Form</button><button id="copy" hidden>Copy JSON</button></header>
+<section class="results" aria-label="Results">
+<header>
+<h2 id="resultsTitle">Results</h2>
+<div id="tabs" role="tablist" aria-label="Object details" hidden><button type="button" role="tab" id="tabData" aria-controls="dataPane">Data</button><button type="button" role="tab" id="tabStructure" aria-controls="structurePane">Structure</button></div>
+<small id="stats" role="status"></small>
+<span class="spacer"></span>
+<input type="search" id="filter" placeholder="Filter rows…" aria-label="Filter loaded rows" hidden>
+<button type="button" id="ask" hidden>Ask Agent</button>
+<button type="button" id="presentation" hidden>Form</button>
+<button type="button" id="inspect" aria-pressed="false" aria-controls="inspector" hidden>Inspector</button>
+<button type="button" id="copy" aria-haspopup="menu" aria-expanded="false" hidden>Copy</button>
+</header>
+<div id="dataPane">
 <div id="grid"></div>
+<div id="cards" hidden></div>
+<div id="message"></div>
+<section id="inspector" aria-label="Cell inspector" hidden>
+<header><strong id="column"></strong><small id="columnType"></small><span class="spacer"></span><button type="button" id="copyValue">Copy</button><button type="button" id="closeInspector">Close</button></header>
+<pre id="value" tabindex="0"></pre>
+</section>
+</div>
+<div id="structurePane" role="tabpanel" aria-labelledby="tabStructure" tabindex="0" hidden></div>
 </section>
 </article>
 </div>
 </div>
-<dialog id="detail"><header><strong id="column"></strong><span class="spacer"></span><button id="close">Close</button></header><pre id="value"></pre></dialog>
+<div id="menu" role="menu" hidden></div>
 <script nonce="$nonce">$tokens</script>
 <script nonce="$nonce">$script</script>
 </body></html>

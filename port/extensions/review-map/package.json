@@ -1,0 +1,211 @@
+{
+	"name": "review-map",
+	"displayName": "Review Map",
+	"description": "The current change ordered by where a reviewer's attention matters, with what was reviewed remembered.",
+	"version": "1.0.0",
+	"publisher": "rscode",
+	"license": "LicenseRef-IsleCode-1.1",
+	"engines": {
+		"vscode": "^1.151.0"
+	},
+	"categories": [
+		"Other"
+	],
+	"main": "./extension.js",
+	"activationEvents": [
+		"onView:rscode.reviewMap.view"
+	],
+	"capabilities": {
+		"untrustedWorkspaces": {
+			"supported": false,
+			"description": "Review Map runs git in the workspace folder, which can run filters the repository configures."
+		},
+		"virtualWorkspaces": false
+	},
+	"contributes": {
+		"commands": [
+			{
+				"command": "rscode.reviewMap.refresh",
+				"title": "Refresh",
+				"category": "Review Map",
+				"icon": "$(refresh)"
+			},
+			{
+				"command": "rscode.reviewMap.compareWithBranch",
+				"title": "Compare with Branch Base",
+				"category": "Review Map",
+				"icon": "$(git-branch)"
+			},
+			{
+				"command": "rscode.reviewMap.showUncommitted",
+				"title": "Show Uncommitted Changes Only",
+				"category": "Review Map",
+				"icon": "$(git-commit)"
+			},
+			{
+				"command": "rscode.reviewMap.openChange",
+				"title": "Open Change",
+				"category": "Review Map"
+			},
+			{
+				"command": "rscode.reviewMap.markReviewed",
+				"title": "Mark as Reviewed",
+				"category": "Review Map",
+				"icon": "$(check)"
+			},
+			{
+				"command": "rscode.reviewMap.markUnreviewed",
+				"title": "Mark as Unreviewed",
+				"category": "Review Map",
+				"icon": "$(discard)"
+			},
+			{
+				"command": "rscode.reviewMap.showSinceReview",
+				"title": "Show Changes Since Review",
+				"category": "Review Map",
+				"icon": "$(history)"
+			},
+			{
+				"command": "rscode.reviewMap.nextUnreviewed",
+				"title": "Next Unreviewed",
+				"category": "Review Map",
+				"icon": "$(arrow-right)"
+			},
+			{
+				"command": "rscode.reviewMap.copySummary",
+				"title": "Copy Review Summary",
+				"category": "Review Map",
+				"icon": "$(copy)"
+			}
+		],
+		"viewsWelcome": [
+			{
+				"view": "rscode.reviewMap.view",
+				"contents": "This folder is not a Git repository.\nReview Map reads changes through Git.",
+				"when": "rscode.reviewMap.state == none"
+			},
+			{
+				"view": "rscode.reviewMap.view",
+				"contents": "Git was not found.\n[Refresh](command:rscode.reviewMap.refresh)",
+				"when": "rscode.reviewMap.state == missing"
+			},
+			{
+				"view": "rscode.reviewMap.view",
+				"contents": "No uncommitted changes.\n[Compare with Branch Base](command:rscode.reviewMap.compareWithBranch)",
+				"when": "rscode.reviewMap.state == empty && rscode.reviewMap.mode == uncommitted"
+			},
+			{
+				"view": "rscode.reviewMap.view",
+				"contents": "No changes on this branch.\n[Show Uncommitted Changes Only](command:rscode.reviewMap.showUncommitted)",
+				"when": "rscode.reviewMap.state == empty && rscode.reviewMap.mode == branch"
+			},
+			{
+				"view": "rscode.reviewMap.view",
+				"contents": "[Refresh](command:rscode.reviewMap.refresh)",
+				"when": "rscode.reviewMap.state == failed"
+			}
+		],
+		"keybindings": [
+			{
+				"command": "rscode.reviewMap.nextUnreviewed",
+				"key": "alt+shift+n",
+				"when": "rscode.reviewMap.diffActive"
+			}
+		],
+		"menus": {
+			"view/title": [
+				{
+					"command": "rscode.reviewMap.compareWithBranch",
+					"when": "view == rscode.reviewMap.view && rscode.reviewMap.mode == uncommitted && rscode.reviewMap.state =~ /^(ready|empty)$/",
+					"group": "navigation@1"
+				},
+				{
+					"command": "rscode.reviewMap.showUncommitted",
+					"when": "view == rscode.reviewMap.view && rscode.reviewMap.mode == branch && rscode.reviewMap.state =~ /^(ready|empty)$/",
+					"group": "navigation@1"
+				},
+				{
+					"command": "rscode.reviewMap.nextUnreviewed",
+					"when": "view == rscode.reviewMap.view && rscode.reviewMap.state == ready",
+					"group": "navigation@2"
+				},
+				{
+					"command": "rscode.reviewMap.copySummary",
+					"when": "view == rscode.reviewMap.view && rscode.reviewMap.state == ready",
+					"group": "1_share@1"
+				},
+				{
+					"command": "rscode.reviewMap.refresh",
+					"when": "view == rscode.reviewMap.view",
+					"group": "2_refresh@1"
+				}
+			],
+			"view/item/context": [
+				{
+					"command": "rscode.reviewMap.showSinceReview",
+					"when": "view == rscode.reviewMap.view && viewItem == file.changed",
+					"group": "inline@1"
+				},
+				{
+					"command": "rscode.reviewMap.markReviewed",
+					"when": "view == rscode.reviewMap.view && viewItem =~ /^(file\\.(unreviewed|changed)|group\\.todo)$/",
+					"group": "inline@2"
+				},
+				{
+					"command": "rscode.reviewMap.markUnreviewed",
+					"when": "view == rscode.reviewMap.view && viewItem =~ /^(file\\.reviewed|group\\.done)$/",
+					"group": "inline@2"
+				}
+			],
+			"editor/title": [
+				{
+					"command": "rscode.reviewMap.markReviewed",
+					"when": "rscode.reviewMap.diffActive",
+					"group": "navigation@-2"
+				},
+				{
+					"command": "rscode.reviewMap.nextUnreviewed",
+					"when": "rscode.reviewMap.diffActive",
+					"group": "navigation@-1"
+				}
+			],
+			"commandPalette": [
+				{
+					"command": "rscode.reviewMap.openChange",
+					"when": "false"
+				},
+				{
+					"command": "rscode.reviewMap.markReviewed",
+					"when": "rscode.reviewMap.diffActive"
+				},
+				{
+					"command": "rscode.reviewMap.markUnreviewed",
+					"when": "rscode.reviewMap.diffActive"
+				},
+				{
+					"command": "rscode.reviewMap.showSinceReview",
+					"when": "rscode.reviewMap.diffActive"
+				},
+				{
+					"command": "rscode.reviewMap.compareWithBranch",
+					"when": "rscode.reviewMap.mode != branch"
+				},
+				{
+					"command": "rscode.reviewMap.showUncommitted",
+					"when": "rscode.reviewMap.mode == branch"
+				}
+			]
+		},
+		"configuration": {
+			"title": "Review Map",
+			"properties": {
+				"rscode.reviewMap.baseBranch": {
+					"type": "string",
+					"default": "",
+					"scope": "resource",
+					"description": "The branch the merge base is taken with. Empty uses the remote's default branch, else main or master."
+				}
+			}
+		}
+	}
+}

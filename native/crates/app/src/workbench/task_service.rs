@@ -85,6 +85,8 @@ pub struct TaskService {
     /// Tasks the host referred to by id (`$executeTask` with a DTO), for `$getTaskExecution`.
     known: HashMap<String, Task>,
     pub(super) active: Vec<ActiveTask>,
+    /// Clean Build Folder runs one at a time.
+    pub(super) cleaning: bool,
     /// Direct commands in ordinary terminals, in launch order. No command text is retained.
     shell_builds: Vec<(u32, BuildProgress)>,
     /// The last task a user ran, for `reRunTask`.
@@ -1258,7 +1260,7 @@ fn is_custom_execution(execution: &Value) -> bool {
 
 /// `_buildShellCommandLine` for a POSIX shell: the command line, or the command and its arguments quoted where
 /// they hold spaces.
-pub(super) fn shell_command_line(execution: &Value) -> String {
+pub(crate) fn shell_command_line(execution: &Value) -> String {
     if let Some(command_line) = execution["commandLine"].as_str() {
         return command_line.to_owned();
     }

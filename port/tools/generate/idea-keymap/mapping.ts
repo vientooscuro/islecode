@@ -28,6 +28,11 @@ export const extraBindings: { command: string; mac?: string; win?: string; linux
 	{ command: 'islecode.toolWindow.agents', mac: 'cmd+8', win: 'alt+8', linux: 'alt+8' },
 ];
 
+/** The keys an action has here instead of IDEA's. Cmd+Shift+K is Clean Build Folder (workbench/clean_build.rs), as in Xcode. */
+export const moved: Record<string, { mac?: string[]; win?: string[]; linux?: string[] }> = {
+	'Vcs.Push': { mac: ['ctrl+shift+k'] },
+};
+
 /** No condition of its own. */
 const ANYWHERE = '';
 const EDITOR = 'editorTextFocus';
@@ -158,7 +163,8 @@ export const mapping: Record<string, Rule | Rule[]> = {
 	CompareTwoFiles: { command: 'compareSelected', when: `${EXPLORER} && listDoubleSelection` },
 	EditorDeleteLine: { command: 'editor.action.deleteLines' },
 	EditorJoinLines: { command: 'editor.action.joinLines', when: EDIT },
-	EditorSplitLine: { command: 'lineBreakInsert', when: ENTER },
+	// In an .http file the key sends the request (port/extensions/http-client).
+	EditorSplitLine: { command: 'lineBreakInsert', when: `${ENTER} && editorLangId != 'http'` },
 	EditorStartNewLine: { command: 'editor.action.insertLineAfter', when: ENTER },
 	EditorStartNewLineBefore: { command: 'editor.action.insertLineBefore', when: ENTER },
 	EditorCompleteStatement: [

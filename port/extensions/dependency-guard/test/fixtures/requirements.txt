@@ -1,0 +1,9 @@
+# comment
+--index-url https://pypi.org/simple
+-r other.txt
+requests==2.31.0 \
+    --hash=sha256:abc
+numpy>=1.26  # trailing
+git+https://example.test/thing.git#egg=thing
+-e .
+https://example.test/pkg-1.0.tar.gz

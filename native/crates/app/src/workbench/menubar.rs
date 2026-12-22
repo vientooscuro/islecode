@@ -565,7 +565,7 @@ fn native_command(id: &str, title: &str, enabled: bool, checked: bool, menubar: 
     let mut label = native_label(title);
     let chords = menubar.keybindings.get(id);
     let key_equivalent = match chords.map(Vec::as_slice) {
-        Some([chord]) => chord.menu_keystroke(),
+        Some([chord]) => chord.menu_keystroke().filter(|keystroke| !types_text(chord, keystroke)),
         _ => None,
     };
     if let (None, Some(chords)) = (&key_equivalent, chords) {
@@ -584,6 +584,20 @@ fn native_command(id: &str, title: &str, enabled: bool, checked: bool, menubar: 
         false => action_item(label, DisabledMenuCommand { id: id.to_string() }, os_action, key_equivalent, key_equivalents, cx),
     };
     item.checked(checked)
+}
+
+/// A key equivalent of plain text would run the item, and keep the letter, while a password is typed. A rule of an
+/// extension can bind any item of the menu to one.
+fn types_text(chord: &Chord, keystroke: &str) -> bool {
+    let [control, _, _, command] = chord.modifiers();
+    if control || command {
+        return false;
+    }
+    // The layout decides what a key types, so the resolved key counts and not the chord's name of it.
+    let key = if keystroke.ends_with('-') { "-" } else { keystroke.rsplit('-').next().unwrap_or(keystroke) };
+    let named = ["space", "numpad", "oem_", "abnt_"].iter().any(|name| key.starts_with(name));
+    // `[IntlRo]` and `[IntlYen]` have no key code at all.
+    key.chars().count() == 1 || named || (chord.scan_code.is_some() && chord.key == 0)
 }
 
 /// strings.ts `truncateMiddle` with its one-character ellipsis.

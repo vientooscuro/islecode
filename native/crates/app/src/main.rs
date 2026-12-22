@@ -10,12 +10,15 @@ mod action_list;
 mod app_icon;
 mod accessibility_signals;
 mod anything_quick_access;
+#[cfg(target_os = "macos")]
+mod apple_account;
 mod argv;
 mod cli;
 mod cli_process;
 mod backups;
 mod brackets;
 mod bulk_edit_preview;
+mod clean_build;
 mod clipboard;
 mod code_font;
 mod codicons;
@@ -111,6 +114,8 @@ mod scm_history;
 mod search_model;
 #[cfg(target_os = "macos")]
 mod rscode_data;
+#[cfg(target_os = "macos")]
+mod secure_input;
 mod semantic_tokens;
 mod default_document_colors;
 mod ghost_text;
@@ -153,6 +158,10 @@ mod workbench;
 mod workspace_trust;
 #[cfg(target_os = "linux")]
 mod x11;
+#[cfg(target_os = "macos")]
+mod xcode_settings;
+#[cfg(target_os = "macos")]
+mod xcode_signing;
 
 /// The display server GPUI's Linux platform picks before it connects: Wayland, then X11, else headless
 /// (gpui_platform_linux `current_platform` and `select_backend`), as gpui's `guess_compositor` did before gpui-fast dropped it.
@@ -830,6 +839,9 @@ pub(crate) fn open_window(request: WindowRequest, cx: &mut App) -> anyhow::Resul
                         cx.update(|window, _| window.refresh()).ok();
                         cx.background_executor().timer(Duration::from_millis(100)).await;
                         if in_background {
+                            // The first frame asks for the icons it is the first to show, the second has them.
+                            cx.update(|window, cx| window.draw(cx).clear(cx)).ok();
+                            cx.background_executor().timer(Duration::from_millis(150)).await;
                             cx.update(|window, cx| window.draw(cx).clear(cx)).ok();
                         }
                         let saved = cx.update(|window, _| save_screenshot(window, &path)).and_then(|result| result);

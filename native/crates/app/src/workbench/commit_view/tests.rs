@@ -752,7 +752,7 @@ fn push_sends_only_from_the_dialogs_button(cx: &mut TestAppContext) {
     fixture.git(&["remote", "add", "origin", &remote]);
     fixture.git(&["push", "-q", "-u", "origin", "main"]);
     fixture.git(&["checkout", "-q", "-b", "topic"]);
-    let pushed = |fixture: &Fixture| fixture.git(&["--git-dir", &remote, "log", "--all", "--format=%s"]);
+    let pushed = |fixture: &Fixture| fixture.git(&["--git-dir", &remote, "log", "--all", "--topo-order", "--format=%s"]);
     fixture.run(OPEN);
     fixture.message("second");
     fixture.run(COMMIT_AND_PUSH);

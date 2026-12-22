@@ -42,6 +42,17 @@ function permissionKey({ schema, name }) {
 	return part(schema) + '.' + part(name);
 }
 
+function typeName(type) {
+	if (type?.type !== 'array') return type?.type;
+	const item = typeName(type.subtype);
+	return item && item + '[]';
+}
+
+// A reference shown by its name is no longer a number.
+function valueTypes(columns, rows) {
+	return columns.map(({ column, index }) => rows.some(row => row.values[index].pun != null) ? undefined : typeName(column.valueType));
+}
+
 function optionColumns(columns) {
 	const names = columns.map(c => c.name);
 	const value = names.includes('value') ? 'value' : 'id';
@@ -433,6 +444,9 @@ function rowMutation(op) {
 	return op.type === 'update' && hasKeys(op, 'type', 'entity', 'id', 'fields') && Number.isSafeInteger(op.id);
 }
 
+// Marks a text that holds no stored values, so it may be shown to an AI provider.
+const own = error => Object.assign(error, { safe: true });
+
 class InconclusiveResponse extends Error {}
 class AccessDenied extends Error {}
 
@@ -510,7 +524,7 @@ async function connect({ host, user, database }, password = '') {
 		const response = await fetch(url, {
 			method, body, headers, redirect: 'error',
 			signal: AbortSignal.any([controller.signal, AbortSignal.timeout(30000)]),
-		}).catch(() => { throw new InconclusiveResponse('Ozma request failed. Check the endpoint, TLS and connection.'); });
+		}).catch(() => { throw own(new InconclusiveResponse('Ozma request failed. Check the endpoint, TLS and connection.')); });
 		if (!response.ok) {
 			await response.body?.cancel().catch(() => {});
 			const target = url === tokenUrl ? 'OAuth' : 'Ozma';
@@ -519,7 +533,7 @@ async function connect({ host, user, database }, password = '') {
 				response.status === 404 ? ' Check server support for this API.' : '';
 			const Failure = response.status === 401 || response.status === 403 ? AccessDenied :
 				response.status === 408 || response.status >= 500 || (method === 'GET' && response.status === 429) ? InconclusiveResponse : Error;
-			throw new Failure(`${target} HTTP ${response.status}.${hint}`);
+			throw own(new Failure(`${target} HTTP ${response.status}.${hint}`));
 		}
 		if (read) return read(response);
 		try { return await response.json(); } catch { throw new InconclusiveResponse('Expected an Ozma JSON response.'); }
@@ -560,12 +574,14 @@ async function connect({ host, user, database }, password = '') {
 		const { info, result } = await request('/views/' + path + '/entries', { args: {}, ...body, chunk: { limit, offset } });
 		const visible = info.columns.map((column, index) => ({ column, index, attrs: result.columnAttributes?.[index] }))
 			.filter(({ attrs }) => !render || attrs?.visible !== false);
+		const types = render && valueTypes(visible, result.rows.slice(0, limit));
 		return {
 			...(render && result.attributes?.type === 'form' ? { form: true } : {}),
 			columns: visible.map(({ column, attrs }) => {
 				const caption = render && attrs?.caption;
 				return typeof caption === 'string' && caption ? caption : column.name;
 			}),
+			...(types?.some(Boolean) && { types }),
 			rows: result.rows.slice(0, limit).map(row => visible.map(({ index }) => {
 				const cell = row.values[index];
 				return render ? cell.pun ?? cell.value ?? null : cell.value ?? null;
@@ -653,6 +669,44 @@ async function connect({ host, user, database }, password = '') {
 			return entries({ args, limit, render: true }, item);
 		}
 		return entries({ query: text, limit, render: true, args });
+	}
+
+	// The entity information of /entities is filtered by the role, unlike the public tables.
+	async function describe(item) {
+		const { columnFields, computedFields } = await request('/entities/' + refPath(item) + '/info', undefined, 'GET');
+		const columns = [{ name: 'id', type: 'int', nullable: false, key: true }];
+		for (const [name, field] of Object.entries(columnFields ?? {})) {
+			if (field.access?.select === false) continue;
+			const type = field.fieldType ?? field.valueType;
+			const target = (type?.type === 'array' ? type.subtype : type)?.entity;
+			columns.push({ name, type: typeName(type) ?? 'unknown',
+				...(typeof field.isNullable === 'boolean' && { nullable: field.isNullable }),
+				...(target && { references: target.schema + '.' + target.name + '.id' }) });
+		}
+		for (const name of Object.keys(computedFields ?? {})) columns.push({ name, type: 'computed' });
+		return columns;
+	}
+
+	// A FunQL SELECT for an agent: column names rather than captions, and the value types.
+	async function select(text, args, limit) {
+		let response;
+		try {
+			response = await request('/views/anonymous/entries', { query: text, args: args ?? {}, chunk: { limit } });
+		} catch (error) {
+			// The entries endpoint does not say what is wrong with a query.
+			if (!error.message.startsWith('Ozma HTTP 400.')) throw error;
+			const check = await request('/introspection/funql/validate', { query: text }).catch(() => {});
+			const issue = check?.errors?.[0]?.message;
+			// Validation reads no rows.
+			throw issue ? own(Error('FunQL: ' + issue)) : error;
+		}
+		const { info, result } = response;
+		const rows = result.rows.slice(0, limit);
+		return {
+			columns: valueTypes(info.columns.map((column, index) => ({ column, index })), rows)
+				.map((type, i) => type ? { name: info.columns[i].name, type } : { name: info.columns[i].name }),
+			rows: rows.map(row => row.values.map(cell => cell.pun ?? cell.value ?? null)),
+		};
 	}
 
 	async function publish(item, original, text) {
@@ -1200,6 +1254,7 @@ async function connect({ host, user, database }, password = '') {
 	return {
 		catalog: checked(catalog), source: checked(source), preview, query: checked(query),
 		userView: checked(runUserView), watch: live.watch,
+		describe: checked(describe), select: checked(select),
 		onInvalidate(listener) { onInvalidate = listener; },
 		publish: (...args) => writing(() => publish(...args)),
 		close: () => { live.close(); invalidate(true); depths.clear(); controller.abort(); },

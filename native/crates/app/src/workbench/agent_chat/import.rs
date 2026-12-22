@@ -384,6 +384,7 @@ mod tests {
                     session_key: new_key(),
                     worktree: None,
                     replay: None,
+                    source: None,
                 };
                 let mut announced = None;
                 let id = agent_runtime::run(request, Arc::new(AtomicBool::new(false)), |ev| {

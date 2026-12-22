@@ -1,0 +1,174 @@
+{
+	"name": "provenance",
+	"displayName": "Why This Line",
+	"description": "The agent conversation that wrote a line, from the local Claude Code and Codex session logs.",
+	"version": "1.0.0",
+	"publisher": "rscode",
+	"license": "LicenseRef-IsleCode-1.1",
+	"homepage": "https://github.com/vientooscuro",
+	"engines": {
+		"vscode": "^1.151.0"
+	},
+	"categories": [
+		"Other"
+	],
+	"main": "./extension.js",
+	"activationEvents": [],
+	"capabilities": {
+		"untrustedWorkspaces": {
+			"supported": false,
+			"description": "Why This Line runs git in the workspace folder."
+		},
+		"virtualWorkspaces": false
+	},
+	"contributes": {
+		"commands": [
+			{
+				"command": "rscode.provenance.why",
+				"title": "Why This Line?",
+				"icon": "$(question)"
+			},
+			{
+				"command": "rscode.provenance.showAgentLines",
+				"title": "Show Agent Lines"
+			},
+			{
+				"command": "rscode.provenance.hideAgentLines",
+				"title": "Hide Agent Lines"
+			},
+			{
+				"command": "rscode.provenance.copyRequest",
+				"title": "Copy Request",
+				"icon": "$(copy)"
+			},
+			{
+				"command": "rscode.provenance.copyResume",
+				"title": "Copy Resume Command",
+				"icon": "$(terminal)"
+			},
+			{
+				"command": "rscode.provenance.showChanges",
+				"title": "Show the Turn's Changes",
+				"icon": "$(diff-multiple)"
+			},
+			{
+				"command": "rscode.provenance.close",
+				"title": "Close",
+				"icon": "$(close)"
+			}
+		],
+		"menus": {
+			"editor/context": [
+				{
+					"command": "rscode.provenance.why",
+					"when": "resourceScheme == file",
+					"group": "4_provenance@1"
+				},
+				{
+					"command": "rscode.provenance.showAgentLines",
+					"when": "resourceScheme == file && !rscode.provenance.agentLines",
+					"group": "4_provenance@2"
+				},
+				{
+					"command": "rscode.provenance.hideAgentLines",
+					"when": "rscode.provenance.agentLines",
+					"group": "4_provenance@2"
+				}
+			],
+			"commandPalette": [
+				{
+					"command": "rscode.provenance.why",
+					"when": "resourceScheme == file"
+				},
+				{
+					"command": "rscode.provenance.showAgentLines",
+					"when": "!rscode.provenance.agentLines"
+				},
+				{
+					"command": "rscode.provenance.hideAgentLines",
+					"when": "rscode.provenance.agentLines"
+				},
+				{
+					"command": "rscode.provenance.copyRequest",
+					"when": "false"
+				},
+				{
+					"command": "rscode.provenance.copyResume",
+					"when": "false"
+				},
+				{
+					"command": "rscode.provenance.showChanges",
+					"when": "false"
+				},
+				{
+					"command": "rscode.provenance.close",
+					"when": "false"
+				}
+			],
+			"comments/commentThread/title": [
+				{
+					"command": "rscode.provenance.copyRequest",
+					"when": "commentController == rscode.provenance && commentThread == found",
+					"group": "navigation@1"
+				},
+				{
+					"command": "rscode.provenance.copyResume",
+					"when": "commentController == rscode.provenance && commentThread == found",
+					"group": "navigation@2"
+				},
+				{
+					"command": "rscode.provenance.showChanges",
+					"when": "commentController == rscode.provenance && commentThread == found",
+					"group": "navigation@3"
+				},
+				{
+					"command": "rscode.provenance.close",
+					"when": "commentController == rscode.provenance",
+					"group": "navigation@4"
+				}
+			]
+		},
+		"colors": [
+			{
+				"id": "rscode.provenance.claudeBackground",
+				"description": "Claude Code lines background.",
+				"defaults": {
+					"dark": "#d977571f",
+					"light": "#d9775724",
+					"highContrast": "#d9775733",
+					"highContrastLight": "#d9775733"
+				}
+			},
+			{
+				"id": "rscode.provenance.claudeRuler",
+				"description": "Claude Code lines mark in the overview ruler.",
+				"defaults": {
+					"dark": "#d9775799",
+					"light": "#d9775799",
+					"highContrast": "#d9775799",
+					"highContrastLight": "#d9775799"
+				}
+			},
+			{
+				"id": "rscode.provenance.codexBackground",
+				"description": "Codex lines background.",
+				"defaults": {
+					"dark": "#4c8dff1f",
+					"light": "#4c8dff24",
+					"highContrast": "#4c8dff33",
+					"highContrastLight": "#4c8dff33"
+				}
+			},
+			{
+				"id": "rscode.provenance.codexRuler",
+				"description": "Codex lines mark in the overview ruler.",
+				"defaults": {
+					"dark": "#4c8dff99",
+					"light": "#4c8dff99",
+					"highContrast": "#4c8dff99",
+					"highContrastLight": "#4c8dff99"
+				}
+			}
+		]
+	}
+}

@@ -945,3 +945,44 @@ fn a_panel_stripe_button_drags_its_tool_window_to_the_right(cx: &mut TestAppCont
     assert!(shown(cx, "agents-history").is_some(), "the chat draws in the secondary side bar");
     assert!(shown(cx, "islecode.toolWindow.agents").is_some(), "the stripe keeps its button");
 }
+
+/// Search and Replace share both edges and leave 8px to the view's, at any width.
+#[gpui::test]
+fn the_search_fields_line_up(cx: &mut TestAppContext) {
+    let folder = Folder::new("search-fields");
+    let (workbench, cx) = window(&folder, "islands", cx);
+    run(&workbench, "workbench.view.search", cx);
+    for width in [220., 400.] {
+        workbench.update(cx, |workbench, cx| {
+            workbench.part_grid.grid.as_mut().unwrap().resize(Part::SideBar, width);
+            cx.notify();
+        });
+        cx.run_until_parked();
+        let [query, replace, details, view] = ["search-query-box", "search-replace-box", "search-details", "search-empty"].map(|selector| shown(cx, selector).unwrap_or_else(|| panic!("{selector} shows")));
+        assert_eq!((query.left(), query.right(), query.size.height), (replace.left(), replace.right(), replace.size.height), "{width}");
+        assert_eq!((view.right() - query.right(), details.left() - view.left(), details.right()), (px(8.), px(8.), query.right()), "{width}");
+    }
+}
+
+/// An open tool window's button has one look; only its icon says that the focus is in it.
+#[gpui::test]
+fn the_focused_tool_window_differs_by_its_icon(cx: &mut TestAppContext) {
+    let folder = Folder::new("stripe-highlight");
+    let (workbench, cx) = window(&folder, "islands", cx);
+    workbench.read_with(cx, |workbench, _| {
+        let fill = |state| gpui::Styled::style(&mut workbench.stripe_cell(state, gpui::div())).background.clone();
+        assert_eq!(fill(StripeState::Focused), fill(StripeState::Open));
+        assert_ne!(workbench.stripe_foreground(StripeState::Focused), workbench.stripe_foreground(StripeState::Open));
+    });
+}
+
+#[gpui::test]
+fn a_views_title_keeps_its_short_words_small(cx: &mut TestAppContext) {
+    let folder = Folder::new("title-case");
+    let (workbench, cx) = window(&folder, "islands", cx);
+    let title = |text: &str, cx: &mut VisualTestContext| workbench.read_with(cx, |workbench, _| workbench.view_header_text(text, false));
+    assert_eq!(title("Run and Debug", cx), "Run and Debug");
+    assert_eq!(title("the pull requests of a team", cx), "The Pull Requests of a Team");
+    set(&workbench, "rscode.design", json!("classic"), cx);
+    assert_eq!(title("Run and Debug", cx), "Run And Debug", "upstream's text-transform");
+}

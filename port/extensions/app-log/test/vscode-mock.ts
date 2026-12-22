@@ -5,6 +5,7 @@ export const state = {
 	globalConfig: {} as Record<string, unknown>,
 	messages: [] as string[],
 	executed: [] as any[][],
+	projects: [] as string[],
 	commands: new Map<string, (...args: any[]) => any>(),
 	trackers: new Map<string, any>(),
 	providers: new Map<string, any>(),
@@ -24,6 +25,7 @@ export function reset() {
 	state.globalConfig = {};
 	state.messages.length = 0;
 	state.executed.length = 0;
+	state.projects.length = 0;
 	state.commands.clear();
 	state.trackers.clear();
 	state.providers.clear();
@@ -62,6 +64,7 @@ export const vscode = {
 		}),
 		onDidChangeConfiguration: (listener: (event: any) => void) => (state.configListeners.push(listener), disposable()),
 		onDidGrantWorkspaceTrust: () => disposable(),
+		findFiles: async () => state.projects.map(fsPath => ({ fsPath })),
 		fs: { writeFile: async (uri: any, bytes: Uint8Array) => void state.written.push([uri, new TextDecoder().decode(bytes)]) },
 	},
 	window: {

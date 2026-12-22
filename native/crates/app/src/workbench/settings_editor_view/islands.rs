@@ -16,6 +16,7 @@ use super::super::list_scroll::ListId;
 use super::popup::FIELD_WIDTH;
 use super::{EDITOR_MIN_WIDTH, SettingsEditor, is_list_control, transparent};
 use crate::default_settings::Setting;
+use crate::input_box::InputBox;
 use crate::settings_editor::islands::{Page, setting_title};
 use crate::settings_editor::{self as model, Inspection, Row, ValueType, inspect_setting, matches_language_overridable, setting_key_to_display_format, value_type};
 use config::configuration::Configuration;
@@ -367,6 +368,15 @@ impl Workbench {
     /// Opens a category from anywhere, also one the tree does not show yet.
     pub(super) fn open_settings_page(&mut self, id: &str, window: &mut Window, cx: &mut Context<Self>) {
         self.settings_write_now(cx);
+        if self.settings_editor.results.is_some() {
+            // The page opens in the whole tree, not among the results.
+            let editor = &mut self.settings_editor;
+            editor.search = InputBox::default();
+            editor.search_view.reset();
+            editor.expanded.clear();
+            editor.category = Some(id.to_string());
+            self.refresh_settings_model();
+        }
         let ancestors = model::group_path(&self.settings_editor.model, id);
         self.settings_editor.expanded.extend(ancestors);
         self.render_settings(cx);
@@ -397,6 +407,8 @@ impl Workbench {
                 };
                 column().children(banner).child(body).into_any_element()
             }
+            #[cfg(target_os = "macos")]
+            Page::Xcode(page) => self.xcode_settings_page(page, window, cx),
         }
     }
 

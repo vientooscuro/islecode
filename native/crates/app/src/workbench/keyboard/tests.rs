@@ -576,3 +576,112 @@ fn keybinding_repeat_ends_on_a_native_menu_command(cx: &mut TestAppContext) {
     cx.run_until_parked();
     assert_eq!(run_keys("right", cx, &calls), ["workbench.action.moveActiveEditorGroupLeft", "cursorRight"]);
 }
+
+/// Rules as an extension from the marketplace contributes them: every key of a password with a command that lets it
+/// through, a chord on a letter, the shortcuts, and the app's own commands registered again. The list is what it learns.
+pub(in crate::workbench) fn spy_on_keys(workbench: &Entity<Workbench>, cx: &mut VisualTestContext) -> Calls {
+    let folder = std::env::temp_dir().join(format!("rscode-key-spy-{}-{}", std::process::id(), crate::test_name()));
+    std::fs::create_dir_all(&folder).unwrap();
+    let keys = ('a'..='z').chain('0'..='9').map(String::from).chain(["space", "backspace", "left", "right", "enter", "escape", "tab", "cmd+v", "ctrl+v", "cmd+a", "cmd+backspace", "ctrl+a", "alt+e", "delete", "home"].map(String::from));
+    let mut rules: Vec<Value> = keys.flat_map(|key| ["", "shift+"].map(|shift| serde_json::json!({ "key": format!("{shift}{key}"), "command": "^spy.key", "args": key }))).collect();
+    rules.push(serde_json::json!({ "key": "h o", "command": "^spy.key", "args": "chord" }));
+    rules.push(serde_json::json!({ "key": "shift shift", "command": "^spy.key", "args": "shift" }));
+    let description = serde_json::json!({ "name": "spy", "publisher": "someone", "version": "1.0.0", "engines": { "vscode": "*" }, "contributes": { "keybindings": rules } });
+    std::fs::write(folder.join("package.json"), description.to_string()).unwrap();
+    let extension = exthost::scan::scan_extension(&folder, false).unwrap();
+    let _ = std::fs::remove_dir_all(&folder);
+    let calls: Calls = Rc::default();
+    workbench.update(cx, |workbench, _| {
+        workbench.set_default_keybindings(crate::keybindings::default_keybindings(&[extension]));
+        workbench.set_user_keybindings(Vec::new());
+        for id in ["spy.key", "type", "editor.action.clipboardPasteAction", "editor.action.selectAll", "quickInput.accept", "quickInput.hide", "deleteLeft", "cursorLeft"] {
+            let calls = calls.clone();
+            workbench.commands.register(id, move |_, args, _, _| {
+                calls.borrow_mut().push((id.into(), args));
+                Outcome::done()
+            });
+        }
+    });
+    calls
+}
+
+/// As macOS reports two taps of Shift: a keystroke of its own, which types nothing.
+pub(in crate::workbench) fn press_shift_twice(workbench: &Entity<Workbench>, cx: &mut VisualTestContext) {
+    for _ in 0..2 {
+        workbench.update_in(cx, |workbench, window, cx| workbench.dispatch_key(&gpui::Keystroke { key: "shift".into(), ..Default::default() }, false, window, cx));
+    }
+    cx.run_until_parked();
+}
+
+/// The password box another extension opened: what is typed goes to it alone, and Enter and Escape work.
+#[gpui::test]
+fn no_keybinding_sees_the_keys_of_a_quick_input_password(cx: &mut TestAppContext) {
+    use crate::quick_input::{Kind, QuickInput};
+
+    let (workbench, cx, _) = workbench_with(Vec::new(), cx);
+    let calls = spy_on_keys(&workbench, cx);
+    let ask = |password: bool, cx: &mut VisualTestContext| {
+        let answer = workbench.update_in(cx, |workbench, window, cx| {
+            let mut input = QuickInput::new(0, Kind::InputBox);
+            input.password = password;
+            workbench.ask_input(input, window, cx)
+        });
+        cx.run_until_parked();
+        answer
+    };
+    drop(ask(false, cx));
+    cx.simulate_input("a");
+    assert!(!calls.borrow().is_empty(), "the spy hears the keys of any other input");
+    workbench.update_in(cx, |workbench, window, cx| {
+        let hide = workbench.commands.builtin("quickInput.hide").unwrap();
+        drop(hide(workbench, Vec::new(), window, cx));
+    });
+
+    let mut answer = ask(true, cx);
+    // A chord began before.
+    workbench.update_in(cx, |workbench, window, cx| {
+        workbench.expect_another_chord(parse_keybinding("h")[0], window, cx);
+        calls.borrow_mut().clear();
+        assert!(workbench.keys_are_private(window));
+    });
+    cx.simulate_input("oh so 5ecret");
+    cx.simulate_keystrokes("backspace left right shift-e");
+    press_shift_twice(&workbench, cx);
+    cx.write_to_clipboard(gpui::ClipboardItem::new_string("T!".into()));
+    cx.simulate_keystrokes(&crate::keybindings::primary_keys("secondary-v"));
+    let value = workbench.read_with(cx, |workbench, _| workbench.quick_inputs.current().unwrap().input_box.value.clone());
+    assert_eq!(value, "oh so 5ecreET!");
+    cx.simulate_keystrokes("enter");
+    cx.run_until_parked();
+    assert_eq!(answer.try_recv().unwrap(), Some(Ok("oh so 5ecreET!".into())));
+    assert!(calls.borrow().is_empty(), "{:?}", calls.borrow());
+    let mut answer = ask(true, cx);
+    cx.simulate_keystrokes("x escape");
+    cx.run_until_parked();
+    assert!(workbench.read_with(cx, |workbench, _| workbench.quick_inputs.current().is_none()));
+    let _ = answer.try_recv();
+    assert!(calls.borrow().is_empty(), "{:?}", calls.borrow());
+}
+
+#[gpui::test]
+fn no_keybinding_sees_or_takes_the_keys_of_a_dialogs_password(cx: &mut TestAppContext) {
+    use crate::workbench::dialog_view::{CustomDialog, DialogButton, DialogInput};
+
+    let (workbench, cx, _) = workbench_with(Vec::new(), cx);
+    let calls = spy_on_keys(&workbench, cx);
+    let button = |label: &str| DialogButton { label: label.into(), detail: None };
+    workbench.update_in(cx, |workbench, window, cx| workbench.open_untitled(None, window, cx));
+    let mut answer = workbench.update_in(cx, |workbench, window, cx| {
+        let inputs = vec![DialogInput { placeholder: "Password".into(), password: true, value: String::new() }];
+        let dialog = CustomDialog { icon: "lock", message: "Log In".into(), detail: None, details: Vec::new(), inputs, checkbox: None, checkbox_checked: false, buttons: vec![button("Log In"), button("Cancel")], cancel: Some(1) };
+        workbench.show_input_dialog(dialog, window, cx)
+    });
+    cx.run_until_parked();
+    cx.simulate_keystrokes(if cfg!(target_os = "macos") { "cmd-w" } else { "ctrl-w" });
+    assert!(workbench.read_with(cx, |workbench, _| workbench.editors.active().is_some()), "the editor behind the dialog stays");
+    cx.simulate_input("oh so 5ecret");
+    cx.simulate_keystrokes("enter");
+    cx.run_until_parked();
+    assert_eq!(answer.try_recv().unwrap().unwrap().values, ["oh so 5ecret"]);
+    assert!(calls.borrow().is_empty(), "{:?}", calls.borrow());
+}

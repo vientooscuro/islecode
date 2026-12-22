@@ -111,6 +111,12 @@ test('reports are bound to the API origin, with encoded arguments and bounded ty
 	assert.deepEqual(invalidated, ['access']);
 });
 
+// A test's end restores its mocks oldest first, so a method mocked twice would stay mocked for every later test file.
+function mockFs(t, name, implementation) {
+	fs[name].mock?.restore();
+	t.mock.method(fs, name, implementation);
+}
+
 async function session(t, dialog) {
 	const worker = new EventEmitter();
 	const messages = [], writes = [], commands = [];
@@ -130,15 +136,15 @@ async function session(t, dialog) {
 			return new Promise(() => {});
 		} },
 	};
-	t.mock.method(fs, 'open', async (file, flags, mode) => {
+	mockFs(t, 'open', async (file, flags, mode) => {
 		assert.equal(flags, 'wx');
 		assert.equal(mode, 0o600);
 		return { async writeFile(bytes) { writes.push(['writeFile', file, bytes]); }, async close() {} };
 	});
 	for (const name of ['link', 'rename', 'unlink']) {
-		t.mock.method(fs, name, async (...args) => { writes.push([name, ...args]); });
+		mockFs(t, name, async (...args) => { writes.push([name, ...args]); });
 	}
-	t.mock.method(fs, 'lstat', async () => { throw Object.assign(new Error(), { code: 'ENOENT' }); });
+	mockFs(t, 'lstat', async () => { throw Object.assign(new Error(), { code: 'ENOENT' }); });
 	const ready = Promise.withResolvers();
 	void open({ vscode, worker, item, args: '{}', connection: 'Sample', onReady: ready.resolve });
 	const handle = await ready.promise;
@@ -202,13 +208,13 @@ test('saving stops before publication when trust is lost or a chosen file change
 	const job = { dest: x.target, previous };
 	const bytes = Uint8Array.of(1, 2);
 	const ok = async () => true;
-	t.mock.method(fs, 'lstat', async () => ({ ...previous, ctimeMs: 124 }));
+	mockFs(t, 'lstat', async () => ({ ...previous, ctimeMs: 124 }));
 	await assert.rejects(save(job, bytes, ok), /Destination changed/);
 	assert.deepEqual(x.writes.splice(0).map(w => w[0]), ['writeFile', 'unlink']);
 	let checks = 0;
 	assert.equal(await save(job, bytes, async () => ++checks < 2), false);
 	assert.deepEqual(x.writes.splice(0).map(w => w[0]), ['writeFile', 'unlink']);
-	t.mock.method(fs, 'lstat', async () => ({ ...previous }));
+	mockFs(t, 'lstat', async () => ({ ...previous }));
 	assert.equal(await save(job, bytes, ok), true);
 	assert.deepEqual(x.writes.map(w => w[0]), ['writeFile', 'rename']);
 	assert.equal(x.writes[1][2], x.target);
@@ -241,7 +247,7 @@ test('no tab round trip races the final destination check', async t => {
 	const x = await session(t);
 	const previous = { dev: 1, ino: 2, ctimeMs: 123, isFile: () => true };
 	let checked = false, changed = false;
-	t.mock.method(fs, 'lstat', async () => {
+	mockFs(t, 'lstat', async () => {
 		checked = true;
 		return previous;
 	});

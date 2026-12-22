@@ -1,5 +1,5 @@
 import { afterAll, expect, mock, test } from 'bun:test';
-import { chmodSync, existsSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 
@@ -13,7 +13,11 @@ writeFileSync(
 	gh,
 	`#!/bin/sh
 echo "$*" >> '${callsFile}'
+if [ -f own-runs.json ]; then
+  case "$*" in *"actions/runs?"*) cat own-runs.json; exit 0 ;; esac
+fi
 case "$*" in
+  *"/logs"*) cat '${fixtures}/log-job.txt' ;;
   *"/jobs"*) cat '${fixtures}/jobs.json' ;;
   *"actions/runs"*) cat '${fixtures}/runs-branch.json' ;;
   *".default_branch"*) echo main ;;
@@ -44,6 +48,10 @@ const state = {
 	infos: [] as string[],
 	opened: [] as any[],
 	external: [] as string[],
+	problems: new Map<string, any[]>(),
+	executed: [] as string[],
+	clipboard: '',
+	picks: [] as any[][],
 };
 
 class EventEmitter {
@@ -62,13 +70,25 @@ mock.module('vscode', () => ({
 	ThemeIcon: class { constructor(readonly id: string, readonly color?: any) {} },
 	ThemeColor: class { constructor(readonly id: string) {} },
 	StatusBarAlignment: { Left: 1 },
-	Uri: { from: uri, parse: (text: string) => ({ toString: () => text }) },
-	env: { openExternal: async (target: any) => void state.external.push(target.toString()) },
-	languages: { setTextDocumentLanguage: async () => undefined },
+	ProgressLocation: { Notification: 15 },
+	QuickPickItemKind: { Separator: -1 },
+	DiagnosticSeverity: { Error: 0 },
+	Range: class { constructor(readonly startLine: number, readonly startColumn: number) {} },
+	Diagnostic: class { constructor(readonly range: any, readonly message: string) {} },
+	FoldingRange: class { constructor(readonly start: number, readonly end: number) {} },
+	Uri: { from: uri, parse: (text: string) => ({ toString: () => text }), file: (fsPath: string) => ({ fsPath }) },
+	env: { openExternal: async (target: any) => void state.external.push(target.toString()), clipboard: { writeText: async (text: string) => void (state.clipboard = text) } },
+	languages: {
+		setTextDocumentLanguage: async () => undefined,
+		registerFoldingRangeProvider: () => none,
+		createDiagnosticCollection: () => ({ set: (target: any, list: any[]) => void state.problems.set(target.fsPath, list), clear: () => state.problems.clear(), dispose: () => state.problems.clear() }),
+	},
 	extensions: { getExtension: () => undefined },
 	commands: {
 		registerCommand: (id: string, handler: any) => (state.commands.set(id, handler), none),
+		getCommands: async () => ['islecode.agents.focus'],
 		executeCommand: async (id: string, ...args: any[]) => {
+			state.executed.push(id);
 			if (id === 'setContext') state.contextKeys.set(args[0], args[1]);
 		},
 	},
@@ -85,7 +105,7 @@ mock.module('vscode', () => ({
 		onDidChangeWindowState: () => none,
 		onDidCloseTerminal: () => none,
 		createTreeView: (id: string, options: any) => {
-			const view = { ...options, visible: true, message: undefined, description: '', onDidChangeVisibility: () => none, dispose() {} };
+			const view = { ...options, visible: true, message: undefined, description: '', onDidChangeVisibility: () => none, onDidCollapseElement: () => none, dispose() {} };
 			state.treeViews.set(id, view);
 			return view;
 		},
@@ -97,7 +117,9 @@ mock.module('vscode', () => ({
 		showWarningMessage: async (text: string, ...rest: any[]) => (state.warnings.push({ text, modal: Boolean(rest[0]?.modal) }), state.answer),
 		showErrorMessage: async () => undefined,
 		showInformationMessage: async (text: string) => void state.infos.push(text),
-		showQuickPick: async (items: any[]) => items[0],
+		showQuickPick: async (items: any[]) => (state.picks.push(items), items.find(item => !item.kind)?.repo ? items[0] : undefined),
+		setStatusBarMessage: () => none,
+		withProgress: async (_: any, task: any) => task({ report() {} }, { isCancellationRequested: false, onCancellationRequested: () => none }),
 		showTextDocument: async (document: any) => void state.opened.push(document),
 	},
 }));
@@ -164,7 +186,19 @@ test('a GitHub folder shows its branch in the status bar and the tree, with logs
 	expect(item.description).toMatch(/^CI #57 · feature\/login · pull_request · other-dev · 7m 30s · /);
 	const jobs = await view.treeDataProvider.getChildren(runs[2]);
 	const steps = await view.treeDataProvider.getChildren(jobs[0]);
-	expect(steps.map((node: any) => view.treeDataProvider.getTreeItem(node).label)).toEqual(['1. Set up job', '2. Run tests', '3. Upload results']);
+	expect(steps.map((node: any) => view.treeDataProvider.getTreeItem(node).label)).toEqual(['Reading the log...', '1. Set up job', '2. Run tests', '3. Upload results']);
+
+	// Opening the failed job read its log: the cause is a row above the steps, and the status bar names it.
+	let rows: any[] = [];
+	await until(() => (void view.treeDataProvider.getChildren(jobs[0]).then((next: any[]) => (rows = next)), rows[0]?.type === 'cause'), 'cause rows');
+	const cause = view.treeDataProvider.getTreeItem(rows[0]);
+	expect([cause.contextValue, cause.command.command]).toEqual(['cause', 'rscode.ciStatus.openCause']);
+	await state.commands.get('rscode.ciStatus.copySummary')!(rows[0]);
+	expect(state.clipboard).toContain('## CI failure: CI #57');
+	await state.commands.get('rscode.ciStatus.sendToAgents')!(rows[0]);
+	expect(state.executed).toContain('islecode.agents.focus');
+	await state.commands.get('rscode.ciStatus.showFailure')!();
+	expect(state.picks.at(-1)!.map((item: any) => item.label)).toContain('Copy Failure Summary');
 
 	await state.commands.get('rscode.ciStatus.viewFailedLog')!(jobs[0]);
 	const document = state.opened.at(-1);
@@ -194,5 +228,38 @@ test('a GitHub folder shows its branch in the status bar and the tree, with logs
 	expect(context.workspaceState.get('rscode.ciStatus.scope')).toBe('repository');
 	expect(state.contextKeys.get('rscode.ciStatus.scope')).toBe('repository');
 	expect(view.description).toBe('Whole Repository: main');
+	context.subscriptions.forEach(item => item.dispose());
+});
+
+test('a failed run of the checked-out commit: the status bar names its first cause, Problems list it, a click opens the line', async () => {
+	const folder = gitRepo('failed', 'https://github.com/example-org/widgets.git');
+	mkdirSync(join(folder, 'src'));
+	writeFileSync(join(folder, 'src/login.ts'), 'a\nb\nc\n');
+	Bun.spawnSync(['git', '-C', folder, 'checkout', '-q', '-b', 'feature/login']);
+	Bun.spawnSync(['git', '-C', folder, 'add', 'src']);
+	const commit = (message: string) => Bun.spawnSync(['git', '-C', folder, '-c', 'user.name=t', '-c', 'user.email=t@example.com', 'commit', '-q', '--allow-empty', '-m', message]);
+	commit('one');
+	const sha = Bun.spawnSync(['git', '-C', folder, 'rev-parse', 'HEAD']).stdout.toString().trim();
+	writeFileSync(join(folder, 'own-runs.json'), JSON.stringify([{ id: 1, name: 'CI', run_number: 1, status: 'completed', conclusion: 'failure', head_branch: 'feature/login', head_sha: sha, created_at: '2026-01-02T03:00:00Z' }]));
+	writeFileSync(join(folder, 'src/login.ts'), 'new\na\nb\nc\n');
+	state.problems.clear();
+	state.opened.length = 0;
+	const context = activate(folder);
+	const status = state.statusItems[0];
+	await until(() => status.text === '$(error) feature/login: CI', 'failing status');
+	await state.commands.get('rscode.ciStatus.showFailure')!();
+	await until(() => state.problems.size === 1, 'problems');
+	const [[file, problems]] = [...state.problems];
+	expect([file.endsWith('src/login.ts'), problems[0].range.startLine, problems[0].source]).toEqual([true, 3, 'CI']);
+	expect(status.tooltip).toContain("First cause: TS2322: Type 'string' is not assignable to type 'number'. - src/login.ts:4");
+
+	const picked = state.picks.at(-1)!.find((item: any) => item.description?.startsWith('src/login.ts:4'));
+	await picked.run();
+	expect(state.opened.at(-1).fsPath.endsWith('src/login.ts')).toBe(true);
+
+	// The commit moved on: its problems go.
+	commit('two');
+	await state.commands.get('rscode.ciStatus.refresh')!();
+	await until(() => state.problems.size === 0, 'problems cleared');
 	context.subscriptions.forEach(item => item.dispose());
 });

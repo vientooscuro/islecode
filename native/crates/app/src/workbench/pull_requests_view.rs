@@ -8,10 +8,11 @@ use std::rc::Rc;
 use std::sync::Arc;
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
-use gpui::{AnyElement, Bounds, ClickEvent, ClipboardItem, Context, Div, FocusHandle, KeyDownEvent, MouseButton, MouseDownEvent, Pixels, Role, ScrollStrategy, Stateful, Task, UniformListScrollHandle, Window, div, prelude::*, px, uniform_list};
+use gpui::{AnyElement, Bounds, ClickEvent, ClipboardItem, Context, Div, FocusHandle, KeyDownEvent, MouseButton, MouseDownEvent, Pixels, Role, ScrollStrategy, Task, UniformListScrollHandle, Window, div, prelude::*, px, uniform_list};
 use serde_json::{Value, json};
 
 use super::Workbench;
+use super::empty_state::{EmptyAction, EmptyState};
 use super::hover::{HoverContent, HoverOptions};
 use super::input_box_view::{InputId, InputLook, InputView};
 use super::search_view::SideBarView;
@@ -32,7 +33,8 @@ pub(crate) const REFRESH: &str = "pullRequests.refresh";
 const CLEAR_FILTERS: &str = "pullRequests.clearFilters";
 const TITLE_BAR: &str = "pull-requests-title";
 const FILTER_BAR: &str = "pull-requests-filters";
-const LINK_BAR: &str = "pull-requests-links";
+/// The empty state and its action bar.
+const MESSAGE: &str = "pull-requests-message";
 const ROW_HEIGHT: f32 = 44.;
 /// A list older than this loads again when the view is shown again.
 const STALE_AFTER: Duration = Duration::from_secs(60);
@@ -329,7 +331,7 @@ impl Workbench {
 
     /// Whether the keyboard focus is in the view, its bars included.
     pub(super) fn pull_requests_focused(&self, bar: Option<&str>, window: &Window) -> bool {
-        bar.is_some_and(|bar| [TITLE_BAR, FILTER_BAR, LINK_BAR].contains(&bar)) || self.pull_requests.search_focus.is_focused(window) || self.pull_requests.list_focus.is_focused(window)
+        bar.is_some_and(|bar| [TITLE_BAR, FILTER_BAR, MESSAGE].contains(&bar)) || self.pull_requests.search_focus.is_focused(window) || self.pull_requests.list_focus.is_focused(window)
     }
 
     pub(super) fn pull_requests_context(&self, window: &Window, context: &mut crate::contextkey::KeyContext) {
@@ -576,14 +578,12 @@ impl Workbench {
         let refresh = self.action_bar_item(TITLE_BAR, REFRESH, refresh, cx).child(self.hover_target(REFRESH, HoverContent::Text("Refresh".into()), HoverOptions::element()));
         let actions = self.action_bar(TITLE_BAR, false, div().flex().flex_none().child(refresh), cx);
         let frame = self.side_bar_frame().text_color(self.foreground_or("sideBar.foreground")).child(self.side_bar_title_text("Pull Requests".into()).child(actions));
-        // The bar's links are drawn anew each frame, or none are.
-        self.forget_action_bar_items(LINK_BAR);
         if !self.workspace_trust.is_trusted() {
-            let link = self.pull_requests_link("workbench.trust.manage", "Manage Workspace Trust", cx);
-            return frame.child(self.pull_requests_message("Pull requests are not available in Restricted Mode.", None, Some(link)));
+            let state = EmptyState::new(MESSAGE, "workspace-untrusted", "Restricted Mode", "Trust this workspace to see its pull requests.");
+            return frame.child(self.empty_state(state.action(EmptyAction::command("Manage Workspace Trust", "workbench.trust.manage")), cx));
         }
         if self.pull_requests.git.is_none() {
-            return frame.child(self.pull_requests_message("Open a folder with a Git repository to see its pull requests.", None, None));
+            return frame.child(self.empty_state(self.no_repository_state(MESSAGE, "Pull requests from GitHub show here."), cx));
         }
         frame.child(self.pull_requests_search(window, cx)).child(self.pull_requests_chips(cx)).child(self.pull_requests_content(window, cx))
     }
@@ -675,18 +675,22 @@ impl Workbench {
         let view = &self.pull_requests;
         let list = &view.list;
         if let Some(problem) = list.problem.as_ref().filter(|_| list.items.is_empty()) {
-            let link = self.pull_requests_link(REFRESH, "Try Again", cx);
-            return self.pull_requests_message(&problem.to_string(), sign_in_help(problem), Some(link));
+            let text = match sign_in_help(problem) {
+                Some(help) => format!("{problem} {help}"),
+                None => problem.to_string(),
+            };
+            let state = EmptyState::new(MESSAGE, "warning", "Pull Requests Not Loaded", text).action(EmptyAction::command("Try Again", REFRESH));
+            return div().flex_1().min_h_0().flex().flex_col().child(self.empty_state(state, cx));
         }
         if list.items.is_empty() {
             if !list.answered || list.loading {
-                return self.pull_requests_message("Loading...", None, None);
+                return self.git_message("Loading...");
             }
-            if !view.filters.narrows() {
-                return self.pull_requests_message("No Pull Requests", None, None);
-            }
-            let link = self.pull_requests_link(CLEAR_FILTERS, "Clear Filters", cx);
-            return self.pull_requests_message("No Pull Requests Matching Filters", None, Some(link));
+            let state = match view.filters.narrows() {
+                true => EmptyState::new(MESSAGE, "filter", "No Matching Pull Requests", "The filters hide every pull request.").action(EmptyAction::command("Clear Filters", CLEAR_FILTERS)),
+                false => EmptyState::new(MESSAGE, "git-pull-request", "No Pull Requests", "This repository has none yet."),
+            };
+            return div().flex_1().min_h_0().flex().flex_col().child(self.empty_state(state, cx));
         }
         let anonymous = view.session.as_ref().is_some_and(|session| !session.signed_in());
         let notice = anonymous.then(|| {
@@ -840,41 +844,6 @@ impl Workbench {
                 cx.notify();
             }));
         frame.child(content).into_any_element()
-    }
-
-    /// Centered text in place of the rows, as PyCharm's empty text, with a hint and a link below it.
-    fn pull_requests_message(&self, text: &str, hint: Option<String>, link: Option<Stateful<Div>>) -> Div {
-        div()
-            .flex_1()
-            .min_h_0()
-            .flex()
-            .flex_col()
-            .items_center()
-            .pt(px(80.))
-            .px(px(16.))
-            .gap(px(6.))
-            .text_center()
-            .debug_selector(|| "pull-requests-message".into())
-            .child(div().text_color(self.color("descriptionForeground")).child(text.to_owned()))
-            .children(hint.map(|hint| div().text_color(self.color("descriptionForeground")).child(hint)))
-            .children(link)
-    }
-
-    /// A link that runs `command`, a tab stop of its own.
-    fn pull_requests_link(&self, command: &'static str, label: &'static str, cx: &mut Context<Self>) -> Stateful<Div> {
-        let hover = self.color("textLink.activeForeground");
-        let link = div()
-            .id(gpui::SharedString::from(format!("pull-requests-link-{command}")))
-            .debug_selector(|| "pull-requests-link".into())
-            .role(Role::Link)
-            .aria_label(label)
-            .cursor_pointer()
-            .text_color(self.color("textLink.foreground"))
-            .underline()
-            .hover(move |link| link.text_color(hover))
-            .child(label)
-            .on_click(cx.listener(move |workbench, _: &ClickEvent, window, cx| drop(workbench.execute_command(command, Vec::new(), window, cx))));
-        self.action_bar_item(LINK_BAR, command, link, cx)
     }
 }
 

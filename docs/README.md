@@ -22,6 +22,7 @@ Find the row of the code you are about to change and read its file before the fi
 | `files`, `search`, `app/src/explorer.rs`: disk access, watchers, globs, ripgrep | [files-and-search.md](files-and-search.md) |
 | `config`, `storage`, `app/src/keybindings`, `app/src/user_data_profile.rs`: settings, storage, profiles, keybinding tables | [settings-and-storage.md](settings-and-storage.md) |
 | `app/src/debug.rs`, `app/src/debug`: debug sessions, adapters, breakpoints | [debug.md](debug.md) |
+| `app/src/clean_build.rs`, `app/src/xcode_settings.rs`, `app/src/apple_account.rs`, `apple_id`: Clean Build Folder, the Xcode settings pages, the Apple Account | [xcode.md](xcode.md) |
 | `app/src/testing.rs`, `app/src/testing_coverage.rs`: test controllers, runs, results, coverage | [test-explorer.md](test-explorer.md) |
 | `app/src/scm.rs`, `app/src/scm_history.rs`: source control providers, the SCM view, quick diff | [scm.md](scm.md) |
 | `app/src/notebook.rs`, `app/src/notebook`: notebook models, kernels, cell editors, outputs | [notebooks.md](notebooks.md) |
@@ -63,6 +64,7 @@ Before you write a helper, look for its home here. Each row is the one place the
 | Quick pick under a button, in the Islands design | `app/src/quick_input.rs::Popover`, drawn by `app/src/workbench/popover.rs::popover` |
 | Picture or initials of a commit's author | `app/src/workbench/avatars.rs::avatar_circle` |
 | Notification | `app/src/workbench/notifications_view.rs::notify`, `app/src/workbench/notifications_view.rs::notify_error`; Don't Show Again: `app/src/workbench/notifications_view.rs::NEVER_SHOW_AGAIN_COMMAND` |
+| What a view of the Islands design shows while it is empty | `app/src/workbench/empty_state.rs::empty_state` with `app/src/workbench/empty_state.rs::EmptyState` |
 | Message dialog | `app/src/dialog.rs::show_message_box` |
 | File open or save dialog | `app/src/workbench/file_dialogs.rs::show_open_dialog`, `app/src/workbench/file_dialogs.rs::show_save_dialog` |
 | Open an editor | `app/src/workbench.rs::open_file` |

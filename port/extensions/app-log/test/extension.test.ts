@@ -188,3 +188,24 @@ test('Capture Run Output asks rscode.xcode for the Run output through the settin
 	await view.send({ type: 'ready' });
 	expect(view.posted.at(-1).records.map((record: any) => [record.source, record.text])).toEqual([['debug', 'from F5'], ['run', 'from Run']]);
 });
+
+test('the panel stays out of other projects until a command or a line of output needs it', async () => {
+	const shown = ['setContext', 'rscode.appLog.shown', true];
+	expect(manifest.contributes.views['rscode-appLog'][0].when).toBe('rscode.xcode.active || rscode.environment.active || rscode.appLog.shown');
+	await activate();
+	expect(state.executed).not.toContainEqual(shown);
+	runListener!({ stream: 'stdout', text: 'one' });
+	runListener!({ stream: 'stdout', text: 'two' });
+	expect(state.executed.filter(args => args[1] === shown[1])).toEqual([shown]);
+	reset();
+	await activate();
+	await state.commands.get('rscode.appLog.attachSimulator')!().catch(() => {});
+	const order = state.executed.map(args => args[1] ?? args[0]);
+	expect(order.indexOf('rscode.appLog.shown')).toBeGreaterThanOrEqual(0);
+	expect(order.indexOf('rscode.appLog.shown')).toBeLessThan(order.indexOf('rscode.appLog.view.focus'));
+	reset();
+	state.projects.push('/w/Package.swift');
+	extension.activate(context, 'linux');
+	await wait(0);
+	expect(state.executed).toContainEqual(shown);
+});

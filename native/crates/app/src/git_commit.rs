@@ -306,6 +306,18 @@ fn io_error(what: &str) -> impl Fn(std::io::Error) -> GitError {
     move |error| refused(format!("{what}: {error}"))
 }
 
+/// Copies an index with its modification time: git reads a file again when it changed no earlier than its index, so a
+/// newer copy hides an edit of the same size from the same second. `fs::copy` does not keep the time on Linux.
+fn copy_index(from: &Path, to: &Path) -> std::io::Result<()> {
+    copy_index_by(|from, to| std::fs::copy(from, to), from, to)
+}
+
+fn copy_index_by(copy: impl FnOnce(&Path, &Path) -> std::io::Result<u64>, from: &Path, to: &Path) -> std::io::Result<()> {
+    let modified = std::fs::metadata(from)?.modified()?;
+    copy(from, to)?;
+    File::options().write(true).open(to)?.set_modified(modified)
+}
+
 fn nul_separated<'a>(paths: impl IntoIterator<Item = &'a RepoPath>) -> Vec<u8> {
     let mut input = Vec::new();
     for path in paths {
@@ -637,7 +649,7 @@ impl Repository {
             if current.staged != shown.staged {
                 return Err(refused("The staged changes no longer match the list. Review them again."));
             }
-            std::fs::copy(&index, &staging.0).map_err(io_error("Cannot copy the index"))?;
+            copy_index(&index, &staging.0).map_err(io_error("Cannot copy the index"))?;
         } else {
             self.stage(request, &status, &index, &staging)?;
         }
@@ -775,7 +787,7 @@ impl Repository {
         let run = |command: GitCommand| self.run(&GitCommand { quiet: true, ..command }.env("GIT_INDEX_FILE", env.clone()).env("GIT_OPTIONAL_LOCKS", "1"));
         // The copy keeps what git knows of the files on disk, so it does not read all of them again.
         if index.exists() {
-            std::fs::copy(index, &staging.0).map_err(io_error("The index cannot be copied"))?;
+            copy_index(index, &staging.0).map_err(io_error("The index cannot be copied"))?;
         }
         match &status.head {
             Some(head) => run(GitCommand::new(["read-tree", "--reset", head]))?,
@@ -886,7 +898,7 @@ impl Repository {
         let env = next.env()?;
         let run = |command: GitCommand| self.run(&GitCommand { quiet: true, ..command }.env("GIT_INDEX_FILE", env.clone()).env("GIT_OPTIONAL_LOCKS", "1"));
         match index.exists() {
-            true => drop(std::fs::copy(index, &next.0).map_err(io_error("The index cannot be copied"))?),
+            true => copy_index(index, &next.0).map_err(io_error("The index cannot be copied"))?,
             false => drop(run(GitCommand::new(["read-tree", "--empty"]))?),
         }
         run(GitCommand::new(["update-index", "-z", "--replace", "--index-info"]).input(info))?;
