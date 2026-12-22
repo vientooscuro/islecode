@@ -131,9 +131,22 @@
 		return items.findIndex(item => queryable(item) && (item.schema ? item.schema + '.' + item.name : item.name) === target);
 	}
 
-	// Drivers quote values in their messages. Only what the query itself says is passed on.
+	// Drivers put row values into their messages: quoted, or as PostgreSQL's (column)=(value). A value
+	// can hold quotes and line breaks, so pairs cannot be trusted: everything from the first such mark
+	// to the last goes, unless each quote pairs up and repeats what the query itself says.
 	function redactError(error, query) {
-		return error.replace(/'([^'\n]*)'|"([^"\n]*)"/g, (found, single, double) => query.includes(single ?? double) ? found : '…');
+		// The apostrophe of "Can't" is not a quote. The replacement keeps every position.
+		const text = error.replace(/n't\b/g, 'n\u2019t');
+		const from = text.search(/["']|=\(|contains \(/);
+		if (from < 0) return error;
+		const count = mark => text.split(mark).length - 1;
+		const single = count('\''), double = count('"');
+		const pieces = [...text.matchAll(/(?<![\p{L}\p{N}_])(?:'([^'\n]*)'|"([^"\n]*)")(?![\p{L}\p{N}_])/gu)];
+		if (!/=\(|contains \(/.test(text) && pieces.length * 2 === single + double && pieces.every(m => query.includes(m[1] ?? m[2]))) return error;
+		const last = Math.max(text.lastIndexOf('\''), text.lastIndexOf('"'), text.lastIndexOf(')'));
+		// A quote without a partner means the value may run past the last one.
+		const rest = single % 2 || double % 2 || last <= from ? '' : error.slice(last + 1);
+		return error.slice(0, from) + '…' + rest;
 	}
 
 	// A draft never carries row values.
