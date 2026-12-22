@@ -1994,3 +1994,45 @@ On Unix the file broker in `app/src/workbench/agent_runtime/tools.rs::execute` a
 "Remove Clean Worktree" refuses worktrees in use, with untracked or ignored files, staged or local changes, new commits or an unexpected registration. "Forget Worktree Link" drops only the session's local association and leaves files and locks intact. Worktree Details shows the location and original base.
 
 For a narrow local check use `port/tools/checks/cargo-test -p app workbench::agent_`. The ignored `workbench::agent_chat::tests::live_native_worktree_round_trip` uses both signed-in CLIs, synthetic files and model quota. Its macOS counterpart `workbench::agent_chat::tests::live_extension_worktree_round_trip` exercises the binaries bundled with the official extensions. Run each separately only when verifying that live provider path.
+
+## Clean Build Folder, Xcode settings and the Apple Account (a fork's decision, 2026-12-22)
+
+The owner asked for Xcode's Apple Accounts, Locations and Components pages in the Islands settings of the macOS app, a sign-in without Xcode, and Cmd+Shift+K as Clean Build Folder for any project. The plan is `docs/superpowers/plans/2026-12-22-xcode-settings-and-clean.md`, the area document `docs/xcode.md`. Upstream has none of these parts. The sign-in was checked against a scripted transport and Apple's reads without an account. No real account was used.
+
+### Clean Build Folder
+
+- Cmd+Shift+K follows Xcode. By the owner's choice it wins over Delete Line in every design and keymap on macOS, also in the LLDB prompt (`app/src/workbench/debug_console/lldb/input.rs::lldb_input_keys`), and Push moves to Ctrl+Shift+K. The terminal keeps the key. Linux and Windows keep their keys, because Ctrl+Shift+K is Push there.
+- Xcode's clean deletes the derived data of the project instead of running `xcodebuild clean`, which cleans one scheme. The folder is found by `WorkspacePath` in its `info.plist`, not by its name: `port/extensions/xcode/lib/derived-data.js::locate`.
+- A running build is found by its lock on the build database, read with `sqlite3 -readonly`. Xcode, `xcodebuild` and the Swift index all hold it.
+- JavaScript and Python have no clean command, so git decides: what it ignores and does not track is build output. No other rule tells a `build` folder with sources from one with output.
+
+### Xcode settings pages
+
+- Xcode has no tool for its locations. The keys and values of `app/src/xcode_settings/locations.rs` are the ones `IDELocationsSettingsHelper` of IDEKit writes and IDEFoundation, which `xcodebuild` runs on, reads, confirmed in the frameworks of Xcode 27.3. `app/src/xcode_settings/tests.rs::only_the_keys_of_the_page_are_read` pins the list.
+
+| Preference of `com.apple.dt.Xcode` | Page |
+|---|---|
+| `IDECustomDerivedDataLocation` | Derived Data. A relative path starts at each workspace. |
+| `IDEBuildLocationStyle`, `IDESharedBuildFolderName` | Build location: `Unique`, `Shared` with its folder, `DeterminedByTargets` (Legacy). `Custom` is read only. |
+| `IDECustomDistributionArchivesLocation` | Archives |
+| `IDECustomCompilationCacheLocation`, `IDECustomCompilationCacheSize` | Compilation Cache and its limit in gigabytes. Without a limit Xcode follows the free space. |
+| `IDEApplicationwideBuildSettings`, `IDESourceTreeDisplayNames` | Custom Paths: the values and the names shown |
+
+- The same domain holds accounts, so only these keys are read, one by one. `defaults` cannot take one entry out of a dictionary: removing a custom path writes the others again.
+- `xcode-select -p` answers with `DEVELOPER_DIR` when it is set, and the app sets that variable for its own Xcode choice. The Command Line Tools card removes the variable first.
+- Predictive Code Completion, Codex, Claude Agent and Developer Documentation have no documented command. They share one row that opens Xcode.
+
+### Apple Account
+
+- Choice: a native form with SRP over `idmsa.apple.com`, instead of Apple's page in a web view. The app proves the password and never sends it. The protocol is private, so the App Store Connect API key stays as the documented way.
+- Rejected: GrandSlam, the sign-in of Xcode itself, which also serves free personal teams. It needs device headers. macOS refuses them to an app without Apple's entitlement (AOSKit, error -45070, tried on 2026-12-22). The other sources are a server of a third party or an emulated Apple library.
+- So a free personal team cannot sign here. The page says so and names Xcode.
+- Prior art, as named in `apple_id/src/lib.rs`: fastlane's spaceship (MIT) for the sign-in, the proof of work, the web session and the developer portal, fastlane-sirp (BSD-3-Clause) for the SRP details, XcodesLoginKit as a second implementation, fmsouza/xless and RevenueCat/cli (both MIT) for team API keys, sunbeam27/app-store (MIT) beside Apple's documentation for the upload. The SRP test vectors come from a Ruby script over the fastlane-sirp gem with an invented account.
+- Apple refuses the first start of some accounts with the code -900007 and takes the next one. `apple_id/src/sign_in.rs::SignIn::start_with` repeats it once with a new key. No proof of the password has left by then, so it counts as no attempt.
+- HTTP goes through the system's curl, as the updater does, with the request on stdin. `apple_id/src/curl.rs::curl` removes `SSLKEYLOGFILE`, `CURL_CA_BUNDLE`, `SSL_CERT_FILE` and `SSL_CERT_DIR` from its environment and skips `~/.curlrc`: the environment of a project must not choose who can read a session. The cost: a company's root certificate has to be in the system's trust store.
+- The session is one item of the login Keychain under a service of its own. The secrets API of extensions takes no service name, so no extension can ask for it.
+- "Toggle Keyboard Shortcuts Troubleshooting" logged every key, also those of a password. `app/src/workbench/keyboard.rs::log_keybinding` now writes nothing while a password field has the focus, in dialogs and the quick input too. Copy and Cut give nothing there, and the input method reads dots.
+
+### Signing, export and upload with the account
+
+<!-- PLACEHOLDER: decisions and findings. Write them with the change that adds these parts. -->
