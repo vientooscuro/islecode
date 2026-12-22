@@ -206,6 +206,11 @@ impl OpenEditor {
     /// lines of all their selections, unless they do not fit, then their columns when every selection is
     /// on one line. A mouse source skips the sticky scroll padding.
     pub fn reveal_cursors(&mut self, source: &str, viewport: Viewport) {
+        if viewport.height == 0. {
+            let head = self.selection().head;
+            self.reveal_after_layout = Some((head, head, VerticalReveal::Simple));
+            return;
+        }
         let single = self.selections.len() == 1;
         let ranges: Vec<(Position, Position)> = match single {
             true => vec![(self.selection().head, self.selection().head)],
@@ -226,6 +231,10 @@ impl OpenEditor {
     /// `revealRange` from the API (`TextEditor.revealRange`, source "api"): a range over several lines scrolls
     /// back to the left edge.
     pub fn reveal_range(&mut self, start: Position, end: Position, reveal: VerticalReveal, viewport: Viewport) {
+        if viewport.height == 0. {
+            self.reveal_after_layout = Some((start, end, reveal));
+            return;
+        }
         let box_lines = (self.line_top(self.position_view_line(start, false), viewport), self.line_top(self.position_view_line(end, false), viewport) + viewport.line_height);
         let Some(top) = scroll_top_to_reveal(self.scroll.top, viewport, box_lines, reveal, false, true) else {
             return;
@@ -240,12 +249,31 @@ impl OpenEditor {
 
     /// `revealTopMostCursor`/`revealBottomMostCursor`: one cursor position, vertically and horizontally.
     pub fn reveal_position(&mut self, position: Position, source: &str, viewport: Viewport) {
+        if viewport.height == 0. {
+            self.reveal_after_layout = Some((position, position, VerticalReveal::Simple));
+            return;
+        }
         let view_line = self.position_view_line(position, false);
         let box_lines = (self.line_top(view_line, viewport), self.line_top(view_line, viewport) + viewport.line_height);
         if let Some(top) = scroll_top_to_reveal(self.scroll.top, viewport, box_lines, VerticalReveal::Simple, source == "mouse", true) {
             self.set_scroll(top, self.scroll.left, viewport);
         }
         self.reveal_columns(&[(position, position)], false, viewport);
+    }
+
+    /// Makes the reveal that waited for the editor's first size.
+    pub fn reveal_after_layout(&mut self, viewport: Viewport) {
+        let Some((start, end, reveal)) = self.reveal_after_layout.take_if(|_| viewport.height > 0.) else { return };
+        // The text can have changed since.
+        let (start, end) = {
+            let document = self.document();
+            let clamp = |position: Position| {
+                let line = position.line.min(document.lines.len() - 1);
+                Position::new(line, position.column.min(document.lines[line].chars().count()))
+            };
+            (clamp(start), clamp(end))
+        };
+        self.reveal_range(start, end, reveal, viewport);
     }
 
     /// minimap.ts `revealLineNumber`: a click on the minimap centers the view line (0-based), with the mouse's
@@ -408,6 +436,35 @@ mod tests {
         assert_eq!(editor.visible_lines(VIEWPORT), 99..100);
         editor.set_scroll(27., 0., VIEWPORT);
         assert_eq!(editor.visible_lines(VIEWPORT), 1..22);
+    }
+
+    /// A reveal in an editor without a size yet waits for it: against a height of 0 it put the line at the top, under
+    /// the sticky scroll.
+    #[test]
+    fn a_reveal_before_the_first_layout_waits_for_the_size() {
+        let line = Position::new(150, 0);
+        for reveal in [VerticalReveal::Simple, VerticalReveal::CenterIfOutsideViewport, VerticalReveal::Center] {
+            let (mut early, mut laid_out) = (editor_with(&"x\n".repeat(200)), editor_with(&"x\n".repeat(200)));
+            early.reveal_range(line, line, reveal, Viewport::default());
+            assert_eq!(early.scroll.top, 0.);
+            early.reveal_after_layout(Viewport::default());
+            early.reveal_after_layout(VIEWPORT);
+            laid_out.reveal_range(line, line, reveal, VIEWPORT);
+            assert_eq!(early.scroll.top, laid_out.scroll.top);
+            early.set_scroll(0., 0., VIEWPORT);
+            early.reveal_after_layout(VIEWPORT);
+            assert_eq!(early.scroll.top, 0., "once");
+        }
+    }
+
+    /// `cursorBottom` and `revealAll`: the last line shows at the bottom of the viewport.
+    #[test]
+    fn the_last_line_is_revealed_at_the_bottom() {
+        let mut editor = editor_with(&"x\n".repeat(200));
+        editor.move_to(Position::new(200, 0), false);
+        editor.reveal_cursors("keyboard", VIEWPORT);
+        assert_eq!(editor.completely_visible_lines(VIEWPORT).start, 186);
+        assert!(editor.completely_visible_lines(VIEWPORT).contains(&200));
     }
 
     #[test]

@@ -245,10 +245,7 @@ impl Workbench {
         let Some(editor) = self.editors.active_diff_modified_mut() else { return };
         let line = Position::new(first.saturating_sub(1).min(editor.document().lines.len() - 1), 0);
         editor.move_to(line, false);
-        match viewport.height == 0. {
-            true => self.editors.reveal_after_layout = Some(line),
-            false => editor.reveal_range(line, line, crate::editor::VerticalReveal::CenterIfOutsideViewport, viewport),
-        }
+        editor.reveal_range(line, line, crate::editor::VerticalReveal::CenterIfOutsideViewport, viewport);
     }
 
     fn focus_commit_diff(&mut self, cx: &mut Context<Self>) {
