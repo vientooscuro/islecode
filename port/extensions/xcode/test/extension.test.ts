@@ -92,7 +92,8 @@ test('active with a project: key true, commands and a dynamic debug provider', a
 	const manifest = require('../package.json');
 	const declared = manifest.contributes.commands.map((c: any) => c.command).sort();
 	// The workbench's own command calls it, so no menu names it.
-	expect([...registered.keys()].sort()).toEqual([...declared, 'rscode.xcode.cleanBuildFolder'].sort());
+	// The workbench's Stop calls cancel: not declared, so no palette shows it.
+	expect([...registered.keys()].sort()).toEqual([...declared, 'rscode.xcode.cancel', 'rscode.xcode.cleanBuildFolder'].sort());
 	expect(debugProviders).toEqual([{ type: 'rscode-xcode', provider: expect.anything(), kind: 2 }]);
 });
 
@@ -103,7 +104,7 @@ test('untrusted workspace: a build command runs nothing and asks for trust', asy
 	const { activate } = require('../extension');
 	await activate(context());
 	await registered.get('rscode.xcode.run')!();
-	expect(executed).not.toContain('sweetpad.build.launch');
+	expect(executed).not.toContain('rscode.project.run');
 	expect(messages[0]).toMatch(/Trust this workspace/);
 });
 
@@ -120,18 +121,28 @@ test('SweetPad disabled: a clear message instead of a silent failure', async () 
 	setPlatform('darwin');
 	const { activate } = require('../extension');
 	await activate(context());
-	await registered.get('rscode.xcode.run')!();
+	await registered.get('rscode.xcode.cancel')!();
+	expect(messages).toEqual([]);
+	await registered.get('rscode.xcode.stop')!();
 	expect(messages[0]).toMatch(/SweetPad.*not installed or disabled/);
-	expect(executed).not.toContain('sweetpad.build.launch');
+	expect(executed).not.toContain('sweetpad.build.stop');
 });
 
-test('SweetPad enabled: Run delegates', async () => {
+test('Run and Debug go through the workbench, Stop with nothing of ours through SweetPad', async () => {
 	setPlatform('darwin');
 	state.sweetpad = { isActive: true };
-	const { activate } = require('../extension');
-	await activate(context());
-	await registered.get('rscode.xcode.run')!();
-	expect(executed).toContain('sweetpad.build.launch');
+	const getCommands = vscode.commands.getCommands;
+	vscode.commands.getCommands = async () => ['sweetpad.build.stop'];
+	try {
+		const { activate } = require('../extension');
+		await activate(context());
+		await registered.get('rscode.xcode.run')!();
+		await registered.get('rscode.xcode.debug')!();
+		await registered.get('rscode.xcode.stop')!();
+		expect(executed.filter(id => id !== 'setContext')).toEqual(['rscode.project.run', 'rscode.project.debug', 'rscode.project.stop', 'sweetpad.build.stop']);
+	} finally {
+		vscode.commands.getCommands = getCommands;
+	}
 });
 
 test('Run Without Debugging preserves launch tasks and uses a Run session only for trusted noDebug launches', async () => {
@@ -185,6 +196,9 @@ test('standalone commands have independent platform, trust and monitoring guards
 	expect(manifest.capabilities.untrustedWorkspaces.supported).toBe(false);
 	// Each title bar item is in the "navigation" group: the title bar draws only that group and 0_leading.
 	for (const item of c.menus.titleBar) expect(item.group).toMatch(/^navigation@\d+$/);
+	// Outside the classic design the workbench draws Build, Run, Debug and Stop itself.
+	const classic = c.menus.titleBar.filter((item: any) => item.when.includes("config.rscode.design == 'classic'")).map((item: any) => item.command);
+	expect(classic).toEqual(['build', 'run', 'debug', 'stop'].map(name => 'rscode.xcode.' + name));
 });
 
 test('xcode keymap only through the setting', () => {

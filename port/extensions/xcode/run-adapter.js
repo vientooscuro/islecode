@@ -2,6 +2,7 @@
 const vscode = require('vscode');
 const { DEBUG_TYPE } = require('./lib/debug');
 const { runConfiguration } = require('./run');
+const { ending, track } = require('./lib/runs');
 
 // A noDebug launch still has a session for Stop, Restart and postDebugTask. Only Run owns the process.
 class RunAdapter {
@@ -62,20 +63,35 @@ class RunAdapter {
 	}
 
 	async launch(reply, config, restarting = false) {
-		const { signal } = this.controller;
+		const session = this.controller.signal;
+		// Xcode: Stop ends the run but keeps the session here to report it over.
+		const stopper = new AbortController();
+		const signal = AbortSignal.any([session, stopper.signal]);
+		const launches = this.env.launches ??= new Set();
+		launches.add(stopper);
 		let started = false;
+		let ended;
 		const onLaunch = () => {
 			started = true;
 			reply();
 		};
 		try {
+			const previous = ending(this.env, signal);
+			if (previous) await previous;
+			ended = track(this.env, signal);
 			await runConfiguration(this.env, this.session.workspaceFolder, config, { signal, onLaunch });
 			if (!started) reply({ error: { showUser: false } }, 'Run cancelled.');
 		} catch (error) {
 			if (!started) reply({ error: { showUser: !signal.aborted && error.name !== 'AbortError' } }, error.message);
-			else if (!signal.aborted) this.send({ type: 'event', event: 'output', body: { category: 'stderr', output: error.message + '\n' } });
+			else if (!signal.aborted) {
+				this.send({ type: 'event', event: 'output', body: { category: 'stderr', output: error.message + '\n' } });
+				void vscode.window.showErrorMessage('Xcode: ' + error.message);
+			}
+		} finally {
+			ended?.();
+			launches.delete(stopper);
 		}
-		if ((started || restarting) && !signal.aborted) this.send({ type: 'event', event: 'terminated' });
+		if ((started || restarting || stopper.signal.aborted) && !session.aborted) this.send({ type: 'event', event: 'terminated' });
 	}
 
 	dispose() {

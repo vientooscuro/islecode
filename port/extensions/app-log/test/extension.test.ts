@@ -9,7 +9,6 @@ const defaults = manifest.contributes.configuration.properties['rscode.appLog.ev
 
 let context: any;
 let runListener: ((line: any) => void) | undefined;
-let runOptions: any;
 let runSubscription: { disposed: boolean };
 const wait = (ms: number) => new Promise(resolve => setTimeout(resolve, ms));
 async function until(check: () => boolean, ms = 5000) {
@@ -35,9 +34,8 @@ beforeEach(() => {
 	};
 	runListener = undefined;
 	runSubscription = { disposed: false };
-	state.xcode = { activate: async () => ({ observeAppOutput(listener: any, options: any) {
+	state.xcode = { activate: async () => ({ observeAppOutput(listener: any) {
 		runListener = listener;
-		runOptions = options;
 		return { dispose: () => void (runSubscription.disposed = true) };
 	} }) };
 });
@@ -172,17 +170,8 @@ test("an untrusted workspace's own event patterns are ignored", async () => {
 	expect(manifest.capabilities.untrustedWorkspaces.restrictedConfigurations).toEqual(['rscode.appLog.eventPatterns']);
 });
 
-test('Capture Run Output asks rscode.xcode for the Run output through the setting; debug session lines keep their source', async () => {
+test('Run and debug session lines keep their source', async () => {
 	const view = await activate();
-	expect(runOptions.captureRun()).toBe(false);
-	expect(state.executed).toContainEqual(['setContext', 'rscode.appLog.capturingRun', false]);
-	await state.commands.get('rscode.appLog.captureRun')!();
-	expect(runOptions.captureRun()).toBe(true);
-	state.configListeners.forEach(listener => listener({ affectsConfiguration: (key: string) => key === 'rscode.appLog.captureRun' }));
-	expect(state.executed).toContainEqual(['setContext', 'rscode.appLog.capturingRun', true]);
-	await state.commands.get('rscode.appLog.stopCaptureRun')!();
-	expect(runOptions.captureRun()).toBe(false);
-	expect(manifest.contributes.configuration.properties['rscode.appLog.captureRun'].default).toBe(false);
 	runListener!({ stream: 'stdout', text: 'from F5', source: 'debug' });
 	runListener!({ stream: 'stdout', text: 'from Run' });
 	await view.send({ type: 'ready' });

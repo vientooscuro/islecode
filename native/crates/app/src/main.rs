@@ -19,6 +19,7 @@ mod backups;
 mod brackets;
 mod bulk_edit_preview;
 mod clean_build;
+mod project_kind;
 mod clipboard;
 mod code_font;
 mod codicons;

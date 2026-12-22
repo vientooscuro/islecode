@@ -101,6 +101,8 @@ pub struct DebugService {
     known_sessions: HashSet<String>,
     /// `debugService.initializing`: a start is resolving its configuration.
     pub initializing: bool,
+    /// Stop came while a start resolves or a restart waits: no session follows (project_run.rs).
+    pub(super) start_cancelled: bool,
     /// `viewModel.firstSessionStart`.
     pub first_session_started: bool,
     /// debugViewModel.ts `multiSessionDebug`: set once a start leaves more than one toolbar session, cleared when none is left.
@@ -1412,6 +1414,7 @@ impl Workbench {
     fn start_trusted_debugging(&mut self, folder: Option<PathBuf>, name_or_config: Value, options: Value, tasks: DebugTasks, window: &mut Window, cx: &mut Context<Self>) -> Reply {
         let (sender, receiver) = oneshot::channel();
         self.debug.initializing = true;
+        self.debug.start_cancelled = false;
         cx.notify();
         cx.spawn_in(window, async move |this, cx| {
             let result = start_debugging_flow(&this, cx, folder, name_or_config, options, tasks).await;
@@ -1468,14 +1471,14 @@ impl Workbench {
     /// debugUtils.ts `stopSessionsAndWaitForEnd`: stops the sessions in `folders`; the receivers answer once each ended,
     /// its post-debug task included.
     pub(super) fn stop_debug_sessions_in_folders(&mut self, folders: &[PathBuf], window: &mut Window, cx: &mut Context<Self>) -> Vec<oneshot::Receiver<()>> {
-        let mut ended = Vec::new();
-        for id in self.sessions_in_folders(folders) {
-            let (sender, receiver) = oneshot::channel();
-            self.debug.end_waiters.push((id.clone(), sender));
-            ended.push(receiver);
-            drop(self.stop_session(Some(id), false, false, window, cx));
-        }
-        ended
+        self.sessions_in_folders(folders).into_iter().map(|id| self.stop_session_and_wait(id, window, cx)).collect()
+    }
+
+    pub(super) fn stop_session_and_wait(&mut self, id: String, window: &mut Window, cx: &mut Context<Self>) -> oneshot::Receiver<()> {
+        let (sender, receiver) = oneshot::channel();
+        self.debug.end_waiters.push((id.clone(), sender));
+        drop(self.stop_session(Some(id), false, false, window, cx));
+        receiver
     }
 
     /// debugSession.ts `terminate`: the parent of a child managed by it, else `terminate` when supported for a
@@ -1556,6 +1559,7 @@ impl Workbench {
         if let Some(session) = self.debug.session_mut(&session_id) {
             session.symbolic.invalidate();
         }
+        self.debug.start_cancelled = false;
         let (sender, receiver) = oneshot::channel();
         cx.spawn_in(window, async move |this, cx| {
             let result = match restart_flow(&this, cx, &session_id, restart_data).await {
@@ -1966,6 +1970,9 @@ async fn create_session(this: &WeakEntity<Workbench>, cx: &mut AsyncWindowContex
     let folder_uri = folder.as_deref().map(exthost::scan::file_uri);
     let resolved = resolve_by_providers(this, cx, folder_uri.clone(), debug_type.clone().unwrap_or_default(), config, None).await?;
     let Some(resolved) = resolved.filter(|resolved| resolved["type"].is_string()) else { return Ok(false) };
+    if start_cancelled(this, cx)? {
+        return Ok(false);
+    }
     match finish_session(this, cx, folder_uri, resolved, unresolved, options, inputs, tasks, switch_from).await {
         Ok(started) => Ok(started),
         Err(message) => {
@@ -2359,6 +2366,10 @@ async fn relaunch_simulator(this: &WeakEntity<Workbench>, cx: &mut AsyncWindowCo
     })
 }
 
+fn start_cancelled(this: &WeakEntity<Workbench>, cx: &mut AsyncWindowContext) -> Result<bool, String> {
+    on_workbench(this, cx, |workbench, _, _| workbench.debug.start_cancelled)
+}
+
 async fn restart_flow(this: &WeakEntity<Workbench>, cx: &mut AsyncWindowContext, session_id: &str, restart_data: Option<Value>) -> Result<(), String> {
     // debugSession.ts `saveBeforeRestart`: `options.saveBeforeRestart ?? !options.parentSession`.
     let save_before_restart = on_workbench(this, cx, |workbench, _, _| {
@@ -2445,6 +2456,9 @@ async fn restart_flow(this: &WeakEntity<Workbench>, cx: &mut AsyncWindowContext,
     })?;
     let _ = stop.await;
     cx.background_executor().timer(std::time::Duration::from_millis(300)).await;
+    if start_cancelled(this, cx)? {
+        return Ok(());
+    }
     if let Some(simulator) = simulator {
         if !relaunch_simulator(this, cx, session_id, simulator, restart_data, tasks).await? {
             return Ok(());

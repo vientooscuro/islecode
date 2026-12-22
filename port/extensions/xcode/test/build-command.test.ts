@@ -202,3 +202,122 @@ test('a device build takes the API key, refuses a half of one, and without a key
 	expect(calls).toHaveLength(2);
 	expect(state.messages.at(-1)).toContain('apiKeyIssuerId');
 });
+
+test('Build never launches: no app, no simctl, no SweetPad command and no debug session follows it', async () => {
+	const sessions: unknown[] = [];
+	const previous = (vscode.debug as any).startDebugging;
+	(vscode.debug as any).startDebugging = async (...args: unknown[]) => void sessions.push(args);
+	state.sweetpad = { isActive: true };
+	try {
+		await commands.build(env);
+	} finally {
+		(vscode.debug as any).startDebugging = previous;
+	}
+	expect(state.messages).toEqual([]);
+	expect(calls.map(call => [call.file, call.args.at(-1)])).toEqual([['/usr/bin/xcodebuild', 'build']]);
+	expect(state.executed.filter(id => id !== 'setContext')).toEqual([]);
+	expect(sessions).toEqual([]);
+});
+
+test('Build pressed again restarts after the first has settled, and rscode.xcode.building covers both', async () => {
+	const keys: unknown[] = [];
+	const original = vscode.commands.executeCommand;
+	vscode.commands.executeCommand = async (id: string, ...args: any[]) => {
+		if (args[0] === 'rscode.xcode.building') keys.push(args[1]);
+	};
+	const started = Promise.withResolvers<AbortSignal>();
+	const exit = Promise.withResolvers<void>();
+	const events: string[] = [];
+	exec.run = async (_: string, __: string[], { signal }: any) => {
+		if (events.length) {
+			events.push('second');
+			return { code: 0, aborted: false };
+		}
+		events.push('first');
+		started.resolve(signal);
+		await exit.promise;
+		events.push('exit');
+		return { code: null, aborted: true };
+	};
+	try {
+		const first = commands.build(env);
+		const signal = await started.promise;
+		const second = commands.build(env);
+		expect(signal.aborted).toBe(true);
+		await Bun.sleep(5);
+		expect(events).toEqual(['first']);
+		exit.resolve();
+		await Promise.all([first, second]);
+		expect(events).toEqual(['first', 'exit', 'second']);
+		expect(keys).toEqual([true, false]);
+		expect(state.messages).toEqual([]);
+		expect(env.running.size).toBe(0);
+	} finally {
+		vscode.commands.executeCommand = original;
+	}
+});
+
+test('cancel ends a build, also one still waiting for its predecessor, and a failure clears rscode.xcode.building', async () => {
+	exec.run = async () => ({ code: 65 });
+	await commands.build(env);
+	expect(state.contextKeys.get('rscode.xcode.building')).toBe(false);
+	expect(state.messages).toHaveLength(1);
+	const started = Promise.withResolvers<void>();
+	const exit = Promise.withResolvers<void>();
+	let builds = 0;
+	exec.run = async () => {
+		builds++;
+		started.resolve();
+		await exit.promise;
+		return { code: null, aborted: true };
+	};
+	const first = commands.build(env);
+	await started.promise;
+	const second = commands.build(env);
+	commands.cancel(env);
+	exit.resolve();
+	await Promise.all([first, second]);
+	expect(builds).toBe(1);
+	expect(state.contextKeys.get('rscode.xcode.building')).toBe(false);
+	expect(state.messages).toHaveLength(1);
+	expect(state.executed.filter(id => id !== 'setContext')).toEqual([]);
+	expect(env.running.size).toBe(0);
+	expect(env.launches.size).toBe(0);
+});
+
+test('Stop asks the workbench, ends the build and leaves other work and SweetPad alone', async () => {
+	const started = Promise.withResolvers<void>();
+	const exit = Promise.withResolvers<void>();
+	exec.run = async () => {
+		started.resolve();
+		await exit.promise;
+		return { code: null, aborted: true };
+	};
+	// A test run, an export or another extension's launch.
+	const other = new AbortController();
+	env.running.add(other);
+	const original = vscode.commands.executeCommand;
+	let asked = 0;
+	// A workbench that still answers its Stop with ours.
+	vscode.commands.executeCommand = async (id: string) => {
+		if (id === 'rscode.project.stop') {
+			asked++;
+			await commands.stop(env);
+		} else {
+			state.executed.push(id);
+		}
+	};
+	try {
+		const building = commands.build(env);
+		await started.promise;
+		await commands.stop(env);
+		exit.resolve();
+		await building;
+		expect(asked).toBe(1);
+		expect(other.signal.aborted).toBe(false);
+		expect(state.executed.filter(id => id !== 'setContext')).toEqual([]);
+	} finally {
+		vscode.commands.executeCommand = original;
+		env.running.delete(other);
+	}
+});

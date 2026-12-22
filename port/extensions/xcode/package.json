@@ -22,6 +22,7 @@
 		"onCommand:rscode.xcode.cleanBuildFolder",
 		"onDebugResolve:lldb-dap",
 		"onDebugResolve:sweetpad-lldb",
+		"onDebugResolve:rscode-xcode",
 		"onCommand:rscode.xcode.selectVersion"
 	],
 	"enabledApiProposals": [
@@ -332,22 +333,22 @@
 				{
 					"command": "rscode.xcode.build",
 					"group": "navigation@1",
-					"when": "rscode.xcode.active && config.rscode.xcode.titleBar != false"
+					"when": "rscode.xcode.active && config.rscode.xcode.titleBar != false && config.rscode.design == 'classic'"
 				},
 				{
 					"command": "rscode.xcode.run",
 					"group": "navigation@2",
-					"when": "rscode.xcode.active && config.rscode.xcode.titleBar != false"
+					"when": "rscode.xcode.active && config.rscode.xcode.titleBar != false && config.rscode.design == 'classic'"
 				},
 				{
 					"command": "rscode.xcode.debug",
 					"group": "navigation@3",
-					"when": "rscode.xcode.active && config.rscode.xcode.titleBar != false"
+					"when": "rscode.xcode.active && config.rscode.xcode.titleBar != false && config.rscode.design == 'classic'"
 				},
 				{
 					"command": "rscode.xcode.stop",
 					"group": "navigation@4",
-					"when": "rscode.xcode.active && config.rscode.xcode.titleBar != false"
+					"when": "rscode.xcode.active && config.rscode.xcode.titleBar != false && config.rscode.design == 'classic'"
 				},
 				{
 					"command": "rscode.xcode.test",

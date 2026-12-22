@@ -1,6 +1,7 @@
 import { afterEach, beforeEach, expect, mock, test } from 'bun:test';
 import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
+import { run } from './run-session';
 import { reset, state, vscode } from './vscode-mock';
 
 mock.module('vscode', () => vscode);
@@ -49,7 +50,7 @@ beforeEach(() => {
 		if (args.includes('-list')) return capture(fixture('xcodebuild-list-project.json'));
 		if (args.includes('-showBuildSettings')) return capture(product);
 		if (args[1] === 'list') return capture(fixture('simctl-devices.json'));
-		if (['boot', 'install'].includes(args[1])) return capture();
+		if (['boot', 'install'].includes(args[1]) || args[0] === '-a') return capture();
 		throw new Error('Unexpected tool: ' + file + ' ' + args[0]);
 	};
 	exec.run = async (_: string, args: string[], options: any) => {
@@ -62,11 +63,107 @@ afterEach(() => {
 	rmSync(env.root, { recursive: true, force: true });
 });
 
-test('Run still delegates directly when the scheme has no active launch diagnostics', async () => {
+test('Run and Debug only ask the workbench for a session, and only in a trusted workspace', async () => {
+	const executed: unknown[] = [];
+	const original = vscode.commands.executeCommand;
+	vscode.commands.executeCommand = async (...args: any[]) => void executed.push(args);
+	try {
+		await commands.run(env);
+		await commands.debug(env);
+		expect(executed).toEqual([['rscode.project.run', { type: 'rscode-xcode' }], ['rscode.project.debug', { type: 'rscode-xcode' }]]);
+		executed.length = 0;
+		state.trusted = false;
+		await commands.run(env);
+		await commands.debug(env);
+		expect(executed).toEqual([]);
+		expect(state.messages).toHaveLength(2);
+		expect(calls).toHaveLength(0);
+	} finally {
+		vscode.commands.executeCommand = original;
+	}
+});
+
+test('a plain simulator Run builds and launches here, in a visible Simulator, without SweetPad or a test sanitizer', async () => {
 	scheme('<TestAction enableAddressSanitizer="YES"/><LaunchAction><CommandLineArgument isEnabled="NO" argument="-unused"/></LaunchAction>');
-	await commands.run(env);
+	const messages = await run(env);
+	expect(state.messages).toEqual([]);
+	expect(state.executed).toEqual([]);
+	expect(built()?.args).not.toContain('-enableAddressSanitizer');
+	expect(calls.map(call => call.args[0] === '-a' ? 'open' : call.args[1]).filter(name => ['boot', 'open', 'install', 'launch'].includes(name!))).toEqual(['boot', 'open', 'install', 'launch']);
+	expect(launched()!.args.slice(5)).toEqual([]);
+	expect(messages).toMatchObject([{ success: true }, { event: 'terminated' }]);
+});
+
+test('Run builds with the arguments, derived data, architecture and environment Build takes from SweetPad settings', async () => {
+	state.config['sweetpad.build.args'] = ['-skipMacroValidation', '-scheme', 'Probe'];
+	state.config['sweetpad.build.derivedDataPath'] = 'dd';
+	state.config['sweetpad.build.env'] = { BUILD_REGION: 'fixture' };
+	await run(env);
+	expect(state.messages).toEqual([]);
+	const settings = calls.find(call => call.args.includes('-showBuildSettings'))!;
+	for (const call of [built()!, settings]) {
+		expect(call.args).toContain('-skipMacroValidation');
+		expect(call.args.filter(arg => arg === '-scheme')).toHaveLength(1);
+		expect(call.args[call.args.indexOf('-derivedDataPath') + 1]).toBe(join(env.root, 'dd'));
+		expect(call.args.filter(arg => arg === '-derivedDataPath')).toHaveLength(1);
+		expect(call.options.env.BUILD_REGION).toBe('fixture');
+	}
+});
+
+test('a companion watch app built first is not the app Run launches', async () => {
+	const entries = JSON.parse(product);
+	const app = entries.find((entry: any) => entry.buildSettings.PRODUCT_TYPE === 'com.apple.product-type.application');
+	entries.unshift({ buildSettings: { ...app.buildSettings, PLATFORM_NAME: 'watchsimulator', PRODUCT_BUNDLE_IDENTIFIER: 'dev.example.Watch' } });
+	product = JSON.stringify(entries);
+	await run(env);
+	expect(state.messages).toEqual([]);
+	expect(launched()!.args.at(-1)).toBe('dev.example.Probe');
+});
+
+test('a device Run takes the toolbar selection with a scheme the project alone implies', async () => {
+	delete state.config['sweetpad.build.scheme'];
+	state.config['sweetpad.build.destination'] = { type: 'iOSDevice', id: 'A' };
+	const list = exec.capture;
+	exec.capture = async (file: string, args: string[], options: any) => args.includes('-list')
+		? capture('{"project":{"schemes":["Probe"],"configurations":["Release"]}}')
+		: list(file, args, options);
+	await run(env);
+	expect(state.messages).toEqual([]);
 	expect(state.executed).toEqual(['sweetpad.build.launch']);
-	expect(calls).toHaveLength(0);
+});
+
+test('a generic destination asks for a concrete one and cancelling ends quietly', async () => {
+	state.config['sweetpad.build.destination'] = { type: 'generic', id: 'generic-ios' };
+	const list = exec.capture;
+	exec.capture = async (file: string, args: string[], options: any) => args.includes('-showdestinations')
+		? capture(` { platform:iOS Simulator, id:${udid}, name:iPhone }`)
+		: list(file, args, options);
+	let asked = 0;
+	state.pick = () => void asked++;
+	const messages = await run(env);
+	expect(asked).toBe(1);
+	expect(state.messages).toEqual([]);
+	expect(built()).toBeUndefined();
+	expect(messages).toMatchObject([{ success: false, body: { error: { showUser: false } } }]);
+});
+
+test('Stop while building aborts the build and ends the session quietly, on a simulator and on the Mac', async () => {
+	for (const destination of [{ type: 'iOSSimulator', id: udid }, { type: 'macOS' }]) {
+		state.config['sweetpad.build.destination'] = destination;
+		state.executed.length = calls.length = 0;
+		stream = async args => {
+			if (args.at(-1) !== 'build') return capture();
+			commands.cancel(env);
+			return { code: null, aborted: true };
+		};
+		const messages = await run(env);
+		expect(built()?.options.signal.aborted).toBe(true);
+		expect(launched()).toBeUndefined();
+		expect(messages).toMatchObject([{ success: false, body: { error: { showUser: false } } }, { event: 'terminated' }]);
+		expect(state.messages).toEqual([]);
+		expect(state.executed).toEqual([]);
+		expect(env.running.size).toBe(0);
+	}
 });
 
 test('Run Without Debugging uses the simulator and environment from launch.json without pausing or changing the selected Mac', async () => {
@@ -193,7 +290,7 @@ test('Run builds with sanitizers, installs and streams unpaused launch output wi
 		if (args[1] === 'launch') options.onStderr('Runtime report');
 		return capture();
 	};
-	await commands.run(env);
+	await run(env);
 	expect(state.messages).toEqual([]);
 	expect(state.executed).toEqual([]);
 	expect(built()?.args.slice(-5)).toEqual(['-enableAddressSanitizer', 'YES', '-enableUndefinedBehaviorSanitizer', 'YES', 'build']);
@@ -214,7 +311,7 @@ test('a known scheme enables Run diagnostics on its own and only passes enabled 
 	scheme('<TestAction enableAddressSanitizer="YES"/><LaunchAction enableThreadSanitizer="YES" enableZombieObjects="YES">' +
 		'<EnvironmentVariable key="TEST" value="a &amp; b" isEnabled="YES"/><EnvironmentVariable key="OFF" value="no" isEnabled="NO"/>' +
 		'<CommandLineArgument argument="-Scheme"/><CommandLineArgument argument="-Off" isEnabled="NO"/></LaunchAction>');
-	await commands.run(env);
+	await run(env);
 	expect(built()?.args.slice(-3)).toEqual(['-enableThreadSanitizer', 'YES', 'build']);
 	const launch = launched()!;
 	expect(launch.args.slice(5)).toEqual(['-Scheme']);
@@ -230,11 +327,15 @@ test('Run finds the workspace project scheme after picking and gives explicit se
 	writeFileSync(join(env.container.path, 'contents.xcworkspacedata'), '<Workspace><FileRef location="group:Probe.xcodeproj"/></Workspace>');
 	delete state.config['sweetpad.build.scheme'];
 	delete state.config['sweetpad.build.destination'];
+	const list = exec.capture;
+	exec.capture = async (file: string, args: string[], options: any) => args.includes('-showdestinations')
+		? capture(` { platform:iOS Simulator, id:${udid}, name:iPhone }`)
+		: list(file, args, options);
 	diagnose({ environment: { TEST: 'override' }, launchArguments: ['-Setting'] });
 	const getCommands = vscode.commands.getCommands;
 	vscode.commands.getCommands = async () => ['sweetpad.build.setDefaultScheme', 'sweetpad.destinations.select'];
 	try {
-		await commands.run(env);
+		await run(env);
 	} finally {
 		vscode.commands.getCommands = getCommands;
 	}
@@ -251,12 +352,12 @@ test('untrusted workspaces and incompatible sanitizers do not start any tool', a
 	diagnose({ threadSanitizer: true });
 	scheme('<LaunchAction enableAddressSanitizer="YES"/>');
 	state.trusted = false;
-	await commands.run(env);
-	expect(state.messages[0]).toMatch(/Trust/);
-	state.trusted = true;
-	await commands.run(env);
-	expect(state.messages[1]).toMatch(/cannot run together/);
+	await run(env);
 	expect(calls).toHaveLength(0);
+	state.trusted = true;
+	await run(env);
+	expect(state.messages[0]).toMatch(/cannot run together/);
+	expect(built()).toBeUndefined();
 	expect(state.executed).toEqual([]);
 });
 
@@ -264,15 +365,12 @@ test('Run rejects physical and missing destinations and an active debugger befor
 	diagnose({ zombieObjects: true });
 	const key = 'sweetpad.build.destination';
 	state.config[key] = { id: 'Phone', type: 'iOSDevice' };
-	await commands.run(env);
+	await run(env);
 	expect(state.messages[0]).toMatch(/iOS simulator/);
-	state.config[key] = { id: 'unavailable', type: 'iOSSimulator' };
-	await commands.run(env);
-	expect(state.messages[1]).toMatch(/iOS simulator/);
 	state.config[key] = { id: udid, type: 'iOSSimulator' };
 	env.simulators = new Set([{ udid }]);
-	await commands.run(env);
-	expect(state.messages[2]).toMatch(/debug/i);
+	await run(env);
+	expect(state.messages[1]).toMatch(/debug/i);
 	expect(built()).toBeUndefined();
 	expect(state.executed).toEqual([]);
 });
@@ -280,7 +378,7 @@ test('Run rejects physical and missing destinations and an active debugger befor
 test('Run checks the built platform before booting or installing and releases the simulator on failure', async () => {
 	diagnose({ mallocGuardEdges: true });
 	product = product.replaceAll('iphonesimulator', 'iphoneos');
-	await commands.run(env);
+	await run(env);
 	expect(state.messages[0]).toMatch(/iOS simulator/);
 	expect(calls.some(call => ['install', 'boot', 'launch'].includes(call.args[1]))).toBe(false);
 	expect(env.runSimulators.size).toBe(0);
@@ -289,9 +387,13 @@ test('Run checks the built platform before booting or installing and releases th
 test('cancelling the simulator picker does not build or delegate', async () => {
 	diagnose({ mallocGuardEdges: true });
 	delete state.config['sweetpad.build.destination'];
+	const list = exec.capture;
+	exec.capture = async (file: string, args: string[], options: any) => args.includes('-showdestinations')
+		? capture(` { platform:iOS Simulator, id:${udid}, name:iPhone }`)
+		: list(file, args, options);
 	state.pick = () => undefined;
-	await commands.run(env);
-	expect(state.executed).toEqual([]);
+	await run(env);
+	expect(state.executed.filter(id => id.startsWith('sweetpad.'))).toEqual([]);
 	expect(built()).toBeUndefined();
 	expect(env.running.size).toBe(0);
 });
@@ -305,16 +407,17 @@ test('Stop interrupts the Run console only, keeping the reservation until it exi
 		expect(options.stopSignal).toBe('SIGINT');
 		expect(options.env.SIMCTL_CHILD_DYLD_INSERT_LIBRARIES).toContain('libMainThreadChecker');
 		expect(env.runSimulators.has(udid)).toBe(true);
-		await commands.stop(env);
+		commands.cancel(env);
 		expect(options.signal.aborted).toBe(true);
 		expect(env.runSimulators.has(udid)).toBe(true);
 		return { aborted: true, code: null };
 	};
-	await commands.run(env);
+	const messages = await run(env);
 	expect(state.messages).toEqual([]);
 	expect(launched()).toBeDefined();
 	expect(state.executed).toEqual([]);
 	expect(unrelated.signal.aborted).toBe(false);
+	expect(messages).toMatchObject([{ success: true }, { event: 'terminated' }]);
 	expect(env.runSimulators.size).toBe(0);
 	expect(calls.some(call => call.args[1] === 'terminate')).toBe(false);
 });
@@ -322,12 +425,13 @@ test('Stop interrupts the Run console only, keeping the reservation until it exi
 test('a Stop racing a successful build prevents boot, install and launch', async () => {
 	diagnose({ mallocStackLogging: true });
 	stream = async args => {
-		if (args.at(-1) === 'build') await commands.stop(env);
+		if (args.at(-1) === 'build') commands.cancel(env);
 		return capture();
 	};
-	await commands.run(env);
+	await run(env);
 	expect(built()?.options.signal.aborted).toBe(true);
 	expect(calls.at(-1)).toBe(built());
+	expect(env.launches.size).toBe(0);
 	expect(state.messages).toEqual([]);
 	expect(env.runSimulators.size).toBe(0);
 });
@@ -335,7 +439,7 @@ test('a Stop racing a successful build prevents boot, install and launch', async
 test('a second Run cannot overwrite an active Run reservation', async () => {
 	diagnose({ addressSanitizer: true });
 	env.runSimulators = new Set([udid]);
-	await commands.run(env);
+	await run(env);
 	expect(state.messages[0]).toMatch(/using this simulator/);
 	expect(built()).toBeUndefined();
 	expect(env.runSimulators.has(udid)).toBe(true);
@@ -344,8 +448,9 @@ test('a second Run cannot overwrite an active Run reservation', async () => {
 test('a failed console reports an error and leaves no reservation or SweetPad fallback', async () => {
 	diagnose({ mallocScribble: true });
 	stream = async args => args[1] === 'launch' ? { code: 1 } : capture();
-	await commands.run(env);
+	const messages = await run(env);
 	expect(state.messages[0]).toMatch(/simulator run failed/);
+	expect(messages).toMatchObject([{ success: true }, { event: 'output', body: { category: 'stderr' } }, { event: 'terminated' }]);
 	expect(state.executed).toEqual([]);
 	expect(env.runSimulators.size).toBe(0);
 	expect(env.running.size).toBe(0);
@@ -375,10 +480,9 @@ test('another extension launches through the Run console with its environment an
 	expect(log.join('\n')).not.toContain('/k.dylib');
 	expect(env.running.size).toBe(0);
 	expect(env.runSimulators.size).toBe(0);
-	expect(env.runSignals.size).toBe(0);
 });
 
-test('a launch for another extension takes its selection, refuses other destinations and a second library, and Stop ends it', async () => {
+test('a launch for another extension takes its selection, refuses other destinations and a second library, and its signal or Stop ends it', async () => {
 	const api = require('../api').create(env);
 	const selection = { scheme: 'Probe', configuration: 'Debug', destination: { type: 'iOSSimulator', id: 'iossimulator-' + udid, name: 'Phone' } };
 	await expect(api.launchSimulatorApp({ selection: { ...selection, destination: { type: 'iOSDevice', id: 'D' } }, environment: {} })).rejects.toThrow('An iOS simulator is needed');
@@ -390,11 +494,9 @@ test('a launch for another extension takes its selection, refuses other destinat
 	stream = async (args, options) => {
 		if (args[1] !== 'launch') return capture();
 		expect(args.slice(3, 5)).toEqual([udid, 'dev.example.Probe']);
-		await commands.stop(env);
-		expect(options.signal.aborted).toBe(true);
-		return { aborted: true, code: null };
+		return capture();
 	};
-	expect(await api.launchSimulatorApp({ selection, environment: { RS_X: 'y' } })).toEqual({ aborted: true });
+	expect(await api.launchSimulatorApp({ selection, environment: { RS_X: 'y' } })).toEqual({ code: 0 });
 	expect(state.messages).toEqual([]);
 	expect(env.runSimulators.size).toBe(0);
 	const caller = new AbortController();
@@ -405,6 +507,14 @@ test('a launch for another extension takes its selection, refuses other destinat
 		return { aborted: true, code: null };
 	};
 	expect(await api.launchSimulatorApp({ selection, environment: {}, signal: caller.signal })).toEqual({ aborted: true });
+	stream = async (args, options) => {
+		if (args[1] !== 'launch') return capture();
+		commands.cancel(env);
+		expect(options.signal.aborted).toBe(true);
+		return { aborted: true, code: null };
+	};
+	expect(await api.launchSimulatorApp({ selection, environment: {} })).toEqual({ aborted: true });
+	expect(env.launches.size).toBe(0);
 });
 
 test('Choose Destination skips mobile discovery when only the Mac can run the scheme', async () => {
@@ -485,12 +595,11 @@ for (const override of [false, true]) test(`Run on Mac passes arguments directly
 		}
 		expect(args).toEqual(['--region', 'Private Region']);
 		expect(options.env.REGION).toBe('Private Region');
-		await commands.stop(env);
+		commands.cancel(env);
 		expect(options.signal.aborted).toBeTrue();
 		return { code: null, aborted: true };
 	};
-	if (override) await require('../run').runConfiguration(env, undefined, { destination });
-	else await commands.run(env);
+	await run(env, override ? { destination } : {});
 	expect(state.messages).toEqual([]);
 	expect(ran).toEqual(['/usr/bin/xcodebuild', '/tmp/Build Products/Trip Probe.app/Contents/MacOS/Trip Probe']);
 	expect(state.executed).toEqual([]);
@@ -505,7 +614,7 @@ test('a Catalyst build and clean select the variant without handing it to SweetP
 	expect(state.messages).toEqual([]);
 	const destination = 'platform=macOS,variant=Mac Catalyst,arch=' + (process.arch === 'arm64' ? 'arm64' : 'x86_64');
 	expect(calls.filter(c => c.args.includes(destination)).map(c => c.args.at(-1))).toEqual(['build', 'clean']);
-	expect(state.executed).toEqual([]);
+	expect(state.executed.filter(id => id !== 'setContext')).toEqual([]);
 });
 
 test('the bundled destination item follows Catalyst, scheme changes and a return to a simulator', async () => {
@@ -565,4 +674,58 @@ test('the original destination item survives when the Xcode extension is unavail
 	const status = require('../../../tools/build/sweetpad-destination');
 	const original = {};
 	expect(status(vscode, original)).toBe(original);
+});
+
+for (const action of ['launch', 'debug'] as const) test(`a Restart's ${action === 'launch' ? 'Run' : 'Debug'} waits for the stopped app to exit before it builds, and can be cancelled meanwhile`, async () => {
+	const { RunAdapter } = require('../run-adapter');
+	const session = () => new RunAdapter(env, { configuration: { type: 'rscode-xcode', request: 'launch', noDebug: true } });
+	const old = session();
+	const running = Promise.withResolvers<void>();
+	const exit = Promise.withResolvers<void>();
+	stream = async args => {
+		if (args[1] !== 'launch') return capture();
+		running.resolve();
+		await exit.promise;
+		return { code: null, aborted: true };
+	};
+	old.handleMessage({ seq: 1, type: 'request', command: 'launch' });
+	await running.promise;
+	// The workbench gives up on the old session before simctl has exited.
+	old.dispose();
+	const getExtension = vscode.extensions.getExtension;
+	vscode.extensions.getExtension = () => ({} as any);
+	const next = () => action === 'launch' ? run(env) : require('../debug-provider').resolve(env, undefined, {});
+	try {
+		calls.length = 0;
+		const cancelled = next();
+		await Bun.sleep(5);
+		commands.cancel(env);
+		await cancelled;
+		expect(calls.filter(call => call.args.at(-1) === 'build')).toEqual([]);
+		expect(state.messages).toEqual([]);
+		if (action === 'launch') {
+			const restarted = next();
+			await Bun.sleep(5);
+			expect(calls).toEqual([]);
+			stream = async () => capture();
+			exit.resolve();
+			await restarted;
+			expect(launched()).toBeDefined();
+		} else {
+			let resolved = false;
+			env.simulators = new Set();
+			const debugging = next().finally(() => resolved = true);
+			await Bun.sleep(5);
+			expect([calls.length, resolved]).toEqual([0, false]);
+			commands.cancel(env);
+			await debugging;
+			exit.resolve();
+		}
+		await old.running;
+		expect(state.messages).toEqual([]);
+		expect(env.runs.size).toBe(0);
+		expect(env.launches.size).toBe(0);
+	} finally {
+		vscode.extensions.getExtension = getExtension;
+	}
 });

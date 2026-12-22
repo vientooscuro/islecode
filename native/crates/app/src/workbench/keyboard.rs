@@ -171,6 +171,7 @@ impl Workbench {
         // Last of the defaults: over every extension's, under the user's.
         self.keybindings.defaults.extend(super::commit_view::keybindings());
         self.keybindings.defaults.extend(super::clean_build::keybindings());
+        self.keybindings.defaults.extend(super::project_run::keybindings());
         self.keybindings.defaults.extend(super::debug_console::lldb_input_keys());
     }
 
@@ -197,6 +198,7 @@ impl Workbench {
         }
         super::commit_view::add_palette_items(&mut menu);
         super::clean_build::add_palette_item(&mut menu);
+        super::project_run::add_palette_items(&mut menu);
         self.quick_access.menu = menu;
     }
 

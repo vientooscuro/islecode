@@ -1,0 +1,42 @@
+{
+	"name": "project-runner",
+	"displayName": "Project Runner",
+	"description": "Build, run and debug any project without a launch configuration.",
+	"version": "1.0.0",
+	"publisher": "rscode",
+	"license": "LicenseRef-IsleCode-1.1",
+	"engines": { "vscode": "^1.148.0" },
+	"main": "./extension.js",
+	"activationEvents": [
+		"onCommand:rscode.projects.build",
+		"onCommand:rscode.projects.stop",
+		"onDebugResolve:rscode-project"
+	],
+	"capabilities": { "untrustedWorkspaces": { "supported": false }, "virtualWorkspaces": false },
+	"contributes": {
+		"commands": [
+			{ "command": "rscode.projects.build", "title": "Build Project", "category": "Project" },
+			{ "command": "rscode.projects.stop", "title": "Stop Project Build", "category": "Project" }
+		],
+		"menus": {
+			"commandPalette": [
+				{ "command": "rscode.projects.build", "when": "false" },
+				{ "command": "rscode.projects.stop", "when": "false" }
+			]
+		},
+		"debuggers": [
+			{
+				"type": "rscode-project",
+				"label": "Project",
+				"configurationAttributes": {
+					"launch": {
+						"properties": {
+							"folder": { "type": "string", "description": "Folder of the project. Found automatically when left out." },
+							"kind": { "type": "string", "enum": ["cargo", "swift", "cmake", "make", "node", "go", "dotnet", "gradle", "maven", "python", "zig", "flutter"] }
+						}
+					}
+				}
+			}
+		]
+	}
+}

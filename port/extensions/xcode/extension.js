@@ -6,7 +6,7 @@ const { DEBUG_TYPE } = require('./lib/debug');
 const ACTIVE_KEY = 'rscode.xcode.active';
 const COMPANIONS = ['rscode.app-log', 'rscode.frame-budget', 'rscode.ios-environment', 'rscode.xcode-previews'];
 const EXCLUDE = '**/{Pods,.build,Carthage,DerivedData,SourcePackages,node_modules}/**';
-const COMMANDS = ['run', 'build', 'stop', 'clean', 'debug', 'test', 'chooseScheme', 'chooseDestination', 'openInXcode', 'openSimulator', 'pairDevice', 'profileInstruments'];
+const COMMANDS = ['run', 'build', 'stop', 'cancel', 'clean', 'debug', 'test', 'chooseScheme', 'chooseDestination', 'openInXcode', 'openSimulator', 'pairDevice', 'profileInstruments'];
 
 /** What the other files share: the activation context, the output channel, the project found, running children. */
 function createEnvironment(context) {
@@ -176,7 +176,7 @@ function stopAll(env) {
 	env.discovery = undefined;
 	env.testsChanged?.dispose();
 	env.destinationChanged?.dispose();
-	for (const controller of env.running) {
+	for (const controller of [...env.running, ...env.launches ?? []]) {
 		controller.abort();
 	}
 	env.running.clear();
