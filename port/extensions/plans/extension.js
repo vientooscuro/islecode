@@ -2,6 +2,7 @@
 // Plans: the Markdown files with task lists, which are being worked on and what comes next.
 const path = require('node:path');
 const { scan, Cache } = require('./lib/scan');
+const { configure } = require('./lib/git');
 const { PlanProvider } = require('./lib/view');
 const { setChecked } = require('./lib/edit');
 const { occurrence, locate } = require('./lib/parse');
@@ -13,6 +14,7 @@ const QUIET = 700;
 const keyOf = (plan, task) => ({ line: task.line, text: task.text, nth: occurrence(plan, task) });
 
 exports.activate = (context, vscode = require('vscode'), now = Date.now) => {
+	configure(vscode.workspace.getConfiguration('git').inspect?.('path')?.globalValue);
 	const cache = new Cache();
 	const planOf = parser();
 	let plans = [];
@@ -42,7 +44,7 @@ exports.activate = (context, vscode = require('vscode'), now = Date.now) => {
 				const uris = await vscode.workspace.findFiles(new vscode.RelativePattern(folder, '**/*.{md,markdown}'), undefined, 2000);
 				return uris.map(uri => path.relative(folder.uri.fsPath, uri.fsPath).split(path.sep).join('/'));
 			};
-			const result = await scan(folder.uri.fsPath, { cache, exclude, listFiles, overlay, now: now(), signal });
+			const result = await scan(folder.uri.fsPath, { cache, exclude, listFiles, overlay, now: now(), signal, trusted: vscode.workspace.isTrusted === true });
 			found.push(...result.plans);
 			omitted += result.omitted;
 		}
@@ -150,6 +152,7 @@ exports.activate = (context, vscode = require('vscode'), now = Date.now) => {
 	context.subscriptions.push(
 		view,
 		view.onDidChangeVisibility(visibility),
+		...(vscode.workspace.onDidGrantWorkspaceTrust ? [vscode.workspace.onDidGrantWorkspaceTrust(schedule)] : []),
 		view.onDidChangeCheckboxState(event => tick(event.items)),
 		vscode.languages.registerCodeLensProvider({ language: 'markdown' }, lensProvider(vscode, planOf)),
 		vscode.workspace.onDidChangeTextDocument(event => {

@@ -53,7 +53,7 @@ async function mapLimit(items, run, limit = 16) {
  * `listFiles()` lists the Markdown of a folder that is no repository; `overlay(file)` is the unsaved text of an open
  * plan, or nothing.
  */
-async function scan(folder, { cache = new Cache(), exclude, listFiles = async () => [], overlay = () => undefined, now = Date.now(), signal } = {}) {
+async function scan(folder, { cache = new Cache(), exclude, listFiles = async () => [], overlay = () => undefined, now = Date.now(), signal, trusted = false } = {}) {
 	let root;
 	try {
 		root = await fs.promises.realpath(folder);
@@ -100,7 +100,9 @@ async function scan(folder, { cache = new Cache(), exclude, listFiles = async ()
 	await named(root, plans, tracked !== undefined, options);
 	if (tracked !== undefined && plans.length) {
 		await evidence(root, plans, options);
-		await elsewhere(root, plans, cache, options);
+		if (trusted) {
+			await elsewhere(root, plans, cache, options);
+		}
 		// Ticked in another worktree means someone is on it.
 		for (const plan of plans) {
 			if (plan.elsewhere && plan.group === 'notStarted') {
@@ -160,18 +162,56 @@ async function evidence(root, plans, options) {
 	}
 }
 
+/** UNC and device paths, and anything not absolute. */
+function remote(file) {
+	return !path.isAbsolute(file) || /^[\\/]{2}/.test(file) || /^\/(dev|proc)(\/|$)/.test(file)
+		|| (process.platform === 'win32' && file.split(/[\\/]/).some(part => /^(con|prn|aux|nul|com\d|lpt\d)(\.|$)/i.test(part)));
+}
+
+/** Whether the folder's `.git` leads back to this repository; the list alone can name any folder. */
+async function belongs(dir, common) {
+	try {
+		const dot = path.join(dir, '.git');
+		const stat = await fs.promises.lstat(dot);
+		if (stat.isDirectory()) {
+			return (await fs.promises.realpath(dot)) === common;
+		}
+		const text = stat.isFile() && stat.size < 4096 ? (await read(dot))?.toString('utf8') : undefined;
+		if (!text?.startsWith('gitdir: ')) {
+			return false;
+		}
+		const target = text.slice(8).trim();
+		const gitdir = path.resolve(dir, target);
+		if (/^[\\/]{2}/.test(target) || remote(gitdir)) {
+			return false;
+		}
+		const real = await fs.promises.realpath(gitdir);
+		return real === common || path.dirname(real) === path.join(common, 'worktrees');
+	} catch {
+		return false;
+	}
+}
+
 /** The worktree where the most boxes of a plan are ticked, when that is more than here. */
 async function elsewhere(root, plans, cache, options) {
-	const { top, prefix, list } = await git.otherWorktrees(root, options);
+	const { top, prefix, common, list } = await git.otherWorktrees(root, options);
+	if (!common) {
+		return;
+	}
+	const [here, shared] = await Promise.all([fs.promises.realpath(top), fs.promises.realpath(common)]);
 	let others = 0;
 	for (const worktree of list) {
+		// Before any file system call: opening such a path can reach the network or a device.
+		if (remote(worktree.path)) {
+			continue;
+		}
 		let dir;
 		try {
 			dir = await fs.promises.realpath(worktree.path);
 		} catch {
 			continue;
 		}
-		if (dir === (await fs.promises.realpath(top)) || others++ >= MAX_WORKTREES) {
+		if (dir === here || others++ >= MAX_WORKTREES || !(await belongs(dir, shared))) {
 			continue;
 		}
 		await mapLimit(plans.slice(0, 200), async plan => {
@@ -187,4 +227,4 @@ async function elsewhere(root, plans, cache, options) {
 	}
 }
 
-module.exports = { scan, Cache };
+module.exports = { scan, Cache, remote };

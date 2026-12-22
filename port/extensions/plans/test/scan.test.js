@@ -5,7 +5,8 @@ const fs = require('node:fs');
 const os = require('node:os');
 const path = require('node:path');
 const { execFileSync } = require('node:child_process');
-const { scan } = require('../lib/scan');
+const { scan, remote } = require('../lib/scan');
+const { findGit, SAFE, ENV } = require('../lib/git');
 const { group, age } = require('../lib/status');
 const { excluder } = require('../lib/glob');
 
@@ -52,8 +53,9 @@ test('evidence, existing names, ignored files and other worktrees', async () => 
 	git('worktree', 'add', '-q', '-b', 'agent/login', other);
 	fs.writeFileSync(path.join(other, 'docs/plans/a.md'), '# A\n- [x] add `src/new.js` and `src/old.js`\n- [ ] change `src/old.js`\n- [ ] add `src/never.js`\n');
 	try {
-		const { plans } = await scan(root);
+		const { plans } = await scan(root, { trusted: true });
 		assert.deepStrictEqual(plans.map(plan => plan.rel), ['docs/plans/a.md']);
+		assert.strictEqual((await scan(root)).plans[0].elsewhere, undefined);
 		const [plan] = plans;
 		// old.js was not touched after the plan, so neither task naming it counts.
 		assert.deepStrictEqual(plan.tasks.map(task => task.evidence?.length), [undefined, undefined, undefined]);
@@ -63,6 +65,11 @@ test('evidence, existing names, ignored files and other worktrees', async () => 
 		write('src/old.js', '3');
 		commit('change old');
 		const again = (await scan(root)).plans[0];
+		// A listed folder whose .git belongs to another repository is not read.
+		const foreign = repository();
+		fs.writeFileSync(path.join(other, '.git'), `gitdir: ${path.join(foreign.root, '.git')}\n`);
+		assert.strictEqual((await scan(root, { trusted: true })).plans[0].elsewhere, undefined);
+		fs.rmSync(foreign.root, { recursive: true, force: true });
 		assert.deepStrictEqual(again.tasks.map(task => task.evidence?.map(entry => entry.subject)), [['add new', 'change old'], ['change old'], undefined]);
 		// Nothing is ticked for the person.
 		assert.strictEqual(again.done, 0);
@@ -90,4 +97,14 @@ test('a committed plan is as old as its commit, unsaved text wins, links out are
 		fs.rmSync(root, { recursive: true, force: true });
 		fs.rmSync(outside, { recursive: true, force: true });
 	}
+});
+
+test('git is an absolute path, cannot reach a remote and remote worktree paths are refused', () => {
+	assert.strictEqual(findGit('git', '.:bin'), undefined);
+	assert.ok(path.isAbsolute(findGit(undefined)));
+	for (const flag of ['protocol.allow=never', 'core.sshCommand=false', 'credential.helper=', 'core.askPass=false']) {
+		assert.ok(SAFE.includes(flag), flag);
+	}
+	assert.deepStrictEqual([ENV.GIT_ALLOW_PROTOCOL, ENV.NoDefaultCurrentDirectoryInExePath], ['', '1']);
+	assert.deepStrictEqual(['//host/share', '\\\\?\\C:\\x', '/dev/fd', 'relative', '/tmp/tree'].map(remote), [true, true, true, true, false]);
 });
