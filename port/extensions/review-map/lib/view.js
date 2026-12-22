@@ -6,7 +6,7 @@ const { GROUPS } = require('./classify');
 const { SIGNALS } = require('./signals');
 
 const color = (icon, id) => new vscode.ThemeIcon(icon, id ? new vscode.ThemeColor(id) : undefined);
-const GROUP_ICONS = { read: ['eye', 'list.warningForeground'], behavior: ['symbol-method'], tests: ['beaker'], docs: ['book'], mechanical: ['gear'] };
+const GROUP_ICONS = { read: ['eye', 'list.warningForeground'], behavior: ['symbol-method'], tests: ['beaker'], docs: ['book'], probably: ['whole-word'], mechanical: ['gear'] };
 
 /** Repository text in a tooltip: appendText escapes it, and the string is never trusted. */
 function tooltip(file, state) {

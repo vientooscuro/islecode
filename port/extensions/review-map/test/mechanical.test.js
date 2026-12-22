@@ -13,7 +13,7 @@ test('formatting only is mechanical, a changed token or string is not', () => {
 
 test('a reformatted risky line raises no signal', () => {
 	const file = one('src/a.js', ['-fetch(url,{a});', '+fetch(url, { a });']);
-	assert.deepStrictEqual([file.group, ids(file)], ['mechanical', []]);
+	assert.deepStrictEqual([file.group, ids(file)], ['probably', []]);
 	const wrapped = one('src/b.js', ["-import { save } from './s';", '-export const list = [save];', '+import {', '+  save,', "+} from './s';", '+export const list = [ save ];']);
 	assert.deepStrictEqual([wrapped.note, ids(wrapped)], ['Formatting only', []]);
 });
@@ -28,7 +28,7 @@ const block = ['function guard(user) {', '  if (!user.isAdmin) {', '    throw ne
 test('a whole function removed here and added there is moved code, without signals', () => {
 	const files = run([['src/a.js', block.map(line => `-${line}`)], ['src/b.js', block.map(line => `+${line}`)]]);
 	for (const file of files.values()) {
-		assert.deepStrictEqual([file.note, file.group, ids(file)], ['Moved code', 'mechanical', []]);
+		assert.deepStrictEqual([file.note, file.group, ids(file)], ['Moved code', 'probably', []]);
 	}
 });
 

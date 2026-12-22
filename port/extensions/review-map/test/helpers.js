@@ -18,7 +18,10 @@ function patchOf(files) {
 
 const run = (files, entries = {}) => {
 	const list = files.map(([path]) => ({ path, status: 'M', ...entries[path] }));
-	return new Map(classify(list, patchOf(files)).map(file => [file.path, file]));
+	const patches = patchOf(files);
+	// The file as it is now: a one-hunk patch starting at line 1 shows all of it.
+	const contents = new Map([...patches].map(([path, file]) => [path, file.hunks.flatMap(hunk => hunk.lines.filter(line => line[0] !== '-').map(line => line.slice(1))).join('\n')]));
+	return new Map(classify(list, patches, new Map(), { contents }).map(file => [file.path, file]));
 };
 
 const one = (path, lines, entry) => run([[path, lines]], { [path]: entry }).get(path);

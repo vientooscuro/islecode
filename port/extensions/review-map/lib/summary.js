@@ -24,7 +24,7 @@ function summary(change) {
 			continue;
 		}
 		out.push('', `### ${group.label} (${files.length})`, '');
-		if (group.id === 'tests' || group.id === 'docs' || group.id === 'mechanical') {
+		if (['tests', 'docs', 'probably', 'mechanical'].includes(group.id)) {
 			const listed = files.slice(0, 10).map(file => code(file.path)).join(', ');
 			out.push(`${listed}${files.length > 10 ? ` and ${files.length - 10} more` : ''}`);
 			continue;

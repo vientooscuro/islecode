@@ -27,7 +27,7 @@ test('in indentation languages only trailing space is formatting', () => {
 	notMechanical('a.py', ['     if x:', '-        a()', '+    a()']);
 	notMechanical('a.yaml', ['-  key: 1', '+key: 1']);
 	notMechanical('a.py', [' x = """', '+', ' """']);
-	assert.strictEqual(one('a.py', ['-a()   ', '+a()']).note, 'Formatting only');
+	assert.strictEqual(one('a.py', ['-a()   ', '+a()']).note, 'Whitespace only');
 });
 
 test('a mode change is never mechanical', () => {
@@ -52,7 +52,7 @@ test('a signal of a line that did not move stays in a file of moved code', () =>
 	const files = run([['src/a.js', block.map(line => `-${line}`)], ['src/b.js', ["+import { exec } from 'node:child_process';", ...block.map(line => `+${line}`)]]]);
 	const moved = files.get('src/b.js');
 	assert.deepStrictEqual([moved.group, ids(moved), moved.note], ['read', ['process'], 'Moved code']);
-	assert.strictEqual(files.get('src/a.js').group, 'mechanical');
+	assert.strictEqual(files.get('src/a.js').group, 'probably');
 });
 
 test('a block whose indentation changed did not merely move in Python', () => {

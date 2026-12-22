@@ -8,6 +8,7 @@ const { PatchParser, LIMITS } = require('./patch');
 const { classify } = require('./classify');
 const { publicModules } = require('./entry');
 const { coverageOf } = require('./coverage');
+const safe = require('./safe');
 const { baseName, isTest, isDoc, isLockfile } = require('./paths');
 
 const MAX_FILES = 1500;
@@ -286,6 +287,29 @@ function addedLines(entries, patches) {
 	return wanted;
 }
 
+const MAX_PROVEN_BYTES = 1024 * 1024;
+const MAX_PROVEN_TOTAL = 16 * 1024 * 1024;
+
+/** The current content of the files whose change looks like layout, within a bound: the rest stay unproven. */
+async function contentsToProve(root, entries, patches, signal) {
+	const contents = new Map();
+	let total = 0;
+	for (const { path: file, status, bytes } of entries) {
+		if ((status !== 'M' && status !== 'R') || bytes === undefined || bytes > MAX_PROVEN_BYTES || total + bytes > MAX_PROVEN_TOTAL || !safe.needsContent(file, patches.get(file))) {
+			continue;
+		}
+		total += bytes;
+		try {
+			contents.set(file, await fs.promises.readFile(path.join(root, file), { encoding: 'utf8', signal }));
+		} catch (error) {
+			if (signal?.aborted) {
+				throw error;
+			}
+		}
+	}
+	return contents;
+}
+
 const GENERIC = new Set(['index', 'mod', 'lib', 'main', '__init__', 'init']);
 
 /** How many files of the repository import each changed one, found by one bounded search for the changed names. */
@@ -386,7 +410,8 @@ async function collect(folder, { mode = 'uncommitted', baseBranch = '', signal }
 	const counts = await importers(root, list, signal);
 	const generated = await generatedByAttributes(root, base, list.map(entry => entry.path), signal);
 	const coverage = await coverageOf(root, addedLines(list, parser.files), { signal });
-	const files = classify(list, parser.files, counts, { generated, isPublic: publicModules(root), coverage });
+	const contents = await contentsToProve(root, list, parser.files, signal);
+	const files = classify(list, parser.files, counts, { generated, isPublic: publicModules(root), coverage, contents });
 	for (const file of files) {
 		file.hash = `${file.oldSha}:${file.newSha}:${file.oldPath ?? ''}:${file.status}:${file.newMode ?? ''}`;
 	}
