@@ -4,6 +4,7 @@
 
 use serde::{Deserialize, Serialize};
 use time::{Date, Month, OffsetDateTime, Time};
+use zeroize::Zeroizing;
 
 const MAX_COOKIES: usize = 200;
 const MAX_LENGTH: usize = 16 * 1024;
@@ -15,7 +16,7 @@ pub(crate) struct CookieJar(Vec<Cookie>);
 #[derive(Clone, Serialize, Deserialize)]
 struct Cookie {
     name: String,
-    value: String,
+    value: Zeroizing<String>,
     domain: String,
     /// Without a `Domain` attribute the cookie is for its own host only.
     host_only: bool,
@@ -42,7 +43,7 @@ impl CookieJar {
             .filter(|cookie| path_matches(path, &cookie.path) && cookie.expires.is_none_or(|expires| expires > now))
             .collect();
         cookies.sort_by_key(|cookie| std::cmp::Reverse(cookie.path.len()));
-        let pairs: Vec<String> = cookies.iter().map(|cookie| format!("{}={}", cookie.name, cookie.value)).collect();
+        let pairs: Vec<String> = cookies.iter().map(|cookie| format!("{}={}", cookie.name, *cookie.value)).collect();
         (!pairs.is_empty()).then(|| pairs.join("; "))
     }
 
@@ -64,7 +65,7 @@ fn parse(host: &str, path: &str, header: &str, now: i64) -> Option<Cookie> {
     }
     let mut cookie = Cookie {
         name: name.to_owned(),
-        value: value.to_owned(),
+        value: Zeroizing::new(value.to_owned()),
         domain: host.to_owned(),
         host_only: true,
         path: default_path(path).to_owned(),
@@ -178,6 +179,12 @@ mod tests {
         assert_eq!(jar.header(IDMSA, "/", 1010).as_deref(), Some("b=1"));
         assert_eq!(jar.header(IDMSA, "/", 1200), None);
         assert_eq!(parse_date("Tue, 22 Dec 2026 02:37:13 GMT"), Some(1_797_907_033));
+    }
+
+    #[test]
+    fn a_value_is_wiped() {
+        let jar = jar(IDMSA, "/", &["a=1"]);
+        let _: &Zeroizing<String> = &jar.0[0].value;
     }
 
     #[test]
