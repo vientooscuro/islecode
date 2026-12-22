@@ -1,0 +1,201 @@
+{
+	"name": "mcp-servers",
+	"displayName": "MCP Servers",
+	"description": "The MCP servers of every coding agent as one list: which agents have each, whether it answers, and what its tools cost in tokens.",
+	"version": "1.0.0",
+	"publisher": "rscode",
+	"license": "LicenseRef-IsleCode-1.1",
+	"engines": {
+		"vscode": "^1.151.0"
+	},
+	"categories": [
+		"Other"
+	],
+	"main": "./extension.js",
+	"activationEvents": [],
+	"capabilities": {
+		"untrustedWorkspaces": {
+			"supported": "limited",
+			"description": "The list is read from the agents' files. Checking a server, which runs its command, needs a trusted workspace."
+		},
+		"virtualWorkspaces": false
+	},
+	"contributes": {
+		"commands": [
+			{
+				"command": "rscode.mcpServers.refresh",
+				"title": "Refresh",
+				"category": "MCP Servers",
+				"icon": "$(refresh)"
+			},
+			{
+				"command": "rscode.mcpServers.check",
+				"title": "Check Server",
+				"category": "MCP Servers",
+				"icon": "$(debug-start)"
+			},
+			{
+				"command": "rscode.mcpServers.checkAll",
+				"title": "Check All",
+				"category": "MCP Servers",
+				"icon": "$(run-all)"
+			},
+			{
+				"command": "rscode.mcpServers.stop",
+				"title": "Stop Check",
+				"category": "MCP Servers",
+				"icon": "$(debug-stop)"
+			},
+			{
+				"command": "rscode.mcpServers.openConfiguration",
+				"title": "Open Configuration",
+				"category": "MCP Servers",
+				"icon": "$(go-to-file)"
+			},
+			{
+				"command": "rscode.mcpServers.copy",
+				"title": "Copy to Another Agent...",
+				"category": "MCP Servers",
+				"icon": "$(copy)"
+			},
+			{
+				"command": "rscode.mcpServers.disable",
+				"title": "Disable",
+				"category": "MCP Servers",
+				"icon": "$(circle-slash)"
+			},
+			{
+				"command": "rscode.mcpServers.enable",
+				"title": "Enable",
+				"category": "MCP Servers",
+				"icon": "$(circle-large-outline)"
+			},
+			{
+				"command": "rscode.mcpServers.remove",
+				"title": "Remove from Agent",
+				"category": "MCP Servers",
+				"icon": "$(trash)"
+			},
+			{
+				"command": "rscode.mcpServers.compare",
+				"title": "Compare Settings",
+				"category": "MCP Servers",
+				"icon": "$(diff)"
+			}
+		],
+		"views": {
+			"islecode-agent-workspace": [
+				{
+					"id": "rscode.mcpServers.view",
+					"name": "MCP Servers"
+				}
+			]
+		},
+		"viewsWelcome": [
+			{
+				"view": "rscode.mcpServers.view",
+				"contents": "No MCP servers are configured.\nThis list reads .mcp.json, .codex/config.toml, .cursor/mcp.json and .vscode/mcp.json of the project, and the user files of Claude Code, Codex and Cursor.\n[Refresh](command:rscode.mcpServers.refresh)"
+			}
+		],
+		"menus": {
+			"view/title": [
+				{
+					"command": "rscode.mcpServers.checkAll",
+					"when": "view == rscode.mcpServers.view",
+					"group": "navigation@1"
+				},
+				{
+					"command": "rscode.mcpServers.refresh",
+					"when": "view == rscode.mcpServers.view",
+					"group": "navigation@2"
+				}
+			],
+			"view/item/context": [
+				{
+					"command": "rscode.mcpServers.check",
+					"when": "view == rscode.mcpServers.view && viewItem =~ /^server;idle/",
+					"group": "inline@1"
+				},
+				{
+					"command": "rscode.mcpServers.stop",
+					"when": "view == rscode.mcpServers.view && viewItem =~ /^server;checking/",
+					"group": "inline@1"
+				},
+				{
+					"command": "rscode.mcpServers.compare",
+					"when": "view == rscode.mcpServers.view && viewItem =~ /;different/",
+					"group": "inline@2"
+				},
+				{
+					"command": "rscode.mcpServers.openConfiguration",
+					"when": "view == rscode.mcpServers.view && viewItem =~ /^(server|entry)/",
+					"group": "inline@3"
+				},
+				{
+					"command": "rscode.mcpServers.copy",
+					"when": "view == rscode.mcpServers.view && viewItem =~ /^(server|entry)/",
+					"group": "inline@4"
+				},
+				{
+					"command": "rscode.mcpServers.check",
+					"when": "view == rscode.mcpServers.view && viewItem =~ /^(server;idle|entry)/",
+					"group": "1_check@1"
+				},
+				{
+					"command": "rscode.mcpServers.stop",
+					"when": "view == rscode.mcpServers.view && viewItem =~ /^server;checking/",
+					"group": "1_check@2"
+				},
+				{
+					"command": "rscode.mcpServers.openConfiguration",
+					"when": "view == rscode.mcpServers.view && viewItem =~ /^(server|entry)/",
+					"group": "2_config@1"
+				},
+				{
+					"command": "rscode.mcpServers.compare",
+					"when": "view == rscode.mcpServers.view && viewItem =~ /;different/",
+					"group": "2_config@2"
+				},
+				{
+					"command": "rscode.mcpServers.copy",
+					"when": "view == rscode.mcpServers.view && viewItem =~ /^(server|entry)/",
+					"group": "3_change@1"
+				},
+				{
+					"command": "rscode.mcpServers.disable",
+					"when": "view == rscode.mcpServers.view && viewItem =~ /;canDisable/",
+					"group": "3_change@2"
+				},
+				{
+					"command": "rscode.mcpServers.enable",
+					"when": "view == rscode.mcpServers.view && viewItem =~ /;canEnable/",
+					"group": "3_change@3"
+				},
+				{
+					"command": "rscode.mcpServers.remove",
+					"when": "view == rscode.mcpServers.view && viewItem =~ /^(server|entry)/",
+					"group": "4_remove@1"
+				}
+			],
+			"commandPalette": [
+				{
+					"command": "rscode.mcpServers.stop",
+					"when": "false"
+				}
+			]
+		},
+		"configuration": {
+			"title": "MCP Servers",
+			"properties": {
+				"rscode.mcpServers.timeout": {
+					"type": "number",
+					"default": 30,
+					"minimum": 5,
+					"maximum": 600,
+					"scope": "machine",
+					"description": "Seconds a check waits for a server, the first download of an npx or uvx package included."
+				}
+			}
+		}
+	}
+}
