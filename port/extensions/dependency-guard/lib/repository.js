@@ -170,7 +170,8 @@ async function scanRepository(folder, { signal, home, env } = {}) {
 		list: async folder => (base ? (await git(root, ['ls-tree', '--name-only', base, '--', `${path.relative(root, folder) || '.'}/`], signal).catch(() => '')).split('\n').map(name => path.posix.basename(name)) : []),
 	};
 	const dirs = [...new Set([...manifests].map(file => path.posix.dirname(file)))].filter(dir => dir !== '.');
-	const { hosts } = await privateRules(root, dirs, { home, env, project: atBase });
+	// Nothing to compare, nothing whose registry matters.
+	const { hosts } = manifests.size ? await privateRules(root, dirs, { home, env, project: atBase }) : { hosts: new Set() };
 
 	const result = { root, base, ref: base && base !== head ? ref : undefined, added: [], major: [], transitive: [], problems, files: [] };
 	const seen = new Set();

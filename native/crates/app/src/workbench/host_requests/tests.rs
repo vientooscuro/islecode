@@ -547,3 +547,30 @@ fn open_document_rejects_an_existing_model_over_the_sync_limit(cx: &mut TestAppC
     });
     std::fs::remove_dir_all(dir).unwrap();
 }
+
+/// mainThreadEditors.ts `$tryShowTextDocument`: `preserveFocus` restores the group and leaves the active one, whichever
+/// column it opens in; without it the group becomes the active one.
+#[gpui::test]
+fn show_text_document_with_preserve_focus_leaves_the_active_group(cx: &mut TestAppContext) {
+    let (dir, workbench, cx) = workbench_in("preserve-focus", cx);
+    std::fs::write(dir.join("near.js"), "four").unwrap();
+    open(&workbench, vec![file_uri(&dir.join("far.js"))], cx).unwrap();
+    let show = |options: Value, cx: &mut VisualTestContext| {
+        let args = vec![file_uri(&dir.join("near.js")), options];
+        let request = exthost::session::ForwardedRequest { req: 1, proxy: "MainThreadTextEditors", method: "$tryShowTextDocument".into(), args };
+        let outcome = workbench.update_in(cx, |workbench, window, cx| workbench.handle_host_request(request, window, cx));
+        let crate::commands::Outcome::Ready(Ok(id)) = outcome else { panic!("the document shows at once") };
+        workbench.read_with(cx, |workbench, _| {
+            let groups = workbench.groups_in_grid_order();
+            let shown: Vec<String> = groups.iter().map(|group| workbench.editors.group_active(*group).unwrap().0.document().name()).collect();
+            let beside = crate::host_sync::snapshot_id(workbench.editors.group_active(groups[1]).unwrap().0);
+            assert_eq!(id, json!(beside), "the answer names the opened editor");
+            (shown, groups.iter().position(|group| *group == workbench.editors.id).unwrap())
+        })
+    };
+    let both = vec!["far.js".to_owned(), "near.js".to_owned()];
+    assert_eq!(show(json!({ "position": -2, "preserveFocus": true }), cx), (both.clone(), 0));
+    assert_eq!(show(json!({ "position": 1, "preserveFocus": true }), cx), (both.clone(), 0));
+    assert_eq!(show(json!({ "position": -2 }), cx), (both, 1));
+    std::fs::remove_dir_all(dir).unwrap();
+}

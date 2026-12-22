@@ -167,3 +167,31 @@ fn execute_folding_range_provider_answers_the_ranges(cx: &mut TestAppContext) {
     assert_eq!(ranges.try_recv().unwrap().unwrap().unwrap(), json!([{ "start": 1, "end": 3, "kind": { "value": "imports" } }]));
     std::fs::remove_dir_all(dir).unwrap();
 }
+
+/// folding.ts: each editor has a `FoldingController`, so a second editor shown beside gets the provider's ranges without
+/// ever being the active one.
+#[gpui::test]
+fn an_editor_shown_beside_folds_by_the_providers_too(cx: &mut TestAppContext) {
+    let (workbench, cx, receiver, dir) = workbench_with("beside", cx);
+    std::fs::write(dir.join("b.txt"), "one\ntwo\nthree").unwrap();
+    request(&workbench, cx, "$registerFoldingRangeProvider", json!([1, [{ "language": "plaintext" }], { "value": "ext.one" }, 7]));
+    answer(&receiver, cx, &[]);
+    workbench.update_in(cx, |workbench, window, cx| {
+        let uri = crate::editor::uri_value("file", &dir.join("b.txt"));
+        workbench.show_host_text_document(&uri, json!({ "position": -2, "preserveFocus": true }), window, cx).unwrap();
+    });
+    cx.run_until_parked();
+    let beside = |cx: &mut VisualTestContext| {
+        workbench.read_with(cx, |workbench, _| {
+            let group = workbench.groups_in_grid_order()[1];
+            assert_ne!(workbench.editors.id, group);
+            workbench.editors.group_active(group).unwrap().0.folding.regions.ranges().iter().map(|range| (range.start, range.end)).collect::<Vec<_>>()
+        })
+    };
+    assert_eq!(answer(&receiver, cx, &[(1, json!([{ "start": 1, "end": 3 }]))]), [1], "the editor already folded is not asked again");
+    assert_eq!(beside(cx), [(1, 3)]);
+    request(&workbench, cx, "$emitFoldingRangeEvent", json!([7]));
+    assert_eq!(answer(&receiver, cx, &[(1, json!([{ "start": 2, "end": 3 }]))]), [1, 1], "a provider's change asks for both");
+    assert_eq!(beside(cx), [(2, 3)]);
+    std::fs::remove_dir_all(dir).unwrap();
+}
