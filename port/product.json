@@ -24,7 +24,7 @@
 	"updateUrl": null,
 	"downloadUrl": null,
 	"releaseNotesUrl": null,
-	"release": 6,
+	"release": 7,
 	"extensionEnabledApiProposals": {
 		"rscode.schemes": ["contribViewContainerTitle"],
 		"rscode.xcode": [
