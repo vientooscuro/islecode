@@ -746,6 +746,11 @@ fn task_is_default(task: &Task) -> bool {
     task.group.as_ref().is_some_and(|value| value["isDefault"] == true)
 }
 
+/// The task Run Build Task starts without asking.
+pub(super) fn is_default_build(task: &Task) -> bool {
+    in_group(task, "build") && task_is_default(task)
+}
+
 fn capitalize(text: &str) -> String {
     let mut chars = text.chars();
     chars.next().map(|first| first.to_uppercase().chain(chars).collect()).unwrap_or_default()

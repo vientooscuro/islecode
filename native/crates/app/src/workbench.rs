@@ -13,6 +13,7 @@ mod breakpoint_widget;
 mod build_progress;
 mod inline_breakpoints;
 pub(crate) mod islands;
+mod project_run;
 mod run_widget;
 mod tool_windows;
 mod coverage_decorations;
@@ -485,6 +486,7 @@ pub struct Workbench {
     islands_traffic_lights: bool,
     tool_windows: tool_windows::ToolWindows,
     xcode_navigation: xcode_navigation::Navigation,
+    project_run: project_run::ProjectRun,
     /// `window.titleBarStyle` is `native` when the app started: a change applies after a restart (relauncher.rs), so
     /// the windows keep this one until then.
     pub(crate) native_title_bar: bool,
@@ -1018,6 +1020,7 @@ impl Workbench {
             islands_traffic_lights: false,
             tool_windows: Default::default(),
             xcode_navigation: Default::default(),
+            project_run: Default::default(),
             native_title_bar: false,
             window_controls_hidden: false,
             update_state: crate::update::State::Uninitialized,
@@ -1424,6 +1427,7 @@ impl Workbench {
         workbench.register_pull_requests_commands();
         workbench.register_commit_commands();
         workbench.register_clean_build_command();
+        workbench.register_project_run_commands();
         workbench.register_git_window();
         workbench.register_selection_history();
         workbench.register_testing_peek_commands();

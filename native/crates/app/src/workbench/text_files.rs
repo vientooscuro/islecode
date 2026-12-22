@@ -944,6 +944,7 @@ impl Workbench {
     /// `WorkspaceWatcher.watchWorkspace`: the folders recursively, minus `files.watcherExclude`; the changes reach
     /// `files_changed`.
     pub fn start_file_watcher(&mut self, cx: &mut Context<Self>) {
+        self.find_projects(cx);
         let (sender, mut receiver) = mpsc::unbounded::<Vec<Change>>();
         let file_changes = self.file_changes.clone();
         let mut watcher = match Watcher::new(move |changes| {
@@ -1013,6 +1014,7 @@ impl Workbench {
         self.search_editor_files_changed(&changes, cx);
         self.commit_files_changed(cx);
         self.agent_boards_changed(&changes, cx);
+        self.project_markers_changed(changes.iter().map(|change| change.path.as_path()), cx);
         // explorerService.ts `onDidChangeFiles`: the tree reads the disk as it draws, so a file added to or deleted
         // from a folder it shows draws it again; so does a shown folder deleted or added itself, a workspace folder
         // above all, whose parent the tree does not show and whose deleted children `coalesce` drops.
