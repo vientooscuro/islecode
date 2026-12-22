@@ -4,7 +4,7 @@ use super::{Model, View, Workbench};
 use crate::theme::{color_mix, contrast_ratio, is_lighter};
 use crate::workbench::hover::{HoverContent, HoverOptions};
 use crate::workbench::ozma::realtime::Patch;
-use chrono::{DateTime, Datelike, Local, NaiveDateTime, TimeZone};
+use chrono::{DateTime, Local, NaiveDateTime, TimeZone};
 use gpui::{AnyElement, ClickEvent, Context, Div, FontWeight, ListAlignment, ListState, Rgba, Role, Window, div, hsla, list, prelude::*, px, rgb};
 use serde_json::Value;
 use std::cell::RefCell;
@@ -438,27 +438,17 @@ impl Workbench {
             return timestamp.children(model.rows[row][col].current_pun().map(str::to_owned));
         };
         let now = Local::now();
+        let written = |seconds| super::super::model::CalendarFormat::new(model.locale(), seconds).moment(date.naive_local());
         let label = if date.date_naive() == now.date_naive() {
             crate::timeline::from_now_ago(date.timestamp_millis(), now.timestamp_millis())
-        } else if exthost::language_packs::nls().language == "en" {
-            let suffix = match (date.day() % 100, date.day() % 10) {
-                (11..=13, _) => "th",
-                (_, 1) => "st",
-                (_, 2) => "nd",
-                (_, 3) => "rd",
-                _ => "th",
-            };
-            let format = if date.year() == now.year() { "%b at" } else { "%b %y at" };
-            let time = if super::super::model::Region::of(model.locale()).half_day { "%-I:%M %p" } else { "%H:%M" };
-            format!("{}{suffix} {} {}", date.day(), date.format(format), date.format(time))
         } else {
-            crate::local_history::format_date(date.timestamp_millis())
+            written(false)
         };
         timestamp
             .child(label)
             .child(self.hover_target(
                 ("ozma-time", row),
-                HoverContent::Text(crate::local_history::format_date(date.timestamp_millis())),
+                HoverContent::Text(written(true)),
                 HoverOptions::mouse(),
             ))
     }

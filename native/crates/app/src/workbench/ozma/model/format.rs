@@ -34,8 +34,11 @@ impl CalendarFormat {
         if kind == "date" {
             return Some(raw.parse::<NaiveDate>().ok()?.format(self.date).to_string());
         }
-        let local = Self::local_time(kind, raw)?;
-        Some(format!("{} {}", local.date().format(self.date), local.time().format(self.time)))
+        Some(self.moment(Self::local_time(kind, raw)?))
+    }
+
+    pub(in crate::workbench::ozma) fn moment(&self, local: NaiveDateTime) -> String {
+        format!("{} {}", local.date().format(self.date), local.time().format(self.time))
     }
 
     pub(in crate::workbench::ozma) fn parse(&self, kind: &str, input: &str, previous: Option<&str>) -> Result<Value, String> {
@@ -502,4 +505,12 @@ mod tests {
         assert!(model.rows[0][1].amount.is_none());
         assert_eq!(model.value(0, 0), 7500);
     }
+}
+
+#[cfg(test)]
+#[test]
+fn a_moment_is_written_as_the_region_writes_it() {
+    let moment = "2026-03-16T14:06:09".parse().unwrap();
+    let written = |locale, seconds| CalendarFormat::new(locale, seconds).moment(moment);
+    assert_eq!([written("ru", false), written("en_US@rg=ruzzzz", true), written("en-US", false)], ["16.03.2026 14:06", "16.03.2026 14:06:09", "03/16/2026 2:06 PM"]);
 }
