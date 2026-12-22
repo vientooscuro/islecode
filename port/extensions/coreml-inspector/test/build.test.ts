@@ -18,7 +18,7 @@ test('the helper key changes with Xcode, the SDK, the architecture and the sourc
 	expect(await cacheKey(base)).toBe(a);
 	expect(await cacheKey({ ...base, xcodeBuild: 'Xcode 27.3' })).not.toBe(a);
 	expect(await cacheKey({ ...base, sdkVersion: '27.3' })).not.toBe(a);
-	expect(await cacheKey({ ...base, arch: 'x86_64' })).not.toBe(a);
+	expect(await cacheKey({ ...base, arch: 'other' })).not.toBe(a);
 	fs.writeFileSync(file, 'two');
 	expect(await cacheKey(base)).not.toBe(a);
 	expect(compileArgs({ files: ['/h/main.swift'], out: '/o/bin', arch: 'arm64' })).toEqual(['--sdk', 'macosx', 'swiftc', '-O', '-swift-version', '5', '-target', 'arm64-apple-macos13.0', '-module-name', 'CoreMLInspectorHelper', '-o', '/o/bin', '/h/main.swift']);
