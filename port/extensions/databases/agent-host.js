@@ -5,7 +5,7 @@
 
 const { randomUUID } = require('node:crypto');
 const { refusal } = require('./readonly');
-const { own, tooLong } = require('./shared');
+const { own, tooLong, dialectOf } = require('./shared');
 
 const timeout = 45000;
 
@@ -50,7 +50,8 @@ function create({ current, canDispatch }) {
 		if (!await canDispatch()) return { error: 'Trust this workspace to open databases.' };
 		const session = current();
 		if (!session || request.source !== session.login) return { error: 'This data source is no longer connected. Add it again.' };
-		const { worker, profile: { engine } } = session;
+		const { worker } = session;
+		const engine = dialectOf(session.profile.engine);
 		// Ozma also lists views and code, which cannot be queried.
 		const items = engine === 'ozma' ? session.items.filter(i => i.kind === 'Entity') : session.items;
 		if (type === 'schema') {

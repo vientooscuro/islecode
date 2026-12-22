@@ -1,8 +1,7 @@
 {
   "name": "databases",
   "displayName": "Databases",
-  "description": "Browse and query PostgreSQL, MySQL, MariaDB, MongoDB, SQLite and OzmaDB.",
-  "version": "1.5.0",
+  "description": "Browse and query PostgreSQL, MySQL, MariaDB, MongoDB, SQLite, OzmaDB, and CSV or JSON files.",
   "publisher": "rscode",
   "license": "LicenseRef-IsleCode-1.1",
   "engines": {
@@ -16,6 +15,7 @@
   },
   "activationEvents": [
     "onCommand:rscode.databases.open",
+    "onCommand:rscode.databases.openData",
     "onCommand:rscode.databases.ozmaEditor",
     "onCommand:_isle.databases.agent",
     "onLanguage:funql"
@@ -27,6 +27,12 @@
         "title": "Open Database Explorer",
         "category": "Databases",
         "icon": "$(database)"
+      },
+      {
+        "command": "rscode.databases.openData",
+        "title": "Open as Data",
+        "category": "Databases",
+        "icon": "$(table)"
       }
     ],
     "menus": {
@@ -41,6 +47,11 @@
         {
           "command": "rscode.databases.open",
           "when": "explorerResourceIsFolder",
+          "group": "navigation@9"
+        },
+        {
+          "command": "rscode.databases.openData",
+          "when": "resourceScheme == file && resourceExtname =~ /^\\.(csv|tsv|json|ndjson|jsonl)$/i || resourceScheme == file && explorerResourceIsFolder",
           "group": "navigation@9"
         }
       ]

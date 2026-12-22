@@ -33,7 +33,7 @@ function mongoType(value) {
 function scrub(error, profile, password, limit = 1000) {
 	let text = String(error?.message || error || 'Request failed');
 	if (password) text = text.replaceAll(password, '[hidden]');
-	for (const secret of [profile.path, profile.host, profile.user]) {
+	for (const secret of [profile.path, ...profile.paths ?? [], profile.host, profile.user]) {
 		if (!secret) continue;
 		const escaped = secret.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
 		text = text.replace(new RegExp('(?<![\\w-])' + escaped + '(?![\\w-])', 'gi'), '[hidden]');
@@ -72,6 +72,7 @@ const refusedSentences = {
 
 // The text of a failure that may leave the machine without the user's consent to share rows.
 function hintOf(error, message) {
+	if (error?.hint) return error.hint;
 	if (error?.safe) return message;
 	const sql = typeof error?.code === 'string' && /^[0-9A-Z]{5}$/.test(error.code) && error.code;
 	const number = Number.isInteger(error?.errno) && error.errno > 0 ? error.errno : Number.isInteger(error?.code) && error.code;
@@ -79,6 +80,9 @@ function hintOf(error, message) {
 	if (!code) return 'The database refused the query.';
 	return refusedSentences[code] ?? 'The database refused the query (' + (sql ? 'SQLSTATE ' : error.errno ? 'error ' : 'code ') + code + ').';
 }
+
+// Files are queried as SQLite, and agents know them by that name.
+const dialectOf = engine => engine === 'files' ? 'sqlite' : engine;
 
 // No query an agent writes comes near this; a longer one only costs time to check.
 const tooLong = text => Buffer.byteLength(text) > 64 << 10 && 'The query is longer than 64 KiB.';
@@ -88,4 +92,4 @@ function sourceName({ engine, name, host }) {
 	return engine === 'ozma' && name === host ? 'Ozma' : name;
 }
 
-module.exports = { pgTypes, mysqlType, mongoType, scrub, sourceName, own, verify, hintOf, tooLong };
+module.exports = { pgTypes, mysqlType, mongoType, scrub, sourceName, own, verify, hintOf, tooLong, dialectOf };

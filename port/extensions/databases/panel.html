@@ -22,7 +22,7 @@
 <section id="saved" class="card" hidden aria-labelledby="savedTitle"><h2 id="savedTitle">Project Connections</h2><ul id="profiles" class="connections"></ul></section>
 <form id="form" aria-labelledby="formTitle">
 <h2 id="formTitle">New Connection</h2>
-<p id="empty">No saved connections yet. Choose an engine, enter its address and connect.</p>
+<p id="empty">No saved connections yet. Choose an engine, then its address or files, and connect.</p>
 <div id="engines" role="group" aria-label="Engine"></div>
 <div id="fields">
 <label class="wide">Connection Name<input id="name" placeholder="Optional"></label>
@@ -38,7 +38,7 @@
 </form>
 </main>
 <div id="work" hidden>
-<header><button type="button" id="toggle" class="icon" aria-label="Toggle Explorer" title="Toggle Explorer"><svg viewBox="0 0 24 24" aria-hidden="true"><rect x="3" y="4" width="18" height="16" rx="2"/><path d="M9 4v16"/></svg></button><button type="button" id="switcher" aria-haspopup="menu" aria-expanded="false" aria-controls="menu"><i aria-hidden="true"></i><strong id="title"></strong><svg viewBox="0 0 24 24" aria-hidden="true"><path d="m7 10 5 5 5-5"/></svg></button><span id="engine"></span><span id="production" class="badge" hidden>Production</span><small id="connecting" role="status"></small><span class="spacer"></span><button type="button" id="disconnect">Disconnect</button></header>
+<header><button type="button" id="toggle" class="icon" aria-label="Toggle Explorer" title="Toggle Explorer"><svg viewBox="0 0 24 24" aria-hidden="true"><rect x="3" y="4" width="18" height="16" rx="2"/><path d="M9 4v16"/></svg></button><button type="button" id="switcher" aria-haspopup="menu" aria-expanded="false" aria-controls="menu"><i aria-hidden="true"></i><strong id="title"></strong><svg viewBox="0 0 24 24" aria-hidden="true"><path d="m7 10 5 5 5-5"/></svg></button><span id="engine"></span><span id="production" class="badge" hidden>Production</span><span id="readonly" class="badge" title="Queries cannot change these files." hidden>Read Only</span><small id="connecting" role="status"></small><span class="spacer"></span><button type="button" id="disconnect">Disconnect</button></header>
 <div id="layout">
 <aside aria-label="Explorer">
 <header><h2>Explorer</h2><span class="spacer"></span><button type="button" id="refresh" class="icon" title="Refresh Catalog" aria-label="Refresh Catalog"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M20 10a8 8 0 1 0 0 4M20 4v6h-6"/></svg></button></header>
