@@ -1,3 +1,5 @@
+mod results_tests;
+
 use std::path::Path;
 use std::sync::mpsc::Receiver;
 

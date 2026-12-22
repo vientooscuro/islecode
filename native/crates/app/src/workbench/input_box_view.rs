@@ -1107,6 +1107,9 @@ impl Workbench {
         if self.ozma.is_some() && self.ozma_range_clipboard(command, window, cx) {
             return Some(Outcome::done());
         }
+        if command == "editor.action.clipboardCopyAction" && self.copy_database_cell(window, cx) {
+            return Some(Outcome::done());
+        }
         let id = self.focused_input(window)?;
         let selected = self.input_box(id)?.selected_text();
         let password = self.is_password_input(id);
