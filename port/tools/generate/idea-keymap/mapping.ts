@@ -163,7 +163,8 @@ export const mapping: Record<string, Rule | Rule[]> = {
 	CompareTwoFiles: { command: 'compareSelected', when: `${EXPLORER} && listDoubleSelection` },
 	EditorDeleteLine: { command: 'editor.action.deleteLines' },
 	EditorJoinLines: { command: 'editor.action.joinLines', when: EDIT },
-	EditorSplitLine: { command: 'lineBreakInsert', when: ENTER },
+	// In an .http file the key sends the request (port/extensions/http-client).
+	EditorSplitLine: { command: 'lineBreakInsert', when: `${ENTER} && editorLangId != 'http'` },
 	EditorStartNewLine: { command: 'editor.action.insertLineAfter', when: ENTER },
 	EditorStartNewLineBefore: { command: 'editor.action.insertLineBefore', when: ENTER },
 	EditorCompleteStatement: [

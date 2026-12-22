@@ -1,0 +1,207 @@
+{
+	"name": "http-client",
+	"displayName": "HTTP Requests",
+	"description": "Send the requests of .http and .rest files from the editor: environments, variables, streaming responses, compare with the previous response and cURL.",
+	"version": "1.0.0",
+	"publisher": "rscode",
+	"license": "LicenseRef-IsleCode-1.1",
+	"homepage": "https://github.com/vientooscuro",
+	"engines": {
+		"vscode": "^1.151.0"
+	},
+	"categories": [
+		"Programming Languages"
+	],
+	"main": "./extension.js",
+	"activationEvents": [],
+	"capabilities": {
+		"untrustedWorkspaces": {
+			"supported": "limited",
+			"description": "Highlighting and outline work. Sending requests, reading environment files and showing variable values need a trusted workspace."
+		},
+		"virtualWorkspaces": false
+	},
+	"contributes": {
+		"languages": [
+			{
+				"id": "http",
+				"aliases": [
+					"HTTP Request",
+					"http"
+				],
+				"extensions": [
+					".http",
+					".rest"
+				],
+				"configuration": "./language-configuration.json"
+			},
+			{
+				"id": "http-response",
+				"aliases": [
+					"HTTP Response"
+				],
+				"extensions": [
+					".http-response"
+				]
+			}
+		],
+		"grammars": [
+			{
+				"language": "http",
+				"scopeName": "source.http",
+				"path": "./syntaxes/http.tmLanguage.json",
+				"embeddedLanguages": {
+					"meta.embedded.block.json": "jsonc",
+					"meta.embedded.block.xml": "xml",
+					"meta.embedded.block.graphql": "graphql"
+				}
+			},
+			{
+				"language": "http-response",
+				"scopeName": "text.http-response",
+				"path": "./syntaxes/http-response.tmLanguage.json",
+				"embeddedLanguages": {
+					"meta.embedded.block.json": "jsonc",
+					"meta.embedded.block.xml": "xml"
+				}
+			}
+		],
+		"commands": [
+			{
+				"command": "rscode.http.newRequest",
+				"title": "New HTTP Request"
+			},
+			{
+				"command": "rscode.http.pasteCurl",
+				"title": "Paste cURL as HTTP Request"
+			},
+			{
+				"command": "rscode.http.send",
+				"title": "Send Request",
+				"category": "HTTP",
+				"icon": "$(play)"
+			},
+			{
+				"command": "rscode.http.cancel",
+				"title": "Cancel Request",
+				"category": "HTTP",
+				"icon": "$(debug-stop)"
+			},
+			{
+				"command": "rscode.http.copyCurl",
+				"title": "Copy as cURL",
+				"category": "HTTP"
+			},
+			{
+				"command": "rscode.http.selectEnvironment",
+				"title": "Select Environment...",
+				"category": "HTTP"
+			},
+			{
+				"command": "rscode.http.compare",
+				"title": "Compare With Previous Response",
+				"category": "HTTP",
+				"icon": "$(diff)"
+			},
+			{
+				"command": "rscode.http.saveBody",
+				"title": "Save Body to File",
+				"category": "HTTP",
+				"icon": "$(save)"
+			},
+			{
+				"command": "rscode.http.copyBody",
+				"title": "Copy Body",
+				"category": "HTTP",
+				"icon": "$(copy)"
+			}
+		],
+		"menus": {
+			"commandPalette": [
+				{
+					"command": "rscode.http.send",
+					"when": "editorLangId == http"
+				},
+				{
+					"command": "rscode.http.cancel",
+					"when": "rscode.http.running"
+				},
+				{
+					"command": "rscode.http.copyCurl",
+					"when": "editorLangId == http"
+				},
+				{
+					"command": "rscode.http.selectEnvironment",
+					"when": "editorLangId == http"
+				},
+				{
+					"command": "rscode.http.compare",
+					"when": "false"
+				},
+				{
+					"command": "rscode.http.saveBody",
+					"when": "false"
+				},
+				{
+					"command": "rscode.http.copyBody",
+					"when": "false"
+				}
+			],
+			"editor/title": [
+				{
+					"command": "rscode.http.cancel",
+					"when": "resourceScheme == islecode-http-response && rscode.http.running",
+					"group": "navigation@0"
+				},
+				{
+					"command": "rscode.http.compare",
+					"when": "resourceScheme == islecode-http-response",
+					"group": "navigation@1"
+				},
+				{
+					"command": "rscode.http.copyBody",
+					"when": "resourceScheme == islecode-http-response",
+					"group": "navigation@2"
+				},
+				{
+					"command": "rscode.http.saveBody",
+					"when": "resourceScheme == islecode-http-response",
+					"group": "navigation@3"
+				}
+			]
+		},
+		"keybindings": [
+			{
+				"command": "rscode.http.send",
+				"key": "ctrl+enter",
+				"mac": "cmd+enter",
+				"when": "editorTextFocus && editorLangId == http"
+			}
+		],
+		"configurationDefaults": {
+			"[http-response]": {
+				"editor.foldingImportsByDefault": true,
+				"editor.wordWrap": "on"
+			}
+		},
+		"configuration": {
+			"title": "HTTP Requests",
+			"properties": {
+				"rscode.http.timeoutSeconds": {
+					"type": "number",
+					"default": 30,
+					"minimum": 1,
+					"maximum": 3600,
+					"description": "Seconds to wait for a response, and between chunks of its body. A stream has no limit between chunks. A request can set its own with # @timeout."
+				},
+				"rscode.http.maxResponseSizeMB": {
+					"type": "number",
+					"default": 10,
+					"minimum": 1,
+					"maximum": 100,
+					"description": "The most of a response body, in MB, that is read; the response says when it was cut."
+				}
+			}
+		}
+	}
+}
