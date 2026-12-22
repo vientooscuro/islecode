@@ -155,10 +155,16 @@ test('problems, extract into code and source locale, copy and paste', async t =>
 	assert.strictEqual(read('src/locales/de.json'), '{\n  "cart": {\n    "title": "Korb",\n    "payNow": "Jetzt zahlen"\n  }\n}\n');
 });
 
-test('a link out of the folder is not read', async t => {
-	const { readInside } = require('../lib/workspace');
+test('a link is neither read, a source nor a target', async t => {
+	const { readInside, inside, load } = require('../lib/workspace');
 	const root = fs.mkdtempSync(path.join(os.tmpdir(), 'translations-'));
 	t.after(() => fs.rmSync(root, { recursive: true, force: true }));
 	fs.symlinkSync(__filename, path.join(root, 'en.json'));
 	assert.strictEqual(await readInside(root, 'en.json', 1e6, new Map()), undefined);
+	assert.strictEqual(await inside(root, 'en.json'), undefined);
+	fs.mkdirSync(path.join(root, 'locales'));
+	fs.writeFileSync(path.join(root, 'locales/en.json'), '{"a":"A"}');
+	fs.symlinkSync(path.join(root, 'locales/en.json'), path.join(root, 'locales/de.json'));
+	const project = await load(root, { list: async () => ['locales/en.json', 'locales/de.json'], overlay: () => '{"a":"B"}', cache: new Map() });
+	assert.deepStrictEqual([...project.catalogs[0].files.keys()], ['en']);
 });

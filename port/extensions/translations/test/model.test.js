@@ -1,7 +1,7 @@
 'use strict';
 const test = require('node:test');
 const assert = require('node:assert');
-const { group, classify } = require('../lib/detect');
+const { group, classify, absent } = require('../lib/detect');
 const { build, problems, reach, unknownKey } = require('../lib/catalog');
 const { scan } = require('../lib/usages');
 const { required } = require('../lib/plural');
@@ -77,4 +77,40 @@ test('copy for an agent, then paste with validation', () => {
 	const out = apply(texts.get('locales/ru.json'), planned.files.get('locales/ru.json'));
 	assert.deepStrictEqual(Object.keys(JSON.parse(out)), ['title', 'hello', 'menu', 'items_one', 'items_few', 'items_many', 'items_other']);
 	assert.throws(() => fromClipboard('nothing'), /JSON/);
+});
+
+test('prototype names survive the round trip', () => {
+	const files = new Map([['locales/en.json', '{"__proto__":"A","constructor":"B","toString":"C"}'], ['locales/de.json', '{}']]);
+	const catalog = build(group([...files.keys()])[0], files, 'i18next');
+	const data = JSON.parse(copyMissing([catalog]).text);
+	const de = data.catalogs[catalog.id].de;
+	assert.deepStrictEqual(Object.keys(de), ['__proto__', 'constructor', 'toString']);
+	for (const item of Object.values(de)) {
+		item.translation = 'x';
+	}
+	assert.strictEqual(plan([catalog], fromClipboard(JSON.stringify(data))).accepted, 3);
+	assert.strictEqual({}.translation, undefined);
+});
+
+test('a translation cannot drop escaping or a format, nor add a conversion', () => {
+	const differ = (source, target, syntax) => differences({ value: source }, { value: target }, syntax);
+	assert.strictEqual(differ('Hi {{name}}', 'Hallo {{- name}}', 'i18next'), 'missing {{name}}; unexpected {{- name}}');
+	assert.strictEqual(differ('{{v, number}}', '{{v}}', 'i18next'), 'missing {{v,number}}; unexpected {{v}}');
+	assert.strictEqual(differ('%s', '%s %n', 'printf'), 'unexpected %2$n');
+	assert.strictEqual(differ('%s', '%s %C', 'printf'), 'unexpected %2$C');
+	assert.strictEqual(differ('%d', '%*d', 'printf'), 'missing %1$d; unexpected %1$*, %2$d');
+	assert.strictEqual(differ('%1$d', '%1$*2$d', 'printf'), 'unexpected %2$*');
+	assert.strictEqual(differ('%s', '%s %k', 'printf'), 'unexpected %k');
+	assert.strictEqual(differ('%y', 'am %y', 'printf'), '');
+	assert.strictEqual(differ('100%%', '50% more, 100%%', 'printf').includes('%m'), false);
+});
+
+test('a locale without a namespace file is one warning for that file', () => {
+	const files = new Map([['locales/en/a.json', '{"x":"1","y":"2"}'], ['locales/en/b.json', '{"z":"3"}'], ['locales/de/a.json', '{"x":"1","y":"2"}']]);
+	const groups = group([...files.keys()]);
+	const lacking = absent(groups);
+	const found = problems({ ...build(groups[1], files), absent: lacking.get(groups[1].id) });
+	assert.deepStrictEqual(found.map(item => item.message), ['No b.json in de.']);
+	assert.strictEqual(lacking.has(groups[0].id), false);
+	assert.strictEqual(classify('locales/en/a\'); x.json').namespace, undefined);
 });

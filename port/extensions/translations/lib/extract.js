@@ -73,8 +73,10 @@ function suggest(file, text, catalog) {
 
 const validKey = (kind, key) => (kind === 'android' ? /^[a-z]\w{0,100}$/i : kind === 'arb' ? /^[a-z][a-zA-Z0-9_]{0,100}$/ : /^[\w-]{1,100}(?:\.[\w-]{1,100}){0,10}$/).test(key);
 
+const literal = key => `'${JSON.stringify(key).slice(1, -1).replace(/'/g, '\\\'')}'`;
+
 function replacement(file, found, key, catalog) {
-	const call = name => `${name}('${key}')`;
+	const call = name => `${name}(${literal(key)})`;
 	const { context } = found;
 	if (catalog.kind === 'android') {
 		return file.endsWith('.xml') ? (context === 'attribute' ? `"@string/${key}"` : `@string/${key}`) : `getString(R.string.${key})`;
@@ -83,7 +85,7 @@ function replacement(file, found, key, catalog) {
 		return `AppLocalizations.of(context)!.${key}`;
 	}
 	if (catalog.kind === 'strings' || catalog.kind === 'xcstrings') {
-		return /\b(?:Text|Button|Label|Toggle|TextField|navigationTitle)\($/.test(found.before ?? '') ? `"${key}"` : `String(localized: "${key}")`;
+		return /\b(?:Text|Button|Label|Toggle|TextField|navigationTitle)\($/.test(found.before ?? '') ? JSON.stringify(key) : `String(localized: ${JSON.stringify(key)})`;
 	}
 	if (/\.(?:erb|haml|slim)$/.test(file)) {
 		return context === 'text' ? `<%= ${call('t')} %>` : call('t');
@@ -91,9 +93,9 @@ function replacement(file, found, key, catalog) {
 	if (/\.vue$/.test(file)) {
 		return context === 'text' ? `{{ ${call('$t')} }}` : context === 'attribute' ? `:${found.attribute}="${call('$t')}"` : call('t');
 	}
-	const value = catalog.flavor === 'react-intl' ? `intl.formatMessage({ id: '${key}' })` : call('t');
+	const value = catalog.flavor === 'react-intl' ? `intl.formatMessage({ id: ${literal(key)} })` : call('t');
 	if (context === 'text') {
-		return catalog.flavor === 'react-intl' ? `<FormattedMessage id="${key}" />` : `{${value}}`;
+		return catalog.flavor === 'react-intl' ? `<FormattedMessage id={${literal(key)}} />` : `{${value}}`;
 	}
 	return context === 'attribute' ? `{${value}}` : value;
 }

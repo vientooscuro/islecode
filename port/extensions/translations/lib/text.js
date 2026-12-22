@@ -2,7 +2,12 @@
 // Placeholders and ICU plurals of a message.
 const { CATEGORIES, required } = require('./plural');
 
-const PRINTF = /%(?:(\d+)\$)?(?:\(([\w.]+)\))?[-+ #0]{0,4}\d{0,4}(?:\.\d{1,4})?(?:hh|ll|[hlLzjtq])?([@dDiuoxXfFeEgGcsSpaA%])/g;
+// Position, name, width, precision, conversion; `*` and `*2$` take an argument of their own.
+const PRINTF = /%(?:(\d{1,3})\$)?(?:\(([\w.]{1,80})\))?[-+ #0']{0,5}(\*(?:\d{1,3}\$)?|\d{1,4})?(?:\.(\*(?:\d{1,3}\$)?|\d{0,4}))?(?:hh|ll|[hlLzjtq])?([@dDiuoxXfFeEgGcCsSpaAn%])/g;
+// Without the space flag, so that "50% more" stays text.
+const ANY_CONVERSION = /%(?:\d{1,3}\$)?(?:\([\w.]{1,80}\))?[-+#0']{0,5}(?:\*(?:\d{1,3}\$)?|\d{1,4})?(?:\.(?:\*(?:\d{1,3}\$)?|\d{0,4}))?(?:hh|ll|[hlLzjtq])?([A-Za-z%])/g;
+const KNOWN = /[@dDiuoxXfFeEgGcCsSpaAn%]/;
+const COUNT = /^(?:\{\{-? ?count[,}]|%\{count\}|\{count\}|%1:d$)/;
 
 /** Walks `{name}` and `{name, plural, one {…} other {…}}`; returns the argument names and the plural branches. */
 function icu(text) {
@@ -49,8 +54,9 @@ function icu(text) {
 function placeholders(text, syntax) {
 	const found = new Set();
 	if (syntax === 'i18next') {
-		for (const match of text.matchAll(/\{\{-?[ \t]{0,8}([\w.]{1,80})[^{}]{0,80}\}\}/g)) {
-			found.add(`{{${match[1]}}}`);
+		// The unescape mark and the format are part of the placeholder: losing either changes what is shown.
+		for (const match of text.matchAll(/\{\{(-?)[ \t]{0,8}([\w.]{1,80})([^{}]{0,80})\}\}/g)) {
+			found.add(`{{${match[1] && '- '}${match[2]}${match[3].replace(/\s+/g, '')}}}`);
 		}
 	} else if (syntax === 'ruby') {
 		for (const match of text.matchAll(/%\{([\w.]{1,80})\}/g)) {
@@ -62,11 +68,20 @@ function placeholders(text, syntax) {
 		}
 	} else {
 		let next = 1;
-		for (const match of text.matchAll(PRINTF)) {
-			const type = match[3];
+		for (const [, position, name, width, precision, type] of text.matchAll(PRINTF)) {
 			if (type !== '%') {
-				const at = match[2] ?? match[1] ?? String(next++);
+				for (const star of [width, precision]) {
+					if (star?.startsWith('*')) {
+						found.add(`%${star.slice(1, -1) || next++}:*`);
+					}
+				}
+				const at = name ?? position ?? String(next++);
 				found.add(`%${at}:${type === 'i' || type === 'D' ? 'd' : type}`);
+			}
+		}
+		for (const [, letter] of text.matchAll(ANY_CONVERSION)) {
+			if (!KNOWN.test(letter)) {
+				found.add(`%${letter}`);
 			}
 		}
 		for (const name of icu(text).names) {
@@ -94,9 +109,9 @@ function differences(source, target, syntax) {
 	const got = union(target, syntax);
 	// A plural form may leave the number out ("one file").
 	if (source.forms || target.forms) {
-		for (const name of ['%1:d', '{{count}}', '%{count}', '{count}']) {
-			if (wanted.has(name)) {
-				got.add(name);
+		for (const token of wanted) {
+			if (COUNT.test(token)) {
+				got.add(token);
 			}
 		}
 	}

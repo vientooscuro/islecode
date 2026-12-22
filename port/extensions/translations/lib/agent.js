@@ -1,15 +1,17 @@
 'use strict';
 // The exchange with a coding agent: what is missing as JSON, and the filled JSON back.
-const { required } = require('./plural');
+const { required, forms: pluralForms } = require('./plural');
 const { differences, lacking, union, shown } = require('./text');
 const { missingLocales, syntaxOf, filled } = require('./catalog');
 const { write } = require('./formats');
 
 const MAX_ITEMS = 500;
 const MAX_PASTE = 2_000_000;
+// Ids, locales and keys come from files: `__proto__` and `constructor` must be plain names.
+const bare = () => Object.create(null);
 
 function copyMissing(catalogs, contextOf) {
-	const out = {};
+	const out = bare();
 	let count = 0;
 	let omitted = 0;
 	for (const catalog of catalogs) {
@@ -29,7 +31,7 @@ function copyMissing(catalogs, contextOf) {
 				const item = { source: source.forms ?? source.value };
 				if (source.forms) {
 					item.pluralCategories = required(locale);
-					item.translation = Object.fromEntries(required(locale).map(category => [category, '']));
+					item.translation = pluralForms(required(locale).map(category => [category, '']));
 				} else {
 					item.translation = '';
 					if (/, ?plural,/.test(source.value)) {
@@ -39,7 +41,7 @@ function copyMissing(catalogs, contextOf) {
 				const context = contextOf?.(catalog, key);
 				const limit = source.maxLength ?? (Number(/\bmax(?:imum)?(?: length)?[ :=]{1,3}(\d{1,4})\b/i.exec(source.description ?? '')?.[1]) || undefined);
 				Object.assign(item, holders.length && { placeholders: holders }, context && { context }, source.description && { note: source.description.slice(0, 500) }, limit && { maxLength: limit });
-				((out[catalog.id] ??= {})[locale] ??= {})[key] = item;
+				((out[catalog.id] ??= bare())[locale] ??= bare())[key] = item;
 			}
 		}
 	}
@@ -47,7 +49,7 @@ function copyMissing(catalogs, contextOf) {
 		count,
 		text: `${JSON.stringify({
 			instructions: 'Fill every "translation". Keep placeholders exactly, give every plural category, respect maxLength. Answer with this JSON only.',
-			sources: Object.fromEntries(catalogs.map(catalog => [catalog.id, catalog.source])),
+			sources: catalogs.reduce((all, catalog) => Object.assign(all, { [catalog.id]: catalog.source }), bare()),
 			catalogs: out,
 			...omitted && { omitted },
 		}, null, '\t')}\n`,
@@ -93,7 +95,7 @@ function plan(catalogs, pasted) {
 					refuse('already translated');
 					continue;
 				}
-				const forms = source.forms && typeof given === 'object' ? Object.fromEntries(Object.entries(given ?? {}).filter(([category, value]) => required(locale).concat('zero').includes(category) && typeof value === 'string' && value)) : undefined;
+				const forms = source.forms && typeof given === 'object' ? pluralForms(Object.entries(given ?? {}).filter(([category, value]) => required(locale).concat('zero').includes(category) && typeof value === 'string' && value)) : undefined;
 				const value = forms ? forms.other : given;
 				if (typeof value !== 'string' || !value || value.length > 20_000) {
 					refuse(source.forms ? 'needs every plural form' : 'no translation');

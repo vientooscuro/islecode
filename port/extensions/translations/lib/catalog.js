@@ -112,6 +112,11 @@ function problems(catalog, reached) {
 	const sayUnused = reached && ['json', 'yaml'].includes(catalog.kind) && !reached.unknown.has(catalog.kind) && reached.used.size > 0;
 	const prefixes = [...reached?.prefixes.get(catalog.kind) ?? []];
 	const rule = prefixes.length ? ` and no dynamic key prefix (${prefixes.slice(0, 3).map(prefix => `${prefix}*`).join(', ')}) reaches it` : '';
+	const file = catalog.files.get(catalog.source) ?? catalog.files.values().next().value;
+	if (catalog.absent && file) {
+		const name = file.slice(file.lastIndexOf('/') + 1);
+		add({ file, line: 0 }, 'warning', 'file', name, `No ${name} in ${catalog.absent.join(', ')}.`);
+	}
 	for (const duplicate of catalog.duplicates) {
 		add(duplicate, 'warning', 'duplicate', duplicate.key, `Duplicate key ${duplicate.key}.`);
 	}

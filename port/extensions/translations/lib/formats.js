@@ -1,7 +1,7 @@
 'use strict';
 // Each format: read the entries with their places, and add translations without touching other bytes.
 const json = require('./json');
-const { CATEGORIES, required } = require('./plural');
+const { CATEGORIES, required, forms, isLocaleName } = require('./plural');
 
 function lines(text) {
 	const starts = [0];
@@ -51,7 +51,7 @@ function foldPlurals(entries, pattern) {
 		}
 		let plural = folded.get(match[1]);
 		if (!plural) {
-			folded.set(match[1], plural = { ...entry, key: match[1], value: '', forms: {} });
+			folded.set(match[1], plural = { ...entry, key: match[1], value: '', forms: forms([]) });
 			out.push(plural);
 		}
 		plural.forms[match[2]] = entry.value;
@@ -159,7 +159,8 @@ function writeJson(text, change, options) {
 function readXcstrings(text) {
 	const root = json.parse(text);
 	const line = lines(text);
-	const source = json.member(root, 'sourceLanguage')?.value.value ?? 'en';
+	const declared = json.member(root, 'sourceLanguage')?.value.value;
+	const source = isLocaleName(declared) ? declared : 'en';
 	const strings = json.member(root, 'strings')?.value;
 	const entries = [];
 	const duplicates = [];
@@ -177,6 +178,9 @@ function readXcstrings(text) {
 		let hasSource = false;
 		for (const localization of json.member(item.value, 'localizations')?.value.members ?? []) {
 			const locale = localization.key;
+			if (!isLocaleName(locale)) {
+				continue;
+			}
 			locales.add(locale);
 			const entry = { key: item.key, locale, line: line(localization.start), description };
 			const unit = json.member(localization.value, 'stringUnit')?.value;
@@ -184,10 +188,7 @@ function readXcstrings(text) {
 			if (unit) {
 				entry.value = String(json.member(unit, 'value')?.value.value ?? '');
 			} else if (plural) {
-				entry.forms = {};
-				for (const form of plural.members) {
-					entry.forms[form.key] = String(json.member(json.member(form.value, 'stringUnit')?.value, 'value')?.value.value ?? '');
-				}
+				entry.forms = forms(plural.members.map(form => [form.key, String(json.member(json.member(form.value, 'stringUnit')?.value, 'value')?.value.value ?? '')]));
 				entry.value = entry.forms.other ?? '';
 			} else {
 				continue;
@@ -281,12 +282,12 @@ function readAndroid(text) {
 		const body = text.slice(element.bodyStart, element.bodyEnd);
 		const entry = { key: element.key, line: line(element.start), value: '' };
 		if (element.type === 'plurals') {
-			entry.forms = {};
+			entry.forms = forms([]);
 			for (const item of body.split('</item>')) {
 				const at = item.indexOf('<item ');
 				const tagEnd = at < 0 ? -1 : item.indexOf('>', at);
 				const quantity = tagEnd < 0 ? undefined : /quantity="(\w{1,8})"/.exec(item.slice(at, tagEnd))?.[1];
-				if (quantity) {
+				if (CATEGORIES.includes(quantity)) {
 					entry.forms[quantity] = unandroid(item.slice(tagEnd + 1));
 				}
 			}
@@ -499,9 +500,9 @@ function readPo(text, options) {
 		const entry = { key, line: line(block.keyStart), description, value: '' };
 		const source = { key, line: entry.line, description, value: fields.msgid };
 		if (fields.msgid_plural !== undefined) {
-			source.forms = { one: fields.msgid, other: fields.msgid_plural };
+			source.forms = forms([['one', fields.msgid], ['other', fields.msgid_plural]]);
 			source.value = fields.msgid_plural;
-			entry.forms = {};
+			entry.forms = forms([]);
 			const categories = poCategories(options.locale, count);
 			categories.forEach((category, index) => {
 				const value = fields[`msgstr[${index}]`];

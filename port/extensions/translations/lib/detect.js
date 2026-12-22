@@ -5,6 +5,8 @@ const { known, language } = require('./plural');
 const LOCALE = /^([a-z]{2,3})(?:[-_](?:[A-Z]{2}|[A-Z][a-z]{3}|r[A-Z]{2}|\d{3})){0,2}$/;
 const isLocale = name => LOCALE.test(name) && known(language(name));
 const JSON_DIRS = /(^|\/)(locales?|i18n|lang|langs|messages|translations)(\/|$)/i;
+// A namespace ends up in generated code.
+const NAMESPACE = /^[A-Za-z0-9][\w.-]{0,63}$/;
 const normal = locale => locale.replace('_', '-').replace('-r', '-');
 
 /** { kind, template, locale } of a catalog file, else undefined. */
@@ -49,7 +51,7 @@ function classify(file) {
 			return { kind: 'json', template: join(dir, '{locale}.json'), locale: stem };
 		}
 		if (isLocale(parent)) {
-			return { kind: 'json', template: join(grand, '{locale}', base), locale: parent, namespace: stem };
+			return { kind: 'json', template: join(grand, '{locale}', base), locale: parent, namespace: NAMESPACE.test(stem) ? stem : undefined };
 		}
 	}
 	return undefined;
@@ -97,4 +99,30 @@ function group(files, preferred) {
 	return [...catalogs.values()].sort((a, b) => a.id < b.id ? -1 : 1);
 }
 
-module.exports = { classify, group, flavorOf, sourceOf, isLocale, PATTERNS };
+/**
+ * Per template, the locales that have the sibling files of its folder layout but not this one.
+ */
+function absent(groups) {
+	const families = new Map();
+	for (const group of groups) {
+		const at = group.template ?? group.id;
+		const folder = /\{locale\}(?:\.lproj)?(?:\/LC_MESSAGES)?\//.exec(at);
+		const family = folder ? `${group.kind} ${at.slice(0, folder.index)}` : group.kind === 'yaml' ? `yaml ${at.slice(0, at.lastIndexOf('/') + 1)}` : undefined;
+		if (family) {
+			(families.get(family) ?? families.set(family, []).get(family)).push(group);
+		}
+	}
+	const out = new Map();
+	for (const members of families.values()) {
+		const locales = [...new Set(members.flatMap(group => [...group.files.keys()]))].filter(locale => locale !== 'Base').sort();
+		for (const group of members) {
+			const lacking = locales.filter(locale => !group.files.has(locale));
+			if (lacking.length) {
+				out.set(group.id, lacking);
+			}
+		}
+	}
+	return out;
+}
+
+module.exports = { absent, classify, group, flavorOf, sourceOf, isLocale, PATTERNS };

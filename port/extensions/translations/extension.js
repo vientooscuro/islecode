@@ -1,7 +1,7 @@
 'use strict';
 // Translations: what code asks for, what each locale has, and the way to close the gap.
 const path = require('node:path');
-const { load, EXCLUDE } = require('./lib/workspace');
+const { load, inside, EXCLUDE } = require('./lib/workspace');
 const { problems, lookup, unknownKey, missingLocales, syntaxOf } = require('./lib/catalog');
 const { write } = require('./lib/formats');
 const usages = require('./lib/usages');
@@ -189,7 +189,8 @@ exports.activate = (context, vscode = require('vscode')) => {
 				markdown.appendMarkdown('**\n\n');
 				for (const locale of catalog.locales.slice(0, 40)) {
 					const entry = row.get(locale);
-					markdown.appendMarkdown(`\`${locale.replace(/`/g, '')}\` `);
+					markdown.appendText(locale);
+					markdown.appendMarkdown(' ');
 					if (entry && (entry.value || entry.forms)) {
 						markdown.appendText(short(textOf(entry), 200));
 					} else {
@@ -231,6 +232,10 @@ exports.activate = (context, vscode = require('vscode')) => {
 				for (const [key, row] of catalog.keys) {
 					if (items.length >= COMPLETIONS) {
 						return new vscode.CompletionList(items, true);
+					}
+					// A key that would end the string it completes is not offered.
+					if (/["'`\\\r\n\u0004]/.test(key)) {
+						continue;
 					}
 					const item = new vscode.CompletionItem(key, vscode.CompletionItemKind.Constant);
 					item.range = range;
@@ -345,15 +350,27 @@ exports.activate = (context, vscode = require('vscode')) => {
 			const last = [...catalog.keys].filter(([, row]) => row.has(catalog.source)).map(([name]) => name);
 			const siblings = last.filter(name => name.startsWith(key.slice(0, key.lastIndexOf('.') + 1)));
 			const change = { key, locale: catalog.source, value: found.text, nested: catalog.nested, after: (siblings.length ? siblings : last).slice(-20).reverse() };
-			await rewrite(edit, path.join(here.project.root, target), text => write(text, [change], { kind: catalog.kind, flavor: catalog.flavor, locale: catalog.source }));
+			try {
+				await rewrite(edit, here.project.root, target, text => write(text, [change], { kind: catalog.kind, flavor: catalog.flavor, locale: catalog.source }));
+			} catch (error) {
+				void vscode.window.showWarningMessage(`Nothing was changed: ${error.message}`);
+				return;
+			}
+		}
+		if (!await inside(here.project.root, here.file)) {
+			void vscode.window.showWarningMessage(`Nothing was changed: ${here.file} is a link or leads out of the folder.`);
+			return;
 		}
 		await vscode.workspace.applyEdit(edit);
 		schedule();
 	}
 
 	/** Replaces only the span that differs, so undo and the cursor stay local. */
-	async function rewrite(edit, file, change) {
-		const document = await vscode.workspace.openTextDocument(vscode.Uri.file(file));
+	async function rewrite(edit, root, file, change) {
+		if (!await inside(root, file)) {
+			throw new Error(`${file} is a link or leads out of the folder.`);
+		}
+		const document = await vscode.workspace.openTextDocument(vscode.Uri.file(path.join(root, file)));
 		const before = document.getText();
 		const after = change(before);
 		let head = 0;
@@ -439,7 +456,7 @@ exports.activate = (context, vscode = require('vscode')) => {
 		const edit = new vscode.WorkspaceEdit();
 		try {
 			for (const [file, target] of files) {
-				await rewrite(edit, path.join(project.root, file), text => agent.apply(text, target));
+				await rewrite(edit, project.root, file, text => agent.apply(text, target));
 			}
 		} catch (error) {
 			void vscode.window.showWarningMessage(`Nothing was changed: ${error.message}`);

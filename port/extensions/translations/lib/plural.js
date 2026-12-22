@@ -30,4 +30,18 @@ function required(locale) {
 	return found.join(' ') === 'one many other' ? ['one', 'other'] : found;
 }
 
-module.exports = { CATEGORIES, required, language, known: code => table.has(code) };
+const LOCALE = /^(?:Base|[a-z]{2,3}(?:[-_](?:[A-Z]{2}|\d{3}|[A-Z][a-z]{3})){0,2})$/;
+/** A locale name written inside a file is used only when it looks like one. */
+const isLocaleName = name => typeof name === 'string' && LOCALE.test(name);
+/** Plural forms of a file: known categories only, on an object without a prototype. */
+function forms(pairs) {
+	const out = Object.create(null);
+	for (const [category, value] of pairs) {
+		if (CATEGORIES.includes(category)) {
+			out[category] = value;
+		}
+	}
+	return out;
+}
+
+module.exports = { isLocaleName, forms, CATEGORIES, required, language, known: code => table.has(code) };

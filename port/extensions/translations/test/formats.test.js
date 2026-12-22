@@ -3,7 +3,7 @@ const test = require('node:test');
 const assert = require('node:assert');
 const { read, write } = require('../lib/formats');
 
-const entries = (text, options) => Object.fromEntries(read(text, options).entries.map(entry => [entry.key, entry.forms ?? entry.value]));
+const entries = (text, options) => Object.fromEntries(read(text, options).entries.map(entry => [entry.key, entry.forms ? { ...entry.forms } : entry.value]));
 const put = (text, options, key, value, after) => write(text, [{ key, locale: options.locale, ...typeof value === 'string' ? { value } : { forms: value }, after }], options);
 /** Only `added` is new: every other byte is as before. */
 function only(before, after, added) {
@@ -96,6 +96,18 @@ test('Rails YAML: nested keys, plurals, insertion', () => {
 	const out = put(text, options, 'cart.pay', 'Zahlen', ['cart.title']);
 	only(text, out, '    pay: "Zahlen"\n');
 	assert.strictEqual(entries(put(text, options, 'new.deep', 'x'), options)['new.deep'], 'x');
+});
+
+test('names from a file: unknown locales and forms are dropped, prototype names stay keys', () => {
+	const text = JSON.stringify({ sourceLanguage: '<b>', strings: { constructor: { localizations: {
+		'de': { variations: { plural: { one: { stringUnit: { value: 'a' } }, toString: { stringUnit: { value: 'x' } } } } },
+		'de`](command:x)': { stringUnit: { value: 'y' } },
+	} } } });
+	const result = read(text, { kind: 'xcstrings' });
+	assert.deepStrictEqual([result.source, result.locales.sort()], ['en', ['de', 'en']]);
+	const { forms } = result.entries.find(entry => entry.forms);
+	assert.strictEqual(Object.getPrototypeOf(forms), null);
+	assert.deepStrictEqual(Object.keys(forms), ['one']);
 });
 
 test('duplicates are reported', () => {

@@ -9,23 +9,32 @@ const { build, reach } = require('./catalog');
 const EXCLUDE = '**/{node_modules,.git,dist,build,out,target,vendor,Pods,.build,.next,.nuxt,coverage,DerivedData,.dart_tool}/**';
 const LIMITS = { catalogs: 400, sources: 4000, catalogBytes: 4_000_000, sourceBytes: 400_000 };
 
-/** A regular file inside `root`, without links out of it, else undefined. */
-async function readInside(root, file, limit, cache) {
+/**
+ * The stat of a regular file of `root` reached through no link, else undefined.
+ * The one check before a file is read, shown as a source or written.
+ */
+async function inside(root, file) {
 	const full = path.join(root, file);
 	try {
 		const stat = await fs.lstat(full);
-		if (!stat.isFile() || stat.size > limit) {
+		return stat.isFile() && await fs.realpath(full) === path.join(await fs.realpath(root), file) ? stat : undefined;
+	} catch {
+		return undefined;
+	}
+}
+
+async function readInside(root, file, limit, cache) {
+	const full = path.join(root, file);
+	try {
+		const stat = await inside(root, file);
+		if (!stat || stat.size > limit) {
 			return undefined;
 		}
 		const cached = cache.get(full);
 		if (cached?.mtime === stat.mtimeMs && cached.size === stat.size) {
 			return cached;
 		}
-		const real = await fs.realpath(full);
-		if (!real.startsWith(await fs.realpath(root) + path.sep)) {
-			return undefined;
-		}
-		const text = (await fs.readFile(real, 'utf8')).replace(/^\uFEFF/, '');
+		const text = (await fs.readFile(full, 'utf8')).replace(/^\uFEFF/, '');
 		const entry = { mtime: stat.mtimeMs, size: stat.size, text };
 		cache.set(full, entry);
 		return entry;
@@ -49,16 +58,20 @@ async function load(root, { list, overlay, source, cache, parsed }) {
 	} catch {
 		// No manifest, or not JSON: the files say which syntax they use.
 	}
+	const absent = detect.absent(groups);
 	const texts = new Map();
 	for (const group of groups) {
-		for (const file of group.files.values()) {
-			const text = overlay(path.join(root, file)) ?? (await readInside(root, file, LIMITS.catalogBytes, cache))?.text;
-			if (text !== undefined) {
-				texts.set(file, text);
+		for (const [locale, file] of group.files) {
+			const read = await readInside(root, file, LIMITS.catalogBytes, cache);
+			if (read) {
+				texts.set(file, overlay(path.join(root, file)) ?? read.text);
+			} else {
+				// Rejected: neither a source nor a target of an edit.
+				group.files.delete(locale);
 			}
 		}
 	}
-	const catalogs = groups.map(group => build(group, texts, flavor, parsed)).filter(catalog => catalog.keys.size || catalog.errors.length);
+	const catalogs = groups.map(group => ({ ...build(group, texts, flavor, parsed), absent: absent.get(group.id) })).filter(catalog => catalog.keys.size || catalog.errors.length);
 	const catalogFiles = new Set(texts.keys());
 	const all = await list(usages.PATTERN, LIMITS.sources + 1);
 	const truncated = all.length > LIMITS.sources;
@@ -68,8 +81,9 @@ async function load(root, { list, overlay, source, cache, parsed }) {
 	await Promise.all(Array.from({ length: 8 }, async () => {
 		while (next < files.length) {
 			const file = files[next++];
-			const dirty = overlay(path.join(root, file));
-			const entry = dirty === undefined ? await readInside(root, file, LIMITS.sourceBytes, cache) : { text: dirty };
+			const read = await readInside(root, file, LIMITS.sourceBytes, cache);
+			const dirty = read && overlay(path.join(root, file));
+			const entry = dirty === undefined ? read : { text: dirty };
 			if (entry) {
 				entry.scan ??= usages.scan(file, entry.text);
 				if (entry.scan.uses.length || entry.scan.prefixes.length || entry.scan.unknown.size || entry.scan.literals.length) {
@@ -82,4 +96,4 @@ async function load(root, { list, overlay, source, cache, parsed }) {
 	return { root, catalogs, scans, reached: truncated ? undefined : reached };
 }
 
-module.exports = { load, readInside, EXCLUDE, LIMITS };
+module.exports = { load, inside, readInside, EXCLUDE, LIMITS };
