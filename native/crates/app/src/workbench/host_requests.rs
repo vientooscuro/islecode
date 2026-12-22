@@ -163,6 +163,10 @@ impl Workbench {
         }
         let too_large = || serialized_error(&format!("cannot open {}. Detail: Files above 50MB cannot be synchronized with extensions.", uri_string(scheme, path)));
         let requested = options["encoding"].as_str();
+        // A restored tab that waits for its text has it now.
+        if !provider_content.is_null() {
+            self.fill_error_placeholder(uri, provider_content, cx);
+        }
         if let Some(model) = self.editors.model_mut(scheme, path) {
             if model.document().too_large_for_syncing {
                 return Err(too_large());

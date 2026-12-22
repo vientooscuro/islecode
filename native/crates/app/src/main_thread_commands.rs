@@ -344,6 +344,7 @@ fn route(proxy: &str, method: &str) -> Option<(Path, Handler)> {
             if arg(&request, 1) == true {
                 workbench.file_system_providers.insert(scheme.clone(), arg(&request, 2) == true);
                 workbench.track_provider_backups(&scheme);
+                workbench.provider_registered(&scheme, cx);
             } else {
                 workbench.file_system_providers.remove(&scheme);
             }

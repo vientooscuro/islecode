@@ -18,7 +18,7 @@ use super::custom_documents::CUSTOM_EDITOR_SCHEME;
 use super::lifecycle::ShutdownReason;
 use super::notebooks::NotebookInput;
 use crate::backups;
-use crate::editor::{OpenEditor, TextDocument};
+use crate::editor::{OpenEditor, OpenError, TextDocument};
 use crate::uri::Uri;
 
 /// `BACKUP_SCHEDULE_DELAYS[AutoSaveMode.OFF]`.
@@ -171,6 +171,10 @@ impl Workbench {
             let Ok((_, model_path)) = super::host_requests::uri_parts(&backup.resource.to_json()) else { continue };
             match self.editors.model(&scheme, &model_path) {
                 Some(model) if model.is_dirty() => continue,
+                // The backup is the text a restored provider document waits for.
+                Some(model) if matches!(model.document().open_error, Some(OpenError::Waiting(_))) => {
+                    self.editors.model_mut(&scheme, &model_path).expect("matched above").document_mut().open_error = None;
+                }
                 Some(_) => {}
                 None => {
                     let document = match scheme.as_str() {

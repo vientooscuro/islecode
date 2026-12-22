@@ -26,6 +26,8 @@ function host({ state = new Map(), server = new Map([['notify', 'a'], ['tools/da
 		sameItem: (a, b) => a.kind === b.kind && a.schema === b.schema && a.name === b.name,
 		allowed: () => true, plain: String,
 		session: id => it.online && id === profile.id ? session : undefined,
+		connection: () => it.link ?? {},
+		connect: async () => { it.dials = (it.dials ?? 0) + 1; it.dial?.(); },
 		async confirm(_, item) { questions.push(item.name); return answer(); },
 		async once(_, { type, index, text, revision }) {
 			const { name } = session.catalog[index];
@@ -193,4 +195,36 @@ test('a new login publishes over the revision of an earlier one and refuses a ch
 	await login();
 	assert.match((await request({ type: 'publish', index: 0, text: 'c', revision })).error, /^The server version changed/);
 	assert.equal(source, 'b');
+});
+
+test('a restored tab waits for its connection, says why it failed and has its text once connected', async () => {
+	const { uri } = await host().open();
+	const before = host();
+	await before.open();
+	const it = host({ state: before.state });
+	const { provider } = it.sources, changes = [];
+	provider.onDidChangeFile(events => changes.push(...events.map(event => event.uri.toString())));
+	const read = () => provider.readFile(it.vscode.Uri.parse(uri.toString())).then(bytes => new TextDecoder().decode(bytes), error => error.message);
+	it.online = false;
+	it.link = { connecting: true };
+	assert.equal(await read(), 'Connecting to CRM...');
+	it.link = { error: 'Ozma HTTP 401.' };
+	it.sources.refresh('other');
+	assert.deepEqual(changes, []);
+	it.sources.refresh(profile.id);
+	assert.deepEqual(changes, [uri.toString()], 'the document reads again');
+	assert.equal(await read(), 'Could not connect to CRM. Ozma HTTP 401.');
+	it.link = {};
+	assert.equal(await read(), 'CRM is not connected.');
+
+	it.dial = () => { it.online = true; };
+	await it.sources.reconnect(uri);
+	assert.deepEqual([it.dials, changes.length], [1, 2]);
+	it.session.pending = {};
+	assert.equal(await read(), 'Waiting for CRM...');
+	it.session.pending = undefined;
+	it.sources.refresh(profile.id);
+	assert.equal(await read(), 'a');
+	it.sources.refresh(profile.id);
+	assert.equal(changes.length, 3, 'nothing waits any more');
 });

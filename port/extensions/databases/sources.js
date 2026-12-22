@@ -23,7 +23,8 @@ function pathOf(profile, item, suffix) {
 	return ['', profile.name || profile.host, folders[item.kind], item.schema, ...names, base + suffix + extension].map((name, index) => index ? segment(name) : '').join('/');
 }
 
-// `host`: { vscode, state, plain, sameItem, allowed, canDispatch, session(profileId), once(session, message), confirm(session, item) }
+// `host`: { vscode, state, plain, sameItem, allowed,
+// session(profileId), connection(profileId), connect(profileId), once(session, message), confirm(session, item) }
 function create(host) {
 	const { vscode, state, sameItem } = host;
 	// By URI: { profile, name, item, revision, argumentsText, draft }, and in memory only `tab`, the UserView tab of a draft.
@@ -32,6 +33,8 @@ function create(host) {
 	// without asking the server again.
 	const texts = new Map();
 	const writing = new Set(), automatic = new Set();
+	// Restored documents that asked for their text and did not get it, by URI.
+	const waiting = new Map();
 	const changed = new vscode.EventEmitter();
 	const encoder = new TextEncoder(), decoder = new TextDecoder();
 
@@ -65,6 +68,28 @@ function create(host) {
 		return { session, index };
 	}
 
+	// Why a document has no text. `Unavailable` keeps its tab waiting, anything else is shown with a retry.
+	function absent(link) {
+		const { connecting, error } = host.connection(link.profile);
+		if (connecting) return refuse('Unavailable', 'Connecting to ' + link.name + '...');
+		return new vscode.FileSystemError(host.plain(error ? 'Could not connect to ' + link.name + '. ' + error : link.name + ' is not connected.'));
+	}
+
+	// The state of a connection changed: the documents that wait for it read again.
+	function refresh(profile) {
+		const uris = [...waiting].filter(([key]) => links.get(key)?.profile === profile).map(([key, uri]) => (waiting.delete(key), uri));
+		if (uris.length) changed.fire(uris.map(uri => ({ type: vscode.FileChangeType.Changed, uri })));
+	}
+
+	// The retry of a document without its text.
+	async function reconnect(uri) {
+		const key = uri.toString(), link = links.get(key);
+		if (!link) return;
+		waiting.set(key, uri);
+		if (!host.session(link.profile)) await host.connect(link.profile);
+		refresh(link.profile);
+	}
+
 	// What the server has now. A document with edits keeps the revision they started from.
 	function learn(key, text, revision, fresh = false) {
 		const before = texts.get(key);
@@ -95,16 +120,20 @@ function create(host) {
 				read.fresh = false;
 				return encoder.encode(read.text);
 			}
-			let loaded;
-			try {
-				const { session, index } = connected(link);
-				loaded = await host.once(session, { type: 'source', index });
-				if (loaded.error) throw refuse('Unavailable', loaded.error);
-			} catch (error) {
-				// Without the server the text it had last is still what the edits can go back to.
+			// Without the server the text it had last is still what the edits can go back to.
+			const last = error => {
 				if (read) return encoder.encode(read.text);
+				waiting.set(key, uri);
 				throw error;
-			}
+			};
+			const session = host.session(link.profile);
+			if (!session) return last(absent(link));
+			const index = session.catalog.findIndex(item => sameItem(item, link.item));
+			if (index < 0) return last(new vscode.FileSystemError('This object is not on the server any more.'));
+			if (session.pending) return last(refuse('Unavailable', 'Waiting for ' + link.name + '...'));
+			const loaded = await host.once(session, { type: 'source', index });
+			if (loaded.error) return last(new vscode.FileSystemError(host.plain(loaded.error)));
+			waiting.delete(key);
 			learn(key, loaded.source, loaded.revision);
 			return encoder.encode(loaded.source);
 		},
@@ -197,7 +226,7 @@ function create(host) {
 			if (links.get(key)?.draft && links.delete(key)) store();
 		}),
 	];
-	return { open, link: linkOf, published, provider, dispose: () => subscriptions.forEach(item => item?.dispose?.()) };
+	return { open, link: linkOf, published, refresh, reconnect, provider, dispose: () => subscriptions.forEach(item => item?.dispose?.()) };
 }
 
 module.exports = { create, pathOf };

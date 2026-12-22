@@ -105,6 +105,8 @@ impl Workbench {
         let document = editor.document();
         match document.scheme.as_str() {
             scheme if crate::editor::on_disk(scheme) => Some(json!({ "id": FILE_EDITOR_INPUT, "value": json!({ "resourceJSON": document.uri() }).to_string() })),
+            // FileEditorInput of an extension's file system provider: read again once it shows.
+            scheme if self.lifecycle.backups.provider_schemes.contains(scheme) && !editor.text_model().content_provided => Some(json!({ "id": FILE_EDITOR_INPUT, "value": json!({ "resourceJSON": document.uri() }).to_string() })),
             // `EditorWalkThroughInputSerializer.serialize` is ''.
             super::super::welcome_page::WALKTHROUGH_SCHEME if self.is_playground(editor) => Some(json!({ "id": PLAYGROUND_INPUT, "value": "" })),
             super::super::agent_chat::BOARD_SCHEME => Some(json!({ "id": BOARD_INPUT, "value": json!({ "path": document.path }).to_string() })),
@@ -180,6 +182,10 @@ impl Workbench {
                 false => resource["path"].as_str().map(PathBuf::from),
             };
             let document = match (editor["id"].as_str(), path) {
+                (Some(FILE_EDITOR_INPUT), Some(_)) if resource["scheme"].as_str().is_some_and(|scheme| !crate::editor::on_disk(scheme)) => match crate::workbench::host_requests::uri_parts(resource) {
+                    Ok((scheme, path)) => self.waiting_document(scheme, &path),
+                    Err(_) => continue,
+                },
                 // A file deleted since is left out, as `FileEditorInput` would show its error placeholder.
                 (Some(FILE_EDITOR_INPUT), Some(path)) => match self.read_document(value["resourceJSON"]["scheme"].as_str().unwrap_or("file"), &path) {
                     Ok(document) => document,

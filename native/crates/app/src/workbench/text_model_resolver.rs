@@ -158,7 +158,7 @@ impl Workbench {
     }
 
     /// The placeholder `open_error_placeholder` left for `resource` becomes the model of `content`.
-    fn fill_error_placeholder(&mut self, resource: &Value, content: &Value, cx: &mut Context<Self>) {
+    pub(super) fn fill_error_placeholder(&mut self, resource: &Value, content: &Value, cx: &mut Context<Self>) {
         let Ok((scheme, path)) = uri_parts(resource) else { return };
         if self.editors.model(scheme, &path).is_none_or(|model| model.document().open_error.is_none()) {
             return;

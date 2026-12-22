@@ -252,9 +252,11 @@ function activate(context, standalone = false) {
 			combine.drop(session.id, reason);
 			publishCatalog();
 			refreshTree();
+			sources?.refresh(session.profile.id);
 		},
 		// The session ended on its own: a time limit, a dead worker or an idle half hour.
-		ended(session, reason) {
+		ended(session, reason, connecting) {
+			if (connecting) refusals.set(session.profile.id, reason);
 			if (shown === session.id || (session.wants?.owner && shown === undefined)) {
 				requested = undefined;
 				home(reason);
@@ -268,7 +270,13 @@ function activate(context, standalone = false) {
 		vscode, state: context.workspaceState, plain, sameItem, allowed, once,
 		session: id => live().find(session => session.profile.id === id),
 		confirm: confirmPublish,
+		connection: id => ({ error: refusals.get(id), connecting: starting || attempts.has(id) || [...sessions.values()].some(session => session.profile.id === id && !session.loaded) }),
+		connect: connectSaved,
 	});
+	// Why each saved connection could not be opened last, by profile id.
+	const refusals = new Map();
+	// Until the saved connections of a project have been started, each can still be on its way.
+	let starting = !!project;
 	if (sources) context.subscriptions.push(sources);
 
 	// A request of something other than the panel. Resolves to its reply, with `error` when it was refused.
@@ -291,6 +299,8 @@ function activate(context, standalone = false) {
 	}
 
 	function replied(session, task, data) {
+		if (task.connecting && data.error) refusals.set(session.profile.id, data.error);
+		sources?.refresh(session.profile.id);
 		// A tab waits for its own statement.
 		if (task.owner?.settle) return task.owner.settle(data);
 		if (data.items) refreshTree();
@@ -382,10 +392,12 @@ function activate(context, standalone = false) {
 		}
 		const attempt = { wants, agent };
 		attempts.set(profile.id, attempt);
+		refusals.delete(profile.id);
 		refreshTree();
 		return attempt.promise = dial(profile, attempt, save, typedIn, secret).finally(() => {
 			attempts.delete(profile.id);
 			refreshTree();
+			sources?.refresh(profile.id);
 		});
 	}
 
@@ -1015,6 +1027,13 @@ function activate(context, standalone = false) {
 
 	// Connects what the person connected before and needs no question, so that a project opens ready. The rest waits for a click.
 	async function start() {
+		try { await startSaved(); } finally {
+			starting = false;
+			for (const { id } of profiles()) sources?.refresh(id);
+		}
+	}
+
+	async function startSaved() {
 		if (!await canDispatch()) return;
 		const saved = profiles().filter(p => engines.includes(p.engine)).sort((a, b) => (b.used ?? 0) - (a.used ?? 0));
 		if (!saved.length && !project.problem) return reveal();
@@ -1029,6 +1048,7 @@ function activate(context, standalone = false) {
 	register('_isle.databases.checkTrust', () => verifyTrust());
 	register('_isle.databases.agent', agentRequest);
 	const views = () => [...sessions.values()].flatMap(session => [...session.userViews]);
+	if (ozma) register('_isle.databases.openCode', uri => uri?.path && sources.reconnect(vscode.Uri.from(uri)));
 	if (ozma) register('_isle.ozma.watch', async (routingKey, tokens) => {
 		if (typeof routingKey !== 'string' || !await canDispatch()) return;
 		return views().find(view => view.routingKey === routingKey)?.watch(tokens);

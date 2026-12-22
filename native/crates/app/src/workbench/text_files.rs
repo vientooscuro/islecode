@@ -90,6 +90,8 @@ pub(super) struct TextFiles {
     /// textFileEditorModel.ts `preferredLanguageId`: models whose language was picked, which `files.associations`
     /// leaves alone.
     pub preferred_languages: HashSet<(String, PathBuf)>,
+    /// The restored provider documents that were read, and whether the answer is still to come.
+    pub(super) asked_providers: HashMap<(String, PathBuf), bool>,
     /// The version of each model a `$trySaveDocument` is writing through its provider.
     pub(super) provider_saves: HashMap<(String, PathBuf), u32>,
     /// `TextFileEditorModelState.ORPHAN`: models whose file is gone.
@@ -104,8 +106,8 @@ pub(super) struct TextFiles {
     next_watch: u64,
     /// Latest `reload_provider_model` generation per `(scheme, path)`, so an older in-flight
     /// `resolveTextContent` reply cannot overwrite a newer reload or a reopened model.
-    provider_reload_generations: HashMap<(String, PathBuf), u64>,
-    next_provider_reload: u64,
+    pub(super) provider_reload_generations: HashMap<(String, PathBuf), u64>,
+    pub(super) next_provider_reload: u64,
     /// The model the group's code editor showed at the last editors change (`onDidChangeModel`).
     shown_model: Option<u32>,
 }
@@ -965,6 +967,7 @@ impl Workbench {
         self.text_files.orphaned.retain(|path| models.iter().any(|(scheme, open)| on_disk(scheme) && open == path));
         self.text_files.preferred_languages.retain(|key| models.contains(key));
         self.text_files.provider_reload_generations.retain(|key, _| models.contains(key));
+        self.text_files.asked_providers.retain(|key, _| models.contains(key));
         self.watch_visible_file();
         let shown = self.editors.active().map(|editor| editor.model_id);
         if shown != std::mem::replace(&mut self.text_files.shown_model, shown) {
@@ -1133,6 +1136,9 @@ impl Workbench {
     pub(crate) fn reload_provider_model(&mut self, uri: &Value, cx: &mut Context<Self>) {
         let Ok((scheme, path)) = super::host_requests::uri_parts(uri) else { return };
         if on_disk(scheme) || scheme == "untitled" {
+            return;
+        }
+        if self.retry_provider_document(scheme, &path, cx) {
             return;
         }
         let Some(model) = self.editors.model(scheme, &path) else { return };

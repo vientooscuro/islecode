@@ -73,6 +73,13 @@ pub fn provider_error(code: &str, message: impl Into<String>) -> FileError {
     FileError { name: format!("{code} (FileSystemError)"), message: message.into(), operation: None }
 }
 
+/// The code and the text of the provider's own error inside one of the file service.
+pub fn provider_reason(error: &FileError) -> Option<(&str, &str)> {
+    let (before, detail) = error.message.split_once(" (FileSystemError): ")?;
+    let code = before.rsplit('(').next().unwrap_or(before);
+    Some((code, detail.strip_suffix(')').unwrap_or(detail)))
+}
+
 fn operation_error(operation: Operation, message: impl Into<String>) -> FileError {
     FileError { name: "Error".into(), message: message.into(), operation: Some(operation) }
 }

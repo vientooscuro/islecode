@@ -300,6 +300,13 @@ impl WorkbenchMainThread {
                 if error.operation == Some(files::Operation::FileIsDirectory) {
                     failure["name"] = json!(files::FILE_IS_A_DIRECTORY);
                 }
+                // What the provider itself said, for a document that waits for it.
+                if let Some((code, detail)) = files::provider_reason(&error) {
+                    if code == files::UNAVAILABLE {
+                        failure["name"] = json!(files::UNAVAILABLE);
+                    }
+                    failure["detail"] = json!(detail);
+                }
                 Err(failure)
             }
         }

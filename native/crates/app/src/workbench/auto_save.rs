@@ -122,7 +122,7 @@ pub fn auto_save_mode(configuration: &AutoSaveConfiguration, reason: Option<Save
 }
 
 /// port/extensions/databases/sources.js: the code of an Ozma server.
-const OZMA_CODE_SCHEME: &str = "islecode-ozma";
+pub(super) const OZMA_CODE_SCHEME: &str = "islecode-ozma";
 
 /// A model by scheme and path.
 type Key = (String, PathBuf);
