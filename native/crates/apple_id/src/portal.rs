@@ -132,6 +132,16 @@ pub struct AppId {
     pub prefix: String,
     #[serde(default, rename = "isWildCard")]
     pub wildcard: bool,
+    /// The features that are on, None when the portal did not say.
+    #[serde(default, rename = "enabledFeatures")]
+    enabled: Option<Vec<String>>,
+}
+
+impl AppId {
+    /// Whether the capability is on. None when the portal did not say.
+    pub fn allows(&self, capability: Capability) -> Option<bool> {
+        self.enabled.as_ref().map(|enabled| enabled.iter().any(|feature| feature == capability.0[0].0))
+    }
 }
 
 /// An app id that this session made, the only kind whose capabilities can be turned on here.
@@ -149,13 +159,17 @@ impl NewAppId {
 pub struct Capability(&'static [(&'static str, &'static str)]);
 
 impl Capability {
-    /// None for an entitlement that needs no capability of the app id, or that spaceship has no name for.
+    /// None for an entitlement that needs no capability of the app id, or whose id at the portal is not known. The ids are
+    /// those of spaceship's portal/app_service.rb. It has none for Sign in with Apple, App Attest, WeatherKit, time-sensitive
+    /// notifications and other later ones: Apple documents these for the App Store Connect API only.
     pub fn for_entitlement(entitlement: &str) -> Option<Self> {
         let features: &[(&str, &str)] = match entitlement {
             "aps-environment" | "com.apple.developer.aps-environment" => &[("push", "true")],
             "com.apple.security.application-groups" => &[("APG3427HIY", "true")],
             "com.apple.developer.associated-domains" => &[("SKC3T5S89Y", "true")],
             "com.apple.developer.healthkit" => &[("HK421J6T7P", "true")],
+            "inter-app-audio" => &[("IAD53UNK2F", "true")],
+            "com.apple.developer.ubiquity-kvstore-identifier" => &[("iCloud", "true")],
             "com.apple.developer.homekit" => &[("homeKit", "true")],
             "com.apple.developer.siri" => &[("SI015DKUHP", "true")],
             "com.apple.developer.pass-type-identifiers" => &[("passbook", "true")],

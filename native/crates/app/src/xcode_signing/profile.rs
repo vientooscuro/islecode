@@ -11,22 +11,32 @@ pub fn folders(home: &Path) -> [PathBuf; 2] {
     ["Library/Developer/Xcode/UserData/Provisioning Profiles", "Library/MobileDevice/Provisioning Profiles"].map(|folder| home.join(folder))
 }
 
-/// The profiles installed on this Mac. One that cannot be read signs nothing.
-pub fn installed(home: &Path) -> Vec<InstalledProfile> {
+/// The profiles installed on this Mac: the ones a build can name, then the ones Xcode manages, which xcodebuild refuses
+/// for manual signing. One that cannot be read signs nothing.
+pub fn installed(home: &Path) -> (Vec<InstalledProfile>, Vec<InstalledProfile>) {
     let files = folders(home).into_iter().filter_map(|folder| std::fs::read_dir(folder).ok()).flatten().flatten().map(|entry| entry.path());
     let profiles = files.filter(|path| path.extension().is_some_and(|extension| extension == "mobileprovision" || extension == "provisionprofile"));
-    profiles.filter_map(|path| decode(&std::fs::read(path).ok()?)).collect()
+    let (managed, own): (Vec<_>, Vec<_>) = profiles.filter_map(|path| read(&std::fs::read(path).ok()?)).partition(|(_, managed)| *managed);
+    let plain = |profiles: Vec<(InstalledProfile, bool)>| profiles.into_iter().map(|(profile, _)| profile).collect();
+    (plain(own), plain(managed))
 }
 
-/// A profile is a signed message around a property list in XML. The signature is Xcode's to check.
+/// A profile for manual signing. None also for one that Xcode manages.
 pub fn decode(file: &[u8]) -> Option<InstalledProfile> {
+    read(file).filter(|(_, managed)| !managed).map(|(profile, _)| profile)
+}
+
+/// A profile is a signed message around a property list in XML. The signature is Xcode's to check. True when Xcode
+/// manages it.
+fn read(file: &[u8]) -> Option<(InstalledProfile, bool)> {
     let find = |text: &[u8]| file.windows(text.len()).position(|part| part == text);
     let (start, end) = (find(b"<?xml")?, find(b"</plist>")? + b"</plist>".len());
     let document = plist::from_bytes::<Plist>(file.get(start..end)?).ok()?.into_dictionary()?;
     let text = |name: &str| document.get(name).and_then(Plist::as_string).map(str::to_owned);
     let list = |name: &str| document.get(name).and_then(Plist::as_array);
     let texts = |name: &str| list(name).map(|items| items.iter().filter_map(|item| item.as_string().map(str::to_owned)).collect::<Vec<_>>());
-    Some(InstalledProfile {
+    let managed = document.get("IsXcodeManaged").and_then(Plist::as_boolean).unwrap_or(false);
+    let profile = InstalledProfile {
         name: text("Name")?,
         uuid: text("UUID")?,
         teams: texts("TeamIdentifier")?,
@@ -36,7 +46,8 @@ pub fn decode(file: &[u8]) -> Option<InstalledProfile> {
         certificates: list("DeveloperCertificates")?.iter().filter_map(|item| item.as_data().map(certificate_fingerprint)).collect(),
         entitlements: json(document.get("Entitlements")?).as_object()?.clone(),
         expires: std::time::SystemTime::from(document.get("ExpirationDate")?.as_date()?).duration_since(std::time::UNIX_EPOCH).ok()?.as_secs() as i64,
-    })
+    };
+    Some((profile, managed))
 }
 
 /// Dates and data, which no entitlement has, become null and match nothing.

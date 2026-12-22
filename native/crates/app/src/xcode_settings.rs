@@ -79,6 +79,10 @@ pub enum Event {
 pub trait Tools: Send + Sync {
     /// The standard output, or what the tool printed when it failed.
     fn run(&self, call: &Call) -> Result<String, String>;
+    /// [`Self::run`] until `cancel`, which ends the tool with its children.
+    fn run_until(&self, call: &Call, _cancel: AbortHandle) -> Result<String, String> {
+        self.run(call)
+    }
     /// Starts a long call, which `cancel` ends.
     fn follow(&self, call: Call, cancel: AbortHandle) -> UnboundedReceiver<Event>;
     /// The installed Xcodes.
@@ -92,6 +96,13 @@ impl Tools for SystemTools {
         let name = call.program.rsplit('/').next().unwrap_or_default();
         let timeout = (!call.unlimited).then_some(QUERY_TIMEOUT);
         let output = crate::git_command::run_to_end(call.command(), name, call.input.clone().into_bytes(), timeout, OUTPUT_LIMIT);
+        output.map(|(output, _)| String::from_utf8_lossy(&output).into_owned()).map_err(|error| error.message)
+    }
+
+    fn run_until(&self, call: &Call, cancel: AbortHandle) -> Result<String, String> {
+        let name = call.program.rsplit('/').next().unwrap_or_default();
+        let timeout = (!call.unlimited).then_some(QUERY_TIMEOUT);
+        let output = crate::git_command::run_to_end_cancellable(call.command(), name, call.input.clone().into_bytes(), timeout, OUTPUT_LIMIT, Some(cancel));
         output.map(|(output, _)| String::from_utf8_lossy(&output).into_owned()).map_err(|error| error.message)
     }
 

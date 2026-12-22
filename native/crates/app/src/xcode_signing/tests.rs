@@ -25,6 +25,8 @@ pub(crate) struct Portal {
     pub(crate) certificates: Vec<String>,
     pub(crate) devices: Vec<Value>,
     pub(crate) app_ids: Vec<String>,
+    /// What the portal lists as on, if it says so.
+    pub(crate) enabled: Option<Vec<String>>,
     /// Name and bundle id.
     pub(crate) profiles: Vec<(String, String)>,
     /// Every call that makes or changes something.
@@ -95,6 +97,12 @@ pub(crate) fn uuid(index: usize) -> String {
     format!("{index:08}-1111-2222-3333-444444444444")
 }
 
+/// The same profile as Xcode makes it for itself.
+pub(crate) fn managed(file: Vec<u8>) -> Vec<u8> {
+    let text = String::from_utf8_lossy(&file[file.windows(5).position(|part| part == b"<?xml").unwrap()..]).into_owned();
+    text.replacen("<dict>", "<dict><key>IsXcodeManaged</key><true/>", 1).into_bytes()
+}
+
 /// A profile as Apple signs it: a property list inside other bytes.
 pub(crate) fn profile(index: usize, app_id: &str, kind: ProfileKind, serials: &[String], devices: &[String], entitlements: &[(&str, Value)]) -> Vec<u8> {
     use plist::{Dictionary, Value as Plist};
@@ -130,7 +138,8 @@ impl Portal {
     fn answer(&mut self, path: &str, field: &dyn Fn(&str) -> String) -> Value {
         let page = |name: &str, items: Vec<Value>| json!({ "resultCode": 0, name: items });
         let cert = |serial: &String| json!({ "certificateId": format!("C{serial}"), "name": "Dev", "statusString": "Issued", "certificateTypeDisplayId": "83Q87W3TGH", "serialNum": format!("00{serial}") });
-        let app_id = |id: &String| json!({ "appIdId": format!("A-{id}"), "name": id, "identifier": id, "prefix": TEAM, "isWildCard": false });
+        let enabled = self.enabled.clone();
+        let app_id = |id: &String| json!({ "appIdId": format!("A-{id}"), "name": id, "identifier": id, "prefix": TEAM, "isWildCard": false, "enabledFeatures": enabled });
         let provisioning = |(index, (name, _)): (usize, &(String, String))| {
             let method = match kind_of(name) { ProfileKind::Development => "limited", ProfileKind::AdHoc => "adhoc", _ => "store" };
             json!({ "provisioningProfileId": index.to_string(), "name": name, "UUID": uuid(index), "status": "Active", "distributionMethod": method, "dateExpire": "2030-01-01T00:00:00Z" })
@@ -230,6 +239,10 @@ pub(crate) struct Mac {
     pub(crate) altool_error: Arc<Mutex<Option<String>>>,
     /// The build is replaced while altool runs.
     pub(crate) altool_meets_change: Arc<Mutex<bool>>,
+    /// altool ends only by a cancel.
+    pub(crate) altool_waits: Arc<Mutex<bool>>,
+    /// The next copy fails with these words.
+    pub(crate) copy_error: Arc<Mutex<Option<String>>>,
     /// The options of each export, and the error of the next.
     pub(crate) exports: Arc<Mutex<Vec<plist::Dictionary>>>,
     pub(crate) export_error: Arc<Mutex<Option<String>>>,
@@ -270,7 +283,7 @@ impl Keys for Mac {
 impl Tools for Mac {
     fn run(&self, call: &Call) -> Result<String, String> {
         match call.program {
-            "/bin/cp" => return SystemTools.run(call),
+            "/bin/cp" => return self.copy_error.lock().unwrap().take().map_or_else(|| SystemTools.run(call), Err),
             "/usr/bin/defaults" => return Err("does not exist".into()),
             // `entitlements.xml` beside the Info.plist of the bundle stands for its signature.
             "/usr/bin/codesign" => return Ok(std::fs::read_to_string(Path::new(call.args.last().unwrap()).join("entitlements.xml")).unwrap_or_default()),
@@ -287,9 +300,20 @@ impl Tools for Mac {
         Ok(self.identities.lock().unwrap().iter().map(|identity| format!("  1) {} \"Apple Development\"\n", identity.fingerprint)).collect())
     }
 
+    /// altool, until the cancel when it is slow.
+    fn run_until(&self, call: &Call, cancel: AbortHandle) -> Result<String, String> {
+        if *self.altool_waits.lock().unwrap() {
+            self.altool.lock().unwrap().push(call.clone());
+            wait_for(|| cancel.is_aborted());
+            return Err("xcrun canceled.".into());
+        }
+        self.run(call)
+    }
+
     /// xcodebuild, which exports the version of the archive it was given.
     fn follow(&self, call: Call, _: AbortHandle) -> UnboundedReceiver<Event> {
         assert_eq!((call.program, call.args[0].as_str()), ("/usr/bin/xcodebuild", "-exportArchive"));
+        assert_ne!(call.developer, crate::xcode_settings::Developer::Inherited);
         let value = |name: &str| PathBuf::from(&call.args[call.args.iter().position(|arg| arg == name).unwrap() + 1]);
         let (archive, folder) = (value("-archivePath"), value("-exportPath"));
         self.exports.lock().unwrap().push(plist::from_file::<_, plist::Value>(value("-exportOptionsPlist")).unwrap().into_dictionary().unwrap());
@@ -407,7 +431,7 @@ fn profiles_are_read_from_disk_and_one_certificate_signs_all_targets() {
     std::fs::create_dir_all(&old).unwrap();
     std::fs::write(old.join("broken.mobileprovision"), "<?xml no profile </plist>").unwrap();
     assert!(new.join(format!("{}.mobileprovision", uuid(3))).is_file());
-    let found = profile::installed(&folder.0);
+    let (found, _) = profile::installed(&folder.0);
     assert_eq!(found.len(), 3);
     let mut value = build();
     value["targets"].as_array_mut().unwrap().push(json!({ "bundleId": "com.example.app.widget", "setting": "com.example.app.widget" }));
@@ -500,11 +524,83 @@ fn an_archive_needs_a_profile_for_every_bundle_in_it() {
 fn altool_gets_the_password_only_on_its_input() {
     use distribution::{Altool, altool, is_app_specific};
     let password = apple_id::Secret::new("abcd-efgh-ijkl-mnop".into());
-    let call = altool(Altool::Upload, Path::new("/e/App.ipa"), "dev@example.com", Some("P1"), &password);
+    let call = altool(Altool::Upload, Path::new("/e/App.ipa"), "dev@example.com", Some("P1"), &password, crate::xcode_settings::Developer::Selected);
     assert_eq!((call.program, call.args.join(" ").as_str()), ("/usr/bin/xcrun", "altool --upload-package /e/App.ipa --username dev@example.com --provider-public-id P1"));
     assert_eq!(call.input, "abcd-efgh-ijkl-mnop\n");
     assert!(is_app_specific(password.expose()));
     for other in ["correct horse", "abcd-efgh-ijkl", "ABCD-efgh-ijkl-mnop", "abcd-efgh-ijkl-mno1", ""] {
         assert!(!is_app_specific(other), "{other}");
     }
+}
+
+#[test]
+fn a_profile_that_xcode_manages_is_no_choice() {
+    let folder = Folder::new("managed");
+    let file = managed(profile(1, APP, ProfileKind::Development, &["A".into()], &[UDID.into()], &[]));
+    assert!(profile::decode(&file).is_none());
+    let place = &profile::folders(&folder.0)[0];
+    std::fs::create_dir_all(place).unwrap();
+    std::fs::write(place.join("a.mobileprovision"), &file).unwrap();
+    let (own_ones, managed_ones) = profile::installed(&folder.0);
+    assert_eq!((own_ones.len(), managed_ones.len()), (0, 1));
+}
+
+#[test]
+fn what_the_portal_has_to_do_for_an_entitlement() {
+    let kind = |name: &str| grant(name, &json!(["x"]));
+    for name in ["com.apple.developer.applesignin", "com.apple.developer.weatherkit", "com.apple.developer.devicecheck.appattest-environment", "com.apple.developer.usernotifications.time-sensitive"] {
+        assert_eq!(kind(name), Grant::Unknown, "{name}");
+    }
+    assert!(matches!(kind("inter-app-audio"), Grant::Toggle(_)) && matches!(kind("com.apple.developer.healthkit"), Grant::Toggle(_)));
+    assert_eq!([kind("com.apple.security.application-groups"), kind("com.apple.developer.icloud-container-identifiers"), kind("com.apple.developer.in-app-payments")], [Grant::Assign("app group"), Grant::Assign("iCloud container"), Grant::Assign("merchant ID")]);
+    for free in ["keychain-access-groups", "application-identifier", "com.apple.developer.game-center"] {
+        assert_eq!(kind(free), Grant::Free, "{free}");
+    }
+    assert_eq!((grant("com.apple.security.application-groups", &json!([])), grant("com.apple.developer.weatherkit", &json!(false))), (Grant::Free, Grant::Free));
+
+    let need = |entitlements: Value| Need { bundle_id: APP.into(), setting: APP.into(), entitlements: entitlements.as_object().unwrap().clone() };
+    let message = check_entitlements(&need(json!({ "com.apple.developer.weatherkit": true, "com.apple.security.application-groups": ["group.example\nPress"] })), None).unwrap_err();
+    assert!(message.contains("turn on the capabilities for \"com.apple.developer.weatherkit\", and assign the app group \"group.examplePress\"") && message.contains("App Manager"), "{message}");
+    assert!(!message.contains("turn on the capabilities for \"com.apple.security"));
+    assert_eq!(check_entitlements(&need(json!({ "com.apple.developer.healthkit": true })), None), Ok(()));
+}
+
+#[test]
+fn a_no_rests_for_a_moment_that_grows_and_is_forgotten() {
+    let (mut pause, start) = (Pause::default(), Instant::now());
+    let after = |seconds| start + Duration::from_secs(seconds);
+    assert!(pause.is_over(start));
+    let mut now = 0;
+    for rest in [1, 2, 4, 8, 8] {
+        pause.answered(true, after(now));
+        assert!(!pause.is_over(after(now) + Duration::from_millis(rest * 1000 - 1)) && pause.is_over(after(now + rest)), "{rest}");
+        now += rest;
+    }
+    assert!(pause.is_over(after(now + 60)));
+    pause.answered(true, after(now + 60));
+    assert!(pause.is_over(after(now + 61)), "the count starts again");
+    pause.answered(false, after(now + 61));
+    assert!(pause.is_over(after(now + 61)));
+}
+
+/// A tool that would run for a minute, with a child of its own.
+#[test]
+fn a_cancel_ends_a_tool_and_its_children() {
+    let folder = Folder::new("cancel");
+    let script = folder.0.join("tool");
+    std::fs::write(&script, "read word; echo $$ > pid; sleep 60 & echo $! > child; wait").unwrap();
+    let mut call = Call::new("/bin/sh", ["-c".to_owned(), format!("cd '{}' && . ./tool", folder.0.display())]).unlimited();
+    call.input = "word\n".into();
+    let (abort, _) = AbortHandle::new_pair();
+    let running = std::thread::spawn({
+        let abort = abort.clone();
+        move || SystemTools.run_until(&call, abort)
+    });
+    wait_for(|| std::fs::read_to_string(folder.0.join("child")).is_ok_and(|child| child.ends_with('\n')));
+    let child = std::fs::read_to_string(folder.0.join("child")).unwrap().trim().to_owned();
+    let alive = || std::process::Command::new("/bin/kill").args(["-0", &child]).output().unwrap().status.success();
+    assert!(alive());
+    abort.abort();
+    assert!(running.join().unwrap().is_err());
+    wait_for(|| !alive());
 }

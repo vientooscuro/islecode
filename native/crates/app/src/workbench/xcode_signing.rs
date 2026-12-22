@@ -6,6 +6,7 @@
 //! No session, password or key goes back: only a certificate's hash, profile UUIDs and paths that the app chose.
 
 use std::sync::{Arc, Mutex};
+use std::time::Instant;
 
 use apple_id::{Error, Session};
 use apple_id::portal::{AppId, Certificate, CertificateKind, Mismatch, PortalTeam, ProfileKind};
@@ -17,6 +18,7 @@ use super::Workbench;
 use crate::apple_account::{AppleAccount, Failure, State};
 use crate::commands::Outcome;
 use crate::product::name_long;
+use crate::xcode_settings::Developer;
 use crate::xcode_signing::keychain::Identity;
 use crate::xcode_signing::{self as signing, Busy, Kit, Need, Request, Signing, quoted};
 
@@ -27,7 +29,8 @@ mod tests;
 /// Answers `account` while an Apple Account is signed in, else `none`. Nothing is asked or changed.
 const SOURCE: &str = "_rscode.xcode.signingSource";
 /// Signs the targets of one build: see [`Request::of_build`]. Answers [`Signing::json`], `{ source: "xcode" }` when the
-/// user goes on with Xcode's account, or `{ canceled: true }`.
+/// user goes on with Xcode's account, the same with `reason: "team"` when the account is not in the project's team,
+/// `{ canceled: true }`, or `{ failed: true }`. The app itself shows why: the reason can name teams and what Apple said.
 const PREPARE: &str = "_rscode.xcode.prepareSigning";
 
 /// Why a request ended without a signature.
@@ -36,6 +39,8 @@ pub(super) enum Stop {
     /// The user said no. Nothing is asked again.
     Canceled,
     Failed(String),
+    /// The account is not in the team of the project, which is no error: Xcode's account signs, and nothing is asked.
+    OtherTeam,
 }
 
 impl From<String> for Stop {
@@ -55,6 +60,8 @@ pub(super) struct Job {
     pub(super) workbench: WeakEntity<Workbench>,
     pub(super) kit: Kit,
     pub(super) account: AppleAccount,
+    /// The Xcode whose tools run.
+    pub(super) developer: Developer,
     /// The Apple ID of the first call. The questions are about this account, so no later call may use another.
     owner: Arc<Mutex<Option<String>>>,
     _busy: Busy,
@@ -87,22 +94,49 @@ impl Workbench {
         });
     }
 
-    /// Runs `run` alone, in a trusted workspace.
+    /// Runs `run` alone, in a trusted workspace. An error shows here, and the caller only learns that there was one.
     pub(super) fn run_signing_job(&mut self, window: &mut Window, cx: &mut Context<Self>, run: impl AsyncFnOnce(&Job, &mut AsyncWindowContext) -> Result<Value, String> + 'static) -> Outcome {
-        if !self.workspace_trust.is_trusted() {
-            return Outcome::error("Signing needs a trusted workspace.");
-        }
-        let Some(busy) = self.xcode_signing.begin() else { return Outcome::error("Another build is being signed. Answer its question first.") };
-        let job = Job { workbench: cx.entity().downgrade(), kit: self.xcode_signing.clone(), account: self.apple_account.clone(), owner: Arc::default(), _busy: busy };
+        let begun = if !self.workspace_trust.is_trusted() {
+            Err("Signing needs a trusted workspace.")
+        } else if !self.xcode_signing.pause.lock().unwrap().is_over(Instant::now()) {
+            Err("You canceled a signing request a moment ago. Try again in a few seconds.")
+        } else {
+            self.xcode_signing.begin().ok_or("Another build is being signed. Answer its question first.")
+        };
+        let busy = match begun {
+            Ok(busy) => busy,
+            Err(message) => {
+                self.notify_warning(message);
+                cx.notify();
+                return Outcome::Ready(Ok(failed()));
+            }
+        };
+        self.xcode_signing.progress.reset();
+        // Never the inherited variable: the tools get the identity and the password of the user.
+        let developer = self.xcode_developer_dir.clone().map_or(Developer::Selected, Developer::Folder);
+        let job = Job { workbench: cx.entity().downgrade(), kit: self.xcode_signing.clone(), account: self.apple_account.clone(), developer, owner: Arc::default(), _busy: busy };
         let (reply, receiver) = oneshot::channel();
-        cx.spawn_in(window, async move |_, cx| {
+        cx.spawn_in(window, async move |workbench, cx| {
             let answer = run(&job, cx).await;
+            let no = answer.as_ref().is_ok_and(|answer| answer["canceled"] == true) && !job.kit.progress.is_stopped();
+            job.kit.pause.lock().unwrap().answered(no, Instant::now());
             drop(job);
-            let _ = reply.send(answer.map_err(|message| crate::commands::error_value(&message)));
+            let answer = answer.unwrap_or_else(|message| {
+                let _ = workbench.update(cx, |workbench, cx| {
+                    workbench.notify_error(message);
+                    cx.notify();
+                });
+                failed()
+            });
+            let _ = reply.send(Ok(answer));
         })
         .detach();
         Outcome::Pending(receiver)
     }
+}
+
+fn failed() -> Value {
+    json!({ "failed": true })
 }
 
 impl Job {
@@ -141,7 +175,7 @@ impl Job {
                 let identities = signing::valid_identities(kit)?;
                 let Some(team) = &known.team else { return Ok((None, identities)) };
                 let needs = known.needs(team)?;
-                Ok((known.sign(&signing::profile::installed(&kit.home), team, &needs, &identities), identities))
+                Ok((known.sign(&signing::profile::installed(&kit.home).0, team, &needs, &identities), identities))
             })
             .await?;
         // Everything is here: Apple is not asked.
@@ -150,33 +184,46 @@ impl Job {
             (None, identities) => identities,
         };
         let wanted = request.team.clone();
-        let team = self.apple(cx, move |session| signing::find_team(session, wanted.as_deref())).await??;
-        let (certificate, identity) = self.certificate(cx, &team, request.certificate_kind(), identities).await?;
-        let (known, id, own) = (request.clone(), team.id.clone(), identity.clone());
-        let (needs, missing) = self
+        let team = self.apple(cx, move |session| signing::find_team(session, wanted.as_deref())).await??.ok_or(Stop::OtherTeam)?;
+        if request.app_clip {
+            return Err(Stop::Failed("App Clips cannot be signed with the Apple Account from here: the app ID of a clip belongs to the one of its app.".into()));
+        }
+        let (kind, id) = (request.certificate_kind(), team.id.clone());
+        let found = self.apple(cx, move |session| signing::own_certificate(session, &id, kind, &identities)).await?;
+        let (known, id, certificates) = (request.clone(), team.id.clone(), found.iter().map(|(_, identity)| identity.fingerprint.clone()).collect::<Vec<_>>());
+        let (needs, missing, managed) = self
             .local(cx, move |kit| {
                 let needs = known.needs(&id)?;
-                let installed = signing::profile::installed(&kit.home);
-                let certificates = [own.fingerprint];
+                let (installed, managed) = signing::profile::installed(&kit.home);
                 let missing: Vec<usize> = (0..needs.len()).filter(|index| known.choose(&installed, &id, &needs[*index], &certificates).is_err()).collect();
-                Ok((needs, missing))
+                let managed = missing.iter().any(|index| known.choose(&managed, &id, &needs[*index], &certificates).is_ok());
+                Ok((needs, missing, managed))
             })
             .await?;
-        if !missing.is_empty() {
+        // What cannot be had is told before the first question.
+        let mut wanted = Vec::new();
+        for index in missing {
+            let need = &needs[index];
+            let (id, platform, bundle_id) = (team.id.clone(), request.platform, need.bundle_id.clone());
+            let app_id = self.apple(cx, move |session| session.portal(&id).find_app_id(platform, &bundle_id)).await?;
+            signing::check_entitlements(need, app_id.as_ref())?;
+            wanted.push((need, app_id));
+        }
+        let (certificate, identity) = match found {
+            Some(found) => found,
+            None => self.new_certificate(cx, &team, kind).await?,
+        };
+        if !wanted.is_empty() {
             self.device(cx, &team, request).await?;
-            self.profiles(cx, &team, request, &certificate, &identity, missing.iter().map(|index| &needs[*index]).collect()).await?;
+            self.profiles(cx, &team, request, &certificate, &identity, wanted, managed).await?;
         }
         let known = request.clone();
-        let signed = self.local(cx, move |kit| Ok(known.sign(&signing::profile::installed(&kit.home), &team.id, &needs, &[identity]))).await?;
+        let signed = self.local(cx, move |kit| Ok(known.sign(&signing::profile::installed(&kit.home).0, &team.id, &needs, &[identity]))).await?;
         signed.ok_or_else(|| Stop::Failed("The provisioning profiles do not fit the build together.".into()))
     }
 
-    /// The certificate of the team with its key on this Mac, or a new one.
-    async fn certificate(&self, cx: &mut AsyncWindowContext, team: &PortalTeam, kind: CertificateKind, identities: Vec<Identity>) -> Result<(Certificate, Identity), Stop> {
-        let id = team.id.clone();
-        if let Some(found) = self.apple(cx, move |session| signing::own_certificate(session, &id, kind, &identities)).await? {
-            return Ok(found);
-        }
+    /// A new certificate of the team, with its key on this Mac.
+    async fn new_certificate(&self, cx: &mut AsyncWindowContext, team: &PortalTeam, kind: CertificateKind) -> Result<(Certificate, Identity), Stop> {
         let name = match kind {
             CertificateKind::Development => "development",
             CertificateKind::Distribution => "distribution",
@@ -239,21 +286,41 @@ impl Job {
         if device.enabled() { Ok(()) } else { Err(Stop::Failed("Apple registered the device, but it is not enabled yet.".into())) }
     }
 
-    /// Finds or makes a profile for each of `needs`, with its app id.
-    async fn profiles(&self, cx: &mut AsyncWindowContext, team: &PortalTeam, request: &Request, certificate: &Certificate, identity: &Identity, needs: Vec<&Need>) -> Result<(), Stop> {
+    /// Finds or makes a profile for each target, with its app id. `managed` says that Xcode has one of its own that fits.
+    async fn profiles(&self, cx: &mut AsyncWindowContext, team: &PortalTeam, request: &Request, certificate: &Certificate, identity: &Identity, wanted: Vec<(&Need, Option<AppId>)>, managed: bool) -> Result<(), Stop> {
         let mut missing = Vec::new();
-        for need in needs {
+        for (need, app_id) in wanted {
             let (id, known, bundle_id) = (team.id.clone(), request.clone(), need.bundle_id.clone());
             let earlier = self.apple(cx, move |session| signing::earlier_profiles(session, &id, &known, &bundle_id)).await?;
-            let fits = |file: &Vec<u8>| signing::profile::decode(file).is_some_and(|profile| request.choose(&[profile], &team.id, need, std::slice::from_ref(&identity.fingerprint)).is_ok());
-            match earlier.into_iter().find(fits) {
+            let mut fitting = None;
+            for file in earlier {
+                let Some(profile) = signing::profile::decode(&file) else { continue };
+                match request.choose(&[profile], &team.id, need, std::slice::from_ref(&identity.fingerprint)) {
+                    Ok(_) => {
+                        fitting = Some(file);
+                        break;
+                    }
+                    // Another profile of the same app ID would lack the same.
+                    Err(reasons) => {
+                        let reasons = reasons.concat();
+                        if signing::lacks_only_entitlements(&reasons) {
+                            return Err(Stop::Failed(signing::unfit(need, &reasons)));
+                        }
+                    }
+                }
+            }
+            match fitting {
                 Some(file) => self.install(cx, request, file).await?,
-                None => missing.push(need),
+                None => missing.push((need, app_id)),
             }
         }
         let mut app_ids: Vec<(&Need, AppId)> = Vec::new();
-        for need in missing {
-            app_ids.push((need, self.app_id(cx, team, request, need).await?));
+        for (need, app_id) in missing {
+            let app_id = match app_id {
+                Some(app_id) => app_id,
+                None => self.new_app_id(cx, team, request, need).await?,
+            };
+            app_ids.push((need, app_id));
         }
         if app_ids.is_empty() {
             return Ok(());
@@ -272,7 +339,7 @@ impl Job {
         let list: Vec<&str> = app_ids.iter().map(|(need, _)| need.bundle_id.as_str()).collect();
         let what = if list.len() == 1 { "a provisioning profile".to_owned() } else { format!("{} provisioning profiles", list.len()) };
         let with = if devices.is_empty() { String::new() } else { format!(" They hold all {} devices of the team that fit.", devices.len()) };
-        let detail = format!("For these bundle IDs in the team {}:\n{}\n\nEveryone in the team can see the profiles.{with}", team_name(team), list.join("\n"));
+        let detail = format!("For these bundle IDs in the team {}:\n{}\n\nEveryone in the team can see the profiles.{with}{}", team_name(team), list.join("\n"), if managed { " The profile that Xcode manages is installed, but a build may name it only when Xcode signs." } else { "" });
         self.ask(cx, format!("Create {what}?"), detail, "Create").await?;
         for (need, app_id) in app_ids {
             let (id, known, certificate, devices) = (team.id.clone(), request.clone(), certificate.clone(), devices.clone());
@@ -280,7 +347,7 @@ impl Job {
             let profile = signing::profile::decode(&file).ok_or_else(|| "Apple sent a provisioning profile that cannot be read.".to_owned())?;
             if let Err(reasons) = request.choose(&[profile], &team.id, need, std::slice::from_ref(&identity.fingerprint)) {
                 let reasons: Vec<Mismatch> = reasons.into_iter().flatten().collect();
-                return Err(Stop::Failed(signing::unfit(&need.bundle_id, &reasons)));
+                return Err(Stop::Failed(signing::unfit(need, &reasons)));
             }
             self.install(cx, request, file).await?;
         }
@@ -292,11 +359,8 @@ impl Job {
         self.local(cx, move |kit| signing::install(&kit.home, &file, platform).map(drop)).await
     }
 
-    async fn app_id(&self, cx: &mut AsyncWindowContext, team: &PortalTeam, request: &Request, need: &Need) -> Result<AppId, Stop> {
-        let (id, platform, bundle_id) = (team.id.clone(), request.platform, need.bundle_id.clone());
-        if let Some(found) = self.apple(cx, move |session| session.portal(&id).find_app_id(platform, &bundle_id)).await? {
-            return Ok(found);
-        }
+    async fn new_app_id(&self, cx: &mut AsyncWindowContext, team: &PortalTeam, request: &Request, need: &Need) -> Result<AppId, Stop> {
+        let platform = request.platform;
         let capabilities = signing::capabilities(&need.entitlements);
         let names: Vec<String> = capabilities.iter().map(|(name, _)| quoted(name)).collect();
         let with = if names.is_empty() { String::new() } else { format!("\n\nIt gets the capabilities of the target's entitlements:\n{}", names.join("\n")) };

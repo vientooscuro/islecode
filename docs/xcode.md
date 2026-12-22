@@ -113,18 +113,23 @@ Sign Out deletes the app-specific passwords, forgets the session here and then e
 
 ## Signing, export and upload with the account
 
-A build or an export takes the first of these: a complete API key, the signed-in Apple Account, Xcode's own account. An incomplete key stops with the names of the missing settings. The output channel names the one in use. Without a key and an account the arguments are the same as before, and a project on manual signing stays as it is.
+A build for a device or an export takes the first of these: a complete API key, the signed-in Apple Account, Xcode's own account. An incomplete key stops with the names of the missing settings. The output channel names the one in use. Without a key and an account the arguments are the same as before, and a project on manual signing stays as it is.
+
+A build for a simulator and a clean use none of them, so they neither ask nor read the Keychain. A build or an archive for the Mac or Catalyst takes the key or Xcode's account. So does a build whose targets have several teams, whose team is not the account's, or that embeds an app or an extension of another project: the output channel says which. `port/extensions/xcode/signing-source.js::platformOf` decides by the destination of the picker, because the arguments do not tell a simulator from a device.
 
 ### A build for a device
 
-1. `port/extensions/xcode/signing-source.js::signBuild` prints the build settings of the scheme and of the targets it depends on, and picks the ones that need a profile (`port/extensions/xcode/lib/signing-build.js::signedTargets`).
+1. `port/extensions/xcode/signing-source.js::signBuild` prints the build settings of the scheme and of the targets it depends on, and picks the ones that need a profile (`port/extensions/xcode/lib/signing-build.js::signedTargets`). The call keeps its action: `archive` builds another configuration, with other bundle IDs and entitlements.
 2. `app/src/workbench/xcode_signing.rs::Job::sign` looks at the identities of the Keychain and the installed profiles first (`apple_id/src/portal.rs::choose_profile`). When they fit, Apple is not asked.
-3. Only what is missing is made: a private key with its certificate, the device, the app ID, the profiles. Each has its own question. Nothing of a team is revoked, deleted or changed, so an app ID that lacks a capability ends with a sentence that names who can turn it on.
-4. The extension gets the team, the hash of the certificate and the profile UUIDs, and writes an xcconfig outside the project (`port/extensions/xcode/lib/signing-build.js::xcconfig`). Each target looks its profile up by its bundle ID, so frameworks and packages get none.
+3. Only what is missing is made: a private key with its certificate, the device, the app ID, the profiles. Each has its own question. Nothing of a team is revoked, deleted or changed.
+4. `app/src/xcode_signing.rs::check_entitlements` runs before the first question. An app ID that lacks a capability, a new one that needs an app group, an iCloud container or a merchant ID, and a capability whose id at the portal is not known end there, with what to do at the developer site. A profile that turned out to lack an entitlement is not made a second time.
+5. The extension gets the team, the hash of the certificate and the profile UUIDs, and writes an xcconfig outside the project (`port/extensions/xcode/lib/signing-build.js::xcconfig`). Each target looks its profile up by its bundle ID, so frameworks and packages get none.
 
 After a failure one more question offers Xcode's account for this build.
 
-**Trap:** `xcodebuild` takes one `-xcconfig`. The user's own is included in ours.
+**Trap:** `xcodebuild` takes one `-xcconfig`. The user's own is included in ours. `XCODE_XCCONFIG_FILE` stands over it, so when that is set it names our file, which includes the user's.
+
+**Trap:** `xcodebuild` refuses a profile with `IsXcodeManaged` for manual signing. `app/src/xcode_signing/profile.rs::installed` keeps these apart.
 
 **Trap:** only a scheme takes `-derivedDataPath`. Any other call of `xcodebuild`, also one that prints settings, writes to the user's DerivedData. A test always uses a scheme and a temporary folder.
 
@@ -135,7 +140,7 @@ After a failure one more question offers Xcode's account for this build.
 1. The archive is cloned into a folder of `app/src/xcode_signing/staging.rs::Staging`, mode 0700 with a random name. From then on only the copy is read. The folder goes with the request, and `sweep` removes what a crash left.
 2. The profiles are found or made as above, and `xcodebuild -exportArchive` signs with them. It exports the apps of iOS, tvOS, watchOS and visionOS. A Mac app, an Enterprise export and an archive outside the workspace and Xcode's Archives folder go to Xcode's account.
 3. `app/src/xcode_signing/ipa.rs::info_plist` reads what the build is. The question shows that, the team, the account and the way.
-4. The upload goes through the session. When Apple takes none from it, `altool` sends the build with an app-specific password. Validate always uses `altool`.
+4. The upload goes through the session. When Apple takes none from it, `altool` sends the build with an app-specific password. Validate always uses `altool`. Each use of the password has a question, and Cancel ends `altool` with its children. `altool` and `xcodebuild` run with the Xcode the user chose, never with an inherited `DEVELOPER_DIR`.
 5. Apple's state of the build shows for half an hour. A build number that App Store Connect already has is not sent again.
 
 **Invariant:** the commit is repeated only when it never left, and only after Try Again. When its answer is lost, App Store Connect is asked and nothing is sent twice.
@@ -147,12 +152,13 @@ The app cannot tell which extension calls a command (`port/notes.md`), so any ma
 | Command | Answers |
 |---|---|
 | `_rscode.xcode.signingSource` | `account` or `none` |
+| Any of the next two after an error | That it failed. The app shows why, as the reason can name teams and what Apple said. |
 | `_rscode.xcode.prepareSigning` | Team, certificate hash and profile UUIDs, after the questions |
 | `_rscode.xcode.distribute` | That it is done, with the folder of a kept export |
 | `_rscode.xcode.distributionProgress` | Bytes and the output of the export, without the private path |
 | `_rscode.xcode.cancelDistribution` | Nothing |
 
-**Invariant:** a request needs a trusted workspace, one runs at a time, and a No ends it. A question says only what the app read or checked itself, with foreign names in quotes, and Return answers Cancel. What was read before a question is not read again after it. All calls of one request use the Apple ID of the first.
+**Invariant:** a request needs a trusted workspace, one runs at a time, and a No ends it. A question says only what the app read or checked itself, with foreign names in quotes, and Return answers Cancel. No tool's output gets into a question. After a No further requests rest for one to eight seconds. What was read before a question is not read again after it. All calls of one request use the Apple ID of the first.
 
 ## Check a change
 

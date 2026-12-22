@@ -13,9 +13,9 @@ pub mod staging;
 pub(crate) mod tests;
 
 use std::path::{Path, PathBuf};
-use std::sync::Arc;
+use std::sync::{Arc, Mutex};
 use std::sync::atomic::{AtomicBool, Ordering};
-use std::time::{SystemTime, UNIX_EPOCH};
+use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 use apple_id::portal::{AppId, Capability, Certificate, CertificateKind, Device, InstalledProfile, Mismatch, NewProfile, Platform, PortalTeam, Profile, ProfileKind, SigningNeed, choose_profile};
 use apple_id::{Error, Session};
@@ -35,12 +35,13 @@ pub struct Kit {
     pub keys: Arc<dyn Keys>,
     pub home: PathBuf,
     pub progress: Arc<Progress>,
+    pub pause: Arc<Mutex<Pause>>,
     busy: Arc<AtomicBool>,
 }
 
 impl Kit {
     pub fn new(tools: Arc<dyn Tools>, keys: Arc<dyn Keys>, home: PathBuf) -> Self {
-        Kit { tools, keys, home, progress: Arc::default(), busy: Arc::default() }
+        Kit { tools, keys, home, progress: Arc::default(), pause: Arc::default(), busy: Arc::default() }
     }
 
     pub fn of_app() -> Self {
@@ -64,10 +65,19 @@ impl Drop for Busy {
 
 /// Text that came from an extension or a project, for a sentence of the app: in quotes, on one line, and short.
 pub fn quoted(text: &str) -> String {
+    quoted_up_to(text, 80)
+}
+
+/// What a tool printed, for a sentence of the app.
+pub fn tool_words(text: &str) -> String {
+    quoted_up_to(text, 300)
+}
+
+fn quoted_up_to(text: &str, length: usize) -> String {
     let plain = text.chars().filter(|character| !character.is_control() && !matches!(*character, '"' | '\u{200b}'..='\u{200f}' | '\u{2028}'..='\u{202e}' | '\u{2060}'..='\u{2069}' | '\u{feff}'));
     let mut plain: String = plain.collect();
-    if plain.chars().count() > 80 {
-        plain = plain.chars().take(79).chain(['…']).collect();
+    if plain.chars().count() > length {
+        plain = plain.chars().take(length - 1).chain(['…']).collect();
     }
     format!("\"{}\"", plain.trim())
 }
@@ -90,6 +100,8 @@ pub struct Request {
     /// The name and the UDID of the device to run on.
     pub device: Option<(String, String)>,
     pub targets: Vec<Target>,
+    /// One of the targets is an App Clip, whose app ID belongs to the one of its app.
+    pub app_clip: bool,
 }
 
 /// A target with its entitlements read.
@@ -166,7 +178,8 @@ impl Request {
             };
             Ok(Target { bundle_id: id("bundleId")?, setting: id("setting")?, entitlements })
         });
-        Ok(Request { kind: ProfileKind::Development, team: team.map(str::to_owned), platform, device, targets: targets.collect::<Result<_, String>>()? })
+        let app_clip = value["targets"].as_array().is_some_and(|targets| targets.iter().any(|target| target["appClip"] == true));
+        Ok(Request { app_clip, kind: ProfileKind::Development, team: team.map(str::to_owned), platform, device, targets: targets.collect::<Result<_, String>>()? })
     }
 
     pub fn certificate_kind(&self) -> CertificateKind {
@@ -207,22 +220,21 @@ pub fn now() -> i64 {
 
 /// The identities macOS lets sign code now: not expired, not revoked, with Apple's intermediate certificates in place.
 pub fn valid_identities(kit: &Kit) -> Result<Vec<Identity>, String> {
-    let listed = kit.tools.run(&Call::new("/usr/bin/security", ["find-identity", "-v", "-p", "codesigning"]))?;
+    let listed = kit.tools.run(&Call::new("/usr/bin/security", ["find-identity", "-v", "-p", "codesigning"])).map_err(|_| "The signing certificates of the Keychain cannot be listed.")?;
     let mut identities = kit.keys.identities()?;
     identities.retain(|identity| listed.contains(&identity.fingerprint));
     Ok(identities)
 }
 
-/// The team of the project, or the only active one of the account.
-pub fn find_team(session: &mut Session, wanted: Option<&str>) -> apple_id::Result<Result<PortalTeam, String>> {
+/// The team of the project, or the only active one of the account. Ok(None) when the account is not in the project's.
+pub fn find_team(session: &mut Session, wanted: Option<&str>) -> apple_id::Result<Result<Option<PortalTeam>, String>> {
     let mut teams = session.portal_teams()?;
     if let Some(wanted) = wanted {
-        let found = teams.into_iter().find(|team| team.id == wanted);
-        return Ok(found.ok_or_else(|| format!("The signed-in Apple Account is not in the team {wanted} of the project.")));
+        return Ok(Ok(teams.into_iter().find(|team| team.id == wanted)));
     }
     teams.retain(|team| team.active);
     Ok(match teams.len() {
-        1 => Ok(teams.remove(0)),
+        1 => Ok(Some(teams.remove(0))),
         0 => Err("The signed-in Apple Account has no active team of the Apple Developer Program.".into()),
         _ => Err("The project has no team, and the Apple Account has several. Choose a team in Target Settings.".into()),
     })
@@ -257,9 +269,81 @@ pub fn usable_devices(devices: Vec<Device>, platform: Platform) -> Vec<Device> {
     devices.into_iter().filter(|device| device.enabled() && fits(device.class.as_deref())).collect()
 }
 
+/// What the portal has to do for an entitlement.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub enum Grant {
+    /// Nothing: every app ID has it, or signing sets it.
+    Free,
+    /// A capability that can be turned on.
+    Toggle(Capability),
+    /// The app ID needs one of the team's own objects, of this kind, assigned to it.
+    Assign(&'static str),
+    /// A capability whose id at the portal is not known here.
+    Unknown,
+}
+
+pub fn grant(name: &str, value: &Value) -> Grant {
+    if *value == Value::Bool(false) || value.as_array().is_some_and(Vec::is_empty) {
+        return Grant::Free;
+    }
+    match name {
+        "com.apple.security.application-groups" => Grant::Assign("app group"),
+        "com.apple.developer.icloud-container-identifiers" | "com.apple.developer.ubiquity-container-identifiers" => Grant::Assign("iCloud container"),
+        "com.apple.developer.in-app-payments" => Grant::Assign("merchant ID"),
+        // A new app ID is made with Game Center.
+        "com.apple.developer.team-identifier" | "com.apple.developer.game-center" => Grant::Free,
+        name => match Capability::for_entitlement(name) {
+            Some(capability) => Grant::Toggle(capability),
+            None if name.starts_with("com.apple.developer.") => Grant::Unknown,
+            None => Grant::Free,
+        },
+    }
+}
+
+/// What a person has to do at the developer site for these entitlements.
+fn by_hand<'a>(entitlements: impl Iterator<Item = (&'a String, &'a Value)>) -> String {
+    let (mut turn_on, mut assign) = (Vec::new(), Vec::new());
+    for (name, value) in entitlements {
+        match grant(name, value) {
+            Grant::Assign(kind) => assign.push(match value {
+                Value::Array(items) => format!("the {kind} {}", items.iter().filter_map(Value::as_str).take(5).map(quoted).collect::<Vec<_>>().join(", ")),
+                _ => format!("its {kind}"),
+            }),
+            _ => turn_on.push(quoted(name)),
+        }
+    }
+    let mut steps = Vec::new();
+    if !turn_on.is_empty() {
+        steps.push(format!("turn on the capabilities for {}", turn_on.join(", ")));
+    }
+    if !assign.is_empty() {
+        steps.push(format!("assign {}", assign.join(" and ")));
+    }
+    steps.join(", and ")
+}
+
+const WHO: &str = "The Account Holder, an Admin or an App Manager can do it under Certificates, Identifiers & Profiles at developer.apple.com, or Xcode's own account can sign the build.";
+
+/// Whether an app ID, that exists or would be made, can get the entitlements. Asked before Apple is asked to make anything:
+/// a profile without them would be of no use, and the next build would make another.
+pub fn check_entitlements(need: &Need, app_id: Option<&AppId>) -> Result<(), String> {
+    let missing = need.entitlements.iter().filter(|(name, value)| match (grant(name, value), app_id) {
+        (Grant::Toggle(capability), Some(app_id)) => app_id.allows(capability) == Some(false),
+        // Only its profile tells what an app ID that exists has of these.
+        (_, Some(_)) | (Grant::Free | Grant::Toggle(_), None) => false,
+        (Grant::Assign(_) | Grant::Unknown, None) => true,
+    });
+    let steps = by_hand(missing);
+    match (steps.is_empty(), app_id) {
+        (true, _) => Ok(()),
+        (false, Some(_)) => Err(format!("The app ID {} lacks what the target needs: {steps}. An app ID that exists is not changed from here. {WHO}", need.bundle_id)),
+        (false, None) => Err(format!("There is no app ID {} yet, and one made from here would lack what the target needs. Register it, then {steps}. {WHO}", need.bundle_id)),
+    }
+}
+
 /// The capabilities to turn on for a new app id, with their entitlements.
 pub fn capabilities(entitlements: &Map<String, Value>) -> Vec<(&str, Capability)> {
-    entitlements.iter().filter(|(_, value)| **value != Value::Bool(false)).filter_map(|(name, _)| Some((name.as_str(), Capability::for_entitlement(name)?))).collect()
+    entitlements.iter().filter_map(|(name, value)| if let Grant::Toggle(capability) = grant(name, value) { Some((name.as_str(), capability)) } else { None }).collect()
 }
 
 fn kind_name(kind: ProfileKind) -> &'static str {
@@ -279,7 +363,7 @@ fn profile_name(kind: ProfileKind, bundle_id: &str) -> String {
 pub fn earlier_profiles(session: &mut Session, team: &str, request: &Request, bundle_id: &str) -> apple_id::Result<Vec<Vec<u8>>> {
     let name = profile_name(request.kind, bundle_id);
     let mut portal = session.portal(team);
-    let mut profiles: Vec<Profile> = portal.profiles(request.platform)?.into_iter().filter(|profile| profile.active && profile.kind == Some(request.kind) && profile.name.starts_with(&name)).collect();
+    let mut profiles: Vec<Profile> = portal.profiles(request.platform)?.into_iter().filter(|profile| profile.active && !profile.managed_by_xcode && profile.kind == Some(request.kind) && profile.name.starts_with(&name)).collect();
     profiles.sort_by_key(|profile| std::cmp::Reverse(profile.expires));
     profiles.iter().take(3).map(|profile| portal.download_profile(profile)).collect()
 }
@@ -314,11 +398,48 @@ pub fn install(home: &Path, file: &[u8], platform: Platform) -> Result<Installed
     }
 }
 
-/// Why a profile that Apple just made does not fit after all.
-pub fn unfit(bundle_id: &str, reasons: &[Mismatch]) -> String {
-    let missing: Vec<String> = reasons.iter().filter_map(|reason| if let Mismatch::Entitlement(name) = reason { Some(quoted(name)) } else { None }).collect();
-    if missing.is_empty() {
-        return format!("Apple's provisioning profile for {bundle_id} does not fit the build.");
+/// Whether nothing but the entitlements keeps a profile from fitting, so that another one like it would not fit either.
+pub fn lacks_only_entitlements(reasons: &[Mismatch]) -> bool {
+    !reasons.is_empty() && reasons.iter().all(|reason| matches!(reason, Mismatch::Entitlement(_)))
+}
+
+/// Why a profile that Apple made does not fit after all.
+pub fn unfit(need: &Need, reasons: &[Mismatch]) -> String {
+    let lacks = |name: &String| reasons.contains(&Mismatch::Entitlement(name.clone()));
+    let steps = by_hand(need.entitlements.iter().filter(|(name, _)| lacks(name)));
+    if steps.is_empty() {
+        return format!("Apple's provisioning profile for {} does not fit the build.", need.bundle_id);
     }
-    format!("The app ID {bundle_id} does not allow {}. An app ID that exists is not changed from here: the Account Holder, an Admin or an App Manager can turn the capability on at developer.apple.com.", missing.join(", "))
+    format!("Apple's provisioning profile for {} lacks what the target needs: {steps}. {WHO}", need.bundle_id)
+}
+
+/// How long requests rest after the user said no, so that an extension cannot wear them down. The app cannot tell the
+/// user's own next try from the extension's, so the rest is short.
+#[derive(Default)]
+pub struct Pause {
+    until: Option<Instant>,
+    noes: u32,
+}
+
+const FIRST_PAUSE: Duration = Duration::from_secs(1);
+const LONGEST_PAUSE: Duration = Duration::from_secs(8);
+/// After this time without a request a no is forgotten.
+const FORGET: Duration = Duration::from_secs(60);
+
+impl Pause {
+    pub fn is_over(&mut self, now: Instant) -> bool {
+        if self.until.is_some_and(|until| now >= until + FORGET) {
+            *self = Pause::default();
+        }
+        self.until.is_none_or(|until| now >= until)
+    }
+
+    pub fn answered(&mut self, no: bool, now: Instant) {
+        if no {
+            self.until = Some(now + (FIRST_PAUSE * 2u32.pow(self.noes.min(3))).min(LONGEST_PAUSE));
+            self.noes += 1;
+        } else {
+            *self = Pause::default();
+        }
+    }
 }

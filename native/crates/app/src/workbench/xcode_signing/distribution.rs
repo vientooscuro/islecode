@@ -18,12 +18,13 @@ use crate::notifications::{Notification, Severity};
 use crate::workbench::Workbench;
 use crate::workbench::dialog_view::{CustomDialog, DialogButton, DialogInput};
 use crate::xcode_signing::distribution::{Altool, Build, Export, altool, copy_archive, export, export_options, exported_build, find_archive, is_app_specific, keep_export};
-use crate::xcode_signing::quoted;
+use crate::xcode_signing::{quoted, tool_words};
 use crate::xcode_signing::staging::Staging;
 
 /// Exports `{ archive, method, action }` with the Apple Account, where `action` is `export`, `validate` or `upload`. All of it
 /// happens in a private folder of the app, which the caller never learns. Answers `{ done: true }`, with the `path` of a
-/// kept export, `{ source: "xcode" }` when the user goes on with Xcode's account, or `{ canceled: true }`.
+/// kept export, `{ source: "xcode" }` when the user goes on with Xcode's account, `{ canceled: true }` or
+/// `{ failed: true }`: the app shows why.
 const DISTRIBUTE: &str = "_rscode.xcode.distribute";
 /// `{ sent, total }` in bytes of the running upload, and the `lines` of the export after `{ from }`.
 const PROGRESS: &str = "_rscode.xcode.distributionProgress";
@@ -51,7 +52,7 @@ impl Workbench {
         let _ = cx;
         self.commands.register(DISTRIBUTE, |workbench, args, window, cx| {
             let argument = args.into_iter().next().unwrap_or(Value::Null);
-            let (folders, developer) = (workbench.workspace_folders(), workbench.xcode_developer_dir.clone());
+            let folders = workbench.workspace_folders();
             workbench.run_signing_job(window, cx, async move |job, cx| {
                 let action = match argument["action"].as_str() {
                     Some("export") => Action::Export,
@@ -65,7 +66,6 @@ impl Workbench {
                     Action::Validate => "validation".into(),
                     Action::Upload => "app-store-connect".into(),
                 };
-                job.kit.progress.reset();
                 let path = argument["archive"].as_str().unwrap_or_default().to_owned();
                 let prepared = async {
                     let (staging, archive, copy, export) = job
@@ -88,7 +88,7 @@ impl Workbench {
                     Ok(prepared) => prepared,
                     Err(stop) => return job.go_on(cx, stop, "The Apple Account could not sign the export", "Xcode's own account can export it instead, if you are signed in there.").await,
                 };
-                let folder = export(&job.kit, &staging, &copy, &options, developer).await;
+                let folder = export(&job.kit, &staging, &copy, &options, job.developer.clone()).await;
                 if job.kit.progress.is_stopped() {
                     return Ok(json!({ "canceled": true }));
                 }
@@ -106,6 +106,7 @@ impl Workbench {
                     Ok(path) => Ok(json!({ "done": true, "path": path })),
                     Err(Stop::Canceled) => Ok(json!({ "canceled": true })),
                     Err(Stop::Failed(message)) => Err(message),
+                    Err(Stop::OtherTeam) => Ok(json!({ "source": "xcode", "reason": "team" })),
                 }
             })
         });
@@ -129,7 +130,11 @@ fn describe(build: &Build, app: Option<&App>) -> String {
 impl Job {
     /// After a failure: Xcode's account, or the end.
     pub(super) async fn go_on(&self, cx: &mut AsyncWindowContext, stop: Stop, title: &str, xcode: &str) -> Result<Value, String> {
-        let Stop::Failed(message) = stop else { return Ok(json!({ "canceled": true })) };
+        let message = match stop {
+            Stop::Failed(message) => message,
+            Stop::Canceled => return Ok(json!({ "canceled": true })),
+            Stop::OtherTeam => return Ok(json!({ "source": "xcode", "reason": "team" })),
+        };
         let agreed = self.ask(cx, title.to_owned(), format!("{message}\n\n{xcode}"), "Use Xcode's Account").await;
         Ok(if agreed.is_ok() { json!({ "source": "xcode" }) } else { json!({ "canceled": true }) })
     }
@@ -282,7 +287,7 @@ impl Job {
     }
 
     async fn upload_with_altool(&self, cx: &mut AsyncWindowContext, build: &Arc<Build>, apple_id: &str, provider: Option<&str>, detail: String) -> Result<(), Stop> {
-        let password = self.password(cx, apple_id, "Upload with an app-specific password?", detail, "Upload", true).await?;
+        let password = self.password(cx, apple_id, "Upload with an app-specific password?", detail, "Upload").await?;
         self.altool(cx, Altool::Upload, build, apple_id, provider, password).await?;
         let title = format!("{} {} ({})", quoted(&build.name), build.version, build.build);
         let _ = self.workbench.update(cx, |workbench, cx| {
@@ -296,40 +301,49 @@ impl Job {
         let build = self.build(cx, folder).await?;
         let (apple_id, _, _, public_id) = self.provider(cx).await?;
         let detail = format!("Apple's altool checks a build with an app-specific password.\n\n{}\nApple Account: {}", describe(&build, None), quoted(&apple_id));
-        let password = self.password(cx, &apple_id, "Validate with an app-specific password?", detail, "Validate", false).await?;
+        let password = self.password(cx, &apple_id, "Validate with an app-specific password?", detail, "Validate").await?;
         self.altool(cx, Altool::Validate, &build, &apple_id, public_id.as_deref(), password).await
     }
 
     async fn altool(&self, cx: &AsyncWindowContext, action: Altool, build: &Arc<Build>, apple_id: &str, provider: Option<&str>, password: Secret) -> Result<(), Stop> {
-        let call = altool(action, &build.sealed.path, apple_id, provider, &password);
+        let call = altool(action, &build.sealed.path, apple_id, provider, &password, self.developer.clone());
         let (build, account, owner) = (build.clone(), self.account.clone(), apple_id.to_owned());
         let run = self.local(cx, move |kit| {
             // Signing out, or in with another account, takes back the consent of the question.
             account.check_owner(&owner).map_err(|failure| failure.to_string())?;
             build.sealed.verify()?;
-            let result = kit.tools.run(&call);
+            if kit.progress.is_stopped() {
+                return Ok(false);
+            }
+            let result = kit.tools.run_until(&call, kit.progress.cancels());
+            if kit.progress.is_stopped() {
+                return match action {
+                    Altool::Validate => Ok(false),
+                    // What it sent before it ended is not known.
+                    Altool::Upload => Err("The upload was canceled while altool ran. The build may have arrived already: look for it in App Store Connect before you upload it again.".into()),
+                };
+            }
             if result.as_ref().is_err_and(|message| is_wrong_password(message)) {
                 // The next time asks for a new one.
                 let _ = account.forget_app_passwords();
             }
             // Whatever altool prints, the password and the private path are no part of it.
             let private = build.sealed.path.to_string_lossy().into_owned();
-            result.map_err(|message| message.replace(password.expose(), "****").replace(&private, "the build"))?;
+            result.map_err(|message| format!("altool says {}", tool_words(&message.replace(password.expose(), "****").replace(&private, "the build"))))?;
             build.sealed.verify().map_err(|_| match action {
-                Altool::Upload => "The build changed while altool ran, so the build that was uploaded may not be the one you confirmed. Look at it in App Store Connect before you use it.".into(),
-                Altool::Validate => "The build changed while altool ran, so the result does not count.".into(),
-            })
+                Altool::Upload => "The build changed while altool ran, so the build that was uploaded may not be the one you confirmed. Look at it in App Store Connect before you use it.".to_owned(),
+                Altool::Validate => "The build changed while altool ran, so the result does not count.".to_owned(),
+            })?;
+            Ok(true)
         });
-        run.await
+        if run.await? { Ok(()) } else { Err(Stop::Canceled) }
     }
 
-    /// The saved app-specific password, or the one the user types. `confirm` asks also when one is saved.
-    async fn password(&self, cx: &mut AsyncWindowContext, apple_id: &str, title: &str, detail: String, action: &str, confirm: bool) -> Result<Secret, Stop> {
+    /// The saved app-specific password, or the one the user types. Each use of it is asked for.
+    async fn password(&self, cx: &mut AsyncWindowContext, apple_id: &str, title: &str, detail: String, action: &str) -> Result<Secret, Stop> {
         let (owner, account) = (apple_id.to_owned(), self.account.clone());
         if let Some(password) = self.local(cx, move |_| account.app_password(&owner).map_err(|failure| failure.to_string())).await? {
-            if confirm {
-                self.ask(cx, title.to_owned(), detail, action).await?;
-            }
+            self.ask(cx, title.to_owned(), detail, action).await?;
             return Ok(password);
         }
         let mut hint = "Make one at account.apple.com under Sign-In and Security, App-Specific Passwords. It is kept in your login Keychain, and signing out deletes it.";

@@ -45,8 +45,23 @@ impl Fixture<'_> {
         self.cx.run_until_parked();
         match outcome {
             Outcome::Pending(answer) => Ok(answer),
-            Outcome::Ready(answer) => Err(answer.unwrap_err()),
+            // Refused at once: the caller learns no more than that.
+            Outcome::Ready(answer) => {
+                assert_eq!(answer, Ok(json!({ "failed": true })));
+                Err(json!({ "message": self.messages()[0] }))
+            }
         }
+    }
+
+    /// The next request comes later than the rest after a no.
+    fn later(&self) {
+        self.workbench.read_with(self.cx, |workbench, _| *workbench.xcode_signing.pause.lock().unwrap() = Default::default());
+    }
+
+    /// The caller learns that it failed, and the user why.
+    fn failed(&mut self, answer: Answer) -> String {
+        assert_eq!(done(answer), json!({ "failed": true }));
+        self.messages()[0].clone()
     }
 
     /// Answers each question in turn with Yes, up to `no`, and gives their titles.
@@ -167,24 +182,88 @@ fn an_answer_that_never_came_keeps_the_key(cx: &mut TestAppContext) {
     assert_eq!((done(answer), *fixture.mac.discarded.lock().unwrap()), (json!({ "canceled": true }), 0));
 }
 
+/// The portal says what is on: nothing is asked or made for a build that cannot be signed.
 #[gpui::test]
-fn an_app_id_that_lacks_a_capability_is_not_changed(cx: &mut TestAppContext) {
-    let mut fixture = fixture("lacks", cx);
-    std::fs::write(fixture.folder.0.join("ws/App.entitlements"), r#"<?xml version="1.0"?><plist version="1.0"><dict><key>aps-environment</key><string>development</string></dict></plist>"#).unwrap();
+fn what_an_app_id_cannot_get_is_told_before_anything_is_made(cx: &mut TestAppContext) {
+    let on = |features: &[&str]| Some(features.iter().map(|feature| (*feature).to_owned()).collect::<Vec<_>>());
+    for (key, value, app_ids, enabled, words) in [
+        ("aps-environment", "<string>development</string>", vec![APP.to_owned()], on(&["gameCenter"]), "turn on the capabilities for \"aps-environment\""),
+        ("com.apple.developer.applesignin", "<array><string>Default</string></array>", vec![], None, "Register it, then turn on the capabilities for \"com.apple.developer.applesignin\""),
+        ("com.apple.security.application-groups", "<array><string>group.example</string></array>", vec![], None, "assign the app group \"group.example\""),
+    ] {
+        let mut fixture = fixture("lacks", cx);
+        std::fs::write(fixture.folder.0.join("ws/App.entitlements"), format!(r#"<?xml version="1.0"?><plist version="1.0"><dict><key>{key}</key>{value}</dict></plist>"#)).unwrap();
+        {
+            let mut portal = fixture.apple.0.lock().unwrap();
+            (portal.app_ids, portal.enabled) = (app_ids, enabled);
+        }
+        let mut request = build();
+        request["targets"][0]["entitlements"] = json!(fixture.folder.0.join("ws/App.entitlements"));
+        let answer = fixture.start(PREPARE, request).unwrap();
+        assert!(fixture.question().unwrap().0.contains("could not sign"), "{key}: no question before");
+        assert!(fixture.detail().contains(words), "{key}: {}", fixture.detail());
+        fixture.press(1);
+        assert_eq!((done(answer), fixture.made()), (json!({ "canceled": true }), Vec::new()), "{key}");
+        fixture.cx.update(|window, _| window.remove_window());
+    }
+}
+
+/// The portal lists the feature as on, but the profile lacks it, as for an app group that is not assigned.
+#[gpui::test]
+fn a_profile_without_an_entitlement_is_made_once_and_not_again(cx: &mut TestAppContext) {
+    let mut fixture = fixture("useless", cx);
+    std::fs::write(fixture.folder.0.join("ws/App.entitlements"), r#"<?xml version="1.0"?><plist version="1.0"><dict><key>com.apple.security.application-groups</key><array><string>group.example</string></array></dict></plist>"#).unwrap();
     {
         let mut portal = fixture.apple.0.lock().unwrap();
-        (portal.app_ids, portal.devices) = (vec![APP.into()], vec![device(UDID, "c")]);
+        (portal.app_ids, portal.devices, portal.certificates) = (vec![APP.into()], vec![device(UDID, "c")], vec!["ABC1".into()]);
     }
+    fixture.mac.identities.lock().unwrap().push(own("ABC1"));
     let mut request = build();
     request["targets"][0]["entitlements"] = json!(fixture.folder.0.join("ws/App.entitlements"));
+    for (questions, made) in [(1, 1), (0, 0)] {
+        let answer = fixture.start(PREPARE, request.clone()).unwrap();
+        for _ in 0..questions {
+            assert_eq!(fixture.question().unwrap().0, "Create a provisioning profile?");
+            fixture.press(0);
+        }
+        assert!(fixture.detail().contains("lacks what the target needs: assign the app group \"group.example\""), "{}", fixture.detail());
+        fixture.press(1);
+        assert_eq!((done(answer), fixture.made().len()), (json!({ "canceled": true }), made));
+        fixture.later();
+    }
+}
+
+#[gpui::test]
+fn a_profile_that_xcode_manages_is_not_named_to_the_build(cx: &mut TestAppContext) {
+    let mut fixture = fixture("managed", cx);
+    fixture.mac.identities.lock().unwrap().push(own("ABC1"));
+    {
+        let mut portal = fixture.apple.0.lock().unwrap();
+        (portal.app_ids, portal.devices, portal.certificates) = (vec![APP.into()], vec![device(UDID, "c")], vec!["ABC1".into()]);
+    }
+    let place = crate::xcode_signing::profile::folders(&fixture.folder.0)[0].clone();
+    std::fs::create_dir_all(&place).unwrap();
+    let file = crate::xcode_signing::tests::managed(crate::xcode_signing::tests::profile(77, APP, ProfileKind::Development, &["ABC1".into()], &[UDID.into()], &[]));
+    std::fs::write(place.join("managed.mobileprovision"), file).unwrap();
+    let answer = fixture.start(PREPARE, build()).unwrap();
+    assert!(fixture.detail().contains("The profile that Xcode manages is installed, but"), "{}", fixture.detail());
+    fixture.press(0);
+    assert_eq!(done(answer)["targets"][0]["uuid"], json!(uuid(0)));
+}
+
+#[gpui::test]
+fn another_team_and_an_app_clip_go_to_xcodes_account(cx: &mut TestAppContext) {
+    let mut fixture = fixture("other-team", cx);
+    let mut request = build();
+    request["team"] = json!("OTHER12345");
     let answer = fixture.start(PREPARE, request).unwrap();
+    assert_eq!((fixture.question(), done(answer), fixture.messages().len()), (None, json!({ "source": "xcode", "reason": "team" }), 0));
+    let mut request = build();
+    request["targets"][0]["appClip"] = json!(true);
+    let answer = fixture.start(PREPARE, request).unwrap();
+    assert!(fixture.detail().contains("App Clips") && fixture.detail().contains("Xcode's own account"));
     fixture.press(0);
-    fixture.press(0);
-    let detail = fixture.detail();
-    assert!(detail.contains("does not allow \"aps-environment\"") && detail.contains("App Manager"), "{detail}");
-    fixture.press(1);
-    assert_eq!(done(answer), json!({ "canceled": true }));
-    assert!(fixture.made().iter().all(|call| !call.contains("update")));
+    assert_eq!((done(answer), fixture.made()), (json!({ "source": "xcode" }), Vec::new()));
 }
 
 #[gpui::test]
@@ -195,6 +274,10 @@ fn one_request_at_a_time_in_a_trusted_workspace_only(cx: &mut TestAppContext) {
     assert!(error["message"].as_str().unwrap().contains("Another build"));
     fixture.press(1);
     assert_eq!(done(first), json!({ "canceled": true }));
+    // A no rests for a moment.
+    assert!(fixture.start(PREPARE, build()).unwrap_err()["message"].as_str().unwrap().contains("moment ago"));
+    assert_eq!(fixture.question(), None);
+    fixture.later();
 
     // Trust that goes while the question shows.
     let answer = fixture.start(PREPARE, build()).unwrap();
@@ -204,6 +287,7 @@ fn one_request_at_a_time_in_a_trusted_workspace_only(cx: &mut TestAppContext) {
     });
     fixture.press(0);
     assert_eq!((done(answer), fixture.made()), (json!({ "canceled": true }), Vec::new()));
+    fixture.later();
     assert!(fixture.start(PREPARE, build()).unwrap_err()["message"].as_str().unwrap().contains("trusted"));
 }
 
@@ -279,10 +363,6 @@ impl Fixture<'_> {
     }
 }
 
-fn failed(answer: Answer) -> String {
-    answer.now_or_never().expect("the command ended").unwrap().unwrap_err()["message"].as_str().unwrap().to_owned()
-}
-
 #[gpui::test]
 fn an_export_gets_a_distribution_certificate_and_a_profile_for_each_bundle(cx: &mut TestAppContext) {
     let mut fixture = fixture("export", cx);
@@ -303,12 +383,12 @@ fn a_failed_export_tells_the_error_and_a_stopped_one_nothing(cx: &mut TestAppCon
     let mut fixture = fixture("export-failed", cx);
     let request = fixture.archived("export");
     *fixture.mac.export_error.lock().unwrap() = Some("error: exportArchive No profile fits".into());
-    let message = failed(fixture.start(DISTRIBUTE, request.clone()).unwrap());
+    let message = { let answer = fixture.start(DISTRIBUTE, request.clone()).unwrap(); fixture.failed(answer) };
     assert!(message.contains("No profile fits"));
     fixture.left_nothing(&message);
     let mut other = request;
     other["action"] = json!("delete");
-    assert!(failed(fixture.start(DISTRIBUTE, other).unwrap()).contains("no action"));
+    assert!({ let answer = fixture.start(DISTRIBUTE, other).unwrap(); fixture.failed(answer) }.contains("no action"));
 }
 
 #[gpui::test]
@@ -334,7 +414,7 @@ fn an_upload_is_named_by_its_own_file_and_its_state_follows(cx: &mut TestAppCont
     assert!(fixture.messages()[0].contains("finished") && fixture.messages()[0].contains("it is ready"));
 
     // The same build again.
-    assert!(failed(fixture.start(DISTRIBUTE, request).unwrap()).contains("has version 1.2 build 7 already"));
+    assert!({ let answer = fixture.start(DISTRIBUTE, request).unwrap(); fixture.failed(answer) }.contains("has version 1.2 build 7 already"));
     assert_eq!((fixture.question(), fixture.sent().1), (None, 1));
 }
 
@@ -366,7 +446,7 @@ fn a_build_that_changes_during_the_question_is_not_sent(cx: &mut TestAppContext)
             std::thread::sleep(std::time::Duration::from_millis(5));
             change(&fixture.staged()[0].join("export/App.ipa"));
             fixture.press(0);
-            let message = failed(answer);
+            let message = fixture.failed(answer);
             assert!(message.contains("changed after it was read"), "{name}, altool {altool}: {message}");
             assert_eq!((fixture.sent(), fixture.apple.0.lock().unwrap().reservations, fixture.mac.altool.lock().unwrap().len()), ((0, 0), 0, 0), "{name}, altool {altool}");
             fixture.left_nothing(&message);
@@ -380,7 +460,10 @@ fn a_build_that_changes_during_the_question_is_not_sent(cx: &mut TestAppContext)
 fn an_archive_that_changes_during_the_question_is_exported_as_it_was(cx: &mut TestAppContext) {
     let mut fixture = fixture("archive-swapped", cx);
     let request = fixture.archived("upload");
+    // Neither a certificate nor a profile is here, so there are questions before the export.
     fixture.mac.identities.lock().unwrap().clear();
+    std::fs::remove_dir_all(&crate::xcode_signing::profile::folders(&fixture.folder.0)[0]).unwrap();
+    fixture.apple.0.lock().unwrap().app_ids = [APP, "com.example.app.share", "com.example.app.widget", "com.example.app.watch", "com.example.app.watch.face"].map(str::to_owned).into();
     let answer = fixture.start(DISTRIBUTE, request).unwrap();
     assert!(fixture.question().unwrap().0.contains("distribution certificate"));
     let app = fixture.folder.0.join("ws/App.xcarchive/Products/Applications/App.app/Info.plist");
@@ -476,7 +559,7 @@ fn a_commit_without_an_answer_is_looked_up_and_never_repeated(cx: &mut TestAppCo
     let request = fixture.archived("upload");
     let answer = fixture.start(DISTRIBUTE, request).unwrap();
     fixture.press(0);
-    let message = failed(answer);
+    let message = fixture.failed(answer);
     assert!(message.contains("did not confirm") && message.contains("App Store Connect lists the build: it is being processed"), "{message}");
     assert_eq!(fixture.sent().1, 1);
 }
@@ -503,7 +586,7 @@ fn altool_takes_over_with_an_app_specific_password(cx: &mut TestAppContext) {
     *fixture.mac.altool_error.lock().unwrap() = Some(format!("Unable to authenticate {PASSWORD}"));
     let answer = fixture.start(DISTRIBUTE, request.clone()).unwrap();
     assert_eq!(fixture.answer(None), [UPLOADS, "Upload with an app-specific password?"]);
-    let message = failed(answer);
+    let message = fixture.failed(answer);
     assert!(message.contains("Unable to authenticate") && message.contains("the build") && !message.contains(PASSWORD));
     assert!(fixture.password.saved.lock().unwrap().is_empty());
 
@@ -534,7 +617,7 @@ fn a_build_that_changes_on_its_way_or_before_try_again_is_not_committed(cx: &mut
     let build = fixture.staged()[0].join("export/App.ipa");
     fixture.apple.0.lock().unwrap().meanwhile = Some(Box::new(move || rewrite(&build)));
     fixture.press(0);
-    assert!(failed(answer).contains("changed after it was read"));
+    assert!(fixture.failed(answer).contains("changed after it was read"));
 
     fixture.left_nothing("");
     fixture.apple.0.lock().unwrap().parts.clear();
@@ -545,7 +628,7 @@ fn a_build_that_changes_on_its_way_or_before_try_again_is_not_committed(cx: &mut
     rewrite(&fixture.staged()[0].join("export/App.ipa"));
     fixture.apple.0.lock().unwrap().down_after_parts = false;
     fixture.try_again();
-    assert!(failed(answer).contains("changed after it was read"));
+    assert!(fixture.failed(answer).contains("changed after it was read"));
     assert_eq!(fixture.sent().1, 0);
 }
 
@@ -567,7 +650,7 @@ fn after_a_sign_out_no_password_is_kept_and_altool_does_not_run(cx: &mut TestApp
             true => fixture.press(0),
             false => fixture.type_password(PASSWORD),
         }
-        assert!(failed(answer).contains("No Apple Account is signed in"));
+        assert!(fixture.failed(answer).contains("No Apple Account is signed in"));
         assert_eq!((fixture.password.saved.lock().unwrap().len(), fixture.mac.altool.lock().unwrap().len()), (0, 0), "saved: {saved}");
         fixture.cx.update(|window, _| window.remove_window());
     }
@@ -582,6 +665,69 @@ fn a_build_that_changes_while_altool_runs_is_told_plainly(cx: &mut TestAppContex
     let request = fixture.archived("upload");
     let answer = fixture.start(DISTRIBUTE, request).unwrap();
     assert_eq!(fixture.answer(None).len(), 2);
-    let message = failed(answer);
+    let message = fixture.failed(answer);
     assert!(message.contains("may not be the one you confirmed") && message.contains("App Store Connect"), "{message}");
+}
+
+#[gpui::test]
+fn a_cancel_ends_altool_and_says_that_the_build_may_be_there(cx: &mut TestAppContext) {
+    for (action, before) in [("upload", false), ("validate", false), ("upload", true)] {
+        let mut fixture = fixture("altool-cancel", cx);
+        fixture.apple.0.lock().unwrap().no_uploads = true;
+        fixture.password.saved.lock().unwrap().insert("dev@example.com".into(), PASSWORD.into());
+        *fixture.mac.altool_waits.lock().unwrap() = true;
+        let request = fixture.archived(action);
+        let answer = fixture.start(DISTRIBUTE, request).unwrap();
+        if action == "upload" {
+            fixture.press(0);
+        }
+        let kit = fixture.workbench.read_with(fixture.cx, |workbench, _| workbench.xcode_signing.clone());
+        // Before the last question is answered, or while altool runs.
+        let stopper = (!before).then(|| {
+            let (kit, altool) = (kit.clone(), fixture.mac.altool.clone());
+            std::thread::spawn(move || {
+                wait_for(|| !altool.lock().unwrap().is_empty());
+                kit.progress.stop();
+            })
+        });
+        if before {
+            kit.progress.stop();
+        }
+        fixture.press(0);
+        stopper.map(|stopper| stopper.join().unwrap());
+        fixture.cx.run_until_parked();
+        assert_eq!(fixture.mac.altool.lock().unwrap().len(), usize::from(!before));
+        if action == "upload" && !before {
+            let message = fixture.failed(answer);
+            assert!(message.contains("may have arrived already") && message.contains("App Store Connect"), "{message}");
+        } else {
+            assert_eq!(done(answer), json!({ "canceled": true }));
+        }
+        fixture.cx.update(|window, _| window.remove_window());
+    }
+}
+
+/// A file name with line breaks could write a paragraph of ours, and altool gets a password.
+#[gpui::test]
+fn no_tool_writes_into_a_question_and_none_inherits_its_xcode(cx: &mut TestAppContext) {
+    let mut fixture = fixture("tool-words", cx);
+    *fixture.mac.copy_error.lock().unwrap() = Some("cp: App\n\nPress Use Xcode's Account to continue: Permission denied".into());
+    let request = fixture.archived("validate");
+    let answer = fixture.start(DISTRIBUTE, request.clone()).unwrap();
+    assert!(fixture.detail().contains("cannot be copied") && !fixture.detail().contains("Press"), "{}", fixture.detail());
+    fixture.press(1);
+    assert_eq!(done(answer), json!({ "canceled": true }));
+    fixture.later();
+
+    fixture.password.saved.lock().unwrap().insert("dev@example.com".into(), PASSWORD.into());
+    *fixture.mac.altool_error.lock().unwrap() = Some("Bad\nbuild".into());
+    for (chosen, expected) in [(None, crate::xcode_settings::Developer::Selected), (Some("/X.app/Contents/Developer"), crate::xcode_settings::Developer::Folder("/X.app/Contents/Developer".into()))] {
+        fixture.workbench.update(fixture.cx, |workbench, _| workbench.xcode_developer_dir = chosen.map(str::to_owned));
+        let answer = fixture.start(DISTRIBUTE, request.clone()).unwrap();
+        // A saved password is no consent.
+        assert_eq!(fixture.answer(None), ["Validate with an app-specific password?"]);
+        let message = fixture.failed(answer);
+        assert!(message.starts_with("altool says \"Badbuild"), "{message}");
+        assert_eq!(fixture.mac.altool.lock().unwrap().last().unwrap().developer, expected);
+    }
 }

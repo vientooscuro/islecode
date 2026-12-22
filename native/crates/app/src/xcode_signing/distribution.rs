@@ -13,7 +13,7 @@ use plist::Value as Plist;
 use serde_json::{Map, Value, json};
 
 use super::staging::{Sealed, Staging};
-use super::{Kit, MAX_TARGETS, Request, Signing, Target, inside, ipa, is_bundle_id, is_team};
+use super::{Kit, MAX_TARGETS, Request, Signing, Target, inside, ipa, is_bundle_id, is_team, tool_words};
 use crate::xcode_settings::{Call, Developer, Event, Tools};
 
 /// CloudKit's environment is chosen at the export, not by the profile.
@@ -68,6 +68,7 @@ impl Export {
         };
         let mut bundles = Vec::new();
         nested(&app, &mut bundles)?;
+        let app_clip = bundles.iter().any(|bundle| bundle.parent().is_some_and(|folder| folder.ends_with("AppClips")));
         let mut cloud_kit = false;
         let targets = bundles.into_iter().map(|bundle| {
             let id = dictionary(&bundle.join("Info.plist")).and_then(|info| text(&info, "CFBundleIdentifier")).filter(|id| is_bundle_id(id)).ok_or_else(broken)?;
@@ -77,7 +78,7 @@ impl Export {
         });
         let targets = targets.collect::<Result<_, String>>()?;
         let team = text(&info, "Team").filter(|team| is_team(team));
-        Ok(Export { request: Request { kind, team, platform, device: None, targets }, cloud_kit })
+        Ok(Export { request: Request { app_clip, kind, team, platform, device: None, targets }, cloud_kit })
     }
 }
 
@@ -97,7 +98,7 @@ fn nested(bundle: &Path, found: &mut Vec<PathBuf>) -> Result<(), String> {
 }
 
 fn signed_entitlements(tools: &dyn Tools, bundle: &Path) -> Result<Map<String, Value>, String> {
-    let printed = tools.run(&Call::new("/usr/bin/codesign", ["-d".into(), "--entitlements".into(), "-".into(), "--xml".into(), bundle.to_string_lossy().into_owned()]))?;
+    let printed = tools.run(&Call::new("/usr/bin/codesign", ["-d".into(), "--entitlements".into(), "-".into(), "--xml".into(), bundle.to_string_lossy().into_owned()])).map_err(|_| "The signature of the archive cannot be read.")?;
     if printed.trim().is_empty() {
         return Ok(Map::new());
     }
@@ -183,7 +184,8 @@ pub struct Progress {
     pub sent: AtomicU64,
     pub total: AtomicU64,
     pub cancel: AtomicBool,
-    export: Mutex<Option<AbortHandle>>,
+    /// The tool that runs, xcodebuild or altool.
+    tool: Mutex<Option<AbortHandle>>,
     /// What xcodebuild printed, for the output channel, without the path of the private folder.
     lines: Mutex<Vec<String>>,
 }
@@ -200,9 +202,20 @@ impl Progress {
 
     pub fn stop(&self) {
         self.cancel.store(true, Ordering::Relaxed);
-        if let Some(export) = self.export.lock().unwrap().take() {
-            export.abort();
+        if let Some(tool) = self.tool.lock().unwrap().take() {
+            tool.abort();
         }
+    }
+
+    /// A handle for the tool that starts now, which [`Self::stop`] aborts.
+    pub fn cancels(&self) -> AbortHandle {
+        let (abort, _) = AbortHandle::new_pair();
+        *self.tool.lock().unwrap() = Some(abort.clone());
+        // The Cancel may have come just before.
+        if self.is_stopped() {
+            abort.abort();
+        }
+        abort
     }
 
     pub fn is_stopped(&self) -> bool {
@@ -226,7 +239,7 @@ impl Progress {
 pub fn copy_archive(kit: &Kit, archive: &Path, staging: &Staging) -> Result<PathBuf, String> {
     let copy = staging.path().join("App.xcarchive");
     let args = ["-cRP", &archive.to_string_lossy(), &copy.to_string_lossy()];
-    kit.tools.run(&Call::new("/bin/cp", args).unlimited()).map_err(|error| format!("The archive cannot be copied: {error}"))?;
+    kit.tools.run(&Call::new("/bin/cp", args).unlimited()).map_err(|_| "The archive cannot be copied. The disk may be full, or a file of it cannot be read.")?;
     if is_real_folder(&copy) { Ok(copy) } else { Err("The archive is no folder.".into()) }
 }
 
@@ -235,16 +248,12 @@ fn is_real_folder(path: &Path) -> bool {
 }
 
 /// Exports the copy with `options`, and gives the folder with the result.
-pub async fn export(kit: &Kit, staging: &Staging, copy: &Path, options: &[u8], developer: Option<String>) -> Result<PathBuf, String> {
+pub async fn export(kit: &Kit, staging: &Staging, copy: &Path, options: &[u8], developer: Developer) -> Result<PathBuf, String> {
     let (folder, file) = (staging.path().join("export"), staging.path().join("ExportOptions.plist"));
     std::fs::write(&file, options).map_err(|error| error.to_string())?;
     let args = ["-exportArchive".into(), "-archivePath".into(), copy.to_string_lossy(), "-exportPath".into(), folder.to_string_lossy(), "-exportOptionsPlist".into(), file.to_string_lossy()];
-    let call = Call::new("/usr/bin/xcodebuild", args.map(|arg: std::borrow::Cow<str>| arg.into_owned())).developer(developer.map_or(Developer::Inherited, Developer::Folder)).unlimited();
-    let (abort, _) = AbortHandle::new_pair();
-    *kit.progress.export.lock().unwrap() = Some(abort.clone());
-    if kit.progress.is_stopped() {
-        abort.abort();
-    }
+    let call = Call::new("/usr/bin/xcodebuild", args.map(|arg: std::borrow::Cow<str>| arg.into_owned())).developer(developer).unlimited();
+    let abort = kit.progress.cancels();
     let mut events = kit.tools.follow(call, abort);
     let private = staging.path().to_string_lossy().into_owned();
     let mut problem = None;
@@ -258,7 +267,7 @@ pub async fn export(kit: &Kit, staging: &Staging, copy: &Path, options: &[u8], d
                 kit.progress.line(line);
             }
             Event::Done(Ok(())) => return Ok(folder),
-            Event::Done(Err(last)) => return Err(format!("The export failed. {}", problem.unwrap_or_else(|| last.replace(&private, "…")))),
+            Event::Done(Err(last)) => return Err(format!("The export failed. xcodebuild says {}", tool_words(&problem.unwrap_or_else(|| last.replace(&private, "…"))))),
         }
     }
     Err("The export ended without a result.".into())
@@ -271,13 +280,13 @@ pub enum Altool {
     Upload,
 }
 
-pub fn altool(action: Altool, file: &Path, apple_id: &str, provider: Option<&str>, password: &Secret) -> Call {
+pub fn altool(action: Altool, file: &Path, apple_id: &str, provider: Option<&str>, password: &Secret, developer: Developer) -> Call {
     let action = if action == Altool::Validate { "--validate-app" } else { "--upload-package" };
     let mut args = vec!["altool".to_owned(), action.into(), file.to_string_lossy().into_owned(), "--username".into(), apple_id.into()];
     if let Some(provider) = provider {
         args.extend(["--provider-public-id".into(), provider.into()]);
     }
-    let mut call = Call::new("/usr/bin/xcrun", args).unlimited();
+    let mut call = Call::new("/usr/bin/xcrun", args).developer(developer).unlimited();
     call.input = format!("{}\n", password.expose());
     call
 }
