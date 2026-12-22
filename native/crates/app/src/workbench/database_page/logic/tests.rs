@@ -117,6 +117,10 @@ fn the_inspector_lays_out_json_and_keeps_its_numbers() {
         pretty(r#" {"id":9007199254740993,"a":[1, 2.50],"e":{ },"l":[],"s":"\u0436 \"{,:"}"#),
         "{\n  \"id\": 9007199254740993,\n  \"a\": [\n    1,\n    2.50\n  ],\n  \"e\": {},\n  \"l\": [],\n  \"s\": \"ж \\\"{,:\"\n}"
     );
+    let deep = |levels: usize, inside: &str| "[".repeat(levels) + inside + &"]".repeat(levels);
+    let (nested, wide) = (deep(16384, ""), deep(127, &"1,".repeat(8192).replace(",", ",1,").trim_end_matches(',').to_owned()));
+    assert_eq!(pretty(&nested), nested);
+    assert_eq!(pretty(&wide), wide);
 }
 
 #[test]

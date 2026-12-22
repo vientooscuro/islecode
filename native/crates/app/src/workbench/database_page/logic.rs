@@ -331,7 +331,11 @@ pub(super) fn pretty(value: &Cell) -> String {
     if value.trim_start().starts_with(['{', '[']) && let Some(json) = reindent(value) { json } else { value.into() }
 }
 
+const MAX_DEPTH: usize = 128;
+const MAX_PRETTY: usize = 1 << 20;
+
 /// `JSON.stringify(JSON.parse(json), null, 2)`, but a number keeps the digits it has in the database.
+/// None past the limits: a cell of nested brackets would grow with the square of its length.
 fn reindent(json: &str) -> Option<String> {
     serde_json::from_str::<serde::de::IgnoredAny>(json).ok()?;
     let mut out = String::with_capacity(json.len() * 2);
@@ -342,6 +346,9 @@ fn reindent(json: &str) -> Option<String> {
     };
     let mut rest = json.trim_start();
     while let Some(c) = rest.chars().next() {
+        if depth > MAX_DEPTH || out.len() > MAX_PRETTY {
+            return None;
+        }
         let mut end = c.len_utf8();
         match c {
             '"' => {
