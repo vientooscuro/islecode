@@ -113,7 +113,7 @@ fn lldb_object_keyboard_navigation_preserves_the_command_draft(cx: &mut TestAppC
     wb.update_in(cx, |wb, window, _| assert!(wb.debug_console.focus.is_focused(window)));
     cx.simulate_keystrokes("right right");
     assert!(cx.debug_bounds("lldb-node-0-2").is_some());
-    cx.simulate_keystrokes("down ctrl-c");
+    cx.simulate_keystrokes(&crate::keybindings::primary_keys("down secondary-c"));
     wb.update(cx, |_, cx| assert_eq!(cx.read_from_clipboard().unwrap().text().unwrap(), "\"Havn\""));
     cx.simulate_keystrokes("left left");
     assert!(cx.debug_bounds("lldb-node-0-2").is_none());
