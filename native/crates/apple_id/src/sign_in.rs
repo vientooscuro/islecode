@@ -28,36 +28,47 @@ pub enum Progress {
     NeedsCode(SecondFactor),
 }
 
-/// One sign-in form. Nothing is retried by itself: repeated attempts lock an account.
+/// One sign-in form. No password check is repeated by itself: repeated attempts lock an account.
 pub struct SignIn {
     client: Client,
-    /// `scnt` and the session id of a refused first attempt, which Apple expects on the next one.
-    continuation: Option<(String, String)>,
 }
 
 impl SignIn {
     /// `previous` is a saved session, also an expired one: Apple then may trust this browser and ask for no code.
     pub fn new(transport: Arc<dyn Transport>, previous: Option<&Secret>) -> Self {
         let cookies = previous.and_then(Saved::parse).map_or_else(CookieJar::default, |saved| saved.cookies.trusted_browser());
-        SignIn { client: Client::new(transport, cookies), continuation: None }
+        SignIn { client: Client::new(transport, cookies) }
     }
 
     /// The password stays in this process: Apple gets a proof of it.
     pub fn start(&mut self, apple_id: &str, password: Secret) -> Result<Progress> {
-        let mut secret = Zeroizing::new([0; 32]);
-        getrandom::fill(&mut secret[..]).expect("the OS random source is readable");
-        self.start_with(apple_id, password, &secret)
+        self.start_with(apple_id, password, &mut || {
+            let mut secret = Zeroizing::new([0; 32]);
+            getrandom::fill(&mut secret[..]).expect("the OS random source is readable");
+            secret
+        })
     }
 
-    pub(crate) fn start_with(&mut self, apple_id: &str, password: Secret, secret: &[u8; 32]) -> Result<Progress> {
+    fn start_with(&mut self, apple_id: &str, password: Secret, secret: &mut dyn FnMut() -> Zeroizing<[u8; 32]>) -> Result<Progress> {
         let account = apple_id.trim();
         if account.is_empty() || password.expose().is_empty() {
             return Err(Error::WrongPassword);
         }
         let key = self.service_key()?;
         let hashcash = self.hashcash(&key)?;
-        let srp = srp::Client::new(secret);
-        let start = self.init(&key, account, srp.public())?;
+        let mut srp = srp::Client::new(&secret());
+        let mut answer = self.init(&key, account, srp.public(), None)?;
+        // Apple refuses the first start of some accounts and takes the next one, as its own page sends it: with a new key
+        // and the headers of the refusal. No proof of the password has left yet, so this counts as no attempt.
+        if is_repeat_asked(&answer) {
+            srp = srp::Client::new(&secret());
+            answer = self.init(&key, account, srp.public(), Some(&answer))?;
+        }
+        let start: Start = match answer.status {
+            200..300 => answer.json(START)?,
+            _ if is_repeat_asked(&answer) => return Err(Error::RepeatSignIn),
+            _ => return Err(refusal(&answer, START)),
+        };
         let proof = start.prove(&srp, account, &password).ok_or(Error::ProtocolChanged { step: START, status: None })?;
         drop(password);
 
@@ -115,23 +126,20 @@ impl SignIn {
         .ok_or_else(|| answer.unexpected(CHALLENGE))
     }
 
-    fn init(&mut self, key: &str, account: &str, public: &[u8]) -> Result<Start> {
+    fn init(&mut self, key: &str, account: &str, public: &[u8], refused: Option<&Response>) -> Result<Response> {
         let body = json!({ "a": BASE64_STANDARD.encode(public), "accountName": account, "protocols": ["s2k", "s2k_fo"] });
         let mut request = widget_request("signin/init", key, &body);
-        if let Some((scnt, session)) = self.continuation.take() {
-            request = request.header("scnt", scnt).header("X-Apple-ID-Session-Id", session);
+        for name in ["scnt", "X-Apple-ID-Session-Id"] {
+            if let Some(value) = refused.and_then(|refused| refused.header(name)) {
+                request = request.header(name, value);
+            }
         }
-        let answer = self.client.send(START, request)?;
-        if answer.is_success() {
-            return answer.json(START);
-        }
-        if answer.status == 400 && has_code(&answer, "-900007") {
-            let header = |name| answer.header(name).unwrap_or_default().to_owned();
-            self.continuation = Some((header("scnt"), header("X-Apple-ID-Session-Id")));
-            return Err(Error::RepeatSignIn);
-        }
-        Err(refusal(&answer, START))
+        self.client.send(START, request)
     }
+}
+
+fn is_repeat_asked(answer: &Response) -> bool {
+    answer.status == 400 && has_code(answer, "-900007")
 }
 
 #[derive(Deserialize)]
@@ -218,7 +226,7 @@ mod tests {
     }
 
     fn sign_in(script: &Arc<Script>) -> Result<Progress> {
-        SignIn::new(script.clone(), None).start_with(&format!(" {ACCOUNT} "), Secret::new(PASSWORD.to_owned()), &secret())
+        SignIn::new(script.clone(), None).start_with(&format!(" {ACCOUNT} "), Secret::new(PASSWORD.to_owned()), &mut || Zeroizing::new(secret()))
     }
 
     fn error(result: Result<Progress>) -> Error {
@@ -290,21 +298,27 @@ mod tests {
     }
 
     #[test]
-    fn a_refused_first_attempt_is_not_repeated_by_itself() {
-        let refused = body(400, json!({ "serviceErrors": [{ "code": "-900007" }] })).with("scnt", "s-1").with("X-Apple-ID-Session-Id", "id-1");
-        let script = Script::new(vec![service_key(), challenge(), ("POST", format!("{AUTH}/signin/init"), refused)]);
-        let mut sign_in = SignIn::new(script.clone(), None);
-        let password = || Secret::new(PASSWORD.to_owned());
-        assert_eq!(error(sign_in.start(ACCOUNT, password())), Error::RepeatSignIn);
-        assert_eq!(script.finish().len(), 3);
-
-        script.push(service_key());
-        script.push(challenge());
-        script.push(("POST", format!("{AUTH}/signin/init"), body(503, json!({}))));
-        assert_eq!(error(sign_in.start(ACCOUNT, password())), Error::ServiceUnavailable { step: START, status: 503 });
+    fn a_refused_start_is_repeated_once_with_a_new_key() {
+        let init = |answer| ("POST", format!("{AUTH}/signin/init"), answer);
+        let refused = || body(400, json!({ "serviceErrors": [{ "code": "-900007" }] })).with("scnt", "s-1").with("X-Apple-ID-Session-Id", "id-1");
+        let complete = body(401, json!({ "serviceErrors": [{ "code": "-20101" }] }));
+        let script = Script::new(vec![
+            service_key(),
+            challenge(),
+            init(refused()),
+            init(body(200, start_answer(S2K.iterations))),
+            ("POST", format!("{AUTH}/signin/complete?isRememberMeEnabled=false"), complete),
+        ]);
+        // The wrong password after it is not tried again.
+        assert_eq!(error(SignIn::new(script.clone(), None).start(ACCOUNT, Secret::new("wrong".to_owned()))), Error::WrongPassword);
         let requests = script.finish();
-        assert_eq!(requests[2].header("scnt"), Some("s-1"));
-        assert_eq!(requests[2].header("X-Apple-ID-Session-Id"), Some("id-1"));
+        assert_eq!((requests[2].header("scnt"), requests[3].header("scnt")), (None, Some("s-1")));
+        assert_eq!(requests[3].header("X-Apple-ID-Session-Id"), Some("id-1"));
+        assert_ne!(requests[2].json()["a"], requests[3].json()["a"]);
+
+        let script = Script::new(vec![service_key(), challenge(), init(refused()), init(refused())]);
+        assert_eq!(error(sign_in(&script)), Error::RepeatSignIn);
+        assert_eq!(script.finish().len(), 4);
     }
 
     #[test]
