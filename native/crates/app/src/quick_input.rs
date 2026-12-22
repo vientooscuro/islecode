@@ -125,6 +125,9 @@ pub enum Glyph {
     Icon(&'static str),
     /// A codicon in a color of the theme.
     Tinted(&'static str, &'static str),
+    /// The icon of the area of the command that accepting the row runs: looked up for the rows in sight, not for the
+    /// thousands of the palette at each key.
+    Command,
     /// The colors of the color theme with this settings id.
     Theme(String),
     /// Who the email belongs to.

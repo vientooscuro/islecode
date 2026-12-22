@@ -172,6 +172,12 @@ impl FileIconTheme {
         self.icon(self.definition_id("", language_id, kind)?, font_size, line_height, foreground)
     }
 
+    /// Whether the theme has an icon for the language or for such a file, not only the one of every file.
+    pub fn tells_apart(&self, path: &Path, language_id: &str, kind: ThemeKind) -> bool {
+        let id = self.definition_id(&path.to_string_lossy().to_lowercase(), language_id, kind);
+        id.is_some_and(|id| self.sections(kind).iter().all(|(section, _)| section.file.as_deref() != Some(id)))
+    }
+
     /// An icon of the theme that no file or folder is given, by its definition's id.
     pub fn named_icon(&self, id: &str, line_height: f32, foreground: Rgba) -> Option<Div> {
         self.definitions.contains_key(id).then(|| self.icon(id, 13., line_height, foreground)).flatten()

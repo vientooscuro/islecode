@@ -461,7 +461,7 @@ impl Workbench {
                 buttons,
                 keybinding: keybinding.map(|item| item.keybinding.iter().map(|chord| chord.key_caps()).collect()).unwrap_or_default(),
                 label_highlights: pick.label_highlights,
-                glyph: super::popover::command_icon(&pick.id).map(Glyph::Icon),
+                glyph: Some(Glyph::Command),
                 tooltip: pick.tooltip,
                 ..Item::default()
             }));

@@ -13,13 +13,13 @@ use serde_json::Value;
 use super::Workbench;
 use super::hover::{HoverContent, HoverOptions};
 use super::input_box_view::{InputId, InputLook};
+use super::quick_access::Accept;
 use super::quick_input_view::icon_at;
 use crate::commands::Outcome;
 use crate::filters::Matches;
 use crate::main_thread_quick_open::Owner;
 use crate::quick_input::{Event, Glyph, Header, Kind, Look, Popover, QuickInput, Row, Severity};
 use crate::theme::color_mix;
-pub(super) use glyph::command_icon;
 use placement::{EDGE, Edge};
 
 pub(super) const RADIUS: f32 = 14.;
@@ -46,6 +46,8 @@ const CHECK_INSET: f32 = 5.;
 const TOP: f32 = 48.;
 /// A list this short is a menu: its field shows once something is typed.
 const SHORT_LIST: usize = 8;
+/// What a long name leaves to the text after it.
+const LEAST_DESCRIPTION: f32 = 96.;
 /// The width of a letter of a name and of a second line, on the wide side.
 const LETTER: f32 = 7.3;
 const SMALL_LETTER: f32 = 6.5;
@@ -58,7 +60,7 @@ enum Field {
     Box,
     /// Open Quickly's.
     Large,
-    /// With checkboxes or buttons beside it: `quick_input_header`.
+    /// With checkboxes, OK or a button of its own beside it: `quick_input_header`.
     Header,
 }
 
@@ -220,8 +222,7 @@ impl Workbench {
     }
 
     fn popover_field_kind(&self, input: &QuickInput, look: Look, centered: bool) -> Field {
-        let beside = input.buttons.iter().any(|button| button.location == Some(2));
-        if input.can_select_many || input.ok == Some(true) || input.custom_label.is_some() || beside {
+        if input.can_select_many || input.ok == Some(true) || input.custom_label.is_some() {
             return Field::Header;
         }
         if input.kind != Kind::QuickPick {
@@ -229,7 +230,7 @@ impl Workbench {
         }
         // A picker whose owner fills it while the user types needs its field from the start.
         let filled_by_typing = matches!(self.quick_inputs.owner(input.id), Some(Owner::QuickAccess(_) | Owner::Session(_) | Owner::SimpleFileDialog(_)));
-        let inside = input.buttons.iter().any(|button| button.location == Some(3));
+        let inside = input.buttons.iter().any(|button| matches!(button.location, Some(2 | 3)));
         let short = look == Look::Menu && !input.typed && !input.busy && !filled_by_typing && !inside && (1..=SHORT_LIST).contains(&input.rows.len()) && input.input_box.value.is_empty();
         match centered && look != Look::Projects {
             _ if input.hide_input || short => Field::Hidden,
@@ -534,7 +535,7 @@ impl Workbench {
                         })),
                 )
             })
-            .children(input.buttons.iter().filter(|button| button.location == Some(3)).map(|button| self.quick_input_button(button, 20., cx)))
+            .children(input.buttons.iter().filter(|button| matches!(button.location, Some(2 | 3))).map(|button| self.quick_input_button(button, 22., cx)))
     }
 
     pub(super) fn popover_row(&self, input: &QuickInput, look: Look, position: usize, index: usize, window: &Window, cx: &mut Context<Self>) -> AnyElement {
@@ -672,7 +673,7 @@ impl Workbench {
     }
 
     /// The picture of a row: its own icon or file, else what stands for it.
-    fn row_picture(&self, row: &Row, label_icon: Option<&str>, size: f32, tones: &Tones) -> Option<AnyElement> {
+    fn row_picture(&self, input: i64, row: &Row, label_icon: Option<&str>, size: f32, tones: &Tones) -> Option<AnyElement> {
         let item = &row.item;
         let box_of = |child: AnyElement| div().size(px(size)).flex_none().flex().items_center().justify_center().child(child).into_any_element();
         if let Some(image) = item.icon_path.as_ref().filter(|_| item.icon.is_none()) {
@@ -688,12 +689,14 @@ impl Workbench {
         }
         if let Some(language) = &item.language_icon {
             // An icon theme knows a language by its files, few of them by its name too.
-            let sample = self.languages.extensions(language).first().map(|extension| std::path::PathBuf::from(format!("sample{extension}")));
-            let icon = self.file_icons.as_ref().and_then(|icons| match sample {
-                Some(file) => icons.file_icon(&file, language, self.theme.kind, 15., size, tones.muted),
-                None => icons.language_icon(language, self.theme.kind, 15., size, tones.muted),
+            let extension = self.languages.extensions(language).first().map_or("", |extension| *extension);
+            let file = std::path::PathBuf::from(format!("sample{extension}"));
+            let icons = self.file_icons.as_ref().filter(|icons| icons.tells_apart(&file, language, self.theme.kind));
+            let icon = icons.and_then(|icons| icons.file_icon(&file, language, self.theme.kind, 15., size, tones.muted));
+            return Some(match icon {
+                Some(icon) => box_of(icon.into_any_element()),
+                None => self.language_tile(language, size, tones.text, tones.focused).into_any_element(),
             });
-            return Some(box_of(icon.unwrap_or_else(div).into_any_element()));
         }
         let tile = |icon: &str, color: Option<Rgba>| match glyph::is_symbol_kind(icon) {
             true => glyph::symbol_tile(icon, size).into_any_element(),
@@ -705,6 +708,12 @@ impl Workbench {
         }
         Some(match item.glyph.as_ref()? {
             Glyph::Icon(icon) => tile(icon, self.tint_of(icon)),
+            Glyph::Command => {
+                let Some(Owner::QuickAccess(picks)) = self.quick_inputs.owner(input) else { return None };
+                let Some(Accept::Command { id, label }) = picks.get(item.handle as usize) else { return None };
+                let icon = glyph::command_icon(id, label);
+                tile(icon, self.tint_of(icon))
+            }
             Glyph::Tinted(icon, key) => tile(icon, self.theme.color(key)),
             Glyph::Avatar(email) => self.avatar_circle(email, &item.label, size).into_any_element(),
             Glyph::Theme(id) => self.theme_swatches(id, size)?.into_any_element(),
@@ -717,7 +726,7 @@ impl Workbench {
         let (label_icon, name, highlights) = split_icon(&item.label, &row.label_highlights);
         let detail = item.detail.as_ref().filter(|detail| !detail.is_empty());
         let size = if detail.is_some() { 28. } else { 22. };
-        let picture = self.row_picture(row, label_icon.as_deref(), size, tones);
+        let picture = self.row_picture(input.id, row, label_icon.as_deref(), size, tones);
         // The names stay in one column. The models of an agent have no pictures.
         let column = if input.shape.detail_letters > 0 { 28. } else { 22. };
         let picture = (input.shape.pictures || picture.is_some()).then(|| div().min_w(px(column)).flex_none().flex().justify_center().children(picture));
@@ -745,7 +754,7 @@ impl Workbench {
         let description = description.map(|text| {
             let line = small(text, &row.description_highlights).text_size(px(12.)).text_color(tones.muted).when(item.strikethrough, |text| text.line_through());
             // Values stand in a column at the end; a text follows the name and gives way to it.
-            if input.shape.short_descriptions { line.flex_none() } else { line.flex_1() }.debug_selector(|| "popover-description".into())
+            if input.shape.short_descriptions { line.flex_none() } else { line.flex_1().min_w(px(LEAST_DESCRIPTION)) }.debug_selector(|| "popover-description".into())
         });
         let values = input.shape.short_descriptions;
         let line = div().w_full().min_w_0().flex().items_center().gap(px(8.)).child(name.when(values && badge.is_none(), |name| name.flex_1())).children(badge).when(values && current, |line| line.child(div().flex_1())).children(description);
