@@ -13,6 +13,7 @@ fn source() -> Source {
         name: "Shop".into(),
         engine: "sqlite".into(),
         production: false,
+        alias: "db1".into(),
     }
 }
 
@@ -31,13 +32,13 @@ fn chat<'a>(folder: &Folder, cx: &'a mut TestAppContext) -> (Entity<Workbench>, 
 fn working(wb: &Entity<Workbench>, cx: &mut VisualTestContext) -> (String, Arc<AtomicBool>) {
     wb.update(cx, |wb, _| {
         let session = wb.agent_chat.active_mut();
-        session.source = Some(source());
+        session.sources = vec![source()];
         session.turns.push(Turn {
             question: "How many orders?".into(),
             ..Default::default()
         });
         let mut job = Job::new("Running");
-        job.source = Some(source().id);
+        job.sources = vec![source().id];
         let worker = job.cancel.clone();
         session.job = Some(job);
         let key = session.key.clone();
@@ -67,6 +68,7 @@ fn query(show: Value) -> Query {
     Query {
         text: "select name, total from orders".into(),
         item: None,
+        inputs: Vec::new(),
         show: serde_json::from_value(show).unwrap(),
     }
 }
@@ -78,7 +80,10 @@ fn rows() -> Value {
 fn send(wb: &Entity<Workbench>, turn: &(String, Arc<AtomicBool>), query: Query, cx: &mut VisualTestContext) -> Receiver<String> {
     let (reply, answer) = channel();
     let event = Event::Data {
-        request: DataRequest::Query(query),
+        request: DataRequest::Query {
+            query,
+            sources: vec![source().id],
+        },
         reply,
     };
     wb.update(cx, |wb, cx| wb.agent_message(&turn.0, &turn.1, Message::Event(event), cx));
@@ -143,7 +148,7 @@ fn each_consent_decides_what_the_agent_reads(cx: &mut TestAppContext) {
     wb.read_with(cx, |wb, _| {
         let session = wb.agent_chat.active();
         assert!(session.job.as_ref().unwrap().permission.is_none());
-        let prompt = session.data_prompt("next", &source());
+        let prompt = session.data_prompt("next");
         assert!(
             prompt.contains("select name, total") && !prompt.contains("secret"),
             "a follow-up brings the queries, not the rows"
@@ -190,7 +195,10 @@ fn a_private_failure_gives_the_agent_only_the_hint(cx: &mut TestAppContext) {
 
     let (reply, listed) = channel();
     let event = Event::Data {
-        request: DataRequest::Tables(String::new()),
+        request: DataRequest::Tables {
+            source: source().id,
+            filter: String::new(),
+        },
         reply,
     };
     wb.update(cx, |wb, cx| wb.agent_message(&turn.0, &turn.1, Message::Event(event), cx));
@@ -218,26 +226,26 @@ fn the_consent_and_the_turn_belong_to_one_source(cx: &mut TestAppContext) {
     // Neither the chip nor a picker changes the source while the agent works.
     click("agents-source-remove", cx);
     wb.update(cx, |wb, _| {
-        assert_eq!(wb.agent_chat.active().source, Some(source()));
+        assert_eq!(wb.agent_chat.active().sources, [source()]);
         assert!(wb.agent_chat.active_mut().notice.take().unwrap().contains("Stop the request"));
         wb.attach_agent_source(other.clone());
-        assert_eq!(wb.agent_chat.active().source, Some(source()));
+        assert_eq!(wb.agent_chat.active().sources, [source()]);
         assert!(wb.agent_chat.active_mut().notice.take().is_some());
     });
 
     // And if it changed all the same, the consent and the turn do not follow.
     wb.update(cx, |wb, _| {
         let session = wb.agent_chat.active_mut();
-        session.source = Some(other.clone());
-        assert!(!session.job.as_ref().unwrap().shares(&other));
+        session.sources = vec![other.clone()];
+        assert!(!session.job.as_ref().unwrap().shares(std::slice::from_ref(&other)));
     });
     let swapped = send(&wb, &turn, query(json!({})), cx);
     assert_eq!(swapped.try_recv().unwrap(), REMOVED);
-    wb.update(cx, |wb, _| wb.agent_chat.active_mut().source = Some(source()));
+    wb.update(cx, |wb, _| wb.agent_chat.active_mut().sources = vec![source()]);
 
-    wb.update(cx, |wb, _| wb.agent_chat.active_mut().job.as_mut().unwrap().share_rows = None);
+    wb.update(cx, |wb, _| wb.agent_chat.active_mut().job.as_mut().unwrap().share_rows.clear());
     let pending = propose(&wb, &host, &turn, query(json!({})), cx);
-    wb.update(cx, |wb, _| wb.agent_chat.active_mut().source = Some(other));
+    wb.update(cx, |wb, _| wb.agent_chat.active_mut().sources = vec![other]);
     click("agents-query-share", cx);
     assert_eq!(pending.try_recv().unwrap(), REMOVED);
     assert!(asked(&host).is_none(), "nothing runs");
@@ -249,7 +257,7 @@ fn a_production_source_shares_one_query_at_a_time(cx: &mut TestAppContext) {
     let (wb, host, cx) = chat(&folder, cx);
     let turn = working(&wb, cx);
     wb.update(cx, |wb, cx| {
-        wb.agent_chat.active_mut().source.as_mut().unwrap().production = true;
+        wb.agent_chat.active_mut().sources[0].production = true;
         cx.notify();
     });
     cx.run_until_parked();
@@ -281,7 +289,7 @@ fn installed(wb: &Entity<Workbench>, cx: &mut VisualTestContext) {
 fn state(wb: &Entity<Workbench>, cx: &mut VisualTestContext) -> (Option<String>, bool, Option<String>) {
     wb.read_with(cx, |wb, _| {
         let session = wb.agent_chat.active();
-        (session.source.as_ref().map(|s| s.id.clone()), session.connecting.is_some(), session.notice.clone())
+        (session.sources.first().map(|s| s.id.clone()), session.connecting.is_some(), session.notice.clone())
     })
 }
 
@@ -388,7 +396,7 @@ fn a_missing_source_reconnects_from_its_notice(cx: &mut TestAppContext) {
     let (wb, host, cx) = chat(&folder, cx);
     wb.update(cx, |wb, cx| {
         let session = wb.agent_chat.active_mut();
-        session.source = Some(source());
+        session.sources = vec![source()];
         session.input.insert(None, "How many orders?");
         wb.send_agent_message(cx);
     });
@@ -457,7 +465,7 @@ fn a_question_from_the_databases_panel_only_fills_a_draft(cx: &mut TestAppContex
         let session = wb.agent_chat.active();
         assert_eq!(session.input.value, "Why so few orders?");
         assert_eq!(session.input.selection, (18, 18), "the caret is at the end");
-        assert!(session.source.as_ref().unwrap().production);
+        assert!(session.sources[0].production);
         assert!(session.job.is_none() && !session.loading && session.turns.is_empty());
     });
     assert_eq!(chats(cx), 1, "an empty chat is used");
@@ -528,11 +536,11 @@ fn a_stop_a_timeout_or_a_removed_source_ends_the_query(cx: &mut TestAppContext) 
     assert!(slow.try_recv().unwrap().contains("in time"));
 
     let (removed, _, reply) = start(cx);
-    wb.update(cx, |wb, _| wb.agent_chat.active_mut().source = None);
+    wb.update(cx, |wb, _| wb.agent_chat.active_mut().sources.clear());
     let _ = reply.send(Ok(rows()));
     cx.run_until_parked();
     assert_eq!(removed.try_recv().unwrap(), REMOVED);
-    wb.update(cx, |wb, _| wb.agent_chat.active_mut().source = Some(source()));
+    wb.update(cx, |wb, _| wb.agent_chat.active_mut().sources = vec![source()]);
 
     let (stopped, request, reply) = start(cx);
     wb.update(cx, |wb, cx| wb.stop_active_agent(cx));
@@ -584,7 +592,7 @@ fn a_stale_source_is_reported_instead_of_sent(cx: &mut TestAppContext) {
     let (wb, host, cx) = chat(&folder, cx);
     wb.update(cx, |wb, cx| {
         let session = wb.agent_chat.active_mut();
-        session.source = Some(source());
+        session.sources = vec![source()];
         session.input.insert(None, "How many orders?");
         wb.send_agent_message(cx);
         assert!(wb.agent_chat.active().loading);
@@ -602,7 +610,7 @@ fn a_stale_source_is_reported_instead_of_sent(cx: &mut TestAppContext) {
     });
     cx.run_until_parked();
     click("agents-source-remove", cx);
-    assert!(wb.read_with(cx, |wb, _| wb.agent_chat.active().source.is_none()));
+    assert!(wb.read_with(cx, |wb, _| wb.agent_chat.active().sources.is_empty()));
     assert!(shown(cx, "agents-source").is_none());
 }
 
@@ -620,7 +628,7 @@ fn add_context_lists_the_connected_databases(cx: &mut TestAppContext) {
     cx.simulate_input("Add Data Source · SQLite");
     cx.simulate_keystrokes("enter");
     cx.run_until_parked();
-    assert_eq!(wb.read_with(cx, |wb, _| wb.agent_chat.active().source.clone()), Some(source()));
+    assert_eq!(wb.read_with(cx, |wb, _| wb.agent_chat.active().sources.clone()), [source()]);
     assert!(shown(cx, "agents-source").is_some());
 }
 
@@ -648,7 +656,7 @@ fn rows_queries_and_sources_are_never_stored(cx: &mut TestAppContext) {
         wb.restore_agent_sessions();
         wb.load_agent_history();
         assert_eq!(wb.agent_chat.active().turns.len(), 1);
-        assert!(wb.agent_chat.active().source.is_none());
+        assert!(wb.agent_chat.active().sources.is_empty());
     });
     assert_eq!(cards(&wb, cx), 0);
 }
@@ -800,4 +808,187 @@ fn a_long_query_is_broken_for_the_eye_and_copied_as_it_was(cx: &mut TestAppConte
     cx.simulate_mouse_up(corner, gpui::MouseButton::Left, Default::default());
     cx.run_until_parked();
     assert_eq!(wb.read_with(cx, |wb, _| wb.text_selection.to_text()), text);
+}
+
+fn people() -> Source {
+    Source {
+        id: "login-2".into(),
+        name: "People".into(),
+        engine: "postgres".into(),
+        production: false,
+        alias: String::new(),
+    }
+}
+
+/// `working` with a second database.
+fn working_with_two(wb: &Entity<Workbench>, cx: &mut VisualTestContext) -> (String, Arc<AtomicBool>) {
+    let turn = working(wb, cx);
+    wb.update(cx, |wb, _| {
+        let session = wb.agent_chat.active_mut();
+        session.aliases = 1;
+        session.add_source(people()).unwrap();
+        session.job.as_mut().unwrap().sources.push(people().id);
+    });
+    turn
+}
+
+fn joined() -> Query {
+    let input = |name: &str, source: usize, text: &str| agent_runtime::Input {
+        name: name.into(),
+        source,
+        text: text.into(),
+        item: None,
+    };
+    Query {
+        text: "select people.name as Name, sum(total) as Total from people join orders on person = people.id group by 1".into(),
+        inputs: vec![
+            input("orders", 0, "select person, total from orders"),
+            input("people", 1, "select id, name from people"),
+        ],
+        ..query(json!({ "title": "Orders by Person", "view": "bar" }))
+    }
+}
+
+fn join(wb: &Entity<Workbench>, turn: &(String, Arc<AtomicBool>), cx: &mut VisualTestContext) -> Receiver<String> {
+    let (reply, answer) = channel();
+    let request = DataRequest::Query {
+        query: joined(),
+        sources: vec![source().id, people().id],
+    };
+    let event = Message::Event(Event::Data { request, reply });
+    wb.update(cx, |wb, cx| wb.agent_message(&turn.0, &turn.1, event, cx));
+    answer
+}
+
+fn joined_rows() -> Value {
+    let mut rows = rows();
+    rows["inputs"] = json!([{ "name": "orders", "rows": 50_000, "truncated": true }, { "name": "people", "rows": 40, "truncated": false }]);
+    rows
+}
+
+#[gpui::test]
+fn a_chat_holds_four_sources_with_an_alias_each(cx: &mut TestAppContext) {
+    let folder = Folder::new("agent-data-four");
+    let (wb, _host, cx) = chat(&folder, cx);
+    let named = |index: usize| Source {
+        id: format!("login-{index}"),
+        name: format!("Shop {index} at db.internal"),
+        ..people()
+    };
+    wb.update(cx, |wb, cx| {
+        for index in 1..=5 {
+            wb.attach_agent_source(named(index));
+        }
+        let session = wb.agent_chat.active_mut();
+        assert_eq!(session.sources.iter().map(|s| s.alias.as_str()).collect::<Vec<_>>(), ["db1", "db2", "db3", "db4"]);
+        assert!(session.notice.take().unwrap().contains("up to 4"));
+        cx.notify();
+    });
+    cx.run_until_parked();
+    click("agents-source-remove-1", cx);
+    wb.update(cx, |wb, _| {
+        wb.attach_agent_source(named(6));
+        wb.attach_agent_source(Source { id: "again".into(), ..named(3) });
+        let session = wb.agent_chat.active();
+        let kept: Vec<_> = session.sources.iter().map(|s| (s.id.as_str(), s.alias.as_str())).collect();
+        assert_eq!(kept, [("login-1", "db1"), ("again", "db3"), ("login-4", "db4"), ("login-6", "db5")], "an alias is never given twice");
+    });
+}
+
+#[gpui::test]
+fn a_join_is_one_approval_over_all_of_its_queries(cx: &mut TestAppContext) {
+    let folder = Folder::new("agent-data-join");
+    let (wb, host, cx) = chat(&folder, cx);
+    let turn = working_with_two(&wb, cx);
+    let private = join(&wb, &turn, cx);
+    let checked = respond(&host, "check", json!({}), cx);
+    assert_eq!(checked["inputs"][1], json!({ "name": "people", "source": "login-2", "text": "select id, name from people" }));
+    for block in ["agents-query", "agents-query-1", "agents-query-2"] {
+        assert!(shown(cx, block).is_some(), "{block}");
+    }
+    click("agents-query-show", cx);
+    let request = respond(&host, "combine", joined_rows(), cx);
+    assert_eq!((request["limit"].as_u64(), request["inputs"].as_array().unwrap().len()), (Some(1000), 2));
+    assert!(request.get("source").is_none());
+    let feedback = private.try_recv().unwrap();
+    assert!(!feedback.contains("secret") && feedback.contains("orders cut at 50,000 rows"), "{feedback}");
+    assert!(shown(cx, "agents-card-warning").is_some());
+    wb.read_with(cx, |wb, _| {
+        let session = wb.agent_chat.active();
+        let prompt = session.data_prompt("next");
+        assert!(prompt.contains("people from db2: select id") && !prompt.contains("People"), "{prompt}");
+    });
+
+    // The consent for the turn is each source's, so a query of one of them follows it and a join needs both.
+    let shared = join(&wb, &turn, cx);
+    respond(&host, "check", json!({}), cx);
+    click("agents-query-share-turn", cx);
+    respond(&host, "combine", joined_rows(), cx);
+    assert!(shared.try_recv().unwrap().contains("secret-ann"));
+    let single = propose(&wb, &host, &turn, query(json!({})), cx);
+    respond(&host, "query", rows(), cx);
+    assert!(single.try_recv().unwrap().contains("secret-ann"));
+
+    wb.update(cx, |wb, _| {
+        let session = wb.agent_chat.active_mut();
+        session.job.as_mut().unwrap().share_rows = vec![source().id];
+        session.sources[1].production = true;
+    });
+    let production = join(&wb, &turn, cx);
+    respond(&host, "check", json!({}), cx);
+    assert!(shown(cx, "agents-query-production").is_some() && shown(cx, "agents-query-share-turn").is_none());
+
+    // One removed source ends the join, the other goes on.
+    wb.update(cx, |wb, _| drop(wb.agent_chat.active_mut().sources.pop()));
+    click("agents-query-share", cx);
+    assert_eq!(production.try_recv().unwrap(), REMOVED);
+    assert_eq!(join(&wb, &turn, cx).try_recv().unwrap(), REMOVED);
+    let _alone = propose(&wb, &host, &turn, query(json!({})), cx);
+}
+
+#[gpui::test]
+fn a_join_may_take_longer_and_one_missing_source_stops_the_message(cx: &mut TestAppContext) {
+    let folder = Folder::new("agent-data-slow");
+    let (wb, host, cx) = chat(&folder, cx);
+    let turn = working_with_two(&wb, cx);
+    let slow = join(&wb, &turn, cx);
+    respond(&host, "check", json!({}), cx);
+    click("agents-query-show", cx);
+    let (_, _reply) = asked(&host).unwrap();
+    cx.executor().advance_clock(Duration::from_secs(70));
+    cx.run_until_parked();
+    assert_eq!(slow.try_recv(), Err(TryRecvError::Empty));
+    cx.executor().advance_clock(Duration::from_secs(25));
+    cx.run_until_parked();
+    assert_eq!(slow.try_recv().unwrap(), format!("Query failed: {LATE}"));
+    assert_eq!(asked(&host).unwrap().0["type"], "cancel");
+
+    wb.update(cx, |wb, cx| {
+        let session = wb.agent_chat.active_mut();
+        session.job = None;
+        session.input.set_value("How many?".into());
+        wb.send_agent_message(cx);
+    });
+    respond(&host, "sources", json!({ "sources": [{ "id": "login-1", "name": "Shop", "engine": "sqlite" }] }), cx);
+    wb.read_with(cx, |wb, _| {
+        let session = wb.agent_chat.active();
+        assert!(session.job.is_none() && session.can_reconnect());
+        assert_eq!(session.notice.as_deref(), Some("Reconnect People or remove it."));
+    });
+}
+
+#[gpui::test]
+fn a_connection_waits_for_the_person_and_not_for_a_clock(cx: &mut TestAppContext) {
+    let folder = Folder::new("agent-data-patient");
+    let (wb, host, cx) = chat(&folder, cx);
+    installed(&wb, cx);
+    let saved = Source { id: "s1".into(), ..source() };
+    wb.update_in(cx, |wb, window, cx| wb.connect_agent_source(saved, true, None, window, cx));
+    cx.run_until_parked();
+    let _reply = std::iter::from_fn(|| asked(&host)).find(|(request, _)| request["type"] == "connect").unwrap();
+    cx.executor().advance_clock(Duration::from_secs(3600));
+    cx.run_until_parked();
+    assert!(state(&wb, cx).1);
+    click("agents-connecting-remove", cx);
+    assert_eq!(state(&wb, cx), (None, false, None));
 }

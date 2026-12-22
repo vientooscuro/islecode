@@ -2,6 +2,7 @@
 //! The outer list measures a turn once, so a card's height follows from its data alone.
 use super::super::{HoverContent, HoverOptions, list_scroll::ListId, panel::text_width};
 use super::card::{Card, Figure, Loaded, Plot, State, compact, grouped, one_line};
+use super::query_view::{blocks, query_text};
 use super::*;
 use crate::menus::MenuAction;
 use gpui::{
@@ -76,8 +77,8 @@ impl Workbench {
         if let Command::Query = command {
             let detail = Attachment {
                 label: format!("Query · {}", card.query.show.title),
-                text: card.query.text.clone().into(),
-                query: super::query_view::blocks(&card.query, &card.source),
+                text: query_text(&card.query, &card.sources).into(),
+                query: blocks(&card.query, &card.sources),
             };
             self.agent_chat.active_mut().detail = Some(detail);
             cx.notify();
@@ -130,8 +131,8 @@ impl Workbench {
         let muted = self.foreground_or("descriptionForeground");
         let title: SharedString = card.query.show.title.clone().into();
         let summary = match &card.state {
-            _ if card.running => format!("{} · Running…", card.source.name),
-            State::Released => format!("{} · Rows released to save memory", card.source.name),
+            _ if card.running => format!("{} · Running…", card.source_names()),
+            State::Released => format!("{} · Rows released to save memory", card.source_names()),
             State::Ready(loaded) => {
                 let rows = &loaded.rows;
                 let count = grouped(&rows.count.to_string());
@@ -141,7 +142,7 @@ impl Workbench {
                     (false, _) => format!("{count} rows"),
                 };
                 let access = if card.shared { "Shared" } else { "Private" };
-                format!("{} · {count} · {} · {access}", card.source.name, seconds(rows.elapsed))
+                format!("{} · {count} · {} · {access}", card.source_names(), seconds(rows.elapsed))
             }
         };
         let mut header = div().flex().flex_none().items_center().gap(px(2.)).pl(px(10.)).pr(px(4.)).py(px(5.)).child(
@@ -203,7 +204,24 @@ impl Workbench {
             .border_color(self.color("editorWidget.border"))
             .bg(self.color("editorWidget.background"))
             .child(header)
+            .children(card.loaded().and_then(|loaded| loaded.warning()).map(|warning| self.agent_card_warning(warning)))
             .children(body)
+    }
+
+    fn agent_card_warning(&self, warning: String) -> Div {
+        let color = self.foreground_or("editorWarning.foreground");
+        div()
+            .debug_selector(|| "agents-card-warning".into())
+            .flex()
+            .items_center()
+            .gap_1()
+            .px(px(8.))
+            .pb(px(5.))
+            .text_size(px(11.))
+            .line_height(px(15.))
+            .text_color(color)
+            .child(self.icon("warning", 15., 12., color))
+            .child(div().min_w_0().child(warning))
     }
 
     fn agent_card_numbers(&self, entries: &[(SharedString, SharedString)]) -> Div {

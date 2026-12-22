@@ -10,6 +10,7 @@ fn database(name: &str, production: bool) -> Source {
         name: name.into(),
         engine: "postgres".into(),
         production,
+        alias: String::new(),
     }
 }
 

@@ -1,5 +1,5 @@
-//! The data source of a chat: which databases there are, how one is attached, connected or replaced, and its chip.
-//! `data.rs` asks the attached source.
+//! The data sources of a chat: which databases there are, how one is attached or connected, and its chip.
+//! `data.rs` asks the attached sources.
 use super::super::{HoverContent, HoverOptions};
 use super::actions::Pick;
 use super::card::one_line;
@@ -9,14 +9,12 @@ use agent_runtime::Source;
 use futures::future::{Either, select};
 use gpui::{Div, Role, Stateful};
 use serde_json::{Value, json};
-use std::time::Duration;
 
 const OPEN: &str = "rscode.databases.open";
-/// The user types a password meanwhile.
-const CONNECT_TIMEOUT: Duration = Duration::from_secs(10 * 60);
+pub(super) const MAX_SOURCES: usize = 4;
 const MAX_DRAFT: usize = 16 * 1024;
 const SHARED: &str = "Shared chats cannot use a data source. Start a private chat with New Chat.";
-const BUSY: &str = "Stop the request before you change its data source.";
+const BUSY: &str = "Stop the request before you change its data sources.";
 const UNTRUSTED: &str = "Trust the workspace before adding a data source.";
 
 #[derive(Clone, Debug, Default)]
@@ -60,6 +58,7 @@ fn parse(value: &Value) -> Option<Source> {
         name: one_line(text("name", 1024)?, 80),
         engine: engine.to_owned(),
         production: production == true,
+        alias: String::new(),
     })
 }
 
@@ -82,13 +81,37 @@ impl Session {
         }
     }
 
+    /// Adds a database, or takes the new login of one that is there. The reason why not, else.
+    pub(super) fn add_source(&mut self, mut source: Source) -> Result<(), String> {
+        let known = self.sources.iter().position(|attached| attached.id == source.id);
+        if let Some(index) = known.or_else(|| self.sources.iter().position(|attached| attached.same(&source))) {
+            source.alias = std::mem::take(&mut self.sources[index].alias);
+            self.sources[index] = source;
+            return Ok(());
+        }
+        if self.sources.len() >= MAX_SOURCES {
+            return Err(format!("A chat holds up to {MAX_SOURCES} data sources. Remove one to add {}.", source.name));
+        }
+        self.aliases += 1;
+        source.alias = format!("db{}", self.aliases);
+        self.sources.push(source);
+        Ok(())
+    }
+
+    /// The attached sources with these ids, `None` when one is gone.
+    pub(super) fn attached(&self, ids: &[String]) -> Option<Vec<Source>> {
+        ids.iter()
+            .map(|id| self.sources.iter().find(|source| source.id == *id).cloned())
+            .collect()
+    }
+
     /// A new chat nobody touched.
     fn blank(&self) -> bool {
         self.available()
             && self.turns.is_empty()
             && self.input.value.is_empty()
             && self.attachments.is_empty()
-            && self.source.is_none()
+            && self.sources.is_empty()
             && self.connecting.is_none()
             && self.root.is_none()
             && self.shared.is_none()
@@ -150,30 +173,30 @@ impl Workbench {
             session.notice = Some(reason.into());
             return;
         }
-        session.source = Some(source);
-        session.connecting = None;
-        session.notice = None;
+        session.notice = session.add_source(source).err();
     }
 
-    fn remove_agent_source(&mut self) {
+    fn remove_agent_source(&mut self, id: &str) {
         let session = self.agent_chat.active_mut();
         if session.job.is_some() {
             session.notice = Some(BUSY.into());
             return;
         }
-        session.source = None;
+        session.sources.retain(|source| source.id != id);
         session.notice = None;
     }
 
     /// The picker's rows for data, a way to the Databases panel when there is nothing else.
     pub(super) fn agent_data_rows(&self, sources: Sources) -> Vec<(String, String, Choice)> {
+        let attached = &self.agent_chat.active().sources;
+        let new = |source: &Source| !attached.iter().any(|known| known.id == source.id || known.same(source));
         let production = |source: &Source| if source.production { " · Production" } else { "" };
         let mut rows = Vec::new();
-        for source in sources.connected {
+        for source in sources.connected.into_iter().filter(new) {
             let detail = format!("Add Data Source · {}{}", source.engine_label(), production(&source));
             rows.push((source.name.clone(), detail, Choice::Attach(source)));
         }
-        for source in sources.saved {
+        for source in sources.saved.into_iter().filter(new) {
             let detail = format!("Connect and Add · {}{}", source.engine_label(), production(&source));
             rows.push((source.name.clone(), detail, Choice::Connect(source)));
         }
@@ -197,8 +220,11 @@ impl Workbench {
         if session.loading {
             return;
         }
+        let full = format!("A chat holds up to {MAX_SOURCES} data sources. Remove one to add another.");
         let refusal = if !self.workspace_trust.is_trusted() {
             Some(UNTRUSTED)
+        } else if session.sources.len() >= MAX_SOURCES {
+            Some(full.as_str())
         } else if !self.databases_available() {
             Some("The Databases extension is not available.")
         } else {
@@ -262,17 +288,13 @@ impl Workbench {
                 };
                 wanted = found;
             }
-            let request = wb.update(cx, |wb, cx| {
+            let request = wb.update(cx, |wb, _| {
                 let waits = wb.agent_chat.chats.iter().any(|s| s.connecting.as_ref().is_some_and(|c| c.id == id));
-                (waits && wb.workspace_trust.is_trusted()).then(|| {
-                    (
-                        wb.call_agent_data(json!({ "type": "connect", "saved": wanted.id })),
-                        cx.background_executor().timer(CONNECT_TIMEOUT),
-                    )
-                })
+                (waits && wb.workspace_trust.is_trusted()).then(|| wb.call_agent_data(json!({ "type": "connect", "saved": wanted.id })))
             });
-            let Ok(Some((reply, limit))) = request else { return };
-            let result = match answer(reply, limit).await {
+            let Ok(Some(reply)) = request else { return };
+            // It waits for a password, so only the person ends it.
+            let result = match answer(reply, futures::future::pending()).await {
                 Ok(reply) if reply["cancelled"] == true => Ok(None),
                 Ok(reply) => parse(&reply["source"]).map(Some).ok_or_else(|| "The database connection is unavailable.".to_owned()),
                 Err(failure) => Err(failure.into_texts().0),
@@ -307,7 +329,7 @@ impl Workbench {
                 Some(card) => self.run_agent_card(card, cx),
                 None => match session.source_lock() {
                     Some(reason) => session.notice = Some(reason.into()),
-                    None => session.source = Some(source),
+                    None => session.notice = session.add_source(source).err(),
                 },
             },
             Err(error) => session.notice = Some(error),
@@ -356,10 +378,11 @@ impl Workbench {
     }
 
     /// The mark of a source whose rows deserve a second look, in the theme's warning color.
-    pub(super) fn agent_production_label(&self, id: &'static str) -> Div {
+    pub(super) fn agent_production_label(&self, id: impl Into<SharedString>) -> Div {
+        let id = id.into();
         let color = self.foreground_or("editorWarning.foreground");
         div()
-            .debug_selector(move || id.into())
+            .debug_selector(move || id.to_string())
             .flex_none()
             .px(px(5.))
             .rounded(px(self.ui_radius(2.)))
@@ -387,7 +410,7 @@ impl Workbench {
             .when_some(self.theme.color("contrastBorder"), |chip, border| chip.border_1().border_color(border))
     }
 
-    pub(super) fn agent_source_chip(&self, source: &Source, cx: &mut Context<Self>) -> Div {
+    pub(super) fn agent_source_chip(&self, index: usize, source: &Source, cx: &mut Context<Self>) -> Div {
         let label: SharedString = format!("{} · {}", source.name, source.engine_label()).into();
         let mut help = format!("{label}\nThe agent can read table names and columns. It asks before each query.");
         let mut name = format!("Data Source · {label}");
@@ -397,11 +420,16 @@ impl Workbench {
         }
         let locked = self.agent_chat.active().job.is_some();
         let hint = if locked { BUSY } else { "Remove Data Source" };
+        let part = |name: &str| SharedString::from(if index == 0 { name.to_owned() } else { format!("{name}-{index}") });
+        let (chip, removed) = (part("agents-source"), source.id.clone());
         self.agent_chip()
             .child(
                 div()
-                    .id("agents-source")
-                    .debug_selector(|| "agents-source".into())
+                    .id(chip.clone())
+                    .debug_selector({
+                        let chip = chip.clone();
+                        move || chip.to_string()
+                    })
                     .role(Role::Label)
                     .aria_label(name)
                     .flex()
@@ -410,13 +438,13 @@ impl Workbench {
                     .min_w_0()
                     .child(self.icon("database", 18., 14., self.foreground_or("textLink.foreground")))
                     .child(div().min_w_0().max_w(px(200.)).truncate().child(label))
-                    .children(source.production.then(|| self.agent_production_label("agents-source-production")))
-                    .child(self.hover_target("agents-source", HoverContent::Text(help), HoverOptions::element())),
+                    .children(source.production.then(|| self.agent_production_label(part("agents-source-production"))))
+                    .child(self.hover_target(chip, HoverContent::Text(help), HoverOptions::element())),
             )
             .child(
-                self.agent_chip_remove("agents-source-remove", "Remove Data Source", hint, locked)
-                    .on_click(cx.listener(|wb, _, _, cx| {
-                        wb.remove_agent_source();
+                self.agent_chip_remove(part("agents-source-remove"), "Remove Data Source", hint, locked)
+                    .on_click(cx.listener(move |wb, _, _, cx| {
+                        wb.remove_agent_source(&removed);
                         cx.notify();
                     })),
             )
@@ -441,7 +469,7 @@ impl Workbench {
                     .child(div().min_w_0().max_w(px(240.)).truncate().child(label)),
             )
             .child(
-                self.agent_chip_remove("agents-connecting-remove", "Stop Waiting", "Stop Waiting", false)
+                self.agent_chip_remove("agents-connecting-remove".into(), "Stop Waiting", "Stop Waiting", false)
                     .on_click(cx.listener(|wb, _, _, cx| {
                         wb.agent_chat.active_mut().connecting = None;
                         cx.notify();
@@ -449,12 +477,15 @@ impl Workbench {
             )
     }
 
-    fn agent_chip_remove(&self, id: &'static str, label: &'static str, hint: &'static str, disabled: bool) -> Stateful<Div> {
+    fn agent_chip_remove(&self, id: SharedString, label: &'static str, hint: &'static str, disabled: bool) -> Stateful<Div> {
         let hover = self.color("toolbar.hoverBackground");
         let color = self.foreground_or(if disabled { "disabledForeground" } else { "foreground" });
         div()
-            .id(id)
-            .debug_selector(move || id.into())
+            .id(id.clone())
+            .debug_selector({
+                let id = id.clone();
+                move || id.to_string()
+            })
             .role(Role::Button)
             .aria_label(label)
             .aria_disabled(disabled)

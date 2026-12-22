@@ -1,6 +1,7 @@
 //! The rows of one agent query, held in memory only: their compact storage, the exports, the chart they can draw
 //! and what the agent learns about them.
 use super::super::agent_runtime::{Query, Source, ViewKind};
+use super::query_view::source_names;
 use gpui::{SharedString, UniformListScrollHandle};
 use serde_json::{Value, json};
 use std::{
@@ -59,8 +60,16 @@ pub(super) enum Figure {
     Stat(Vec<(SharedString, SharedString)>),
 }
 
+/// The rows a joined query read from one of its inputs.
+pub(super) struct Read {
+    pub name: String,
+    pub count: u64,
+    pub truncated: bool,
+}
+
 pub(super) struct Loaded {
     pub rows: Rows,
+    pub inputs: Vec<Read>,
     pub figure: Option<Figure>,
     /// Why the rows show as a table instead of the figure the agent asked for.
     fallback: Option<&'static str>,
@@ -75,7 +84,8 @@ pub(super) enum State {
 pub(super) struct Card {
     pub id: u64,
     pub query: Arc<Query>,
-    pub source: Source,
+    /// One, or those of the inputs, which name them by their place.
+    pub sources: Vec<Source>,
     pub state: State,
     pub shared: bool,
     pub figure: bool,
@@ -401,14 +411,30 @@ pub(super) fn grouped(text: &str) -> String {
 
 impl Loaded {
     pub fn new(reply: Value, query: &Query) -> Result<Self, String> {
+        let read = |input: &Value| {
+            Some(Read {
+                name: one_line(input["name"].as_str()?, 63),
+                count: input["rows"].as_u64()?,
+                truncated: input["truncated"] == true,
+            })
+        };
+        let inputs = reply["inputs"].as_array().into_iter().flatten().take(6).filter_map(read).collect();
         let rows = Rows::parse(reply)?;
         let figure = (query.show.view != ViewKind::Table).then(|| rows.figure(query));
         let fallback = figure.as_ref().and_then(|figure| figure.as_ref().err().copied());
         Ok(Self {
             rows,
+            inputs,
             figure: figure.and_then(Result::ok),
             fallback,
         })
+    }
+
+    /// Why the numbers may be too small: an input that reached its limit.
+    pub fn warning(&self) -> Option<String> {
+        let cut = self.inputs.iter().filter(|input| input.truncated);
+        let cut: Vec<_> = cut.map(|input| format!("{} cut at {} rows", input.name, grouped(&input.count.to_string()))).collect();
+        (!cut.is_empty()).then(|| format!("{}, totals may be wrong", cut.join(", ")))
     }
 
     fn bytes(&self) -> usize {
@@ -443,6 +469,13 @@ impl Loaded {
         if let Some(reason) = self.fallback {
             reply["note"] = format!("Shown as a table because {reason}.").into();
         }
+        if !self.inputs.is_empty() {
+            let read = |input: &Read| json!({ "name": input.name, "row_count": input.count, "cut": input.truncated });
+            reply["inputs"] = self.inputs.iter().map(read).collect();
+        }
+        if let Some(warning) = self.warning() {
+            reply["warning"] = format!("{warning}. Filter or aggregate more inside the input, or tell the user.").into();
+        }
         if !share {
             reply["values"] = "Private. The user sees them in the card. Refer to the card and do not guess values.".into();
             return reply.to_string();
@@ -471,12 +504,12 @@ impl Loaded {
 }
 
 impl Card {
-    pub fn new(query: Arc<Query>, source: Source, loaded: Arc<Loaded>, shared: bool) -> Self {
+    pub fn new(query: Arc<Query>, sources: Vec<Source>, loaded: Arc<Loaded>, shared: bool) -> Self {
         let id = next_id();
         Self {
             id,
             query,
-            source,
+            sources,
             figure: loaded.figure.is_some(),
             state: State::Ready(loaded),
             shared,
@@ -495,8 +528,12 @@ impl Card {
         }
     }
 
-    pub fn replace(&mut self, source: Source, loaded: Arc<Loaded>) {
-        self.source = source;
+    pub fn source_names(&self) -> String {
+        source_names(&self.sources)
+    }
+
+    pub fn replace(&mut self, sources: Vec<Source>, loaded: Arc<Loaded>) {
+        self.sources = sources;
         self.figure = loaded.figure.is_some() && (self.figure || self.loaded().is_none_or(|old| old.figure.is_none()));
         self.state = State::Ready(loaded);
         self.shared = false;
@@ -529,6 +566,7 @@ mod tests {
         Query {
             text: "select 1".into(),
             item: None,
+            inputs: Vec::new(),
             show: serde_json::from_value(show).unwrap(),
         }
     }
@@ -543,6 +581,7 @@ mod tests {
             name: "Shop".into(),
             engine: "sqlite".into(),
             production: false,
+            alias: "db1".into(),
         }
     }
 
@@ -640,12 +679,12 @@ mod tests {
         let many = Rows::parse(reply(&["a"], (0..1200).map(|i| json!([i.to_string()])).collect())).unwrap();
         assert!(many.count == MAX_ROWS && many.truncated);
 
-        let card = |bytes| Card::new(Arc::new(query(json!({}))), source(), Arc::new(big(bytes)), false);
+        let card = |bytes| Card::new(Arc::new(query(json!({}))), vec![source()], Arc::new(big(bytes)), false);
         let mut cards: Vec<_> = (0..14).map(|_| card(10)).collect();
         release(cards.iter_mut());
         let kept = |cards: &[Card]| cards.iter().map(|card| card.loaded().is_some()).collect::<Vec<_>>();
         assert_eq!(kept(&cards), [vec![false; 2], vec![true; 12]].concat());
-        cards[0].replace(source(), Arc::new(big(10)));
+        cards[0].replace(vec![source()], Arc::new(big(10)));
         release(cards.iter_mut());
         assert!(cards[0].loaded().is_some() && cards[2].loaded().is_none(), "a card run again is the newest");
         let mut heavy: Vec<_> = (0..3).map(|_| card(3 * 1024 * 1024)).collect();

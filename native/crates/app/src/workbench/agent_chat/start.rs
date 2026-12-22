@@ -40,7 +40,8 @@ impl Start {
 pub(super) struct Suggested {
     text: String,
     label: Option<String>,
-    source: bool,
+    /// The source it attached or connects.
+    source: Option<Source>,
 }
 
 impl Session {
@@ -296,8 +297,8 @@ impl Workbench {
         session.notice = None;
         let untouched = session.input.value.is_empty() || session.suggested.as_ref().is_some_and(|last| last.text == session.input.value);
         if let Some(last) = session.suggested.take().filter(|_| untouched) {
-            if last.source {
-                session.source = None;
+            if let Some(source) = last.source {
+                session.sources.retain(|attached| !attached.same(&source));
                 session.connecting = None;
             }
             if let Some(index) = session.attachments.iter().position(|item| Some(&item.label) == last.label.as_ref()) {
@@ -305,7 +306,10 @@ impl Workbench {
             }
         }
         let text = idea.draft();
-        let source = matches!(idea, Idea::Data { .. });
+        let source = match &idea {
+            Idea::Data { source, .. } if !self.agent_chat.active().sources.iter().any(|attached| attached.same(source)) => Some(source.clone()),
+            _ => None,
+        };
         let label = match &idea {
             Idea::Changes { .. } => Some("Git Changes".to_owned()),
             Idea::Problems { .. } => Some("Problems".to_owned()),
@@ -437,7 +441,7 @@ impl Workbench {
         for (index, (label, provider)) in recent.into_iter().enumerate() {
             rows = rows.child(self.agent_start_row(first_recent + index, "comment-discussion", label, provider.into(), false, focused, cx));
         }
-        let chips = !session.attachments.is_empty() || session.source.is_some() || session.connecting.is_some();
+        let chips = !session.attachments.is_empty() || !session.sources.is_empty() || session.connecting.is_some();
         let titled = !chips || self.agent_place().1 >= SHORT;
         let title = titled.then(|| {
             div()

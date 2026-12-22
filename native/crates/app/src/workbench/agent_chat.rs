@@ -123,10 +123,10 @@ struct Job {
     check_abort: Option<AbortHandle>,
     permission: Option<Approval>,
     allow_reads: bool,
-    /// The id of the source this turn asks.
-    source: Option<String>,
-    /// The id of the source whose rows the user shares until the turn ends.
-    share_rows: Option<String>,
+    /// The ids of the sources this turn asks.
+    sources: Vec<String>,
+    /// The ids of the sources whose rows the user shares until the turn ends.
+    share_rows: Vec<String>,
     extension: Option<ExtensionLaunch>,
     peer: Option<ExtensionLaunch>,
 }
@@ -138,14 +138,14 @@ impl Job {
             check_abort: None,
             permission: None,
             allow_reads: false,
-            source: None,
-            share_rows: None,
+            sources: Vec::new(),
+            share_rows: Vec::new(),
             extension: None,
             peer: None,
         }
     }
-    fn shares(&self, source: &agent_runtime::Source) -> bool {
-        self.share_rows.as_ref() == Some(&source.id)
+    fn shares(&self, sources: &[agent_runtime::Source]) -> bool {
+        sources.iter().all(|source| self.share_rows.contains(&source.id))
     }
     fn stop(&mut self) {
         self.cancel.store(true, Ordering::Release);
@@ -209,7 +209,9 @@ struct Session {
     input: InputBox,
     attachments: Vec<ContextItem>,
     /// Stays for the following turns and is never stored.
-    source: Option<agent_runtime::Source>,
+    sources: Vec<agent_runtime::Source>,
+    /// The number in the alias of the last source. One is never given twice, so an earlier message stays true.
+    aliases: usize,
     connecting: Option<source::Connecting>,
     reconnect: Option<source::Reconnect>,
     suggested: Option<start::Suggested>,
@@ -249,7 +251,8 @@ impl Session {
             turns: Vec::new(),
             input: Default::default(),
             attachments: Vec::new(),
-            source: None,
+            sources: Vec::new(),
+            aliases: 0,
             connecting: None,
             reconnect: None,
             suggested: None,
@@ -682,7 +685,7 @@ impl Workbench {
     }
 
     fn agent_can_run(&self, session: &Session) -> bool {
-        (session.source.is_none() || self.workspace_trust.is_trusted())
+        (session.sources.is_empty() || self.workspace_trust.is_trusted())
             && session
                 .root
                 .iter()
@@ -719,8 +722,8 @@ impl Workbench {
             Some("Enable Provider History Sync to continue this shared chat.")
         } else if let Some(reason) = session.history_status() {
             Some(reason)
-        } else if session.shared.is_some() && session.source.is_some() {
-            Some("Remove the data source to continue this shared chat.")
+        } else if session.shared.is_some() && !session.sources.is_empty() {
+            Some("Remove the data sources to continue this shared chat.")
         } else if autonomous && (!cfg!(unix) || session.root.is_none() || !self.workspace_trust.is_trusted()) {
             Some("Choose a trusted worktree task first.")
         } else if chat.running() >= MAX_RUNNING {
@@ -759,8 +762,9 @@ impl Workbench {
             teamwork::Team::new(question.clone(), job.peer.clone(), other_cli)
         });
         let shared = session.shared.clone();
-        let source = session.source.clone();
-        job.source = source.as_ref().map(|source| source.id.clone());
+        let sources = session.sources.clone();
+        let plain = sources.is_empty();
+        job.sources = sources.iter().map(|source| source.id.clone()).collect();
         let mut request = Request {
             shared_root: shared.as_ref().map(|link| link.root.clone()),
             cli,
@@ -768,20 +772,18 @@ impl Workbench {
             images: session.attachments.iter().filter_map(|a| a.image.clone()).collect(),
             resume_origin: session.origin.clone(),
             provider: session.provider,
-            prompt: source
-                .as_ref()
-                .map_or_else(|| session.prompt(&question), |source| session.data_prompt(&question, source)),
-            resume: session.remote.clone().filter(|_| source.is_none()),
+            prompt: if plain { session.prompt(&question) } else { session.data_prompt(&question) },
+            resume: session.remote.clone().filter(|_| plain),
             model: session.model.clone(),
             worktree: None,
-            persist: (chat.save && source.is_none()) || shared.is_some(),
+            persist: (chat.save && plain) || shared.is_some(),
             session_key: session.scratch.clone().unwrap_or_else(|| key.clone()),
             replay: session
                 .remote
                 .as_ref()
-                .filter(|_| shared.is_none() && source.is_none())
+                .filter(|_| shared.is_none() && plain)
                 .map(|_| session.replay(&question)),
-            source,
+            sources,
         };
         let root = session.root.clone();
         let tree_key = key.clone();
