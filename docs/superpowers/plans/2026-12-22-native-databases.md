@@ -11,13 +11,13 @@ The extension keeps `createWebviewPanel` as the owner of the tab: title, icon, g
 - the page sends JSON back with `host.send("ExtHostWebviews", "$onMessage", [handle, <JSON text>, <empty buffers>])`, the same call as the `onmessage` channel;
 - the page posts `{type:"ready"}` once, when its panel is made.
 
-The JSON messages are those of `port/extensions/databases/panel.js` and `tab.js` as of commit 9c8a62378cf. They are the specification of the behavior. Do not change a message without changing the extension in the same commit.
+The JSON messages are those of the removed pages `panel.js` and `tab.js` of the Databases extension, as of commit 9c8a62378cf, plus `setup`. They are the specification of the behavior. Do not change a message without changing the extension in the same commit.
 
 ## Modules, all under `native/crates/app/src/workbench/database_page/`
 
 | File | Owner | Content |
 |---|---|---|
-| `../database_page.rs` | Core | `Page` (state of one tab), `Pages`, the hooks in `webview_panels.rs`, inputs, focus, `post`, `receive` |
+| `database_page.rs`, beside the folder | Core | `Page` (state of one tab), `Pages`, the hooks in `webview_panels.rs`, inputs, focus, `post`, `receive` |
 | `home.rs` | Core | Connected and saved lists, the connection form |
 | `logic.rs` | Grid | Pure port of `grid.js`, with its tests |
 | `grid.rs` | Grid | `DataGrid`, a GPUI entity of its own, plus the cell inspector's text |
