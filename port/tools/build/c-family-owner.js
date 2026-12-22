@@ -17,6 +17,15 @@ const WATCHED = '**/{compile_commands.json,compile_flags.txt,.clangd,Package.swi
 // Closing one C file and opening the next must not restart clangd.
 const IDLE_MS = 60_000;
 
+// sourcekit-lsp (Xcode 27.3) registers its clangd's token legend for the C family and answers with tokens it already
+// translated to its own, so a class was drawn as a parameter. This is its own, from its `initialize` result.
+const SOURCEKIT_LEGEND = {
+	tokenTypes: 'namespace type class enum interface struct typeParameter parameter variable property enumMember event function method macro keyword modifier comment string number regexp operator decorator bracket label concept unknown identifier'.split(' '),
+	tokenModifiers: 'declaration definition readonly static deprecated abstract async modification documentation defaultLibrary deduced virtual dependentName usedAsMutableReference usedAsMutablePointer constructorOrDestructor userDefined functionScope classScope fileScope globalScope parameterLabel'.split(' '),
+};
+/** clangd's legend starts with `variable`, sourcekit-lsp's with `namespace`. */
+const tokenLegend = legend => legend?.tokenTypes[0] === 'variable' ? SOURCEKIT_LEGEND : legend;
+
 const disk = {
 	exists: path => fs.existsSync(path),
 	list: dir => { try { return fs.readdirSync(dir); } catch { return []; } },
@@ -108,10 +117,13 @@ class Owners {
 		return LANGUAGES.has(document.languageId) && document.uri.scheme === 'file';
 	}
 
-	owner(language, folder, { markers, settings } = this) {
-		const marker = markers.has(folder) ? markers.get(folder)
+	markerOf(folder, markers = this.markers) {
+		return markers.has(folder) ? markers.get(folder)
 			: nearestMarker(folder, this.vscode.workspace.getWorkspaceFolder(this.vscode.Uri.file(join(folder, '_')))?.uri.fsPath, this.files, markers);
-		return ownerOf(language, marker, settings);
+	}
+
+	owner(language, folder, { markers, settings } = this) {
+		return ownerOf(language, this.markerOf(folder, markers), settings);
 	}
 
 	ownerOfDocument(document, state) {
@@ -151,11 +163,14 @@ class Owners {
 		moved.forEach(({ document, to }) => this.sides[to]?.opened.forEach(listener => listener(document)));
 		this.updateClangd(moved.length > 0);
 		const gained = moved.filter(({ to }) => to === 'sourcekit').map(({ document }) => document);
-		if (gained.length > 0) {
+		// A Swift file has no other server to move from. A marker near it may still be the first one of its folder.
+		const { activeTextEditor, visibleTextEditors } = this.vscode.window;
+		const editors = [activeTextEditor, ...visibleTextEditors];
+		const isServed = document => document?.languageId === 'swift' && document.uri.scheme === 'file' && this.markerOf(dirname(document.uri.fsPath)) !== undefined;
+		if (gained.length > 0 || editors.some(editor => isServed(editor?.document))) {
 			this.activateSwift();
 			// swift-vscode adds the folder of a new marker when an editor in it gets the focus.
-			const { activeTextEditor, visibleTextEditors } = this.vscode.window;
-			const editor = [activeTextEditor, ...visibleTextEditors].find(editor => gained.includes(editor?.document));
+			const editor = editors.find(editor => gained.includes(editor?.document) || isServed(editor?.document));
 			if (editor) {
 				this.sides.sourcekit.focused.forEach(listener => listener(editor));
 			}
@@ -260,7 +275,13 @@ function attach(vscode, side, scope = globalThis, files = disk) {
 	const languages = Object.create(vscode.languages);
 	Object.keys(vscode.languages)
 		.filter(name => /^register.*Provider$/.test(name) && name !== 'registerWorkspaceSymbolProvider')
-		.forEach(name => Object.defineProperty(languages, name, { value: register(vscode.languages[name]) }));
+		.forEach(name => Object.defineProperty(languages, name, { value: register(vscode.languages[name]), configurable: true }));
+	if (side === 'sourcekit') {
+		const semanticTokens = languages.registerDocumentSemanticTokensProvider;
+		Object.defineProperty(languages, 'registerDocumentSemanticTokensProvider', {
+			value: (selector, provider, legend) => semanticTokens(selector, provider, tokenLegend(legend)),
+		});
+	}
 	Object.defineProperty(languages, 'match', {
 		value: (selector, document) => owners.isC(document) && owners.ownerOfDocument(document) !== side ? 0 : vscode.languages.match(selector, document),
 	});
@@ -283,7 +304,7 @@ function start(scope = globalThis) {
 const attached = new Map();
 
 module.exports = {
-	attach, nearestMarker, ownerOf, start,
+	attach, disk, nearestMarker, ownerOf, start,
 	/** What the bundles' `require("vscode")` becomes. */
 	vscodeFor(side) {
 		if (!attached.has(side)) {

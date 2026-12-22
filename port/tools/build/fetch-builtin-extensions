@@ -179,6 +179,16 @@ own_index_folder() {
     '\1await require(`./sweetpad-build.js`)(\2,\3,require(`vscode`).workspace.isTrusted);\4'
 }
 
+# SweetPad's activation repairs a stale buildServer.json, and only a build writes a missing one. sweetpad-setup.js asks
+# the build's function for it when a source file of an Xcode project opens.
+set_up_build_server() {
+  local name='[A-Za-z_$][A-Za-z0-9_$]*'
+  cp "$tools/c-family-owner.js" "$tools/swift-restart.js" "$1/out/"
+  patch_sweetpad "$1" "$2" sweetpad-setup.js \
+    "(\`Failed to repair stale buildServer\.json\`,\{workspaceRoot:($name)\.workspaceRoot,error:$name\}\)\})(\}async function ($name)\()" \
+    '\1finally{require(`./sweetpad-setup.js`)(\4,\2)}\3'
+}
+
 # Keep the status bar and title bar on the same selection. The build manager also owns the
 # lifecycle of builds initiated in SweetPad, including the build phase of a device launch.
 share_destination() {
@@ -276,6 +286,7 @@ jq -r --arg target "$target" --arg platform "${target%%-*}" '(.builtInExtensions
       strip_endpoint "$folder/$name/out/extension.js" 'https://[0-9a-f]+@o[0-9]+\.ingest\.us\.sentry\.io/[0-9]+'
       patch_cli_lookup "$folder/$name" "$name $version"
       own_index_folder "$folder/$name" "$name $version"
+      set_up_build_server "$folder/$name" "$name $version"
       share_destination "$folder/$name" "$name $version"
       share_tests "$folder/$name" "$name $version"
       ;;

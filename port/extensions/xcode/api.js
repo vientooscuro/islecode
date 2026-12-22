@@ -4,6 +4,8 @@
 // the Xcode output channel). Methods are bound to one activation; nothing here runs on its own.
 exports.create = env => ({
 	version: 1,
+	/** The path of the project or workspace SweetPad and the toolbar have selected, once `activate` found it. */
+	containerPath: () => env.container?.path,
 	memoryGraphTarget: (session, ordinal) => env.metrics?.graphTarget(session, ordinal),
 	/** SweetPad owns the test tree only while this window has no Xcode controller. */
 	observeTests(listener) {

@@ -18,7 +18,7 @@ function checkout(extensions: object[], files: Record<string, string>) {
 		mkdirSync(dirname(join(tmp, path)), { recursive: true });
 		writeFileSync(join(tmp, path), content);
 	};
-	for (const path of ['port/tools/build/fetch-builtin-extensions', 'port/tools/build/c-family-owner.js', 'port/tools/build/swift-restart.js', 'port/tools/build/swift-bsp.js', 'port/tools/build/sweetpad-cli.js', 'port/tools/build/sweetpad-index.js', 'port/tools/build/sweetpad-build.js', 'port/tools/build/sweetpad-tests.js', 'port/tools/build/sweetpad-destination.js', 'port/tools/build/sweetpad-reports.js', 'port/tools/build/sweetpad-progress.js', 'port/tools/lib/vscode-src.sh']) {
+	for (const path of ['port/tools/build/fetch-builtin-extensions', 'port/tools/build/c-family-owner.js', 'port/tools/build/swift-restart.js', 'port/tools/build/swift-bsp.js', 'port/tools/build/sweetpad-cli.js', 'port/tools/build/sweetpad-index.js', 'port/tools/build/sweetpad-build.js', 'port/tools/build/sweetpad-setup.js', 'port/tools/build/sweetpad-tests.js', 'port/tools/build/sweetpad-destination.js', 'port/tools/build/sweetpad-reports.js', 'port/tools/build/sweetpad-progress.js', 'port/tools/lib/vscode-src.sh']) {
 		mkdirSync(dirname(join(tmp, path)), { recursive: true });
 		cpSync(join(root, path), join(tmp, path));
 	}
@@ -71,7 +71,9 @@ const manager = 'var Tw=class{controller;constructor(e){this.controller=f.tests.
 const build = 'var Build=class{async buildApp(e,t){let n=0,r=0,i=wp({workspaceRoot:t.workspaceRoot}),a=V(`build.arch`);let m=this.diagnostics.beginBuild({});try{await e.execute({command:`xcodebuild`,args:[`-scheme`,t.scheme]})}finally{m.flush()}await Jp()}async cleanCommand(){}};\n';
 const destination = 'var Status=class{constructor(f){this.item=f.window.createStatusBarItem(`sweetpad.destinations.statusBar`,f.StatusBarAlignment.Left,0)}};\n';
 const scheme = 'var Scheme=class{constructor(f,m){this.buildManager=m,this.item=f.window.createStatusBarItem(`sweetpad.build.statusBar`,f.StatusBarAlignment.Left,0)}};\n';
-const rest = config + manager + build + destination + scheme;
+// Its activation's repair of buildServer.json, and the function its builds write a missing one with.
+const repair = 'async function Vp(e){try{if(!e.config)return}catch(t){G.warn(`Failed to repair stale buildServer.json`,{workspaceRoot:e.workspaceRoot,error:t})}}async function Hp(e){}\n';
+const rest = config + manager + build + repair + destination + scheme;
 const dsn = 'this.dsn=`https://0a1b@o12.ingest.us.sentry.io/345`;';
 
 test("SweetPad's error reporting endpoint is removed, and a bundle without it is refused", () => {
@@ -210,7 +212,7 @@ test("SweetPad's buttons on a test are on its own tests only", () => {
 	remove();
 });
 
-test("SweetPad's build server gets its own derived data folder and its test controller asks the port's, and a bundle where either moved is refused", () => {
+test("SweetPad's build server gets its own derived data folder and its test controller asks the port's, and a bundle where either moved is refused", async () => {
 	const extension = { name: 'sweetpad.sweetpad', version: '1.0.0' };
 	const files = (code: string) => ({ 'package.json': '{"version":"1.0.0"}', 'out/extension.js': dsn + lookup + code });
 	const known = checkout([extension], files(rest));
@@ -218,7 +220,7 @@ test("SweetPad's build server gets its own derived data folder and its test cont
 		expect(known.fetch('darwin-arm64').exitCode).toBe(0);
 	}
 	const out = join(known.out, 'sweetpad.sweetpad/out');
-	for (const helper of ['sweetpad-index.js', 'sweetpad-build.js', 'sweetpad-tests.js', 'sweetpad-destination.js', 'sweetpad-reports.js', 'sweetpad-progress.js']) {
+	for (const helper of ['sweetpad-index.js', 'sweetpad-build.js', 'sweetpad-setup.js', 'c-family-owner.js', 'swift-restart.js', 'sweetpad-tests.js', 'sweetpad-destination.js', 'sweetpad-reports.js', 'sweetpad-progress.js']) {
 		expect(readFileSync(join(out, helper), 'utf8')).toBe(readFileSync(join(root, 'port/tools/build', helper), 'utf8'));
 	}
 	const helpers: Record<string, unknown> = {
@@ -226,11 +228,16 @@ test("SweetPad's build server gets its own derived data folder and its test cont
 		'./sweetpad-tests.js': (vscode: string, manager: object) => [vscode, manager],
 		'./sweetpad-destination.js': Object.assign((vscode: object, item: object) => [vscode, item], { scheme: (...args: unknown[]) => args }),
 		'./sweetpad-reports.js': 'subscribe',
+		'./sweetpad-setup.js': (...args: unknown[]) => setUp.push(args),
 	};
-	const { jd, Tw, Status, Scheme } = new Function('Md', 'Id', 'f', 'require', `${readFileSync(join(out, 'extension.js'), 'utf8')};return{jd,Tw,Status,Scheme}`)
+	const setUp: unknown[] = [];
+	const { jd, Tw, Status, Scheme, Vp, Hp } = new Function('Md', 'Id', 'f', 'require', `${readFileSync(join(out, 'extension.js'), 'utf8')};return{jd,Tw,Status,Scheme,Vp,Hp}`)
 		.call({}, (workspace: string, container: string) => `${workspace}/${container}`, () => 'log', 'vscode', (name: string) => helpers[name]);
 	const written = { workspacePath: '/w', projectPath: '/w/App.xcodeproj', developerDir: '/x', scheme: 'App', configuration: 'Debug', destinationPlatform: null, derivedDataPath: 'index of /dd /w/App.xcodeproj', logPath: 'log', buildArgs: [] };
 	expect(jd({ ...written, xcworkspace: 'App.xcodeproj', derivedDataPath: '/dd' })).toEqual(written);
+	const state = { workspaceRoot: '/w' };
+	await Vp(state);
+	expect(setUp).toEqual([[Hp, state]]);
 	const made = new Tw({});
 	expect(made.controller).toEqual(['vscode', made]);
 	const vscode = { window: { createStatusBarItem: (...args: unknown[]) => args }, StatusBarAlignment: { Left: 1 } };
@@ -242,11 +249,12 @@ test("SweetPad's build server gets its own derived data folder and its test cont
 		['sweetpad-index.js', config.replace('derivedDataPath:e.', 'derivedData:e.') + manager],
 		['sweetpad-index.js', config + rest],
 		['sweetpad-build.js', config + manager + build.replace('flush', 'finish')],
+		['sweetpad-setup.js', rest.replace('error:t})}}async function', 'error:t})}}function')],
 		['sweetpad-destination.js', rest.replace('sweetpad.destinations.statusBar', 'other')],
 		['sweetpad-destination.js', rest + destination.replace('Status=', 'Other=')],
 		['sweetpad-progress.js', rest.replace('e.execute(', 'e.executeOther(')],
 		['sweetpad-reports.js', rest.replace('sweetpad.build.statusBar', 'elsewhere')],
-		['sweetpad-tests.js', config + build + destination + scheme + manager.replace('`SweetPad`', '`Tests`')],
+		['sweetpad-tests.js', config + build + repair + destination + scheme + manager.replace('`SweetPad`', '`Tests`')],
 		['sweetpad-tests.js', rest + manager.replace('Tw', 'Tx')],
 	]) {
 		const changed = checkout([extension], files(moved));

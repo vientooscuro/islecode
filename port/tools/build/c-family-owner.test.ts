@@ -66,7 +66,7 @@ function window(files: ReturnType<typeof tree>, { extensions = [clangdId, swiftI
 	const on = { open: emitter(), close: emitter(), config: emitter(), folders: emitter(), editor: emitter(), extensions: emitter(), create: emitter(), remove: emitter() };
 	const commands: string[] = [], activated: string[] = [], providers = new Set<any>(), docs: any[] = [], log: string[] = [];
 	const defaults: Record<string, unknown> = { 'clangd.enable': true, 'swift.sourcekit-lsp.disable': false, 'swift.sourcekit-lsp.supported-languages': ['swift', 'c', 'objective-c'], 'sourcekit-lsp.support-c-cpp': 'cpptools-inactive' };
-	const isSwiftActive = { value: true };
+	const isSwiftActive = { value: true }, legends: any[] = [];
 	const api = {
 		RelativePattern: class { constructor(public base: any, public pattern: string) { } },
 		Uri: { file: (path: string) => ({ scheme: 'file', fsPath: path }) },
@@ -81,6 +81,7 @@ function window(files: ReturnType<typeof tree>, { extensions = [clangdId, swiftI
 		},
 		languages: {
 			match: (selector: any[], doc: any) => selector.some(f => f.language === doc.languageId && f.scheme === doc.uri.scheme) ? 10 : 0,
+			registerDocumentSemanticTokensProvider: (_selector: any, provider: string, legend: any) => { legends.push([provider, legend.tokenTypes[2]]); return { dispose() { } }; },
 			registerHoverProvider: (selector: any, provider: string) => { const entry = { selector, provider }; providers.add(entry); return { dispose: () => providers.delete(entry) }; },
 		},
 	};
@@ -99,7 +100,7 @@ function window(files: ReturnType<typeof tree>, { extensions = [clangdId, swiftI
 	start(shared);
 	const doc = (path: string, languageId: string) => ({ uri: { scheme: 'file', fsPath: path }, languageId });
 	return {
-		api, on, values, commands, activated, log, isSwiftActive, shared,
+		api, on, values, commands, activated, log, isSwiftActive, shared, legends, client: (side: string) => attach(api, side, shared, files),
 		open(path: string, languageId = 'c') { const d = doc(path, languageId); docs.push(d); api.window.activeTextEditor = { document: d }; api.window.visibleTextEditors = [api.window.activeTextEditor]; on.open.fire(d); return d; },
 		close(d: any) { docs.splice(docs.indexOf(d), 1); on.close.fire(d); },
 		/** The sides whose hover provider is registered for a file of `dir` in `language`. */
@@ -132,6 +133,28 @@ test('a marker that appears or goes moves the open documents: closed on one side
 	w.log.length = 0;
 	await w.marker('/w/other/Package.swift', true);
 	expect(w.log).toEqual([]);
+});
+
+test('the first marker of a folder focuses the open Swift file, for swift-vscode to add the folder', async () => {
+	const w = window(tree());
+	w.open('/w/app/a.swift', 'swift');
+	w.log.length = 0;
+	await w.marker('/w/other/Package.swift', true);
+	expect(w.log).toEqual([]);
+	await w.marker('/w/buildServer.json', true);
+	expect(w.log).toEqual(['sourcekit focus /w/app/a.swift']);
+});
+
+test("sourcekit-lsp's C-family tokens are read with its own legend, not the clangd one it registers", () => {
+	const w = window(tree('/w/Package.swift'));
+	w.open('/w/a.m', 'objective-c');
+	const clangd = { tokenTypes: ['variable', 'variable', 'parameter'], tokenModifiers: [] };
+	const own = { tokenTypes: ['namespace', 'type', 'other'], tokenModifiers: [] };
+	const selector = [{ language: 'objective-c' }];
+	w.client('sourcekit').languages.registerDocumentSemanticTokensProvider(selector, 'c family', clangd);
+	w.client('sourcekit').languages.registerDocumentSemanticTokensProvider([{ language: 'swift' }], 'swift', own);
+	w.client('clangd').languages.registerDocumentSemanticTokensProvider([{ language: 'json' }], 'clangd', clangd);
+	expect(w.legends).toEqual([['c family', 'class'], ['swift', 'other'], ['clangd', 'parameter']]);
 });
 
 test('clangd starts with its first document and stops when the last one moves to sourcekit-lsp', async () => {
