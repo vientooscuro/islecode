@@ -53,6 +53,13 @@ function sessionDeps(env, projectPath, panel) {
 			const result = await ui.runner(env).capture(IDENTITIES, ['find-identity', '-v', '-p', 'codesigning'], {});
 			return result.stdout.split('\n').map(line => line.trim()).filter(Boolean);
 		},
+		// The app asks Apple. Without its page, as outside macOS, there is no account to add.
+		accountTeams: async () => {
+			const answer = await vscode.commands.executeCommand('_rscode.xcode.teams').then(undefined, () => undefined);
+			const teams = Array.isArray(answer?.teams) ? answer.teams.filter(team => typeof team?.id === 'string' && typeof team.name === 'string') : [];
+			return { supported: answer !== undefined, teams: teams.map(({ id, name, kind }) => ({ id, name, kind: typeof kind === 'string' ? kind : '' })), complete: answer?.complete !== false };
+		},
+		openAccounts: () => vscode.commands.executeCommand('_rscode.xcode.openAccounts'),
 		ensureDir: dir => fs.mkdir(dir, { recursive: true }),
 		checkPath: file => insideWorkspace(file, folders()),
 		post: message => panel()?.webview.postMessage(message.type === 'state' ? { ...message, project: projectLabel(projectPath) } : message),

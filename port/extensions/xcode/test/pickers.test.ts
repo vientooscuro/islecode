@@ -80,7 +80,7 @@ test('target picker keeps identical project names separate across folders in the
 		};
 		await state.registered.get('rscode.xcode.targetSettings')!();
 		await state.panels[0].receive({ type: 'ready' });
-		expect(state.panels[0].posted.at(-1).project).toBe(require('../target-settings').projectLabel(other.xcodeproj));
+		expect(state.panels[0].posted.findLast((message: any) => message.type === 'state').project).toBe(require('../target-settings').projectLabel(other.xcodeproj));
 	} finally {
 		rmSync(other.dir, { recursive: true, force: true });
 	}

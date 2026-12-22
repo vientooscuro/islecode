@@ -26,9 +26,11 @@ const SHAPES = {
 	setInfoValue: { revision, path: info.validPath, kind: info.validKind, value: value => text(value), add: value => typeof value === 'boolean' },
 	removeInfoValue: { revision, path: info.validPath },
 	listIdentities: {},
+	listTeams: {},
+	openAccounts: {},
 };
 
-const isEdit = type => typeof type === 'string' && Object.hasOwn(SHAPES, type) && !['ready', 'listIdentities', 'loadResolved'].includes(type);
+const isEdit = type => typeof type === 'string' && Object.hasOwn(SHAPES, type) && !['ready', 'listIdentities', 'listTeams', 'openAccounts', 'loadResolved'].includes(type);
 
 function validate(message) {
 	if (!isObject(message) || !Object.hasOwn(message, 'type') || typeof message.type !== 'string' || !Object.hasOwn(SHAPES, message.type)) {

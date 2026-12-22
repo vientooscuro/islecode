@@ -39,7 +39,7 @@ describe.skipIf(!CLI)('the Target Settings panel on a copy of the fixture', () =
 		expect(html).toContain("default-src 'none'");
 		expect(html).not.toContain('unsafe-inline');
 		await state.panels[0].receive({ type: 'ready' });
-		const posted = state.panels[0].posted.at(-1);
+		const posted = state.panels[0].posted.findLast((m: any) => m.type === 'state');
 		expect(posted.type).toBe('state');
 		expect(posted.fields.find((f: any) => f.id === 'bundleId').value).toBe('dev.rscode.groups.app');
 	});
@@ -50,7 +50,7 @@ describe.skipIf(!CLI)('the Target Settings panel on a copy of the fixture', () =
 		await state.panels[0].receive({ type: 'setField', id: 'bundleId', value: 'dev.rscode.groups.edited' });
 		const target = w.model().targets.find((t: any) => t.name === 'GroupsApp');
 		expect(w.model().configurations(target.id).map((c: any) => c.settings.PRODUCT_BUNDLE_IDENTIFIER)).toEqual(['dev.rscode.groups.edited', 'dev.rscode.groups.edited']);
-		expect(state.panels[0].posted.at(-1).fields.find((f: any) => f.id === 'bundleId').value).toBe('dev.rscode.groups.edited');
+		expect(state.panels[0].posted.findLast((m: any) => m.type === 'state').fields.find((f: any) => f.id === 'bundleId').value).toBe('dev.rscode.groups.edited');
 	});
 
 	test('a capability creates an entitlements file in the workspace, named in the target', async () => {
