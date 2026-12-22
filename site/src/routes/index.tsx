@@ -197,7 +197,7 @@ function Page() {
           </p>
           <p>
             Its macOS settings manage Xcode's locations, simulator platforms and App Store Connect
-            API keys. You can also sign in to an Apple Account to sign device builds and to export and
+            API keys. You can also sign in to one or more Apple Accounts to sign device builds and to export and
             upload apps. The sign-in uses Apple's private web protocol, so Apple can break it, and a
             free personal team cannot sign with it. Editing, building and simulators need no account.
           </p>
