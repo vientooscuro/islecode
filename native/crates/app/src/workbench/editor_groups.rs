@@ -942,6 +942,7 @@ impl Workbench {
             .child(measure)
             .children(centered_chrome)
             .children(self.centered_sash_drag(cx));
+        let card = if floating { self.with_edge_openers(card, cx) } else { card };
         let sash_size = self.sash_size();
         let Some(grid) = self.editor_groups.grid.as_mut() else {
             // The modal part's group draws in the modal; the part shows the group active before it.

@@ -8,6 +8,7 @@ use std::path::{Path, PathBuf};
 use super::activity::BadgeContent;
 use super::hover::{HoverContent, HoverOptions, HoverPosition};
 use super::layout::{ISLANDS_STRIPE_WIDTH, ISLANDS_TOP_GAP, Part, Position};
+use super::panel::DraggedComposite;
 use super::part_navigation::FocusPart;
 use super::tool_windows::STRUCTURE_COMMAND;
 use super::{ACTIVITY_ITEM_GROUP, Workbench};
@@ -456,7 +457,9 @@ impl Workbench {
                 false => state(self.panel_view_visible(container), part),
             };
             let button = StripeButton { icon, title, command, keybinding, state, badge: self.panel_container_badge(container) };
-            buttons.push(self.stripe_button(PANEL_STRIPE, button, cx).into_any_element());
+            let foreground = self.color("activityBar.inactiveForeground");
+            let dragged = DraggedComposite { id: container, label: title.into(), icon: Some(self.container_drag_icon(icon)), foreground, background: self.color("activityBar.background") };
+            buttons.push(self.stripe_button(PANEL_STRIPE, button, cx).on_drag(dragged, |dragged, _, _, cx| cx.new(|_| dragged.clone())).into_any_element());
         }
         let structure = self.splits_tool_windows().then(|| {
             let button = StripeButton { icon: "symbol-structure", title: "Structure", command: STRUCTURE_COMMAND, keybinding: STRUCTURE_COMMAND, state: self.structure_state(window), badge: None };
@@ -480,7 +483,13 @@ impl Workbench {
             .child(self.action_bar("activity", true, top, cx));
         self.with_bar_end_drop("activity", stripe, Part::SideBar, cx)
             .on_mouse_down(MouseButton::Right, cx.listener(|workbench, event: &gpui::MouseDownEvent, window, cx| workbench.show_activity_bar_context_menu(event.position, window, cx)))
-            .child(self.action_bar(PANEL_STRIPE, true, column().children(buttons), cx).on_mouse_down(MouseButton::Right, cx.listener(|workbench, event: &gpui::MouseDownEvent, window, cx| {
+            .child(self.action_bar(PANEL_STRIPE, true, column().children(buttons), cx).on_drop(cx.listener(|workbench, dragged: &DraggedComposite, window, cx| {
+                // A button dropped back among the panel's keeps its place; the side bar's tool windows move to the panel.
+                cx.stop_propagation();
+                if workbench.container_location(dragged.id) == Part::SideBar {
+                    workbench.drop_composite(dragged.id, Part::Panel, None, window, cx);
+                }
+            })).on_mouse_down(MouseButton::Right, cx.listener(|workbench, event: &gpui::MouseDownEvent, window, cx| {
                 cx.stop_propagation();
                 workbench.show_bar_context_menu(Part::Panel, event.position, window, cx);
             })))

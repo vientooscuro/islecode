@@ -911,3 +911,37 @@ fn xcode_navigation_picker_keeps_original_indices_after_filtering_and_esc_cancel
     assert!(shown(cx, "xcode-picker").is_none());
     assert!(wb.read_with(cx, |wb, _| wb.quick_inputs.current().is_some()));
 }
+
+/// The stripe's Agents button drags its tool window from the panel to the hidden secondary side bar, and a drop on the
+/// stripe's own buttons leaves it where it is.
+#[gpui::test]
+fn a_panel_stripe_button_drags_its_tool_window_to_the_right(cx: &mut TestAppContext) {
+    let folder = Folder::new("stripe-drag");
+    let (workbench, cx) = window(&folder, "islands", cx);
+    const AGENTS: &str = super::super::agent_chat::PANEL;
+    let location = |cx: &mut VisualTestContext| workbench.read_with(cx, |workbench, _| workbench.container_location(AGENTS));
+    let drag = |from: gpui::Point<Pixels>, to: gpui::Point<Pixels>, cx: &mut VisualTestContext| {
+        cx.simulate_mouse_down(from, MouseButton::Left, Modifiers::none());
+        cx.simulate_mouse_move(from + gpui::point(px(0.), px(6.)), MouseButton::Left, Modifiers::none());
+        cx.simulate_mouse_move(to, MouseButton::Left, Modifiers::none());
+        cx.executor().advance_clock(std::time::Duration::from_millis(200));
+        cx.run_until_parked();
+    };
+    let button = shown(cx, "islecode.toolWindow.agents").unwrap().center();
+    let problems = shown(cx, "rscode.toolWindow.problems").unwrap().center();
+    drag(button, problems, cx);
+    cx.simulate_mouse_up(problems, MouseButton::Left, Modifiers::none());
+    assert_eq!(location(cx), Part::Panel);
+
+    let editor = shown(cx, "editor-part").unwrap();
+    let edge = gpui::point(editor.right() - px(20.), editor.center().y);
+    drag(button, edge, cx);
+    assert!(workbench.read_with(cx, |workbench, _| workbench.is_part_visible(Part::AuxiliaryBar)));
+    // The bar opened under the pointer.
+    cx.simulate_mouse_move(edge, MouseButton::Left, Modifiers::none());
+    cx.simulate_mouse_up(edge, MouseButton::Left, Modifiers::none());
+    cx.run_until_parked();
+    assert_eq!(location(cx), Part::AuxiliaryBar);
+    assert!(shown(cx, "agents-history").is_some(), "the chat draws in the secondary side bar");
+    assert!(shown(cx, "islecode.toolWindow.agents").is_some(), "the stripe keeps its button");
+}

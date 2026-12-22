@@ -961,3 +961,35 @@ fn a_drop_past_the_items_goes_after_an_unpinned_last_item(cx: &mut TestAppContex
     cx.run_until_parked();
     assert_eq!(workbench.read_with(cx, |workbench, _| ids(workbench)).last(), Some(&EXPLORER_CONTAINER));
 }
+
+/// editorPart.ts `setupDragAndDropSupport`: a panel tab held for 200ms near the editor's right edge opens the hidden
+/// secondary side bar, and a drop there moves the container.
+#[gpui::test]
+fn a_panel_tab_held_at_the_editors_right_edge_opens_the_secondary_side_bar(cx: &mut TestAppContext) {
+    let (workbench, cx) = open(Arc::new(Mutex::new(Storage::in_memory())), cx);
+    workbench.update(cx, |workbench, cx| workbench.show_view_container(MARKERS_CONTAINER_ID, cx));
+    cx.run_until_parked();
+    let none = gpui::Modifiers::none();
+    let visible = |cx: &mut VisualTestContext| workbench.read_with(cx, |workbench, _| workbench.is_part_visible(Part::AuxiliaryBar));
+    let tab = cx.debug_bounds("active-composite-tab").unwrap().center();
+    let editor = cx.debug_bounds("editor-part").unwrap();
+    let edge = gpui::point(editor.right() - gpui::px(20.), editor.center().y);
+    cx.simulate_mouse_down(tab, gpui::MouseButton::Left, none);
+    cx.simulate_mouse_move(tab + gpui::point(gpui::px(10.), gpui::px(0.)), gpui::MouseButton::Left, none);
+    // Passing by does not open it, and neither does the middle.
+    cx.simulate_mouse_move(edge, gpui::MouseButton::Left, none);
+    cx.executor().advance_clock(std::time::Duration::from_millis(150));
+    cx.simulate_mouse_move(editor.center(), gpui::MouseButton::Left, none);
+    cx.executor().advance_clock(std::time::Duration::from_millis(300));
+    assert!(!visible(cx));
+    cx.simulate_mouse_move(edge, gpui::MouseButton::Left, none);
+    cx.executor().advance_clock(std::time::Duration::from_millis(200));
+    cx.run_until_parked();
+    assert!(visible(cx));
+    // The bar opened under the pointer.
+    cx.simulate_mouse_move(edge, gpui::MouseButton::Left, none);
+    cx.simulate_mouse_up(edge, gpui::MouseButton::Left, none);
+    cx.run_until_parked();
+    assert_eq!(workbench.read_with(cx, |workbench, _| workbench.container_location(MARKERS_CONTAINER_ID)), Part::AuxiliaryBar);
+    assert_eq!(workbench.read_with(cx, |workbench, _| workbench.active_container_in(Part::AuxiliaryBar)), Some(MARKERS_CONTAINER_ID));
+}
