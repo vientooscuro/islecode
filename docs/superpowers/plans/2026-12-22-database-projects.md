@@ -82,7 +82,7 @@
 
 ### Task 5: Attached from the start
 
-**Files:** `agent_chat/source.rs`, `agent_chat.rs`, `agent_chat/data.rs`, `agent_runtime/data.rs`, `agent_runtime.rs`, with tests.
+**Files:** `app/src/workbench/agent_chat/source.rs`, `app/src/workbench/agent_chat.rs`, `app/src/workbench/agent_chat/data.rs`, `app/src/workbench/agent_runtime/data.rs`, `app/src/workbench/agent_runtime.rs`, with tests.
 
 **Produces:** a new chat in a database project has its connection attached; the prompt names the open object; actions `open` (path `db1:schema.name`) and `save` (path is a file name, text is the query, into `queries/`); "Always Allow Reading in This Project", stored per connection, never offered for production.
 
@@ -93,7 +93,7 @@
 
 ### Task 6: Changes with Apply
 
-**Files:** `agent_runtime/data.rs`, `agent_chat/data.rs`, `port/extensions/databases/{agent-host,extension,worker}.js`, with tests.
+**Files:** `app/src/workbench/agent_runtime/data.rs`, `app/src/workbench/agent_chat/data.rs`, `port/extensions/databases/extension.js`, with tests.
 
 **Produces:** actions `change` (one writing statement) and, for Ozma, `source` and `publish` (UserView, Action, Trigger, Module, shown as a diff). Contract requests `apply`, `source`, `publish`.
 

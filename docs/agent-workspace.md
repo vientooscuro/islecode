@@ -10,6 +10,7 @@ Names in bold, such as **Agents: Open Agents**, are commands. Run them from the 
 |---|---|
 | Ask a question about a database | [Questions to databases](#questions-to-databases) |
 | Keep a result and refresh it later | [Tabs and boards](#tabs-and-boards) |
+| Work in a database or a CRM without a code project | [Database projects](#database-projects) |
 | Browse tables and write your own queries | [Databases panel](#databases-panel) |
 | Read a large change in a useful order | [Review Map](#review-map) |
 | See what comes next in a plan | [Plans](#plans) |
@@ -91,6 +92,34 @@ The file holds the queries, titles, views and database names. It never holds row
 
 A board holds up to 24 cards. A connection whose name is an address has to be renamed before you can pin from it.
 
+## Database projects
+
+The problem: you want to work in a database or a CRM, and there is no code project to open for it.
+
+1. Press the plus beside the project's name and choose **New Database Project...**. Give it a name.
+2. Choose the engine and enter the address. With Remember Password the password stays in the system keychain, and the project connects by itself next time.
+
+The project is a tab like any other and shows up in the recent projects. Where the files would be, it lists the tables with their columns, the views and your saved queries. An Ozma project also lists UserViews, actions, triggers and modules. Files, in the menu of the list's title, shows the folder itself.
+
+- A click opens a table, a UserView or code in a tab of its own. A table shows up to 1,000 rows and its structure.
+- **New Query** makes a file in `queries`. Cmd+Enter, or Ctrl+Enter on Linux and Windows, runs the selection or the statement at the cursor and shows the rows beside it. A statement that writes asks first.
+
+### Agents in a database project
+
+Every new chat has the project's databases attached, and the agent knows which table or UserView you have open. Besides reading, it can:
+
+- open a table or a UserView for you and save a query to `queries`
+- propose one statement that changes data. You see it in full and press Apply or Deny. IsleCode warns about an UPDATE or DELETE without WHERE and about statements that delete data for good
+- in Ozma, read the code of a UserView, action, trigger or module and propose an edit, which you see as a difference before it is published
+
+**Always in This Project** on a query lets the agent run every read and see its rows without asking, up to 100 rows each. It is not offered for a production connection and never covers a change. Press Reads Allowed on the chip to take it back.
+
+### Limits
+
+- `.islecode/database.json` keeps the addresses and user names, never a password. If you get such a project from somebody else, IsleCode shows the address and asks before it connects for the first time.
+- A remembered password works only for the same address, account and project on this computer.
+- MongoDB has no saved queries, and an agent cannot change it. Rows in Ozma are changed in its UserViews.
+
 ## Databases panel
 
 The problem: you want to look at the data yourself, without another application.
@@ -99,7 +128,7 @@ Run **Databases: Open Database Explorer**, or choose Open Database Explorer in t
 
 Example: choose a table to preview it, open Structure for its columns and references, sort or filter the rows, then press Ask Agent. Agents opens with the source attached and a draft that you can edit. The draft contains the query and no rows, and it is not sent until you send it.
 
-- A saved connection keeps its address and user name in this project's local state. Passwords are never saved.
+- A saved connection keeps its address and user name in this project's local state. A password is saved only with Remember Password, in the system keychain.
 - **Mark as Production** in a connection's menu adds a label and asks before a statement that writes. Without the mark, SQL you type here runs as it is and can change data.
 - The panel shows up to 250 rows of a result. Sorting and filtering cover only these rows.
 - A connection closes after 30 minutes without a request.
