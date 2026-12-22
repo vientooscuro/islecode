@@ -13,7 +13,7 @@ pub(super) struct Origin {
     pub connection: String,
     name: String,
     // The connection has a main view.
-    home: bool,
+    pub(super) home: bool,
 }
 
 impl Origin {

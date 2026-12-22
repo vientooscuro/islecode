@@ -2,18 +2,46 @@
 //! editable fields are still checked against the role's entity permissions.
 use super::{
     View, Workbench,
+    colors::Tint,
     model::{Model, label},
     design::{self, CAPTION, CONTROL, Edges, FIELD_RADIUS, SMALL, TIGHT, Typeset},
 };
 use crate::theme::color_mix;
 use crate::workbench::markdown_view::MarkdownStyle;
-use gpui::{AnyElement, ClickEvent, Context, FontWeight, Role, TextAlign, Window, div, prelude::*, px, rgb};
+use gpui::{AnyElement, ClickEvent, Context, Div, FontWeight, Role, SharedString, TextAlign, Window, div, prelude::*, px, rgb};
 use serde_json::Value;
 
 // One shape for options, statuses and tags. It leaves 5px over and under it in a compact row.
 const CHIP_HEIGHT: f32 = 20.;
 
 impl Model {
+    pub(super) fn has_avatar(&self, row: usize, col: usize, cards: bool) -> bool {
+        let name = &self.column_info[col]["name"];
+        self.attr(row, col, "avatar") == true || self.control(row, col) == "avatar" || (cards && name.is_string() && self.attrs["editorial_avatar_column"] == *name)
+    }
+
+    /// The initials of a person and the color they always have.
+    pub(super) fn avatar(&self, row: usize, col: usize, display: &str) -> (SharedString, gpui::Rgba) {
+        let initials: String = if let Some(names) = self.attrs["editorial_avatar_initial_columns"].as_array() {
+            names
+                .iter()
+                .filter_map(|name| {
+                    let col = self.column_info.iter().position(|c| c["name"] == *name)?;
+                    if !self.rows[row][col].select_allowed {
+                        return None;
+                    }
+                    self.value(row, col).as_str()?.trim().chars().next()
+                })
+                .take(3)
+                .collect()
+        } else {
+            display.split_whitespace().filter_map(|w| w.chars().next()).take(2).collect()
+        };
+        let hash = self.rows[row][col].display.encode_utf16().take(96).fold(0usize, |acc, ch| (acc * 31 + ch as usize) % 97);
+        let tint = rgb([0x14b8a6, 0x6378c8, 0xa855f7, 0xe0a800, 0xec4899, 0x10b981, 0xd97757, 0x3b82f6][hash % 8]);
+        (initials.to_uppercase().into(), tint)
+    }
+
     // FormControl.vue::customHeight accepts numbers encoded as strings.
     pub(super) fn control_height(&self, row: usize, col: usize) -> Option<f32> {
         let height = self.attr(row, col, "control_height");
@@ -61,7 +89,7 @@ fn swatch(text: &str) -> Option<gpui::Rgba> {
 }
 
 // TableCell.vue::paymentDirection.
-fn direction(value: &str) -> Option<bool> {
+pub(super) fn direction(value: &str) -> Option<bool> {
     match value.trim().to_lowercase().as_str() {
         "incoming" | "in" | "income" | "credit" | "входящее" | "приход" | "поступление" => Some(true),
         "outgoing" | "out" | "outcome" | "expense" | "debit" | "исходящее" | "расход" | "списание" => Some(false),
@@ -83,7 +111,7 @@ pub(super) fn button_icon(button: &Value) -> Option<&str> {
 }
 
 // The Material names of the web client on codicons.
-fn icon_name(name: &str) -> &str {
+pub(super) fn icon_name(name: &str) -> &str {
     match name {
         "arrow_forward" | "arrow_forward_ios" | "east" => "arrow-right",
         "arrow_back" | "west" => "arrow-left",
@@ -420,7 +448,7 @@ impl Workbench {
                 .when(code, |d| d.font_family("Menlo"));
         }
         let column_name = &model.column_info[col]["name"];
-        let has_avatar = attr("avatar") == true || control == "avatar" || (editorial && column_name.is_string() && model.attrs["editorial_avatar_column"] == *column_name);
+        let has_avatar = model.has_avatar(row, col, editorial);
         let mut text = div()
             .min_w_0()
             .when(wrap, |e| {
@@ -438,19 +466,7 @@ impl Workbench {
             text = text.text_right();
             content = content.justify_end();
         }
-        let glyph = || {
-            div()
-                .size(px(16.))
-                .flex_none()
-                .rounded(px(4.))
-                .border_1()
-                .border_color(if value == true { p.check } else { self.ozma_box_line((!form).then_some(around), &p) })
-                .flex()
-                .items_center()
-                .justify_center()
-                .when(value == true, |e| e.bg(p.check).child(self.icon("check", 14., 13., p.on_check)))
-                .when(value.is_null(), |el| el.child(self.icon("dash", 14., 10., p.muted)))
-        };
+        let glyph = || self.ozma_check_glyph(value.as_bool(), (!form).then_some(around));
         if check {
             content = content.child(glyph().when(writable && value != true, |d| d.bg(p.input)));
         }
@@ -507,26 +523,11 @@ impl Workbench {
                 content = content.child(text.text_color(p.muted).child(if show_editor && !native { "Empty" } else { placeholder }.to_owned()));
             }
             "array" => {
-                let mut neutral = self.ozma_chip(&Value::Null, None);
-                if seated {
-                    neutral = self.ozma_seated_chip(neutral, true);
-                }
+                let neutral = self.ozma_tag_tint(seated);
                 let mut tags = div().flex().flex_1().gap(px(4.)).min_w_0().overflow_hidden().when(form, |e| e.flex_wrap());
                 for (i, item) in value.as_array().into_iter().flatten().take(80).enumerate() {
                     let name = model.array_label(row, col, item);
-                    let tag = div()
-                        .flex()
-                        .items_center()
-                        .min_w_0()
-                        .gap(px(3.))
-                        .when_some(neutral.fill, |el, color| el.bg(color))
-                        .when_some(neutral.ink, |el, color| el.text_color(color))
-                        .when_some(neutral.edge.filter(|_| seated || self.theme.kind.is_high_contrast()), |el, color| el.border_1().border_color(color))
-                        .rounded(px(FIELD_RADIUS))
-                        .px(px(SMALL))
-                        .h(px(CHIP_HEIGHT))
-                        .type_size(CAPTION)
-                        .child(div().truncate().child(name));
+                    let tag = self.ozma_tag(&neutral, seated, name.into());
                     if array_link && link.get("action").is_none() && link["new"] != true && item.is_i64() {
                         let mut target = link.clone();
                         if target.get("args").is_none() {
@@ -560,30 +561,7 @@ impl Workbench {
                 && (!editorial || attr("editorial_plain_cells") != true) =>
             {
                 let option = model.mapped(col, "option_variant", value).unwrap_or_else(|| attr("option_variant"));
-                let mut chip = self.ozma_chip(option, tone);
-                if seated {
-                    chip = self.ozma_seated_chip(chip, false);
-                }
-                // The web client marks a status with a dot, a plain option only with its color.
-                let status = tone.is_some() || attr("status_dot") == true;
-                let dot = view.design.cards() && attr("status_dot") != false && (status || !self.ozma_web_look());
-                content = content.child(
-                    div()
-                        .flex()
-                        .items_center()
-                        .min_w_0()
-                        .gap(px(6.))
-                        .rounded(px(FIELD_RADIUS))
-                        .px(px(SMALL))
-                        .h(px(CHIP_HEIGHT))
-                        .type_size(CAPTION)
-                        .font_weight(FontWeight::MEDIUM)
-                        .when_some(chip.fill, |el, color| el.bg(color))
-                        .when_some(chip.edge.filter(|_| seated || self.ozma_web_look() || self.theme.kind.is_high_contrast() || option.as_str().is_some_and(|name| name.starts_with("outline-"))), |el, color| el.border_1().border_color(color))
-                        .map(|el| chip.text(el))
-                        .when(dot, |el| el.child(div().flex_none().size(px(6.)).rounded_full().when_some(chip.ink, |el, color| el.bg(color))))
-                        .child(div().min_w_0().truncate().child(display.into_owned())),
-                );
+                content = content.child(self.ozma_option_chip(option, tone, attr("status_dot").as_bool(), view.design.cards(), seated, display.into_owned().into()));
             }
             "reference" if editorial && !native && !has_avatar && attr("editorial_plain_cells") != true => {
                 content = content.child(
@@ -605,37 +583,7 @@ impl Workbench {
                     content = content.child(div().flex_none().size(px(16.)).rounded(px(TIGHT)).border_1().border_color(p.control).bg(color));
                 }
                 if has_avatar {
-                    let initials = if let Some(names) = model.attrs["editorial_avatar_initial_columns"].as_array() {
-                        names
-                            .iter()
-                            .filter_map(|name| {
-                                let col = model.column_info.iter().position(|c| c["name"] == *name)?;
-                                if !model.rows[row][col].select_allowed {
-                                    return None;
-                                }
-                                model.value(row, col).as_str()?.trim().chars().next()
-                            })
-                            .take(3)
-                            .collect::<String>()
-                            .to_uppercase()
-                    } else {
-                        display.split_whitespace().filter_map(|w| w.chars().next()).take(2).collect::<String>().to_uppercase()
-                    };
-                    let hash = cell.display.encode_utf16().take(96).fold(0usize, |acc, ch| (acc * 31 + ch as usize) % 97);
-                    let tint = rgb([0x14b8a6, 0x6378c8, 0xa855f7, 0xe0a800, 0xec4899, 0x10b981, 0xd97757, 0x3b82f6][hash % 8]);
-                    content = content.child(
-                        div()
-                            .size(px(26.))
-                            .flex_none()
-                            .rounded_full()
-                            .bg(color_mix(tint, 0.17, p.surface))
-                            .text_color(color_mix(tint, 0.54, p.text))
-                            .text_size(px(11.))
-                            .flex()
-                            .justify_center()
-                            .items_center()
-                            .child(initials),
-                    );
+                    content = content.child(self.ozma_avatar(&model.avatar(row, col, &display)));
                 }
                 if let Some(incoming) = paid {
                     let ink = self.ozma_chip(&Value::Null, Some(if incoming { "success" } else { "danger" })).ink.unwrap_or(p.text);
@@ -684,5 +632,81 @@ impl Workbench {
             content = content.child(select.when(table_actions, |d| d.size(px(18.))).when(native && form, |d| d.size(px(design::MIN_HIT))));
         }
         content.children(link_button).into_any_element()
+    }
+
+    pub(super) fn ozma_check_glyph(&self, value: Option<bool>, around: Option<Tint>) -> Div {
+        let p = self.ozma_palette();
+        div()
+            .size(px(16.))
+            .flex_none()
+            .rounded(px(4.))
+            .border_1()
+            .border_color(if value == Some(true) { p.check } else { self.ozma_box_line(around, &p) })
+            .flex()
+            .items_center()
+            .justify_center()
+            .when(value == Some(true), |e| e.bg(p.check).child(self.icon("check", 14., 13., p.on_check)))
+            .when(value.is_none(), |el| el.child(self.icon("dash", 14., 10., p.muted)))
+    }
+
+    /// `seated`: on a colored or selected row.
+    pub(super) fn ozma_tag_tint(&self, seated: bool) -> Tint {
+        let neutral = self.ozma_chip(&Value::Null, None);
+        if seated { self.ozma_seated_chip(neutral, true) } else { neutral }
+    }
+
+    pub(super) fn ozma_tag(&self, tint: &Tint, seated: bool, name: SharedString) -> Div {
+        div()
+            .flex()
+            .items_center()
+            .min_w_0()
+            .gap(px(3.))
+            .when_some(tint.fill, |el, color| el.bg(color))
+            .when_some(tint.ink, |el, color| el.text_color(color))
+            .when_some(tint.edge.filter(|_| seated || self.theme.kind.is_high_contrast()), |el, color| el.border_1().border_color(color))
+            .rounded(px(FIELD_RADIUS))
+            .px(px(SMALL))
+            .h(px(CHIP_HEIGHT))
+            .type_size(CAPTION)
+            .child(div().truncate().child(name))
+    }
+
+    pub(super) fn ozma_option_chip(&self, option: &Value, tone: Option<&str>, dot: Option<bool>, cards: bool, seated: bool, text: SharedString) -> Div {
+        let mut chip = self.ozma_chip(option, tone);
+        if seated {
+            chip = self.ozma_seated_chip(chip, false);
+        }
+        // The web client marks a status with a dot, a plain option only with its color.
+        let dot = cards && dot != Some(false) && (tone.is_some() || dot == Some(true) || !self.ozma_web_look());
+        div()
+            .flex()
+            .items_center()
+            .min_w_0()
+            .gap(px(6.))
+            .rounded(px(FIELD_RADIUS))
+            .px(px(SMALL))
+            .h(px(CHIP_HEIGHT))
+            .type_size(CAPTION)
+            .font_weight(FontWeight::MEDIUM)
+            .when_some(chip.fill, |el, color| el.bg(color))
+            .when_some(chip.edge.filter(|_| seated || self.ozma_web_look() || self.theme.kind.is_high_contrast() || option.as_str().is_some_and(|name| name.starts_with("outline-"))), |el, color| el.border_1().border_color(color))
+            .map(|el| chip.text(el))
+            .when(dot, |el| el.child(div().flex_none().size(px(6.)).rounded_full().when_some(chip.ink, |el, color| el.bg(color))))
+            .child(div().min_w_0().truncate().child(text))
+    }
+
+    pub(super) fn ozma_avatar(&self, (initials, tint): &(SharedString, gpui::Rgba)) -> Div {
+        let p = self.ozma_palette();
+        div()
+            .size(px(26.))
+            .flex_none()
+            .rounded_full()
+            .bg(color_mix(*tint, 0.17, p.surface))
+            .text_color(color_mix(*tint, 0.54, p.text))
+            .text_size(px(11.))
+            .flex()
+            .justify_center()
+            .items_center()
+            .child(initials.clone())
     }
 }

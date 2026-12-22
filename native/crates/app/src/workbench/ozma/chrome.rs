@@ -151,7 +151,7 @@ impl Workbench {
         let scrim = gpui::rgba(if self.theme.kind.is_light() { 0x1018202e } else { 0x0000006b });
         div().id("ozma-modal-scrim").relative().flex().flex_col().items_center().justify_center().flex_1().min_w_0().min_h_0().overflow_hidden()
             .bg(p.page)
-            .children(view.cache.backdrop().map(|b| self.ozma_backdrop(b, view.design)))
+            .children(view.cache.backdrop().map(|b| self.ozma_backdrop(b, view)))
             .child(div().absolute().inset_0().bg(scrim))
             .when(wide, |d| d.px(px(width * 0.045)).py(px(design::WIDE)))
             .on_click(self.ozma_listener(cx, |wb, _: &gpui::ClickEvent, window, cx| wb.ozma_close_modal(window, cx)))
@@ -209,25 +209,6 @@ impl Workbench {
             d.child(self.ozma_tool_icon("ozma-modal-expand", "screen-full", "Expand to Tab", cx, Self::ozma_expand_modal))
                 .child(self.ozma_tool_icon("ozma-modal-close", "close", "Close", cx, Self::ozma_close_modal))
         })
-    }
-
-    fn ozma_backdrop(&self, picture: &super::navigation::Backdrop, design: super::Design) -> Div {
-        let p = self.ozma_palette();
-        let cells = |texts: Vec<SharedString>| {
-            let mut line = div().flex().flex_none().items_center().border_b_1().border_color(p.border).child(div().flex_none().w(px(picture.leading)));
-            for (text, (_, width, align)) in texts.into_iter().zip(&picture.columns) {
-                line = line.child(div().flex_none().w(px(*width)).px(px(design::EDGE)).truncate().text_align(*align).child(text));
-            }
-            line
-        };
-        div().absolute().inset_0().flex().flex_col().overflow_hidden().text_color(p.text).text_size(px(13.)).line_height(px(18.))
-            .px(px(design::EDGE)).pt(px(design::TIGHT)).pb(px(design::EDGE)).gap(px(design::SMALL))
-            .child(row().h(px(design::TOOLBAR)).text_size(px(16.)).font_weight(FontWeight::SEMIBOLD).child(picture.title.clone()))
-            .when(!picture.columns.is_empty(), |d| {
-                d.child(div().flex().flex_col().flex_1().min_h_0().overflow_hidden().rounded(px(design::CARD_RADIUS)).border_1().border_color(p.card_border).bg(p.surface)
-                    .child(cells(picture.columns.iter().map(|c| c.0.clone()).collect()).h(px(design.row_height(true, false))).bg(p.header).font_weight(FontWeight::SEMIBOLD).text_size(px(12.)))
-                    .children(picture.rows.iter().map(|texts| cells(texts.clone()).h(px(picture.row_height)))))
-            })
     }
 
     pub(super) fn ozma_chrome(&self, view: &View, layout: Layout, title: &str, window: &mut Window, cx: &mut Context<Self>) -> Div {

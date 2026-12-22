@@ -6,6 +6,7 @@ use crate::workbench::editor_view::parse_css_color;
 use gpui::{Context, FontWeight, Hsla, Rgba, prelude::*, rgb, rgba};
 use serde_json::Value;
 use std::{
+    borrow::Borrow,
     cell::RefCell,
     collections::HashMap,
     hash::{DefaultHasher, Hash, Hasher},
@@ -442,31 +443,26 @@ impl Workbench {
         self.ozma_cached(Rule::Variant, option, tone, |raw, p, web, light| chip(raw, tone, p, web, light), 1)
     }
 
-    /// TableCell.vue::cellColorVariantAttribute. FormControl.vue and RowCard.vue have no `background` attributes.
     pub(super) fn ozma_cell_tint(&self, model: &Model, row: usize, col: usize) -> Tint {
-        if self.theme.kind.is_high_contrast() {
-            return Tint::default();
+        if self.theme.kind.is_high_contrast() { Tint::default() } else { self.ozma_paint(&model.cell_paint(row, col)) }
+    }
+
+    pub(super) fn ozma_row_tint(&self, model: &Model, row: usize) -> Tint {
+        self.ozma_paint(&model.row_paint(row))
+    }
+
+    pub(super) fn ozma_paint<V: Borrow<Value>>(&self, paint: &Paint<V>) -> Tint {
+        match paint {
+            Paint::Plain => Tint::default(),
+            Paint::By(rule, value) => self.ozma_tint(*rule, value.borrow()),
+            Paint::Required if self.theme.kind.is_high_contrast() => Tint::default(),
+            Paint::Required => {
+                static NAMES: std::sync::LazyLock<[Value; 2]> = std::sync::LazyLock::new(|| ["required-empty".into(), "warning".into()]);
+                let tint = self.ozma_tint(Rule::Variant, &NAMES[0]);
+                // A general warning is too loud for a cell that waits for a value.
+                if tint.fill.is_some() { tint } else { self.ozma_cached(Rule::Variant, &NAMES[1], None, |raw, p, _, _| finish(raw, p, false), 2) }
+            }
         }
-        // TableCell.vue::requiredButEmpty wins over every other color.
-        if model.required_but_empty(row, col) {
-            static NAMES: std::sync::LazyLock<[Value; 2]> = std::sync::LazyLock::new(|| ["required-empty".into(), "warning".into()]);
-            let tint = self.ozma_tint(Rule::Variant, &NAMES[0]);
-            // A general warning is too loud for a cell that waits for a value.
-            return if tint.fill.is_some() { tint } else { self.ozma_cached(Rule::Variant, &NAMES[1], None, |raw, p, _, _| finish(raw, p, false), 2) };
-        }
-        let variant = model.attr(row, col, "cell_variant");
-        if variant.is_object() || variant.as_str().is_some_and(|s| !s.is_empty()) {
-            return self.ozma_tint(Rule::Variant, variant);
-        }
-        let color = model.attr(row, col, "cell_color");
-        if color.is_string() {
-            return self.ozma_tint(Rule::Color, color);
-        }
-        if Layout::from_attrs(&model.attrs) != Layout::Table {
-            return Tint::default();
-        }
-        let value = ["background_color", "background"].into_iter().map(|key| model.attr(row, col, key)).find(|v| v.is_string() || v.is_object());
-        value.map_or_else(Tint::default, |value| self.ozma_tint(Rule::Color, value))
     }
 
     /// App.vue: `okVariant` and `cancelVariant` of a confirmation. FunQL lowercases the keys.
@@ -506,17 +502,56 @@ impl Workbench {
         let tint = self.ozma_cell_tint(model, row, col);
         (tint.fill, tint.ink)
     }
+}
+
+/// The attribute a color comes from. A picture of a page keeps it, so that the colors follow the theme.
+#[derive(Clone, Debug, PartialEq)]
+pub(in crate::workbench::ozma) enum Paint<V> {
+    Plain,
+    Required,
+    By(Rule, V),
+}
+
+impl Paint<&Value> {
+    pub(super) fn owned(self) -> Paint<Value> {
+        match self {
+            Self::Plain => Paint::Plain,
+            Self::Required => Paint::Required,
+            Self::By(rule, value) => Paint::By(rule, value.clone()),
+        }
+    }
+}
+
+impl Model {
+    /// TableCell.vue::cellColorVariantAttribute. FormControl.vue and RowCard.vue have no `background` attributes.
+    pub(super) fn cell_paint(&self, row: usize, col: usize) -> Paint<&Value> {
+        // TableCell.vue::requiredButEmpty wins over every other color.
+        if self.required_but_empty(row, col) {
+            return Paint::Required;
+        }
+        let variant = self.attr(row, col, "cell_variant");
+        if variant.is_object() || variant.as_str().is_some_and(|s| !s.is_empty()) {
+            return Paint::By(Rule::Variant, variant);
+        }
+        let color = self.attr(row, col, "cell_color");
+        if color.is_string() {
+            return Paint::By(Rule::Color, color);
+        }
+        if Layout::from_attrs(&self.attrs) != Layout::Table {
+            return Paint::Plain;
+        }
+        let value = ["background_color", "background"].into_iter().map(|key| self.attr(row, col, key)).find(|v| v.is_string() || v.is_object());
+        value.map_or(Paint::Plain, |value| Paint::By(Rule::Color, value))
+    }
 
     /// Whole rows: the attributes of the row or the view, which every cell inherits. `row_variant` and `row_color` are IsleCode's own.
-    pub(super) fn ozma_row_tint(&self, model: &Model, row: usize) -> Tint {
-        let attr = |key: &str| model.row_attrs[row].get(key).unwrap_or(&model.attrs[key]);
+    pub(super) fn row_paint(&self, row: usize) -> Paint<&Value> {
+        let attr = |key: &str| self.row_attrs[row].get(key).unwrap_or(&self.attrs[key]);
         // A cell color on the row or the view also covers the slots around the cells.
-        for (rule, key) in [(Rule::Variant, "row_variant"), (Rule::Color, "row_color"), (Rule::Variant, "cell_variant"), (Rule::Color, "cell_color"), (Rule::Color, "background_color"), (Rule::Color, "background")] {
-            let value = attr(key);
-            if value.is_object() || value.as_str().is_some_and(|s| !s.is_empty()) {
-                return self.ozma_tint(rule, value);
-            }
-        }
-        Tint::default()
+        [(Rule::Variant, "row_variant"), (Rule::Color, "row_color"), (Rule::Variant, "cell_variant"), (Rule::Color, "cell_color"), (Rule::Color, "background_color"), (Rule::Color, "background")]
+            .into_iter()
+            .map(|(rule, key)| (rule, attr(key)))
+            .find(|(_, value)| value.is_object() || value.as_str().is_some_and(|s| !s.is_empty()))
+            .map_or(Paint::Plain, |(rule, value)| Paint::By(rule, value))
     }
 }

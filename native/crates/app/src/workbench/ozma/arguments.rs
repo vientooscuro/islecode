@@ -7,7 +7,7 @@ pub(super) use columns::{Filter, Op};
 use super::{Design, Layout, Model, View, Workbench, model, navigation, pages::PageMove};
 use crate::contextkey::truthy;
 use chrono::{DateTime, SecondsFormat};
-use gpui::{Context, Task, UniformListScrollHandle, Window};
+use gpui::{Context, SharedString, Task, UniformListScrollHandle, Window};
 use serde_json::{Value, json};
 use std::{borrow::Cow, collections::BTreeMap, time::Duration};
 
@@ -363,6 +363,13 @@ impl Arguments {
             Some(op) => (format!(" {}", super::chrome::label(op).to_lowercase()), &arg.display),
             None => (":".into(), &arg.display),
         }
+    }
+
+    pub(super) fn chip_texts(&self) -> Vec<(SharedString, SharedString)> {
+        self.chips.iter().map(|&i| {
+            let (relation, value) = self.chip_parts(i);
+            (format!("{}{relation}", self.fields[i].caption).into(), value.to_owned().into())
+        }).collect()
     }
 
     fn chip_label(&self, index: usize) -> String {

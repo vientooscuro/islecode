@@ -506,7 +506,7 @@ fn revoked_rows_do_not_stay_behind_an_open_window(cx: &mut gpui::TestAppContext)
         let first = open(&wb, cx, page);
         let mut request = go(&wb, cx, first, "card", "modal");
         let rows = |cx: &mut VisualTestContext| {
-            wb.read_with(cx, |wb, _| wb.ozma.as_ref().unwrap().cache.backdrop().map(|b| b.rows.iter().flatten().any(|text| text == "Private row")))
+            wb.read_with(cx, |wb, _| wb.ozma.as_ref().unwrap().cache.backdrop().map(|b| b.table.as_ref().unwrap().shows("Private row")))
         };
         assert_eq!(rows(cx), Some(true), "{name}");
         // The cached page can go first, for example with its time to live.
@@ -623,4 +623,28 @@ fn the_save_key_saves_a_window_and_the_table_returns_to_its_scroll_position(cx: 
     let _idle = load(&wb, cx, page);
     cx.run_until_parked();
     wb.read_with(cx, |wb, _| assert_eq!(wb.ozma.as_ref().unwrap().grid.list.logical_scroll_top(), place));
+}
+
+#[gpui::test]
+fn the_table_behind_a_window_keeps_its_columns_colors_and_chips(cx: &mut gpui::TestAppContext) {
+    let (wb, cx) = fixture(cx);
+    let mut page = projects(2);
+    page["info"]["columns"][1]["valueType"] = json!({"type":"enum","values":["new"]});
+    page["result"]["columnAttributes"][1] = json!({"visible":true});
+    page["result"]["rows"][0]["attributes"] = json!({"cell_color":"#F2BCAF"});
+    page["result"]["rows"][0]["values"][1]["attributes"] = json!({"cell_variant":"success"});
+    let _request = open(&wb, cx, page);
+    cx.simulate_resize(size(px(1420.), px(720.)));
+    cx.run_until_parked();
+    let column = cx.debug_bounds("ozma-column-1").unwrap();
+    click(cx, "ozma-open-1");
+    wb.read_with(cx, |wb, _| {
+        let view = wb.ozma.as_ref().unwrap();
+        let still = view.cache.backdrop().unwrap().table.as_ref().unwrap();
+        assert_eq!(still.width(1), f32::from(column.size.width));
+        let live = |col| wb.ozma_cell_tint(view.model.as_ref().unwrap(), 0, col);
+        assert!(live(0).fill.is_some() && live(0) != live(1));
+        assert_eq!([0, 1].map(|col| wb.ozma_paint(still.paint(0, col))), [live(0), live(1)]);
+        assert!(still.chip(0, 1), "an option stays a chip");
+    });
 }

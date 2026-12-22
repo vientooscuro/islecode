@@ -1,9 +1,9 @@
 //! OzmaCRM links.ts::linkHandler and state/query.ts::closeWindow. A window is a
 //! boundary in this tab's Back history. Only the current UserView owns a live UI.
-use super::super::{Layout, Phase, model::Model, view};
+use super::super::{Layout, Phase, model::Model, table::still::Still, view};
 use super::{Location, Route, View, Workbench};
 use crate::workbench::dialog_view::DialogButton;
-use gpui::{Context, SharedString, TextAlign, Window};
+use gpui::{Context, SharedString, Window};
 use serde_json::Value;
 
 const MAX_WINDOWS: usize = 8;
@@ -14,42 +14,15 @@ pub(in crate::workbench::ozma) struct Modal {
     rights: u64,
 }
 
-/// The visible part of the table a window was opened from. Its page moves to the cache or goes
-/// away, so the rows behind the window are plain text and keep nothing of the model.
+/// What a window stands over.
 pub(in crate::workbench::ozma) struct Backdrop {
     pub title: SharedString,
-    pub columns: Vec<(SharedString, f32, TextAlign)>,
-    pub rows: Vec<Vec<SharedString>>,
-    pub leading: f32,
-    pub row_height: f32,
+    pub table: Option<Still>,
 }
 
 impl Backdrop {
-    const ROWS: usize = 48;
-    const COLUMNS: usize = 24;
-
     fn of(view: &View, model: &Model, title: &str) -> Self {
-        let table = view.layout == Layout::Table;
-        let columns = if table { super::super::table::backdrop_columns(view, model, Self::COLUMNS) } else { Vec::new() };
-        let grid = &view.grid;
-        let text = |row: usize, col: usize| {
-            let cell = &model.rows[row][col];
-            if cell.kind["type"] == "bool" && cell.select_allowed {
-                return if model.value(row, col) == true { "✓".into() } else { SharedString::default() };
-            }
-            super::super::model::table_preview(&cell.display).chars().take(80).collect::<String>().into()
-        };
-        let rows = if columns.is_empty() { Vec::new() } else {
-            grid.rows.iter().skip(grid.list.logical_scroll_top().item_ix).take(Self::ROWS)
-                .map(|&row| columns.iter().map(|(col, _)| text(row, *col)).collect()).collect()
-        };
-        Self {
-            title: title.to_owned().into(),
-            columns: columns.into_iter().map(|(col, width)| (model.column_caption(col).to_owned().into(), width, model.column_align(col))).collect(),
-            rows,
-            leading: super::super::table::leading_width(view, model),
-            row_height: view.design.row_height(false, view.compact),
-        }
+        Self { title: title.to_owned().into(), table: (view.layout == Layout::Table).then(|| Still::of(view, model)) }
     }
 }
 

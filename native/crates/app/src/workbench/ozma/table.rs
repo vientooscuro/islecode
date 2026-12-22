@@ -4,6 +4,7 @@ mod columns;
 mod fit;
 pub(super) use fit::{may_clip, title_width};
 pub(super) mod range;
+pub(super) mod still;
 use super::colors::Tint;
 use super::design::{self, Typeset};
 use super::{Model, PageQuery, View, Workbench, model::label, pages::PageMove};
@@ -22,6 +23,17 @@ const TECHNICAL: f32 = design::GLYPH_SLOT;
 
 pub(super) fn compact_cell(view: &View, width: f32) -> bool {
     width <= if view.design.native() { 80. } else { 64. }
+}
+
+fn cell_padding(view: &View, width: f32) -> (f32, f32) {
+    if !compact_cell(view, width) {
+        (design::EDGE, design::EDGE)
+    } else if view.design.native() {
+        ((width - 49.).clamp(5., 6.), ((width - 60.) * 0.5).clamp(1., 6.))
+    } else {
+        let pad = ((width - 48.) * 0.5).min(4.);
+        (pad, pad)
+    }
 }
 
 pub(super) fn row_link_enabled(link: &Value) -> bool {
@@ -60,6 +72,8 @@ pub(super) struct Grid {
     fitted: Vec<u16>,
     label_widths: Vec<(usize, u16)>,
     resizing: std::rc::Weak<Projection>,
+    // The last frame, for the picture behind a window.
+    drawn: std::cell::RefCell<Option<Rc<Projection>>>,
     order: Option<(usize, bool)>,
     totals: Vec<Option<Total>>,
 }
@@ -162,6 +176,7 @@ impl Default for Grid {
             fitted: Vec::new(),
             label_widths: Vec::new(),
             resizing: Default::default(),
+            drawn: Default::default(),
             totals: Vec::new(),
             order: None,
             list: ListState::new(0, ListAlignment::Top, px(96.)),
@@ -627,14 +642,6 @@ fn width(view: &View, model: &Model, col: usize) -> f32 {
     })
 }
 
-pub(super) fn backdrop_columns(view: &View, model: &Model, most: usize) -> Vec<(usize, f32)> {
-    view.grid.cols.iter().take(most).map(|&col| (col, width(view, model, col))).collect()
-}
-
-pub(super) fn leading_width(view: &View, model: &Model) -> f32 {
-    TECHNICAL * (u8::from(model.attrs["disable_selection_column"] != true) + u8::from(model.has_row_links && view.allows_actions_at(model.scope))) as f32
-}
-
 impl Model {
     // TableRow.vue::getRowAttr falls back to the view for an empty value too.
     fn row_attr(&self, row: usize, key: &str) -> &Value {
@@ -860,14 +867,7 @@ impl Workbench {
         let w = column.width;
         let align = column.align;
         // Leave the leading gutter for range selection, even at the 50px minimum.
-        let (left, right) = if !compact_cell(view, w) {
-            (design::EDGE, design::EDGE)
-        } else if view.design.native() {
-            ((w - 49.).clamp(5., 6.), ((w - 60.) * 0.5).clamp(1., 6.))
-        } else {
-            let pad = ((w - 48.) * 0.5).min(4.);
-            (pad, pad)
-        };
+        let (left, right) = cell_padding(view, w);
         let base = div()
             .flex_none()
             .w(px(w))
@@ -1134,6 +1134,7 @@ impl Workbench {
         let grid = view.grid_at(scope);
         let islands = self.ozma_flexible_table(view);
         let projection = Rc::new(Projection::new(view, model, islands, self.ozma_tools_float(view), cx.has_active_drag()));
+        grid.drawn.replace(Some(projection.clone()));
         let previous = projection.viewport;
         let mut table = div()
             .flex()

@@ -65,12 +65,45 @@ impl View {
     }
 }
 
+const BUTTON: f32 = 20.;
+const GAP: f32 = 3.;
+
+impl super::model::Cell {
+    fn long(&self) -> bool {
+        self.rich.is_some() || self.kind["type"] == "array" || self.display.len() > 48
+    }
+}
+
+impl Model {
+    // Never put the hover target over the range-selection gutter or a cell action.
+    fn inspector_over_value(&self, row: usize, col: usize, width: f32, native: bool) -> bool {
+        let cell = &self.rows[row][col];
+        if native {
+            !cell.long() && (self.floats_inspector(row, col) || !cell.editable && !super::widgets::enabled_link(self.attr(row, col, "link")))
+        } else {
+            !cell.long() || width < 88.
+        }
+    }
+
+    /// What the button of a table cell takes from its value.
+    pub(super) fn inspector_room(&self, view: &View, row: usize, col: usize, width: f32) -> f32 {
+        if self.table_disabled(row, col) || !self.inspectable(row, col) {
+            return 0.;
+        }
+        let native = view.design.native();
+        match super::table::compact_cell(view, width) {
+            true if native => (width - 38.).clamp(12., 16.),
+            true => 16.,
+            false if self.inspector_over_value(row, col, width, native) => 0.,
+            false => BUTTON + GAP,
+        }
+    }
+}
+
 impl Workbench {
     pub(super) fn ozma_inspectable_widget(
         &self, view: &View, model: &Model, row: usize, col: usize, width: Option<f32>, disabled: bool, widget: AnyElement, cx: &mut Context<Self>,
     ) -> AnyElement {
-        const BUTTON: f32 = 20.;
-        const GAP: f32 = 3.;
         let scope = model.scope;
         let cell = &model.rows[row][col];
         let native = view.design.native();
@@ -79,7 +112,7 @@ impl Workbench {
             return widget;
         }
         let p = self.ozma_palette();
-        let long = cell.rich.is_some() || cell.kind["type"] == "array" || cell.display.len() > 48;
+        let long = cell.long();
         let always = self.theme.kind.is_high_contrast() && form || long;
         // Preserve four digits and a 5px selection gutter by taking up to 4px from the compact action.
         let compact = width.filter(|&w| super::table::compact_cell(view, w));
@@ -89,14 +122,7 @@ impl Workbench {
         } else {
             matches!(cell.kind["type"].as_str(), Some("int" | "bigint" | "decimal"))
         };
-        // Never put the hover target over the range-selection gutter or a cell action.
-        let overlay = !narrow && width.is_some_and(|w| {
-            if native {
-                !always && (model.floats_inspector(row, col) || !cell.editable && !super::widgets::enabled_link(model.attr(row, col, "link")))
-            } else {
-                !always || w < 88.
-            }
-        });
+        let overlay = !narrow && width.is_some_and(|w| model.inspector_over_value(row, col, w, native));
         let inset = px(if native { -2. } else { -10. });
         // A form field keeps its full width. The button floats over the end of the value, before the field's own icons.
         let float = (native && form).then(|| {
