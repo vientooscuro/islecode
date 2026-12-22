@@ -159,6 +159,8 @@ parentPort.on('message', async message => {
 		const detail = String(error.message || 'Request failed');
 		const { scrub, hintOf } = require('./shared');
 		parentPort.postMessage({ error: (password ? detail.replaceAll(password, '[hidden]') : detail).slice(0, 1000),
-			hint: hintOf(error, scrub(error, profile, password)) });
+			hint: hintOf(error, scrub(error, profile, password)),
+			// What an agent may be told about a failed connection.
+			...(/^\w+$/.test(error.code) && { code: String(error.code) }) });
 	}
 });

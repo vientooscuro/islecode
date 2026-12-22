@@ -10,6 +10,16 @@ const { checkStatement, checkFilter } = require('./readonly');
 const { pgTypes, mysqlType, mongoType, scrub, own, verify, hintOf } = require('./shared');
 
 const timeout = 30000;
+// A combine input: more rows than an answer shows, under its own byte budget.
+const bulkRows = 50000, bulkBytes = 32 << 20;
+
+// What an input holds: the same texts an answer has, but never cut inside a value.
+const cell = value => value === null || value === undefined ? null
+	: typeof value === 'string' ? value
+	: value instanceof Uint8Array ? '[' + value.length + ' bytes]'
+	: value instanceof Date ? value.toISOString()
+	: typeof value === 'object' ? JSON.stringify(value, (_, v) => typeof v === 'bigint' ? String(v) : v) : String(value);
+const sizeOf = row => row.reduce((size, value) => size + (value?.length ?? 8), 0);
 
 const named = (name, type) => type ? { name, type } : { name };
 
@@ -42,14 +52,23 @@ async function postgres(options, load) {
 				where n.nspname = $1 and c.relname = $2 and a.attnum > 0 and not a.attisdropped order by a.attnum`, [schema, name]);
 			return rows.map(r => column(r.name, r.type, r.nullable, r.key, r.ref));
 		},
-		async query({ text, limit }) {
+		async query({ text, limit, budget }) {
 			await client.query('BEGIN READ ONLY');
 			let failure;
 			try {
 				// Values stay as the server prints them: exact numbers, and dates without a time zone shift.
 				const cursor = client.query(new Cursor(text, [], { rowMode: 'array', types: { getTypeParser: () => value => value } }));
-				const { rows, fields } = await new Promise((resolve, reject) => cursor.read(limit, (error, rows, result) =>
-					error ? reject(error) : resolve({ rows, fields: result.fields })));
+				const read = count => new Promise((resolve, reject) => cursor.read(count, (error, rows, result) =>
+					error ? reject(error) : resolve({ rows, fields: result?.fields })));
+				// A budget reads in batches, so that wide rows stop early.
+				const { rows, fields } = await read(budget ? Math.min(1000, limit) : limit);
+				// A short batch ends the cursor, and a closed one answers without its fields.
+				for (let size = 0, batch = rows; budget && batch.length === 1000 && rows.length < limit;) {
+					for (const row of batch) size += sizeOf(row);
+					if (size > budget) break;
+					({ rows: batch } = await read(Math.min(1000, limit - rows.length)));
+					for (const row of batch) rows.push(row);
+				}
 				await cursor.close();
 				fields.forEach(({ dataTypeID }, i) => {
 					if (dataTypeID !== 16 && dataTypeID !== 17) return;
@@ -105,7 +124,7 @@ async function mysql(options, load) {
 				from information_schema.columns c where c.table_schema = ? and c.table_name = ? order by c.ordinal_position`, [schema, name]);
 			return rows.map(r => column(r.name, String(r.type), r.nullable === 'YES', r.keyed === 'PRI', r.ref));
 		},
-		async query({ text, limit }) {
+		async query({ text, limit, budget = Infinity }) {
 			// Stops the server from sending a whole table when the query has no limit of its own.
 			await run('SET SESSION sql_select_limit = ' + limit);
 			await run('START TRANSACTION READ ONLY');
@@ -113,9 +132,15 @@ async function mysql(options, load) {
 			try {
 				return await new Promise((resolve, reject) => {
 					const result = { columns: [], rows: [] };
+					let size = 0;
 					client.query({ sql: text, rowsAsArray: true })
 						.on('fields', fields => { if (fields) result.columns = fields.map(f => named(f.name, mysqlType(f))); })
-						.on('result', row => { if (Array.isArray(row) && result.rows.length < limit) result.rows.push(row); })
+						.on('result', row => {
+							if (!Array.isArray(row) || result.rows.length >= limit) return;
+							if (size > budget) return void (result.cut = true);
+							if (budget !== Infinity) size += sizeOf(row);
+							result.rows.push(row);
+						})
 						.on('error', reject).on('end', () => resolve(result));
 				});
 			} catch (error) {
@@ -176,17 +201,27 @@ async function mongo(p, password, load) {
 				return column(key, [...types].join(' | ') || 'null', nullable, key === '_id');
 			});
 		},
-		async query({ text, item, limit }) {
+		async query({ text, item, limit, budget }) {
 			if (!item) throw own('Choose a collection first.');
 			let filter;
 			try { filter = BSON.EJSON.parse(text, { relaxed: false }); } catch {}
 			if (!filter || typeof filter !== 'object' || Array.isArray(filter)) throw own('Expected a JSON object.');
 			checkFilter(filter);
-			const docs = await db.collection(item.name).find(filter, { maxTimeMS: timeout }).limit(limit).toArray();
+			const found = db.collection(item.name).find(filter, { maxTimeMS: timeout }).limit(limit);
+			let docs = [], cut = false;
+			if (budget) {
+				let size = 0;
+				for await (const doc of found) {
+					if (size > budget) { cut = true; break; }
+					for (const value of Object.values(doc)) size += cell(plain(value))?.length ?? 8;
+					docs.push(doc);
+				}
+			} else docs = await found.toArray();
 			const columns = [...new Set(docs.flatMap(Object.keys))];
 			return {
 				columns: columns.map(key => named(key, mongoType(docs.find(doc => doc[key] !== null && doc[key] !== undefined)?.[key]))),
 				rows: docs.map(doc => columns.map(key => Object.hasOwn(doc, key) ? plain(doc[key]) : null)),
+				cut,
 			};
 		},
 		cancel: () => driver.close(),
@@ -203,9 +238,9 @@ async function mongo(p, password, load) {
 function sqliteReader(db) {
 	const bun = !!process.versions.bun;
 	const all = (sql, ...values) => db.prepare(sql).all(...values);
-	// The values cross a pipe as JSON.
-	const plain = value => typeof value === 'bigint' ? String(value) : value instanceof Uint8Array ? '[' + value.length + ' bytes]'
-		: typeof value === 'string' && value.length > 32768 ? value.slice(0, 32769) : value;
+	// The values cross a pipe as JSON. Only an answer to show may cut a long one.
+	const plain = bulk => value => typeof value === 'bigint' ? String(value) : value instanceof Uint8Array ? '[' + value.length + ' bytes]'
+		: !bulk && typeof value === 'string' && value.length > 32768 ? value.slice(0, 32769) : value;
 	return {
 		describe({ name }) {
 			const info = table => all('select name, type, "notnull" as required, pk from pragma_table_info(?)', table);
@@ -214,7 +249,8 @@ function sqliteReader(db) {
 				k.target + '.' + (k.field ?? info(k.target).find(c => Number(c.pk) === Number(k.seq) + 1)?.name)]));
 			return info(name).map(c => column(c.name, c.type, !Number(c.required) && !Number(c.pk), !!Number(c.pk), references.get(c.name)));
 		},
-		query({ text, limit }) {
+		query({ text, limit, budget }) {
+			const convert = plain(!!budget);
 			let statement;
 			// Preparing reads the schema and no rows, so its message is safe to pass on.
 			try { statement = db.prepare(text); } catch (error) { throw Object.assign(error, { safe: true }); }
@@ -232,15 +268,15 @@ function sqliteReader(db) {
 			const rows = [];
 			let size = 0;
 			for (const row of statement.iterate()) {
-				const values = (bun ? columns.map(key => row[key]) : row).map(plain);
+				const values = (bun ? columns.map(key => row[key]) : row).map(convert);
 				rows.push(values);
 				for (const value of values) size += value?.length ?? 8;
 				// One row past the display budget still tells that the result was cut.
-				if (rows.length === limit || size > 2_100_000) break;
+				if (rows.length === limit || size > (budget ?? 2_100_000)) break;
 			}
 			// Bun knows the declared types only once the statement has run.
 			if (bun) types = statement.declaredTypes;
-			return { columns: columns.map((name, i) => named(name, types?.[i]?.toLowerCase())), rows };
+			return { columns: columns.map((name, i) => named(name, types?.[i]?.toLowerCase())), rows, cut: size > budget };
 		},
 	};
 }
@@ -250,7 +286,7 @@ function sqliteReader(db) {
 function sqlite({ path }) {
 	let child;
 	const call = (method, argument) => new Promise((resolve, reject) => {
-		const current = child = execFile(process.execPath, [__filename, '--sqlite'], { maxBuffer: 64 << 20 }, (error, stdout) => {
+		const current = child = execFile(process.execPath, [__filename, '--sqlite'], { maxBuffer: argument.budget ? 192 << 20 : 64 << 20 }, (error, stdout) => {
 			if (child === current) child = undefined;
 			try {
 				const reply = JSON.parse(stdout);
@@ -324,6 +360,19 @@ function create({ profile, password, ozmaPath, display, load = require }) {
 		return driver ??= await open(profile, password, ozmaPath, load);
 	}
 
+	function rows(result) {
+		const kept = [];
+		let size = 0;
+		for (const row of result.rows) {
+			if (kept.length === bulkRows) break;
+			const values = row.map(cell);
+			size += sizeOf(values);
+			if (size > bulkBytes) break;
+			kept.push(values);
+		}
+		return { columns: result.columns, rows: kept, truncated: !!result.cut || kept.length < result.rows.length };
+	}
+
 	async function run({ type, items, item, text, args, limit }) {
 		if (type === 'describe') {
 			const db = await connection();
@@ -334,6 +383,7 @@ function create({ profile, password, ozmaPath, display, load = require }) {
 		if (profile.engine !== 'mongodb') checkStatement(text, profile.engine);
 		if (profile.engine !== 'ozma' && args && Object.keys(args).length) throw own('Arguments are supported for Ozma only.');
 		const db = await connection();
+		if (type === 'rows') return rows(await db.query({ text, item, args, limit: bulkRows + 1, budget: bulkBytes }));
 		const start = Date.now();
 		// One row more than asked for tells whether the result was cut.
 		const result = await db.query({ text, item, args, limit: limit + 1 });

@@ -5,11 +5,11 @@
 
 const { randomUUID } = require('node:crypto');
 const { refusal } = require('./readonly');
-const { sourceName, own } = require('./shared');
+const { own } = require('./shared');
 
 const timeout = 45000;
 
-// `current` returns the connection whose catalog is loaded, or undefined.
+// One per session. `current` returns its connection once the catalog is loaded, else undefined.
 function create({ current, canDispatch }) {
 	const pending = new Map();
 
@@ -47,13 +47,8 @@ function create({ current, canDispatch }) {
 
 	async function handle(request) {
 		const { type } = request ?? {};
-		if (!await canDispatch()) return type === 'sources' ? { sources: [] } : { error: 'Trust this workspace to open databases.' };
+		if (!await canDispatch()) return { error: 'Trust this workspace to open databases.' };
 		const session = current();
-		if (type === 'sources') {
-			if (!session) return { sources: [] };
-			const { login, profile } = session;
-			return { sources: [{ id: login, name: sourceName(profile), engine: profile.engine, ...(profile.production && { production: true }) }] };
-		}
 		if (!session || request.source !== session.login) return { error: 'This data source is no longer connected. Add it again.' };
 		const { worker, profile: { engine } } = session;
 		// Ozma also lists views and code, which cannot be queried.
@@ -80,12 +75,13 @@ function create({ current, canDispatch }) {
 			const error = refusal(text, engine);
 			return error ? { error } : {};
 		}
-		if (type === 'query') {
+		// `rows` is a combine input: the same query, without the display limits.
+		if (type === 'query' || type === 'rows') {
 			const { text, args, id } = request;
 			if (typeof text !== 'string' || !text.trim()) return { error: 'Enter a query.' };
 			const item = engine === 'mongodb' && request.item ? object(items, request.item) : undefined;
 			const limit = Number.isInteger(request.limit) && request.limit > 0 ? Math.min(request.limit, 1000) : 1000;
-			return dispatch(worker, { type, text, item, args, limit }, id);
+			return dispatch(worker, { type, text, item, args, ...(type === 'query' && { limit }) }, id);
 		}
 		if (type === 'cancel') {
 			for (const [agentId, waiting] of pending) {
@@ -99,9 +95,13 @@ function create({ current, canDispatch }) {
 	// The host's own texts are safe to hint with. The worker's replies already decided.
 	const hinted = reply => reply.error && reply.hint === undefined ? { ...reply, hint: reply.error } : reply;
 
+	const answer = request => handle(request).then(hinted,
+		error => ({ error: error.message, hint: error.safe ? error.message : 'The request failed.' }));
+
 	return {
-		handle: request => handle(request).then(hinted,
-			error => ({ error: error.message, hint: error.safe ? error.message : 'The request failed.' })),
+		// `rows` never comes from outside: it skips the limits of an agent's own query.
+		handle: request => request?.type === 'rows' ? Promise.resolve({ error: 'Unknown request.', hint: 'Unknown request.' }) : answer(request),
+		rows: request => answer({ ...request, type: 'rows' }),
 		reply: ({ agentId, ...reply }) => settle(agentId, reply.error && !reply.hint ? { ...reply, hint: 'The request failed.' } : reply),
 		// Returns whether the worker still has queries to stop.
 		reset(error) {
