@@ -9,7 +9,7 @@ const { repository, sh, write, commit } = require('./repo');
 
 const lines = (first, last) => `${first}\n2\n3\n4\n5\n6\n7\n8\n${last}\n`;
 
-async function analyze(t, repo, comparer = createConflicts({ tmp: repo.top })) {
+async function analyze(t, repo, comparer = createConflicts({ storage: repo.top })) {
 	t.after(() => comparer.dispose());
 	const { repos, items } = await scan([repo.root], { processes: async () => [] });
 	return comparer.analyze(repos[0], items);
@@ -55,7 +55,7 @@ test('a branch conflicts with the default branch, and merged ones are left out',
 	commit(repo.add('late'), 'a.txt', 'late\n');
 	repo.add('idle');
 	commit(repo.root, 'a.txt', 'main moved\n');
-	const comparer = createConflicts({ tmp: repo.top });
+	const comparer = createConflicts({ storage: repo.top });
 	const found = await analyze(t, repo, comparer);
 	assert.deepEqual(pairs(found.conflicts), ['late+main: a.txt']);
 	assert.deepEqual(found.sides.map(side => side.label), ['late']);
@@ -79,7 +79,7 @@ test('merge drivers, filters and text conversions of the repository do not run',
 	const found = await analyze(t, repo);
 	sh(repo.root, 'config', 'filter.trap.clean', `echo clean >> '${marker}'; cat`);
 	fs.rmSync(marker, { force: true });
-	const comparer = createConflicts({ tmp: repo.top });
+	const comparer = createConflicts({ storage: repo.top });
 	t.after(() => comparer.dispose());
 	const { repos, items } = await scan([repo.root], { processes: async () => [] });
 	// The scan reads statuses with the repository's own filters; the comparison must add none.
@@ -96,7 +96,7 @@ test('a second look reuses what did not change, caps the branches and stops when
 	for (let i = 0; i <= BRANCHES; i++) {
 		commit(repo.add(`w${i}`), `${i}.txt`);
 	}
-	const comparer = createConflicts({ tmp: repo.top });
+	const comparer = createConflicts({ storage: repo.top });
 	const found = await analyze(t, repo, comparer);
 	assert.equal(found.sides.length, BRANCHES);
 	assert.equal(found.skipped, 1);
@@ -105,14 +105,18 @@ test('a second look reuses what did not change, caps the branches and stops when
 	await assert.rejects(comparer.analyze(repos[0], items, { signal: AbortSignal.abort() }));
 });
 
-test('the folder of a process that ended is removed, one of a running process stays', { timeout: 60_000 }, async t => {
+test('only real folders of ended processes are swept, from a storage closed to others', { timeout: 60_000 }, async t => {
 	const repo = repository();
 	t.after(repo.remove);
 	commit(repo.add('one'), 'a.txt');
-	const dead = path.join(repo.top, 'worktree-conflicts-999999999-x');
-	const alive = path.join(repo.top, `worktree-conflicts-${process.pid}-x`);
-	fs.mkdirSync(dead);
-	fs.mkdirSync(alive);
-	await analyze(t, repo);
-	assert.deepEqual([fs.existsSync(dead), fs.existsSync(alive)], [false, true]);
+	const storage = path.join(repo.top, 'storage');
+	const at = name => path.join(storage, `worktree-conflicts-${name}`);
+	fs.mkdirSync(at('999999999-dead'), { recursive: true });
+	fs.mkdirSync(at(`${process.pid}-alive`));
+	fs.symlinkSync(repo.root, at('999999999-link'), 'junction');
+	await analyze(t, repo, createConflicts({ storage }));
+	assert.deepEqual(['999999999-dead', `${process.pid}-alive`, '999999999-link'].map(name => fs.existsSync(at(name))), [false, true, true]);
+	if (process.platform !== 'win32') {
+		assert.equal(fs.statSync(storage).mode & 0o777, 0o700);
+	}
 });

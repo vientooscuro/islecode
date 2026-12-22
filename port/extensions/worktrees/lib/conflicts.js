@@ -3,7 +3,6 @@
 // borrows the objects of the real one: no configuration of the repository, and so none of its merge drivers, filters or
 // text conversions, applies, and nothing is written into it.
 const fs = require('fs');
-const os = require('os');
 const path = require('path');
 const { git, run } = require('./git');
 
@@ -27,17 +26,31 @@ const PRISTINE = {
 
 const PREFIX = 'worktree-conflicts-';
 
-/** A killed window disposes nothing: the folders of processes that ended go with the next first comparison. */
-async function sweep(tmp) {
-	for (const name of await fs.promises.readdir(tmp).catch(() => [])) {
+function ended(pid) {
+	try {
+		process.kill(pid, 0);
+		return false;
+	} catch (error) {
+		return error.code === 'ESRCH';
+	}
+}
+
+/**
+ * A killed window disposes nothing: the folders of processes that ended go with the next first comparison. Best
+ * effort, and only real folders of this user.
+ */
+async function sweep(storage) {
+	for (const name of await fs.promises.readdir(storage).catch(() => [])) {
 		const pid = name.startsWith(PREFIX) ? Number(name.slice(PREFIX.length).split('-')[0]) : 0;
-		if (pid > 0) {
+		if (pid > 0 && ended(pid)) {
+			const dir = path.join(storage, name);
 			try {
-				process.kill(pid, 0);
-			} catch (error) {
-				if (error.code === 'ESRCH') {
-					await fs.promises.rm(path.join(tmp, name), { recursive: true, force: true });
+				const stat = await fs.promises.lstat(dir);
+				if (stat.isDirectory() && stat.uid === (process.getuid?.() ?? stat.uid)) {
+					await fs.promises.rm(dir, { recursive: true, force: true });
 				}
+			} catch {
+				// It stays for another time.
 			}
 		}
 	}
@@ -49,7 +62,8 @@ const label = item => item.branch ?? `detached-${item.head.slice(0, 7)}`;
 /** Whether the worktree holds work the default branch does not have. */
 const takesPart = item => !item.missing && !item.error && !/^0*$/.test(item.head ?? '') && (item.changed > 0 || (!item.merged && item.ahead !== 0));
 
-function createConflicts({ tmp = os.tmpdir() } = {}) {
+/** `storage` is a folder of this extension, where the private repositories live. */
+function createConflicts({ storage }) {
 	const repos = new Map();
 	let top;
 
@@ -59,8 +73,11 @@ function createConflicts({ tmp = os.tmpdir() } = {}) {
 			return scratch;
 		}
 		if (!top) {
-			await sweep(tmp);
-			top = await fs.promises.mkdtemp(path.join(tmp, `${PREFIX}${process.pid}-`));
+			// The snapshots hold uncommitted work: for this user only.
+			await fs.promises.mkdir(storage, { recursive: true, mode: 0o700 });
+			await fs.promises.chmod(storage, 0o700);
+			await sweep(storage);
+			top = await fs.promises.mkdtemp(path.join(storage, `${PREFIX}${process.pid}-`));
 		}
 		const dir = await fs.promises.mkdtemp(path.join(top, 'repo-'));
 		const format = (await git(repo.root, ['rev-parse', '--show-object-format'], options)).trim();

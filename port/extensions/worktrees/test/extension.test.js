@@ -48,7 +48,7 @@ test('activate registers every command and fills the view with grouped, escaped 
 	const dir = repo.add('work');
 	commit(dir, 'a.txt', 'a\n', '[run](command:evil)');
 	const { vscode, view, commands, calls } = fake(repo.root);
-	const context = { subscriptions: [] };
+	const context = { subscriptions: [], globalStorageUri: { fsPath: path.join(repo.top, 'storage') } };
 	const api = activate(context, vscode);
 	t.after(() => context.subscriptions.forEach(item => item.dispose()));
 	await api.settled();
@@ -83,7 +83,7 @@ test('a removal confirmation counts the ignored files it does not show and lists
 	const listed = [];
 	vscode.window.showWarningMessage = async (message, options, ...actions) => (calls.push([message, options.detail, actions]), answers.shift());
 	vscode.window.showQuickPick = async items => void listed.push(...items);
-	const context = { subscriptions: [] };
+	const context = { subscriptions: [], globalStorageUri: { fsPath: path.join(repo.top, 'storage') } };
 	const api = activate(context, vscode);
 	t.after(() => context.subscriptions.forEach(item => item.dispose()));
 	await api.settled();
@@ -102,7 +102,7 @@ test('a worktree whose build output holds a repository moves to Has Unsaved Work
 	const dir = repo.add('work');
 	sh(repo.top, 'clone', '-q', repo.root, path.join(dir, 'target/copy'));
 	const { vscode, view, calls } = fake(repo.root);
-	const context = { subscriptions: [] };
+	const context = { subscriptions: [], globalStorageUri: { fsPath: path.join(repo.top, 'storage') } };
 	const api = activate(context, vscode);
 	t.after(() => context.subscriptions.forEach(item => item.dispose()));
 	await api.settled();
@@ -123,7 +123,7 @@ test('conflicting branches get a section, a warning on both rows, merged text an
 	commit(repo.add('one'), 'shared.txt', 'one\n');
 	commit(repo.add('two'), 'shared.txt', 'two\n');
 	const { vscode, view, commands } = fake(repo.root);
-	const context = { subscriptions: [] };
+	const context = { subscriptions: [], globalStorageUri: { fsPath: path.join(repo.top, 'storage') } };
 	const api = activate(context, vscode);
 	t.after(() => context.subscriptions.forEach(item => item.dispose()));
 	await api.settled();

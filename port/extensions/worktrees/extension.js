@@ -35,7 +35,7 @@ exports.activate = (context, vscode = require('vscode')) => {
 	let timer;
 	let redraw;
 	let disposed = false;
-	const comparer = createConflicts();
+	const comparer = createConflicts({ storage: path.join(context.globalStorageUri.fsPath, 'conflicts') });
 	close = () => comparer.dispose();
 	let analyses = [];
 	let found = new Map();
