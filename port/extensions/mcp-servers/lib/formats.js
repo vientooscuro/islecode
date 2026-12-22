@@ -6,6 +6,7 @@ const { isDeepStrictEqual } = require('util');
 const jsonc = require('./jsonc');
 const toml = require('./toml');
 const secrets = require('./secrets');
+const { inside } = require('./write');
 
 const AGENTS = { claude: 'Claude Code', codex: 'Codex', cursor: 'Cursor', vscode: 'VS Code' };
 const SCOPES = { local: 'Local', project: 'Project', user: 'User' };
@@ -55,21 +56,26 @@ function sources({ root, home, env = {} }) {
 	return list;
 }
 
-/** The text of a file, undefined when there is none. */
-async function readText(file) {
+/** The text of a file, undefined when there is none. A file of the project `root` may not be a link out of it. */
+async function readText(file, root) {
 	let stat;
+	let target = file;
 	try {
-		stat = await fs.promises.stat(file);
+		target = await fs.promises.realpath(file);
+		stat = await fs.promises.stat(target);
 	} catch (error) {
 		if (error.code === 'ENOENT' || error.code === 'ENOTDIR') {
 			return undefined;
 		}
 		throw new Error(`cannot be read (${error.code})`);
 	}
+	if (root && !inside(target, realPath(root))) {
+		throw new Error('is a link that leads out of the project');
+	}
 	if (!stat.isFile() || stat.size > MAX_FILE) {
 		throw new Error('is not a file of a readable size');
 	}
-	return fs.promises.readFile(file, 'utf8');
+	return fs.promises.readFile(target, 'utf8');
 }
 
 function parseText(kind, text) {
@@ -140,7 +146,7 @@ async function claudeDisabled(root, home, claudeData) {
 	}
 	for (const { id, file } of files) {
 		try {
-			const text = await readText(file);
+			const text = await readText(file, id === 'user' ? undefined : root);
 			note(mcpjson, text && parseText('json', text).disabledMcpjsonServers, id);
 		} catch {
 			// A broken settings file is Claude Code's to report.
@@ -160,7 +166,7 @@ async function load(options) {
 	for (const source of list) {
 		if (!texts.has(source.file)) {
 			try {
-				const text = await readText(source.file);
+				const text = await readText(source.file, source.scope === 'project' ? source.root : undefined);
 				texts.set(source.file, { data: text === undefined ? undefined : parseText(source.kind, text) });
 			} catch (error) {
 				texts.set(source.file, { error: error.message });

@@ -241,7 +241,7 @@ exports.activate = (context, user = { home: os.homedir(), env: process.env }) =>
 
 	/** Reads `source` afresh, applies `change` to its text and writes it back. */
 	async function rewrite(source, file, change) {
-		const text = await formats.readText(file);
+		const text = await formats.readText(file, source.scope === 'project' ? source.root : undefined);
 		const next = change(text ?? '');
 		if (next !== (text ?? '')) {
 			await writeFile(file, next, { expected: text, root: source.scope === 'project' ? source.root : undefined });
@@ -354,7 +354,7 @@ exports.activate = (context, user = { home: os.homedir(), env: process.env }) =>
 			const kept = Object.fromEntries(Object.entries(existing?.raw ?? {}).filter(([key]) => !formats.CONNECTION_KEYS.includes(key)));
 			const next = { ...kept, ...data };
 			// The file is read now, so that one that cannot be edited is refused before anything is asked.
-			const current = (await formats.readText(target.file)) ?? '';
+			const current = (await formats.readText(target.file, target.scope === 'project' ? target.root : undefined)) ?? '';
 			formats.edit(target, current, name, { set: next });
 			const extension = target.kind === 'toml' ? 'toml' : 'json';
 			const title = `Copy ${name} to ${target.label}`;
