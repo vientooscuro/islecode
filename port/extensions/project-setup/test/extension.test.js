@@ -78,3 +78,29 @@ test('a folder with nothing wrong hides the view', async () => {
 	await state.commands.get('rscode.projectSetup.check')();
 	assert.strictEqual(state.context.get('rscode.projectSetup.clean'), false);
 });
+
+test('an untrusted folder does not name a main worktree to copy private files from', async () => {
+	const main = repo.repository({ '.gitignore': '.env\n', 'a.txt': 'a' });
+	repo.write(main, { '.env': 'KEY=1\n' });
+	const linked = `${main}-linked`;
+	repo.git(main, 'worktree', 'add', '-q', '-b', 'linked', linked);
+	const said = [];
+	let asked = 0;
+	Object.assign(api.window, { showInformationMessage: async text => void said.push(text), showQuickPick: async () => void asked++ });
+	try {
+		state.memory.clear();
+		await activate({ 'a.txt': 'a' });
+		state.folder = linked;
+		await show();
+		assert.ok(!rows().some(node => node.finding.id.startsWith('worktree:')));
+		await state.commands.get('rscode.projectSetup.copyMissingFiles')();
+		assert.strictEqual(asked, 0);
+		assert.match(said[0], /Trust the workspace/);
+		api.workspace.isTrusted = true;
+		await state.commands.get('rscode.projectSetup.copyMissingFiles')();
+		assert.strictEqual(asked, 1);
+	} finally {
+		api.workspace.isTrusted = false;
+		require('node:fs').rmSync(linked, { recursive: true, force: true });
+	}
+});

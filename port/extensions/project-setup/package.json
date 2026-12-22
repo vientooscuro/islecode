@@ -21,7 +21,7 @@
 	"capabilities": {
 		"untrustedWorkspaces": {
 			"supported": "limited",
-			"description": "In Restricted Mode only static checks run: no version probe, no Docker."
+			"description": "In Restricted Mode only static checks run: no version probe, no Docker and nothing from the main worktree. Git only lists files, with hooks and filters off."
 		},
 		"virtualWorkspaces": false
 	},

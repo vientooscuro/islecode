@@ -165,6 +165,10 @@ exports.activate = (context, vscode = require('vscode'), { env = process.env, ho
 	}
 
 	async function copyMissing() {
+		if (!vscode.workspace.isTrusted) {
+			void vscode.window.showInformationMessage('Trust the workspace to copy files from its main worktree.');
+			return;
+		}
 		const root = folder()?.uri.fsPath;
 		const result = root && await missingFiles(root, git);
 		if (!result) {
