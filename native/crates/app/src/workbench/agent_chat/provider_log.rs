@@ -43,22 +43,24 @@ pub(super) fn read_for_resume(provider: Provider, path: &Path, root: &Path, size
     read_chat(provider, path, std::slice::from_ref(&root.to_owned()), size).filter(|log| log.3 == LogState::Ready)
 }
 
-fn read_log(provider: Provider, path: &Path, roots: &[PathBuf], size: u64, listing: bool) -> Option<ChatLog> {
+/// Opens a log without following a link to it, in its name or in its folders.
+pub(super) fn open_log(path: &Path) -> Option<fs::File> {
     if path.canonicalize().ok()? != path {
         return None;
     }
     #[cfg(unix)]
-    let mut file = {
+    {
         use rustix::fs::{Mode, OFlags, open};
         use std::os::unix::fs::MetadataExt;
         let file = fs::File::from(open(path, OFlags::RDONLY | OFlags::CLOEXEC | OFlags::NONBLOCK | OFlags::NOFOLLOW, Mode::empty()).ok()?);
-        if file.metadata().ok()?.nlink() != 1 {
-            return None;
-        }
-        file
-    };
+        (file.metadata().ok()?.nlink() == 1).then_some(file)
+    }
     #[cfg(not(unix))]
-    let mut file = fs::File::open(path).ok()?;
+    fs::File::open(path).ok()
+}
+
+fn read_log(provider: Provider, path: &Path, roots: &[PathBuf], size: u64, listing: bool) -> Option<ChatLog> {
+    let mut file = open_log(path)?;
     let meta = file.metadata().ok()?;
     if !meta.is_file() || meta.len() < size {
         return None;

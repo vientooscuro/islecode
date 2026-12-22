@@ -233,6 +233,21 @@ impl Registry {
             schema["section"] = json!({ "id": "rscode.languageServers", "title": "Language Servers" });
             registry.insert(key.into(), Property { scope: Scope::Application, restricted: false, default: Value::Null, default_default: Some(schema["default"].clone()), source: None, schema: Arc::new(schema) });
         }
+        let price = json!({ "type": "number", "minimum": 0 });
+        let schema = json!({
+            "type": "object",
+            "default": {},
+            "scope": 1,
+            "additionalProperties": {
+                "type": "object",
+                "required": ["input", "output"],
+                "properties": { "input": price, "output": price, "cachedInput": price, "cacheWrite": price },
+                "additionalProperties": false,
+            },
+            "markdownDescription": "Prices in US dollars per million tokens by model, for the estimated cost in Agent Activity. A key is a model's name or its start, and the longest match wins. `cachedInput` and `cacheWrite` cost as much as `input` when they are left out. Without prices only tokens show. Example: `{ \"my-model\": { \"input\": 1, \"cachedInput\": 0.1, \"output\": 5 } }`.",
+            "section": { "id": "rscode.agentActivity", "title": "Agent Activity" },
+        });
+        registry.insert("rscode.agentActivity.prices".into(), Property { scope: Scope::Application, restricted: false, default: Value::Null, default_default: Some(json!({})), source: None, schema: Arc::new(schema) });
         registry.register_defaults(
             &json!({
                 "[plaintext]": { "editor.unicodeHighlight.ambiguousCharacters": false, "editor.unicodeHighlight.invisibleCharacters": false },

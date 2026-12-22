@@ -768,6 +768,7 @@ impl Workbench {
                 _ if self.playground_active() => "workbench.editor.walkThroughPart",
                 super::welcome_page::WALKTHROUGH_SCHEME => "gettingStartedPage",
                 super::disassembly_view::DISASSEMBLY_SCHEME => "workbench.debug.disassemblyView",
+                super::agent_activity::SCHEME => "islecode.agentActivity",
                 _ if self.active_notebook_editor().is_some() => "workbench.editor.notebook",
                 // editor.contribution.ts: `TextResourceEditor` shows `UntitledTextEditorInput`.
                 "untitled" => "workbench.editors.textResourceEditor",
@@ -896,6 +897,7 @@ impl Workbench {
         }
         self.scm_key_context(window, &mut context);
         self.git_window_context(window, &mut context);
+        self.agent_activity_context(window, &mut context);
         self.debug_context(window, &mut context);
         self.testing_service_context(&mut context);
         self.testing_results_list_context(window, &mut context);

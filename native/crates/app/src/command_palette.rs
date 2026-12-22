@@ -303,7 +303,7 @@ pub fn menu(extensions: &[ScannedExtension]) -> Vec<MenuItem> {
         id: crate::workbench::selection_history::COMMAND.into(), title: crate::workbench::selection_history::LABEL.into(),
         category: Some("Git".into()), description: None, when: Expr::deserialize(crate::workbench::selection_history::WHEN), precondition: None, source: None,
     });
-    for &(id, title) in crate::workbench::agent_chat::COMMANDS {
+    for &(id, title) in crate::workbench::agent_chat::COMMANDS.iter().chain(crate::workbench::agent_activity::COMMANDS) {
         items.push(MenuItem { id: id.into(), title: title.into(), category: Some("Agents".into()), description: None, when: None, precondition: None, source: None });
     }
     for (id, title) in [(crate::workbench::pull_requests_view::SHOW_PULL_REQUESTS, "Show Pull Requests"), (crate::workbench::pull_requests_view::REFRESH, "Refresh Pull Requests"), (crate::workbench::TOGGLE_FULL_WIDTH_PANEL, "Toggle Full-Width Panel")] {

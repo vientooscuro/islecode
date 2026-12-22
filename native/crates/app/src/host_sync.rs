@@ -685,7 +685,7 @@ impl HostSync {
 /// The Welcome page resolves no text model either (welcome_page.rs `is_getting_started_page`); the Editor Playground,
 /// whose resource `WalkThroughInput.resolve` does resolve, stays.
 fn is_entry(editor: &OpenEditor) -> bool {
-    editor.document().too_large_for_syncing || matches!(editor.document().scheme.as_str(), DIFF_EDITOR_SCHEME | MULTI_DIFF_EDITOR_SCHEME | crate::merge_editor::MERGE_EDITOR_SCHEME | NOTEBOOK_EDITOR_SCHEME | TERMINAL_EDITOR_SCHEME | crate::workbench::modal_editor_group::PREFERENCES_EDITOR_SCHEME) || crate::workbench::welcome_page::is_getting_started_page(&editor.document()) || editor.document().open_error.is_some()
+    editor.document().too_large_for_syncing || matches!(editor.document().scheme.as_str(), DIFF_EDITOR_SCHEME | MULTI_DIFF_EDITOR_SCHEME | crate::merge_editor::MERGE_EDITOR_SCHEME | NOTEBOOK_EDITOR_SCHEME | TERMINAL_EDITOR_SCHEME | crate::workbench::modal_editor_group::PREFERENCES_EDITOR_SCHEME | crate::workbench::agent_activity::SCHEME) || crate::workbench::welcome_page::is_getting_started_page(&editor.document()) || editor.document().open_error.is_some()
 }
 /// An editor the host has no `TextEditor` for: a comment input, or a model over the sync limit.
 fn is_not_host_editor(editor: &OpenEditor) -> bool {
