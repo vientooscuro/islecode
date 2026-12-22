@@ -64,6 +64,8 @@ pub enum ListId {
     Scrollable(&'static str),
     /// A page in a DomScrollableElement, by its element id (`Workbench::dom_scrollable`).
     Page(&'static str),
+    /// The explorer or a pane of the results in a page of the Databases extension (`database_page/results.rs`).
+    Database(super::database_page::PageId, super::database_page::DatabaseList),
     /// The files of the multi diff editor of this model id (compressedVirtualizedScrollView.ts `_scrollableElement`).
     MultiDiff(u32),
 }
@@ -171,6 +173,7 @@ impl Workbench {
             ListId::Suggest => self.suggest_list_scroller(),
             ListId::Scrollable(id) | ListId::Page(id) => ListScroller::Div(self.scrollable_handle(id)),
             ListId::MultiDiff(model) => self.multi_diff_list_scroller(model),
+            ListId::Database(page, list) => self.database_list_scroller(page, list),
         }
     }
 
@@ -290,6 +293,7 @@ impl Workbench {
             ListId::AgentChat | ListId::KeybindingsTable | ListId::SettingsTree | ListId::CommentThread { .. } | ListId::ParameterHints | ListId::Page(_) | ListId::MultiDiff(_) => false,
             // multiDiffEditorFileList.ts creates its tree with `horizontalScrolling: false`.
             ListId::Scrollable("multi-diff-file-list") => false,
+            ListId::Database(_, list) => list == super::database_page::DatabaseList::Structure,
             ListId::EditorTabs { .. } | ListId::MarkerMessage | ListId::AgentCard(_) => true,
             _ => self.setting("workbench.list.horizontalScrolling") == json!(true),
         }

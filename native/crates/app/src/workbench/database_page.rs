@@ -2,20 +2,15 @@
 //! and talks to the page in the JSON messages the HTML page had. No webview is made for it.
 
 mod editor;
-#[allow(dead_code, reason = "the results section is not drawn yet")]
 mod grid;
 mod home;
-#[allow(dead_code, reason = "the results section is not drawn yet")]
 mod logic;
 mod object_tab;
 mod results;
-#[allow(dead_code, reason = "the results section and the object tabs are placeholders")]
 mod state;
 #[cfg(test)]
 mod tests;
 mod work;
-#[cfg(test)]
-mod work_tests;
 
 use std::cell::Cell;
 use std::collections::HashMap;
@@ -32,15 +27,16 @@ use crate::editor::OpenEditor;
 use crate::input_box::InputBox;
 use crate::menus::MenuAction;
 use crate::theme::color_mix;
+pub(super) use results::DatabaseList;
 use results::Results;
-use state::{Effect, Field, FormValues, Kept, MenuEntry, ObjectTab, Screen, Workspace};
+use state::{Effect, Field, FormValues, Kept, MenuEntry, ObjectTab, ObjectView, Screen, Workspace};
 use work::Work;
 
 const EXTENSIONS: [&str; 2] = ["rscode.databases", "rscode.ozma"];
 /// The width below which the page takes its narrow layout.
 const NARROW: f32 = 540.;
 
-#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+#[derive(Clone, Copy, PartialEq, Eq, Hash, Debug)]
 pub struct PageId(u32);
 
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -170,9 +166,9 @@ pub(super) struct Page {
     /// The home screen's.
     scroll: ScrollHandle,
     work: Work,
-    results: Results,
     /// Measured by the last frame.
     width: Rc<Cell<f32>>,
+    results: Results,
 }
 
 impl Page {
@@ -194,8 +190,8 @@ impl Page {
             new_focus: cx.focus_handle().tab_stop(true),
             scroll: ScrollHandle::new(),
             work: Work::new(cx),
-            results: Results::default(),
             width: Rc::new(Cell::new(f32::MAX)),
+            results: Results::default(),
         }
     }
 
@@ -215,14 +211,15 @@ impl Page {
     fn accepts(&self, field: DatabaseField) -> bool {
         self.visible
             && match &self.content {
-                Content::Tab(_) => field == DatabaseField::RowFilter,
+                Content::Tab(tab) => field == DatabaseField::RowFilter && tab.has_rows(),
                 Content::Panel(workspace) => match workspace.screen() {
                     Screen::Starting => false,
                     Screen::Home => !workspace.home_busy && workspace.form.open && workspace.form.fields().iter().any(|spec| DatabaseField::from(spec.field) == field),
                     // A narrow page shows the explorer or the query.
                     Screen::Work(session) => match field {
                         DatabaseField::TreeFilter => !session.folded,
-                        DatabaseField::RowFilter | DatabaseField::Query => session.folded || !self.narrow(),
+                        DatabaseField::RowFilter => (session.folded || !self.narrow()) && session.view == ObjectView::Data && session.has_rows(),
+                        DatabaseField::Query => session.folded || !self.narrow(),
                         _ => false,
                     },
                 },
@@ -528,6 +525,7 @@ impl Workbench {
         for page in &mut self.database_pages.pages {
             page.wipe_secrets();
             page.content = Content::new(page.kind);
+            page.results = Results::default();
             page.ready = false;
         }
     }
@@ -565,17 +563,14 @@ impl Workbench {
         }
         let Some(page) = self.database_pages.get_mut(id) else { return };
         let input = &mut page.input_mut(field).input;
-        let before = DatabaseField::WORK.contains(&field).then(|| input.value.clone());
         edit(input);
-        if before.is_some_and(|before| before != input.value) {
-            match field {
-                DatabaseField::TreeFilter => self.filter_database_objects(id),
-                _ => self.filter_database_rows(id, cx),
-            }
-            return cx.notify();
-        }
         if field == DatabaseField::Port && !input.value.bytes().all(|byte| byte.is_ascii_digit()) {
             input.set_value(input.value.chars().filter(char::is_ascii_digit).collect());
+        }
+        match field {
+            DatabaseField::RowFilter => self.filter_database_rows(id, cx),
+            DatabaseField::TreeFilter => self.filter_database_objects(id),
+            _ => {}
         }
         cx.notify();
     }

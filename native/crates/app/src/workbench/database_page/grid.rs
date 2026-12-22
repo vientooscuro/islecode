@@ -15,6 +15,7 @@ use gpui::{
 
 use super::logic::{self, Sort, Table};
 use crate::editor::Scrollbar;
+use crate::workbench::auxiliary_windows::window_workbench;
 use crate::workbench::editor_view::Scrollbars;
 use crate::workbench::list_scroll::{SCROLLBAR_SIZE, SLIDER_RADIUS};
 use crate::workbench::part_view::redraw_after_frame;
@@ -103,6 +104,8 @@ pub(super) struct DataGrid {
     font: SharedString,
     char_width: f32,
     names: Vec<SharedString>,
+    /// The headers' tooltips.
+    titles: Vec<SharedString>,
     types: Vec<Option<SharedString>>,
     numeric: Vec<bool>,
     widths: Vec<f32>,
@@ -154,6 +157,15 @@ impl DataGrid {
         let digits = table.rows.len().to_string().len() as f32;
         Self {
             names: table.columns.iter().map(|name| logic::one_line(name, LABEL_LIMIT).into()).collect(),
+            titles: table
+                .columns
+                .iter()
+                .zip(&table.types)
+                .map(|(name, kind)| {
+                    let kind = kind.as_ref().map(|kind| format!(" · {kind}")).unwrap_or_default();
+                    format!("{name}{kind}. Sort the loaded rows; Alt+Arrows resize.").into()
+                })
+                .collect(),
             types: table.types.iter().map(|kind| kind.as_ref().map(|kind| logic::one_line(kind, LABEL_LIMIT).into())).collect(),
             numeric: (0..table.columns.len()).map(|c| table.is_numeric(c)).collect(),
             edges: logic::offsets(&widths),
@@ -189,6 +201,10 @@ impl DataGrid {
     /// The rows shown, as indices into the table.
     pub fn order(&self) -> &[u32] {
         &self.order
+    }
+
+    pub fn header_height(&self) -> f32 {
+        self.header_height
     }
 
     pub fn sort(&self) -> Option<Sort> {
@@ -234,6 +250,11 @@ impl DataGrid {
             self.colors = colors;
             cx.notify();
         }
+    }
+
+    #[cfg(test)]
+    pub fn colors(&self) -> GridColors {
+        self.colors
     }
 
     pub fn set_font(&mut self, font: SharedString, cx: &mut Context<Self>) {
@@ -575,6 +596,13 @@ impl DataGrid {
                 .debug_selector(move || format!("grid-column-{column}"))
                 .role(Role::ColumnHeader)
                 .aria_label(label)
+                .tooltip({
+                    let title = self.titles[column].clone();
+                    move |window, cx| match window_workbench(window, cx) {
+                        Some(workbench) => workbench.read(cx).title_tooltip(title.to_string())(window, cx),
+                        None => cx.new(|_| gpui::Empty).into(),
+                    }
+                })
                 .aria_column_index(column + 1)
                 .aria_description(match sorted {
                     None => "Not Sorted",

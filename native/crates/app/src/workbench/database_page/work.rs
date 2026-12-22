@@ -6,15 +6,16 @@ use std::ops::Range;
 use std::rc::Rc;
 
 use gpui::{
-    AnyElement, App, Bounds, ClickEvent, Context, CursorStyle, Div, ElementId, FocusHandle, FontWeight, KeyDownEvent, MouseButton, MouseDownEvent, MouseMoveEvent, MouseUpEvent, Pixels, Role, ScrollStrategy, SharedString,
+    AnyElement, App, Bounds, ClickEvent, Context, CursorStyle, Div, ElementId, FocusHandle, FontWeight, KeyDownEvent, MouseButton, MouseDownEvent, MouseMoveEvent, MouseUpEvent, Pixels, Role, ScrollHandle, ScrollStrategy, SharedString,
     Stateful, Task, UniformListScrollHandle, Window, canvas, div, prelude::*, px, relative, uniform_list,
 };
 
 use super::editor::Highlight;
 use super::state::{Effect, Group, RUN_SHORTCUT, Session, Workspace};
-use super::{ButtonLook, Colors, Content, DatabaseField, Page, PageId, Workbench};
+use super::{ButtonLook, Colors, Content, DatabaseField, DatabaseList, Page, PageId, Workbench};
 use crate::workbench::hover::{HoverContent, HoverOptions};
 use crate::workbench::islands::CARD_RADIUS;
+use crate::workbench::list_scroll::ListId;
 
 const ROW: f32 = 24.;
 const EDITOR_MINIMUM: f32 = 64.;
@@ -61,6 +62,11 @@ struct Drag {
 }
 
 impl Work {
+    /// The explorer's rows of the session on screen.
+    pub(super) fn explorer_scroll(&self, session: &str) -> Option<ScrollHandle> {
+        self.explorers.get(session).map(|explorer| explorer.scroll.0.borrow().base_handle.clone())
+    }
+
     pub(super) fn new(cx: &mut App) -> Self {
         Work {
             explorers: HashMap::new(),
@@ -187,10 +193,11 @@ impl Workbench {
         let Content::Panel(workspace) = &mut page.content else { return };
         workspace.set_folded(folded);
         let explorer = page.work.explorer_focus.is_focused(window) || page.input(DatabaseField::TreeFilter).focus.is_focused(window);
-        let work = page.input(DatabaseField::Query).focus.is_focused(window) || page.input(DatabaseField::RowFilter).focus.is_focused(window);
         // The focus does not stay on what is not drawn any more.
-        if folded && explorer || !folded && work && page.narrow() {
+        if folded && explorer {
             self.focus_database_page(id, window, cx);
+        } else if !folded && page.narrow() && page.is_focused() {
+            self.focus_database_field(id, DatabaseField::TreeFilter, window, cx);
         }
         cx.notify();
     }
@@ -198,7 +205,12 @@ impl Workbench {
     /// The text of the explorer's filter changed: the groups open to show what matches.
     pub(super) fn filter_database_objects(&mut self, id: PageId) {
         let Some(Page { content: Content::Panel(workspace), work, inputs, .. }) = self.database_pages.get_mut(id) else { return };
-        workspace.filter_objects(&inputs[DatabaseField::TreeFilter as usize].input.value);
+        let filter = &inputs[DatabaseField::TreeFilter as usize].input.value;
+        // A move of the caret is an edit of the input too.
+        if workspace.session().is_none_or(|session| session.search() == filter) {
+            return;
+        }
+        workspace.filter_objects(filter);
         if let Some(explorer) = workspace.session().and_then(|session| work.explorers.get_mut(&session.id)) {
             explorer.collapsed.clear();
             explorer.focused = None;
@@ -336,7 +348,7 @@ impl Workbench {
                         .min_h_0()
                         .min_w_0()
                         .flex()
-                        .child(self.database_section("panel.background", colors).relative().child(results).children(self.database_islands().then(|| self.island_bottom_corners(window))))
+                        .child(results)
                         .child(self.database_sash(page, Sash::Editor, gap, cx)),
                 );
             div().relative().flex_1().min_w_0().min_h_0().flex().child(column).children(sash)
@@ -385,7 +397,8 @@ impl Workbench {
         self.islands_design() && !self.theme.kind.is_high_contrast()
     }
 
-    /// An island in that design, else a block, outlined in High Contrast.
+    /// An island in that design, else a block, outlined in High Contrast. Only the classic design has dividers, which
+    /// the caller adds: GPUI has one color for the four borders.
     fn database_section(&self, background: &str, colors: Colors) -> Div {
         let islands = self.database_islands();
         let background_color = self.theme.color(background).unwrap_or(colors.background);
@@ -396,9 +409,11 @@ impl Workbench {
             .flex()
             .flex_col()
             .overflow_hidden()
-            .border_1()
-            .border_color(if islands { self.island_card_border(background) } else { colors.outline })
-            .when(islands, |section| section.rounded(px(CARD_RADIUS)))
+            .map(|section| match (islands, self.theme.kind.is_high_contrast()) {
+                (true, _) => section.border_1().border_color(self.island_card_border(background)).rounded(px(CARD_RADIUS)),
+                (_, true) => section.border_1().border_color(colors.outline),
+                _ => section.border_color(colors.line),
+            })
             .bg(background_color)
     }
 
@@ -501,7 +516,7 @@ impl Workbench {
             .child(refresh);
         let filter = div().flex_none().px(px(8.)).pb(px(8.)).child(self.database_input(page, DatabaseField::TreeFilter, "Filter objects", "Filter objects\u{2026}", colors, window, cx));
         let section = self.database_section("sideBar.background", colors).text_color(foreground).child(header).child(filter);
-        let section = section.when(!self.database_islands() && !page.narrow(), |section| section.border_r_1().border_color(colors.line));
+        let section = section.when(!self.database_islands() && !page.narrow(), |section| section.border_r_1());
         let Some(explorer) = page.work.explorers.get(&session.id) else { return section };
         let count = Rows::new(session.groups(), &explorer.collapsed).count;
         if count == 0 {
@@ -511,7 +526,6 @@ impl Workbench {
         let list = uniform_list("database-object-rows", count, cx.processor(move |workbench, range: Range<usize>, _, cx| workbench.database_rows(id, range, focused, colors, cx)))
             .track_scroll(&explorer.scroll)
             .size_full();
-        let handle = explorer.scroll.0.borrow().base_handle.clone();
         section.child(
             div()
                 .id("database-objects")
@@ -525,7 +539,7 @@ impl Workbench {
                 .mb(px(8.))
                 .on_key_down(cx.listener(move |workbench, event: &KeyDownEvent, window, cx| workbench.database_explorer_key(id, event, window, cx)))
                 .child(list)
-                .child(self.scrollable_layer("database-objects", &handle, cx)),
+                .child(self.list_scroll_layer(ListId::Database(id, DatabaseList::Objects), cx)),
         )
     }
 
@@ -695,7 +709,7 @@ impl Workbench {
             .flex_col()
             .child(
                 self.database_section("editor.background", colors)
-                    .when(!islands, |section| section.border_b_1().border_color(colors.line))
+                    .when(!islands, |section| section.border_b_1())
                     .child(header)
                     .child(div().relative().flex_none().min_w_0().child(measured(&page.work.painted_height, |bounds| bounds.size.height)).child(editor))
                     .child(footer),

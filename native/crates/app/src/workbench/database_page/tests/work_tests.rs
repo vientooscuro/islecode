@@ -1,11 +1,7 @@
 //! The query workspace: real presses and keys, and the messages they post.
 
-use std::path::Path;
+use gpui::size;
 
-use gpui::{Modifiers, MouseButton, TestAppContext, point, px, size};
-use serde_json::{Value, json};
-
-use super::tests::{Fixture, PANEL, connection, fixture};
 use super::*;
 use DatabaseField as Input;
 
@@ -27,7 +23,7 @@ fn catalog(id: &str, engine: &str, items: Value, live: &[&str]) -> Value {
 }
 
 impl Fixture<'_> {
-    fn work(&mut self, message: Value) {
+    fn workspace(&mut self, message: Value) {
         self.create(PANEL, "h1", PANEL);
         assert!(self.receive("h1", message));
         self.posted();
@@ -91,7 +87,7 @@ const RUN: &str = if cfg!(target_os = "macos") { "cmd-enter" } else { "ctrl-ente
 #[gpui::test]
 fn the_shortcut_runs_the_selection_or_all_of_it(cx: &mut TestAppContext) {
     let mut it = fixture(cx);
-    it.work(catalog("s1", "postgres", items(), &["s1"]));
+    it.workspace(catalog("s1", "postgres", items(), &["s1"]));
     it.enter(Input::Query, "select 1");
     it.keys("enter");
     it.cx.simulate_input("where 2");
@@ -119,7 +115,7 @@ fn the_shortcut_runs_the_selection_or_all_of_it(cx: &mut TestAppContext) {
 #[gpui::test]
 fn the_editor_undoes_and_tab_leaves_it(cx: &mut TestAppContext) {
     let mut it = fixture(cx);
-    it.work(catalog("s1", "ozma", items(), &["s1"]));
+    it.workspace(catalog("s1", "ozma", items(), &["s1"]));
     it.enter(Input::Query, "one");
     it.keys("enter");
     let undo = if cfg!(target_os = "macos") { "cmd-z" } else { "ctrl-z" };
@@ -137,7 +133,7 @@ fn the_editor_undoes_and_tab_leaves_it(cx: &mut TestAppContext) {
 #[gpui::test]
 fn drafts_follow_the_language_and_the_session(cx: &mut TestAppContext) {
     let mut it = fixture(cx);
-    it.work(catalog("s1", "ozma", items(), &["s1"]));
+    it.workspace(catalog("s1", "ozma", items(), &["s1"]));
     it.enter(Input::Query, "select a");
     it.click("database-mode");
     it.choose("SQL \u{b7} Read Only");
@@ -162,7 +158,7 @@ fn the_header_and_the_bar_send_their_messages(cx: &mut TestAppContext) {
     let mut it = fixture(cx);
     let mut message = catalog("s1", "ozma", items(), &["s1"]);
     message["production"] = json!(true);
-    it.work(message);
+    it.workspace(message);
     assert!(it.shown("database-production") && !it.shown("database-read-only") && !it.shown("database-publish"));
     it.click("database-object-1");
     assert_eq!(it.posted(), [json!({ "type": "preview", "session": "s1", "index": 1 })]);
@@ -195,7 +191,7 @@ fn the_header_and_the_bar_send_their_messages(cx: &mut TestAppContext) {
 #[gpui::test]
 fn the_explorer_filters_folds_and_takes_the_keys(cx: &mut TestAppContext) {
     let mut it = fixture(cx);
-    it.work(catalog("s1", "ozma", items(), &["s1"]));
+    it.workspace(catalog("s1", "ozma", items(), &["s1"]));
     it.click("database-group-0");
     assert!(!it.shown("database-object-0") && it.shown("database-object-1"));
     it.keys("right down enter");
@@ -226,7 +222,7 @@ fn the_explorer_filters_folds_and_takes_the_keys(cx: &mut TestAppContext) {
 fn a_large_catalog_draws_only_its_rows_in_view(cx: &mut TestAppContext) {
     let mut it = fixture(cx);
     let many: Vec<Value> = (0..10_000).map(|n| json!({ "kind": "Table", "schema": format!("s{}", n % 50), "name": format!("t{n}") })).collect();
-    it.work(catalog("s1", "postgres", many.into(), &["s1"]));
+    it.workspace(catalog("s1", "postgres", many.into(), &["s1"]));
     it.click("database-group-0");
     it.click("database-group-0");
     it.keys("end");
@@ -239,7 +235,7 @@ fn a_large_catalog_draws_only_its_rows_in_view(cx: &mut TestAppContext) {
 fn the_sashes_size_the_editor_and_the_explorer(cx: &mut TestAppContext) {
     let mut it = fixture(cx);
     it.cx.simulate_resize(size(px(1400.), px(1000.)));
-    it.work(catalog("s1", "postgres", items(), &["s1"]));
+    it.workspace(catalog("s1", "postgres", items(), &["s1"]));
     let before = it.height(QUERY);
     it.drag("database-editor-sash", point(px(0.), px(60.)));
     assert_eq!(it.height(QUERY), before + 60.);
@@ -254,7 +250,7 @@ fn the_sashes_size_the_editor_and_the_explorer(cx: &mut TestAppContext) {
 #[gpui::test]
 fn a_narrow_page_shows_the_explorer_or_the_query(cx: &mut TestAppContext) {
     let mut it = fixture(cx);
-    it.work(catalog("s1", "postgres", items(), &["s1"]));
+    it.workspace(catalog("s1", "postgres", items(), &["s1"]));
     let used = it.cx.update(|window, _| window.viewport_size().width) - it.cx.debug_bounds("database-page").unwrap().size.width;
     it.cx.simulate_resize(size(used + px(400.), px(900.)));
     assert!(it.shown("database-objects") && !it.shown(QUERY));
@@ -272,7 +268,7 @@ fn a_narrow_page_shows_the_explorer_or_the_query(cx: &mut TestAppContext) {
 fn a_key_in_a_long_query_shapes_one_line(cx: &mut TestAppContext) {
     let mut it = fixture(cx);
     it.cx.simulate_resize(size(px(1000.), px(900.)));
-    it.work(catalog("s1", "postgres", items(), &["s1"]));
+    it.workspace(catalog("s1", "postgres", items(), &["s1"]));
     let text: Vec<String> = (0..800).map(|n| format!("select {n} from a_table_with_a_long_name_{n} where the_column_{n} = 'a text that is much wider than the editor' and another_{n} = {n}")).collect();
     let text = text.join("\n");
     it.receive("h1", json!({ "type": "draft", "session": "s1", "draft": { "index": null, "mode": "sql", "text": text } }));
@@ -316,7 +312,7 @@ fn the_query_is_colored_by_its_language(cx: &mut TestAppContext) {
     let root = Path::new(env!("VSCODE_SRC")).join("extensions");
     let sql = exthost::scan::scan_extension(&root.join("sql"), true).unwrap();
     it.workbench.update(it.cx, |workbench, _| workbench.languages = crate::languages::Languages::new(&[sql]));
-    it.work(catalog("s1", "postgres", items(), &["s1"]));
+    it.workspace(catalog("s1", "postgres", items(), &["s1"]));
     it.enter(Input::Query, "select 'a' -- note");
     let colors = |it: &mut Fixture| {
         it.cx.run_until_parked();
@@ -339,7 +335,7 @@ fn the_query_is_colored_by_its_language(cx: &mut TestAppContext) {
 #[gpui::test]
 fn the_text_outlives_the_extension_host(cx: &mut TestAppContext) {
     let mut it = fixture(cx);
-    it.work(catalog("s1", "ozma", items(), &["s1"]));
+    it.workspace(catalog("s1", "ozma", items(), &["s1"]));
     it.enter(Input::Query, "select fun");
     it.click("database-mode");
     it.choose("SQL \u{b7} Read Only");
@@ -370,7 +366,7 @@ fn the_text_outlives_the_extension_host(cx: &mut TestAppContext) {
 #[gpui::test]
 fn a_crash_keeps_the_text_and_lost_trust_or_a_closed_tab_does_not(cx: &mut TestAppContext) {
     let mut it = fixture(cx);
-    it.work(catalog("s1", "postgres", items(), &["s1"]));
+    it.workspace(catalog("s1", "postgres", items(), &["s1"]));
     it.enter(Input::Query, "typed");
     it.workbench.update_in(it.cx, |workbench, window, cx| {
         let start = workbench.extension_host_started(cx);
@@ -394,7 +390,7 @@ fn a_crash_keeps_the_text_and_lost_trust_or_a_closed_tab_does_not(cx: &mut TestA
 #[gpui::test]
 fn the_workspace_draws_in_every_kind_of_theme(cx: &mut TestAppContext) {
     let mut it = fixture(cx);
-    it.work(catalog("s1", "ozma", items(), &["s1"]));
+    it.workspace(catalog("s1", "ozma", items(), &["s1"]));
     let themes = exthost::scan::scan_extension(&Path::new(env!("VSCODE_SRC")).join("extensions/theme-defaults"), true).unwrap();
     for name in ["Dark Modern", "Light Modern", "Default High Contrast", "Default High Contrast Light"] {
         it.workbench.update(it.cx, |workbench, cx| {

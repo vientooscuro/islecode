@@ -12,6 +12,8 @@ use std::rc::Rc;
 
 use serde_json::{Map, Value, json};
 
+use super::logic::{AskKind, Table};
+
 #[cfg(test)]
 mod tests;
 
@@ -73,13 +75,6 @@ impl fmt::Debug for Effect {
     }
 }
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub(super) enum AskKind {
-    Results,
-    Error,
-    Structure,
-}
-
 /// `session` and `text` as `Effect::Ask` and the drafted question give them.
 pub(super) fn ask_message(session: Option<&str>, text: &str) -> Value {
     message("ask", session, json!({ "text": text }))
@@ -104,10 +99,6 @@ fn string(value: &Value) -> String {
 
 fn filled(value: &Value) -> Option<&str> {
     value.as_str().filter(|text| !text.is_empty())
-}
-
-fn length(value: &Value) -> usize {
-    value.as_array().map_or(0, Vec::len)
 }
 
 fn position(value: &Value) -> Option<usize> {
@@ -714,7 +705,8 @@ impl Column {
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub(super) enum Structure {
-    Columns(Vec<Column>),
+    /// Shared with the view, which keeps its layout for as long as the columns are these.
+    Columns(Rc<[Column]>),
     Failed(String),
 }
 
@@ -738,7 +730,7 @@ impl Structure {
         )
     }
 
-    pub(super) fn columns(&self) -> Option<&[Column]> {
+    pub(super) fn columns(&self) -> Option<&Rc<[Column]>> {
         match self {
             Self::Columns(columns) => Some(columns),
             Self::Failed(_) => None,
@@ -769,8 +761,7 @@ impl Message {
 }
 
 pub(super) struct ResultData {
-    /// The `result` of the message: `columns`, `types` and `rows`.
-    pub(super) data: Rc<Value>,
+    pub(super) table: Rc<Table>,
     pub(super) columns: usize,
     pub(super) rows: usize,
     pub(super) clipped: bool,
@@ -784,15 +775,16 @@ pub(super) struct ResultData {
 impl ResultData {
     fn parse(data: &Value, elapsed: &Value, preview: bool) -> Self {
         let number = |value: &Value| if value.is_null() { None } else { Some(value.to_string()) };
+        let table = Rc::new(Table::parse(data));
         Self {
-            columns: length(&data["columns"]),
-            rows: length(&data["rows"]),
+            columns: table.columns.len(),
+            rows: table.rows.len(),
             clipped: data["clipped"] == true,
             affected: number(&data["affected"]),
             form: !matches!(data["form"], Value::Null | Value::Bool(false)),
             elapsed: number(elapsed).unwrap_or_else(|| "0".into()),
             preview,
-            data: Rc::new(data.clone()),
+            table,
         }
     }
 }
@@ -943,10 +935,6 @@ impl Session {
     }
 
     // What the view reads.
-
-    pub(super) fn items(&self) -> &[Value] {
-        &self.items
-    }
 
     pub(super) fn item(&self, index: usize) -> Option<Item<'_>> {
         self.items.get(index).map(Item::of)
@@ -1113,7 +1101,7 @@ impl Session {
     /// For each column of the structure, the object its reference points at. `find` runs once for each structure.
     pub(super) fn reference_targets(&self, find: impl Fn(&[Value], &str) -> Option<usize>) -> &[Option<usize>] {
         self.targets.get_or_init(|| {
-            let columns = self.structure.as_ref().and_then(Structure::columns).unwrap_or_default();
+            let columns = self.structure.as_ref().and_then(Structure::columns).map(|columns| &columns[..]).unwrap_or_default();
             columns.iter().map(|column| find(&self.items, column.references.as_deref()?)).collect()
         })
     }
