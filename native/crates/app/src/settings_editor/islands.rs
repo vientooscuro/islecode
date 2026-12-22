@@ -291,6 +291,7 @@ const TREE: &[Node] = &[
                 section("Other", &["terminal.*"]),
             ]),
             leaf("tools/search", "Search", &[section("", &["search.*"])]),
+            leaf("tools/agents", "Agents", &[section("Agent Activity", &["rscode.agentActivity.*"])]),
             leaf("tools/languageServers", "Language Servers", &[section("", &["rscode.languageServers.*"])]),
             leaf("tools/output", "Output", &[section("", &["output.*"])]),
             leaf("tools/notebooks", "Notebooks", &[section("", &["notebook.*", "interactiveWindow.*"])]),
