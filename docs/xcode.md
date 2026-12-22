@@ -1,6 +1,6 @@
-# Xcode: Clean Build Folder, settings pages, Apple Account
+# Xcode: Clean Build Folder, link errors, binary size, settings pages, Apple Account
 
-What the app itself does around Xcode. The extension `port/extensions/xcode` (project tree, build, run, archive) is in [debug.md](debug.md) and [extensions.md](extensions.md). The decisions and their sources are in `port/notes.md`, "Clean Build Folder, Xcode settings and the Apple Account".
+What the app itself does around Xcode. The extension `port/extensions/xcode` (project tree, build, run, archive) is in [debug.md](debug.md) and [extensions.md](extensions.md), except for its two parts below: Link errors and Analyze Binary Size. The decisions and their sources are in `port/notes.md`, "Clean Build Folder, Xcode settings and the Apple Account".
 
 ## What is where
 
@@ -9,6 +9,8 @@ What the app itself does around Xcode. The extension `port/extensions/xcode` (pr
 | `app/src/clean_build.rs` | Finds the project of a file and plans its clean. Reads the disk and asks git, changes nothing until `remove`. |
 | `app/src/workbench/clean_build.rs` | The command `rscode.cleanBuildFolder`, its key, the question and the run. |
 | `port/extensions/xcode/lib/derived-data.js` | Which derived data folder belongs to an Xcode project, and why one must stay. |
+| `port/extensions/xcode/lib/link-errors.js`, `port/extensions/xcode/lib/link-source.js` | What the linker's failure says, and which source it comes from. |
+| `port/extensions/xcode/size.js`, `port/extensions/xcode/lib/link-map.js` | Analyze Binary Size: the build, the link maps and the page. |
 | `app/src/xcode_settings.rs`, `app/src/xcode_settings` | What the settings pages read and every call they make, without drawing. |
 | `app/src/workbench/settings_editor_view/xcode.rs` and its folder | The three pages: Apple Accounts, Locations, Components. |
 | `app/src/apple_account.rs` | The one Apple account of the app: its state, its session, the Keychain item. |
@@ -171,8 +173,25 @@ The app cannot tell which extension calls a command (`port/notes.md`), so any ma
 
 **Invariant:** a request needs a trusted workspace, one runs at a time, and a No ends it. A question says only what the app read or checked itself, with foreign names in quotes, and Return answers Cancel. No tool's output gets into a question. After a No further requests rest for one to eight seconds. What was read before a question is not read again after it. All calls of one request use the account that was chosen for its team, with the same Apple ID. So does the creation of an API key: its question names the account.
 
+## Link errors
+
+Apple's ld prints a failure in blocks without `error:` in them: a symbol, then who uses it. `port/extensions/xcode/lib/link-errors.js::createLinkParser` makes one issue of each, for undefined and duplicate symbols and a missing library or framework. Two architectures with the same failure give one issue. `port/extensions/xcode/lib/report-log.js::createLog` feeds it every line of a build.
+
+ld names object files, never sources. After the lines are read, `port/extensions/xcode/lib/link-source.js::locate` looks for the one source of that name in the workspace and the line that uses the symbol. When there is none, or two, Problems shows the issue at the project file instead, and a click in Issues opens the report. An answer that comes after a new build began is dropped.
+
+## Analyze Binary Size
+
+Xcode: Analyze Binary Size... (also in the Product menu) builds the scheme with a link map and shows which target, library, file and symbol the bytes of each binary come from. It asks for the configuration when Archive uses another one than Build.
+
+- The build passes `LD_GENERATE_MAP_FILE=YES` and `ENABLE_DEBUG_DYLIB=NO`. They only link again, and so does the next ordinary build, which also deletes the map.
+- **Trap:** a Debug app is a stub that loads `<app>.debug.dylib`. Both links write the same map file, so without the second setting the page would show the stub.
+- Sizes are bytes of the binary file for one architecture, before the App Store's compression. Resources are not in them, nor is zero-fill memory such as `__bss`.
+- The text of string literals is never shown, only their size.
+
 ## Check a change
 
+- `bun test port/extensions/xcode/test/link-errors.test.ts port/extensions/xcode/test/link-source.test.ts` for the linker's messages, recorded from Xcode 27.3, and their places.
+- `bun test port/extensions/xcode/test/link-map.test.ts port/extensions/xcode/test/size.test.ts` for the link map and the command.
 - `port/tools/checks/cargo-test -p app clean_build` for the plan, every refusal, the key and the question.
 - `bun test port/extensions/xcode/test/derived-data.test.ts` for the derived data rules, in temporary folders.
 - `port/tools/checks/cargo-test -p app xcode` for the parsers and the pages with recorded output.

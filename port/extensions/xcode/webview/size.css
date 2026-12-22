@@ -1,6 +1,10 @@
 @import url("./ui/islands.css");
 
-#app { max-width: 1024px; margin: 0 auto; padding: clamp(12px, 2.5vw, 28px); font-variant-numeric: tabular-nums; }
+#app {
+	/* Open Source takes this much beside a file, and the other rows leave it free, so the bars line up. */
+	--open: 104px;
+	max-width: 1024px; margin: 0 auto; padding: clamp(12px, 2.5vw, 28px); font-variant-numeric: tabular-nums;
+}
 header, .tools { display: flex; flex-wrap: wrap; align-items: center; gap: 8px 12px; }
 header { justify-content: space-between; margin-bottom: 4px; }
 .total { font-size: 1.46em; font-weight: 600; letter-spacing: -.025em; }
@@ -10,7 +14,7 @@ header { justify-content: space-between; margin-bottom: 4px; }
 .list { border: 1px solid var(--edge); border-radius: var(--radius); background: var(--panel); overflow: hidden; padding: 4px; }
 .row {
 	display: grid;
-	grid-template-columns: 16px minmax(0, 1fr) clamp(60px, 22vw, 220px) 9ch 6ch;
+	grid-template-columns: 16px minmax(0, 1fr) clamp(60px, 22vw, 220px) 72px 52px;
 	align-items: center;
 	gap: 8px;
 	width: 100%;
@@ -27,7 +31,8 @@ button.row:hover:enabled, .row:hover { background: var(--hover); }
 button.row:focus-visible { outline-offset: -2px; }
 .group > .row { font-weight: 600; }
 .group > .children > .file > .line > .row { padding-left: 24px; }
-.symbol { padding-left: 48px; color: var(--muted); }
+.group > .row, .row.symbol, .line .row:only-child { padding-right: calc(8px + var(--open)); }
+.row.symbol { padding-left: 48px; color: var(--muted); }
 .symbol .name { font-family: var(--mono); }
 .name { overflow: hidden; white-space: nowrap; text-overflow: ellipsis; }
 .arrow { width: 10px; height: 10px; fill: none; stroke: currentColor; stroke-width: 1.6; transition: transform .1s; }
@@ -38,8 +43,8 @@ button.row:focus-visible { outline-offset: -2px; }
 .share { color: var(--muted); }
 .line { display: flex; align-items: center; }
 .line .row { flex: 1; min-width: 0; }
-.line .open { flex: none; min-height: 22px; padding: 1px 8px; font-size: var(--small); }
+.line .open { flex: none; width: var(--open); min-height: 22px; padding: 1px 8px; font-size: var(--small); }
 .more, .empty { padding: 6px 8px 6px 48px; color: var(--muted); }
-@media (max-width: 560px) { .row { grid-template-columns: 16px minmax(0, 1fr) 9ch 6ch; } .bar { display: none; } }
+@media (max-width: 560px) { .row { grid-template-columns: 16px minmax(0, 1fr) 72px 52px; } .bar { display: none; } }
 @media (prefers-reduced-motion: reduce) { .arrow { transition: none; } }
 @media (forced-colors: active) { .bar > span { background: Highlight; } }
