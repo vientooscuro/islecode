@@ -67,18 +67,43 @@ test('a template keeps its text and gets facts under the headings it knows', () 
 	assert.deepEqual(filled.slice(0, lines.length), lines);
 });
 
-test('templates are found in the usual places and never outside the repository', t => {
+test('templates are found in the usual places and never outside the repository', async t => {
 	const root = temporary(t);
 	const outside = temporary(t);
 	write(outside, { 'secret.md': 'outside' });
-	assert.deepEqual(templates(root), []);
+	assert.deepEqual(await templates(root), []);
 	fs.mkdirSync(path.join(root, '.github'));
 	fs.symlinkSync(path.join(outside, 'secret.md'), path.join(root, '.github', 'pull_request_template.md'));
-	assert.deepEqual(templates(root), []);
+	assert.deepEqual(await templates(root), []);
 	write(root, { '.github/PULL_REQUEST_TEMPLATE/a.md': 'A', '.github/PULL_REQUEST_TEMPLATE/b.md': 'B' });
-	assert.deepEqual(templates(root).map(entry => entry.name), ['a.md', 'b.md']);
+	assert.deepEqual((await templates(root)).map(entry => entry.name), ['a.md', 'b.md']);
 	write(root, { 'docs/pull_request_template.md': 'D' });
-	assert.equal(templates(root)[0].text, 'D');
+	assert.equal((await templates(root))[0].text, 'D');
+});
+
+test('a linked template is read only when it leads to a tracked file outside .git', async t => {
+	const root = temporary(t);
+	write(root, { 'real/pull_request_template.md': 'token: abcdefgh123', '.git/config': 'private' });
+	const link = path.join(root, '.github');
+	fs.symlinkSync(path.join(root, 'real'), link);
+	assert.deepEqual(await templates(root), []);
+	const found = await templates(root, async file => file === 'real/pull_request_template.md');
+	assert.equal(found[0].text, 'token: [redacted]');
+	fs.unlinkSync(link);
+	fs.mkdirSync(link);
+	fs.symlinkSync(path.join(root, '.git', 'config'), path.join(link, 'pull_request_template.md'));
+	assert.deepEqual(await templates(root, async () => true), []);
+});
+
+test('API Contract findings replace Review Map signals of the same file', async () => {
+	const signal = detail => ({ id: 'api', label: 'API', line: 1, detail });
+	const review = { files: [{ path: 'openapi.yaml', added: 1, removed: 1, group: 'read', signals: [signal('Schema or declaration file')] }, { path: 'a.proto', added: 1, removed: 0, group: 'read', signals: [signal('Another schema')] }] };
+	const api = { brief: async () => ({ files: [{ path: 'openapi.yaml', findings: [{ rule: 'x', severity: 'breaking', line: 9, title: 'Breaking', message: 'Clients that call "GET /a" now fail.' }] }] }) };
+	const facts = await gather({ getExtension: id => (id === 'rscode.api-contract' ? { activate: async () => api } : undefined) }, repo);
+	const section = compose({ ...facts, review }).split('## API or Schema Changes')[1].split('\n## ')[0];
+	assert.match(section, /`openapi\.yaml:9` Breaking: Clients that call "GET \/a" now fail\./);
+	assert.ok(!section.includes('Schema or declaration file'));
+	assert.ok(section.includes('`a.proto:1` Another schema'));
 });
 
 test('a missing tool is skipped, a failing or hanging one is named', async () => {

@@ -30,8 +30,8 @@ exports.activate = (context, vscode = require('vscode')) => {
 		return (await vscode.window.showWorkspaceFolderPick({ placeHolder: 'Folder to describe' }))?.uri.fsPath;
 	}
 
-	async function pickTemplate(root) {
-		const found = templates(root);
+	async function pickTemplate({ root, tracked }) {
+		const found = await templates(root, tracked);
 		if (found.length < 2) {
 			return { text: found[0]?.text };
 		}
@@ -66,7 +66,7 @@ exports.activate = (context, vscode = require('vscode')) => {
 			void vscode.window.showInformationMessage('There are no changes to describe.');
 			return;
 		}
-		const template = await pickTemplate(repo.root);
+		const template = await pickTemplate(repo);
 		if (!template) {
 			return;
 		}

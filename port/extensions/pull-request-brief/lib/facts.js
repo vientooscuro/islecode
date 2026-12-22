@@ -3,6 +3,7 @@
 
 const TOOLS = [
 	['review', 'rscode.review-map', 'Review Map', (api, repo, options) => api.brief(repo.root, options)],
+	['contract', 'rscode.api-contract', 'API Contract', (api, repo, options) => api.brief(repo.root, options)],
 	['tests', 'rscode.affected-tests', 'Affected Tests', (api, repo, options) => api.brief(options)],
 	['dependencies', 'rscode.dependency-guard', 'Dependency Guard', (api, repo, options) => api.brief(repo.root, options)],
 	['migrations', 'rscode.migration-safety', 'Migration Safety', (api, repo, options) => api.brief(repo.root, options)],

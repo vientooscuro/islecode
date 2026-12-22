@@ -2,18 +2,29 @@
 // The repository's pull request template: found, read within bounds, and filled by inserting under known headings.
 const fs = require('node:fs');
 const path = require('node:path');
+const { redact } = require('./safe');
 
 const MAX_BYTES = 64 * 1024;
 const FOLDERS = ['.github', '', 'docs'];
 const NAME = /^pull_request_template\.(md|txt)$/i;
 const DIRECTORY = /^pull_request_template$/i;
 
-/** A regular file that resolves inside the repository, read up to the cap. */
-function read(real, file) {
+/**
+ * A regular file of the repository, read up to the cap and redacted. One reached through a link is read only when the
+ * target is a tracked file outside `.git`: else a link could put any local file into the description.
+ */
+async function read(real, file, tracked) {
 	try {
 		const full = fs.realpathSync(file);
 		const stat = fs.statSync(full);
-		return full.startsWith(real + path.sep) && stat.isFile() && stat.size <= MAX_BYTES ? fs.readFileSync(full, 'utf8') : undefined;
+		if (!full.startsWith(real + path.sep) || !stat.isFile() || stat.size > MAX_BYTES) {
+			return undefined;
+		}
+		const target = path.relative(real, full).split(path.sep);
+		if (full !== file && (target.some(part => part.toLowerCase() === '.git') || !(await tracked(target.join('/'))))) {
+			return undefined;
+		}
+		return redact(fs.readFileSync(full, 'utf8'));
 	} catch {
 		return undefined;
 	}
@@ -28,20 +39,20 @@ const list = dir => {
 };
 
 /** `[{name, text}]`: the single default template, else those of the template folder. */
-function templates(root) {
+async function templates(root, tracked = async () => false) {
 	const real = fs.realpathSync(root);
 	const many = [];
 	for (const folder of FOLDERS) {
 		const dir = path.join(real, folder);
 		for (const name of list(dir)) {
 			if (NAME.test(name)) {
-				const text = read(real, path.join(dir, name));
+				const text = await read(real, path.join(dir, name), tracked);
 				if (text !== undefined) {
 					return [{ name: path.posix.join(folder, name), text }];
 				}
 			} else if (DIRECTORY.test(name)) {
 				for (const inner of list(path.join(dir, name)).filter(file => /\.md$/i.test(file)).slice(0, 20)) {
-					const text = read(real, path.join(dir, name, inner));
+					const text = await read(real, path.join(dir, name, inner), tracked);
 					if (text !== undefined) {
 						many.push({ name: inner, text });
 					}

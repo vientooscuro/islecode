@@ -92,9 +92,16 @@ function dependencies({ dependencies: found, migrations }) {
 	return lines.join('\n') || undefined;
 }
 
-function api({ review }) {
-	const found = (review?.files ?? []).flatMap(file => file.signals.filter(signal => signal.id === 'api').map(signal => ({ file, signal })));
-	return found.length ? capped(found, 15, ({ file, signal }) => `- ${at(file.path, signal.line)} ${text(signal.detail || signal.label)}`).join('\n') : undefined;
+function api({ review, contract }) {
+	const found = (contract?.files ?? []).flatMap(file => file.findings.map(finding => ({ path: file.path, line: finding.line, note: `${text(finding.title)}: ${text(finding.message)}` })));
+	// API Contract says what changed in a file; Review Map's signal for the same one adds nothing.
+	const covered = new Set(found.map(entry => entry.path));
+	for (const file of review?.files ?? []) {
+		if (!covered.has(file.path)) {
+			found.push(...file.signals.filter(signal => signal.id === 'api').map(signal => ({ path: file.path, line: signal.line, note: text(signal.detail || signal.label) })));
+		}
+	}
+	return found.length ? capped(found, 15, entry => `- ${at(entry.path, entry.line)} ${entry.note}`).join('\n') : undefined;
 }
 
 function conflicts({ conflicts: found }) {
@@ -127,7 +134,7 @@ function commits({ repo }) {
 const SECTIONS = { changes, read, tested, dependencies, api, conflicts, plan, commits };
 
 /**
- * `facts`: `{repo, review?, tests?, dependencies?, migrations?, conflicts?, plans?, unread: [names]}`; `template` is the
+ * `facts`: `{repo, review?, contract?, tests?, dependencies?, migrations?, conflicts?, plans?, unread: [names]}`; `template` is the
  * text of the repository's template, if any.
  */
 function compose(facts, template) {

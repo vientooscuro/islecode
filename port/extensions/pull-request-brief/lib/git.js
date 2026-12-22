@@ -63,7 +63,8 @@ async function repository(folder, { gitPath, baseBranch, signal } = {}) {
 	});
 	const total = Number(await quiet(['rev-list', '--count', `${base}..HEAD`])) || commits.length;
 	const uncommitted = (await git(root, ['status', '--porcelain', '-z', '--no-renames', '--untracked-files=all', '--ignore-submodules=all'])).split('\0').filter(Boolean).length;
-	return { root, base, ref, numbers, commits, total, uncommitted };
+	const tracked = file => git(root, ['--literal-pathspecs', 'ls-files', '--error-unmatch', '--', file]).then(() => true, () => false);
+	return { root, base, ref, numbers, commits, total, uncommitted, tracked };
 }
 
 module.exports = { repository, findGit };
