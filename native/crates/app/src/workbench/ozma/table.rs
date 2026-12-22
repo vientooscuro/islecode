@@ -13,7 +13,7 @@ use std::{
     rc::Rc,
 };
 
-const TECHNICAL: f32 = 44.;
+const TECHNICAL: f32 = super::design::GLYPH_SLOT;
 
 pub(super) fn compact_cell(view: &View, width: f32) -> bool {
     width <= if view.design.native() { 80. } else { 64. }
@@ -38,6 +38,8 @@ pub(super) struct Grid {
     pub forms: ListState,
     pub fields: Vec<std::cell::OnceCell<Vec<super::form::geometry::Block>>>,
     pub detail_scroll: ScrollHandle,
+    // Written at prepaint. A form plans its blocks from the width and a window follows the height.
+    pub form_size: std::rc::Rc<std::cell::Cell<gpui::Size<gpui::Pixels>>>,
     pub board_scroll: super::board::scroll::Scroll,
     pub collapsed: BTreeSet<(usize, usize, usize)>,
     pub scroll: ScrollHandle,
@@ -154,6 +156,7 @@ impl Default for Grid {
             forms: ListState::new(0, ListAlignment::Top, px(100.)),
             fields: Vec::new(),
             detail_scroll: ScrollHandle::new(),
+            form_size: Default::default(),
             board_scroll: Default::default(),
             scroll: ScrollHandle::new(),
             filter: String::new(),
@@ -604,6 +607,14 @@ fn width(view: &View, model: &Model, col: usize) -> f32 {
     view.grid_at(model.scope).columns.width(col).unwrap_or_else(|| {
         declared_width(model, col, view.design.cards()).max(view.fitted_width(model, col))
     })
+}
+
+pub(super) fn backdrop_columns(view: &View, model: &Model, most: usize) -> Vec<(usize, f32)> {
+    view.grid.cols.iter().take(most).map(|&col| (col, width(view, model, col))).collect()
+}
+
+pub(super) fn leading_width(view: &View, model: &Model) -> f32 {
+    TECHNICAL * (u8::from(model.attrs["disable_selection_column"] != true) + u8::from(model.has_row_links && view.allows_actions_at(model.scope))) as f32
 }
 
 impl Model {

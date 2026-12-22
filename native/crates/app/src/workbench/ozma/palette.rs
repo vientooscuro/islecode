@@ -81,6 +81,10 @@ pub(super) struct Palette {
     pub card_border: Rgba,
     pub focus: Rgba,
     pub input: Rgba,
+    pub input_focused: Rgba,
+    pub field_line: Rgba,
+    pub focus_line: Rgba,
+    pub error_line: Rgba,
     pub control: Rgba,
     pub text: Rgba,
     pub muted: Rgba,
@@ -160,6 +164,7 @@ impl Workbench {
                 self.theme.color("input.border").filter(|c| c.a > 0.).unwrap_or_else(|| color_mix(text, 0.21, surface))
             };
             let border = if hc { control } else { color_mix(text, 0.13, surface) };
+            let error = self.color("errorForeground");
             let header = if hc { surface } else { color_mix(text, 0.04, surface) };
             return Palette {
                 page: if islands {
@@ -175,7 +180,11 @@ impl Workbench {
                 border,
                 card_border: if islands { self.island_card_border("editor.background") } else { border },
                 focus: if hc { control } else { self.color("focusBorder") },
-                input: if islands { self.color("input.background") } else { surface },
+                input: if design.native() { self.field_fill(false) } else { surface },
+                input_focused: if design.native() { self.field_fill(true) } else { surface },
+                field_line: if design.native() { self.field_border(false, None, control) } else { control },
+                focus_line: if design.native() { self.field_border(true, None, control) } else { self.color("focusBorder") },
+                error_line: if design.native() { self.field_border(false, Some(error), control) } else { error },
                 control,
                 text,
                 muted: self.foreground_or("descriptionForeground"),
@@ -202,6 +211,10 @@ impl Workbench {
             card_border: c(0xe6e5df, 0x28292c),
             focus: accent,
             input: surface,
+            input_focused: surface,
+            field_line: c(0xd5d4cc, 0x353639),
+            focus_line: accent,
+            error_line: self.color("errorForeground"),
             control: c(0xd5d4cc, 0x353639),
             text: c(0x141413, 0xedeef0),
             muted: c(0x6b6b66, 0xa5a6ae),

@@ -143,6 +143,7 @@ impl View {
         }
         self.drop_filters();
         if reason != "write" {
+            self.drop_backdrops();
             self.forget_authors();
             self.copied_refs = None;
         }

@@ -28,6 +28,7 @@ mod palette;
 mod pictures;
 mod preview;
 mod realtime;
+mod skeleton;
 mod special;
 mod table;
 mod tabs;
@@ -158,6 +159,12 @@ pub(super) struct View {
     phase: Phase,
     reply: Option<Reply>,
     save_result: Option<oneshot::Sender<bool>>,
+    close_saved: bool,
+    // The form field with keyboard focus, across the commit of its inline editor.
+    field: Option<(usize, usize, usize)>,
+    field_focus: gpui::FocusHandle,
+    // A save was refused, so empty required fields say what they miss.
+    attempted: bool,
     search: Search,
     live: realtime::Live,
     status: String,
@@ -213,6 +220,10 @@ impl View {
             phase: Phase::Idle,
             reply: None,
             save_result: None,
+            close_saved: false,
+            field: None,
+            field_focus: cx.focus_handle().tab_stop(true),
+            attempted: false,
             search: Search::default(),
             live: Default::default(),
             status: String::new(),
@@ -321,6 +332,7 @@ impl View {
         self.status.clear();
         if self.models().any(Model::dirty) {
             if let Err(message) = self.validate_all() {
+                self.attempted = true;
                 if let Some(result) = self.save_result.take() {
                     let _ = result.send(false);
                 }
@@ -686,6 +698,7 @@ impl Workbench {
                 return;
             }
             view.uncertain = false;
+            view.attempted = false;
             model.discard();
             view.frames.clear();
             view.nested.discard();

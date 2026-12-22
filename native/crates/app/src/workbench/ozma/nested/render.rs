@@ -1,3 +1,4 @@
+use super::super::design::{EDGE, HAIR, SMALL, TIGHT};
 use super::super::{Workbench, model::label};
 use super::{Layout, Model, View, navigation};
 use gpui::{AnyElement, Context, FontWeight, Role, Window, div, prelude::*, px};
@@ -54,8 +55,9 @@ impl Workbench {
                 .aria_description(message)
                 .flex()
                 .flex_col()
-                .gap(px(5.))
-                .p(px(8.))
+                .gap(px(TIGHT))
+                .px(px(EDGE))
+                .py(px(SMALL))
                 .child(div().font_weight(FontWeight::SEMIBOLD).child(title))
                 .child(div().text_color(p.muted).child(message))
                 .into_any_element();
@@ -99,10 +101,11 @@ impl Workbench {
             .flex()
             .flex_none()
             .items_center()
-            .gap(px(5.))
-            .px(px(8.))
+            .gap(px(TIGHT))
+            .when(form, |d| d.pl(px(EDGE)).pr(px(SMALL)))
+            .when(!form, |d| d.px(px(SMALL)))
             .min_h(px(34.))
-            .when(form, |d| d.flex_wrap().py(px(3.)))
+            .when(form, |d| d.flex_wrap().py(px(HAIR)))
             .child(div().flex_1().min_w_0()
                 .when(form, |d| d.min_w(px(96.)).line_height(px(18.)))
                 .when(!form, |d| d.truncate())
@@ -253,12 +256,16 @@ impl Workbench {
             body = body.child(
                 div()
                     .text_size(px(12.))
-                    .p(px(8.))
+                    .px(px(EDGE))
+                    .py(px(SMALL))
                     .text_color(if limit.is_some() { p.muted } else { self.color("errorForeground") })
                     .child(message.to_owned()),
             );
         }
         let (Some(child), Some(m)) = (entry, loaded) else {
+            if limit.is_none() && !view.idle() && entry.is_some_and(|c| c.error.is_none() && c.restore.is_none()) {
+                return body.child(self.ozma_table_skeleton(view, 3)).into_any_element();
+            }
             // Keep the restored panel's space until its read finishes. Otherwise GPUI
             // clamps the parent scroll offset to the temporary header-only height.
             if limit.is_none() && let Some(child) = entry.filter(|c| c.restore.is_some() && c.error.is_none())
@@ -282,15 +289,15 @@ impl Workbench {
         let tools = actions && !selected && (m.has_creation() || m.has_panel() || view.has_view_commands(m, false));
         let shared = view.design.native() && search && tools;
         if search && !shared {
-            body = body.child(div().flex().flex_none().min_w_0().px(px(8.)).py(px(4.)).child(self.ozma_search(view, m, window, cx)));
+            body = body.child(div().flex().flex_none().min_w_0().px(px(EDGE)).py(px(SMALL)).child(self.ozma_search(view, m, window, cx)));
         }
         if actions && selected {
-            body = body.child(div().flex().flex_wrap().items_center().gap(px(6.)).px(px(8.)).child(self.ozma_selected_actions(view, m, cx)));
+            body = body.child(div().flex().flex_wrap().items_center().gap(px(TIGHT)).px(px(EDGE)).py(px(SMALL)).child(self.ozma_selected_actions(view, m, cx)));
         } else if tools {
-            let mut row = div().flex().flex_wrap().items_center().gap(px(4.)).px(px(8.)).py(px(4.));
+            let mut row = div().flex().flex_wrap().items_center().gap(px(TIGHT)).px(px(EDGE)).py(px(SMALL));
             if shared {
                 let field = div().flex().flex_1().flex_basis(px(144.)).min_w_0().child(self.ozma_search(view, m, window, cx));
-                row = row.flex_none().min_w_0().gap(px(6.)).py(px(6.)).child(field);
+                row = row.flex_none().min_w_0().gap(px(SMALL)).child(field);
             }
             if m.has_creation() && view.can_edit_at(scope) {
                 row = row.child(self.ozma_creation_button(view, m, cx));
@@ -311,7 +318,7 @@ impl Workbench {
             self.resume_labels(view, m, layout, window, cx);
             // An anonymous row cannot restore its children. Keep the measured
             // parent panel open until their reads finish, without moving the scroll.
-            let mut form = self.ozma_entry(view, m, r, px(560.), window, cx);
+            let mut form = self.ozma_entry(view, m, r, view.form_width(scope, window), window, cx);
             if view.nested.restoring_heights && let Some(h) = child.auto_height.get() && h.get() > px(0.) {
                 form = form.min_h(h.get());
             }

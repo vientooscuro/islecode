@@ -2,6 +2,7 @@ use super::{
     Action, AfterSave, Design, Layout, Phase, View, Workbench,
     links::Origin,
     model::{self, Model},
+    design,
 };
 use crate::main_thread_quick_open::Owner;
 use crate::quick_input::{Entry, Event, Item, Kind, QuickInput};
@@ -65,9 +66,19 @@ fn save_prompt(view: &View) -> Option<CustomDialog> {
 }
 
 impl View {
+    // An empty title attribute is a title the query could not compute, not a request to hide it.
+    pub(super) fn page_title(&self) -> &str {
+        self.model
+            .as_ref()
+            .and_then(|m| model::label(&m.attrs["title"]))
+            .filter(|title| !title.trim().is_empty())
+            .or_else(|| self.route.target.as_ref()?.get("name")?.as_str())
+            .unwrap_or(&self.title)
+    }
+
     // Keep the source field in place while a popover owns input. Mutations still check idle().
     pub(super) fn show_controls(&self) -> bool {
-        self.idle_except_inspector() || self.picker.is_some() || self.live.inflight.is_some()
+        self.idle_except_inspector() || self.edits_in_place() || self.picker.is_some() || self.live.inflight.is_some()
     }
 }
 
@@ -859,12 +870,7 @@ impl Workbench {
             self.resume_live(view, window, cx);
             self.place_ozma_frames(view, window, cx);
         }
-        let title = view
-            .model
-            .as_ref()
-            .and_then(|m| model::label(&m.attrs["title"]))
-            .or_else(|| view.route.target.as_ref()?.get("name")?.as_str())
-            .unwrap_or(&view.title);
+        let title = view.page_title();
         let body = self.ozma_view_body(view, title, window, cx);
         if view.modals.is_empty() {
             body
@@ -884,7 +890,7 @@ impl Workbench {
             .aria_label(title.to_owned())
             .flex()
             .flex_col()
-            .flex_1()
+            .when(!view.fits_window(), |d| d.flex_1())
             .min_h_0()
             .min_w_0()
             .overflow_hidden()
@@ -892,9 +898,9 @@ impl Workbench {
             .text_color(p.text)
             .text_size(px(13.))
             .line_height(px(18.))
-            .px(px(if view.design.native() { crate::workbench::islands::TREE_ROW_INSET } else { 22. }))
-            .py(px(if view.design.native() { 6. } else { 10. }))
-            .gap(px(if view.design.native() { 8. } else { 6. }));
+            .px(px(if view.design.native() { design::EDGE } else { 22. }))
+            .map(|d| if view.design.native() { d.pt(px(design::TIGHT)).pb(px(design::EDGE)) } else { d.py(px(10.)) })
+            .gap(px(if view.design.native() { design::SMALL } else { 6. }));
         let layout = if view.detail.is_some() { Layout::Form } else { view.layout };
         let expanded = view.expanded_scope().is_some();
         let native = view.design.native();
@@ -914,7 +920,8 @@ impl Workbench {
             return body.child(self.ozma_unavailable(view, cx)).into_any_element();
         }
         let status = if native { &view.status } else { view.activity().unwrap_or(&view.status) };
-        if !status.is_empty() {
+        // A refused value explains itself next to its field, a window in its footer.
+        if !status.is_empty() && !view.edits_in_place() && !view.saves_in_footer() {
             body = body.child(self.ozma_status(view, status, cx));
         }
         if let Phase::Choosing(choice) = &view.phase {
@@ -934,7 +941,7 @@ impl Workbench {
         let mut frame = div()
             .flex()
             .flex_col()
-            .flex_1()
+            .when(!view.fits_window(), |d| d.flex_1())
             .min_w_0()
             .min_h_0()
             .when(table_card, |d| {

@@ -301,7 +301,7 @@ impl Workbench {
                 view.reset_input()
             }
             view.resume_arguments(cx);
-            window.focus(&self.editor_focus, cx);
+            self.ozma_focus_field(window, cx);
             cx.notify();
         }
     }

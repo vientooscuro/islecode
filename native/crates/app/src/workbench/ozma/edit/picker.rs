@@ -385,10 +385,12 @@ impl Workbench {
             return;
         };
         let Some(picker) = view.picker.take() else { return };
-        if selected && (view.input.focus.is_focused(window) || view.focus.contains_focused(window, cx)) {
-            window.focus(&self.editor_focus, cx);
-        }
+        let focused = selected && (view.input.focus.is_focused(window) || view.focus.contains_focused(window, cx));
         view.reset_input();
+        if focused {
+            self.ozma_focus_field(window, cx);
+        }
+        let Some(view) = self.ozma.as_mut() else { return };
         cx.notify();
         if picker.target.ticket() != view.ticket() || !self.workspace_trust.is_trusted() {
             return;

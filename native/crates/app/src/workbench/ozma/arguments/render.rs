@@ -1,4 +1,5 @@
 //! HeaderPanel.vue filters and form modes, ArgumentEditor.vue field list.
+use super::super::design::{EDGE, SMALL, TIGHT};
 use super::{Layout, Model, View, Workbench, model};
 use gpui::{AnyElement, ClickEvent, Context, Div, FontWeight, MouseButton, Role, Window, div, prelude::*, px, uniform_list};
 
@@ -86,12 +87,12 @@ impl Workbench {
             .id(model.ui_id("ozma-argument-chips"))
             .flex()
             .items_center()
-            .gap(px(5.))
+            .gap(px(TIGHT))
             .flex_none()
             .min_w_0()
             .overflow_x_scroll()
-            .px(px(5.))
-            .py(px(2.));
+            // A panel has no inset of its own. The page around the root chips already has one.
+            .when(scope != 0, |d| d.px(px(EDGE)).pt(px(SMALL)));
         for &i in &args.chips {
             let arg = &args.fields[i];
             let id = model.ui_id(format!("ozma-argument-chip-{}", arg.name));

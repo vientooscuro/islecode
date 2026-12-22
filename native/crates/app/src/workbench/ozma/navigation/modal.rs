@@ -1,7 +1,9 @@
 //! OzmaCRM links.ts::linkHandler and state/query.ts::closeWindow. A window is a
 //! boundary in this tab's Back history. Only the current UserView owns a live UI.
+use super::super::{Layout, Phase, model::Model, view};
 use super::{Location, Route, View, Workbench};
-use gpui::{Context, Window};
+use crate::workbench::dialog_view::DialogButton;
+use gpui::{Context, SharedString, TextAlign, Window};
 use serde_json::Value;
 
 const MAX_WINDOWS: usize = 8;
@@ -10,6 +12,46 @@ pub(in crate::workbench::ozma) struct Modal {
     parent: usize,
     caption: String,
     generation: u64,
+    pub(in crate::workbench::ozma) backdrop: Option<Backdrop>,
+}
+
+/// The visible part of the table a window was opened from. Its page moves to the cache or goes
+/// away, so the rows behind the window are plain text and keep nothing of the model.
+pub(in crate::workbench::ozma) struct Backdrop {
+    pub title: SharedString,
+    pub columns: Vec<(SharedString, f32, TextAlign)>,
+    pub rows: Vec<Vec<SharedString>>,
+    pub leading: f32,
+    pub row_height: f32,
+}
+
+impl Backdrop {
+    const ROWS: usize = 48;
+    const COLUMNS: usize = 24;
+
+    fn of(view: &View, model: &Model, title: &str) -> Self {
+        let table = view.layout == Layout::Table && view.detail.is_none();
+        let columns = if table { super::super::table::backdrop_columns(view, model, Self::COLUMNS) } else { Vec::new() };
+        let grid = &view.grid;
+        let text = |row: usize, col: usize| {
+            let cell = &model.rows[row][col];
+            if cell.kind["type"] == "bool" && cell.select_allowed {
+                return if model.value(row, col) == true { "✓".into() } else { SharedString::default() };
+            }
+            super::super::model::table_preview(&cell.display).chars().take(80).collect::<String>().into()
+        };
+        let rows = if columns.is_empty() { Vec::new() } else {
+            grid.rows.iter().skip(grid.list.logical_scroll_top().item_ix).take(Self::ROWS)
+                .map(|&row| columns.iter().map(|(col, _)| text(row, *col)).collect()).collect()
+        };
+        Self {
+            title: title.to_owned().into(),
+            columns: columns.into_iter().map(|(col, width)| (model.column_caption(col).to_owned().into(), width, model.column_align(col))).collect(),
+            rows,
+            leading: super::super::table::leading_width(view, model),
+            row_height: view.design.row_height(false, view.compact),
+        }
+    }
 }
 
 // One-shot presentation intent. Keep it out of the worker's named query and
@@ -45,6 +87,31 @@ impl WindowTarget {
 }
 
 impl View {
+    // links.ts::attrToQueryLink. A link the user clicks opens in a window unless it names
+    // another target. Action results, redirects and menu items stay in the page.
+    pub(in crate::workbench::ozma) fn click_target(&self, scope: usize, link: &Value, target: &mut WindowTarget) {
+        let named = matches!(link["target"].as_str(), Some("top" | "root" | "modal" | "blank" | "modal-auto"));
+        if !named && self.layout_at(scope) != Layout::Menu {
+            *target = WindowTarget::Auto;
+        }
+    }
+
+    // A window with one record is as tall as the record. Everything that owns a scroll area
+    // or a popup of its own takes the whole height.
+    pub(in crate::workbench::ozma) fn fits_window(&self) -> bool {
+        !self.modals.is_empty() && self.design.native() && self.expanded_scope().is_none() && !self.expanded_note()
+            && self.selection.is_none() && self.inspector.is_none() && !self.filters_active()
+            && !matches!(self.phase, Phase::Choosing(_))
+            && self.model.as_ref().is_some_and(|m| m.rows.len() == 1 && (self.layout == Layout::Form || self.detail.is_some()))
+    }
+
+    // An access change may hide the rows a window was opened from.
+    pub(in crate::workbench::ozma) fn drop_backdrops(&mut self) {
+        for modal in &mut self.modals {
+            modal.backdrop = None;
+        }
+    }
+
     // No record bodies or arguments in the path. Don't retain an unbounded
     // server caption or show an old title after access or schema changes.
     fn mark_window(&mut self, parent: usize) {
@@ -60,7 +127,8 @@ impl View {
             Some((end, _)) => format!("{}…", &title[..end]),
             None => title.to_owned(),
         };
-        self.modals.push(Modal { parent, caption, generation: self.cache.generation });
+        let backdrop = self.model.as_ref().filter(|_| parent == self.history.len() && !self.cache.stale).map(|m| Backdrop::of(self, m, &caption));
+        self.modals.push(Modal { parent, caption, generation: self.cache.generation, backdrop });
     }
 
     pub(in crate::workbench::ozma) fn modal_path(&self) -> String {
@@ -143,8 +211,26 @@ impl View {
     }
 
     pub(in crate::workbench::ozma) fn can_go_back(&self) -> bool {
-        !self.history.is_empty() && self.visible() && self.idle() && self.reply.is_some() && self.live.inflight.is_none()
-            && self.input.view.marked.is_none() && self.calendar.is_none() && !self.dirty()
+        !self.history.is_empty() && self.settled() && !self.dirty()
+    }
+
+    fn settled(&self) -> bool {
+        self.visible() && self.idle() && self.reply.is_some() && self.live.inflight.is_none()
+            && self.input.view.marked.is_none() && self.calendar.is_none()
+    }
+
+    // Save in the question of ozma_close_modal. The committed write already asks for a read,
+    // so the page behind the window takes it with its own position.
+    pub(in crate::workbench::ozma) fn close_saved_window(&mut self) -> bool {
+        if !std::mem::take(&mut self.close_saved) {
+            return false;
+        }
+        let Some(parent) = self.modals.last().map(|m| m.parent) else { return false };
+        self.discard_inner_routes(parent);
+        self.restore_location();
+        self.reset_navigation();
+        self.status.clear();
+        true
     }
 
     // The first Escape belongs to a local toolbar or record, even when the
@@ -171,13 +257,80 @@ impl View {
 
 impl Workbench {
     pub(in crate::workbench::ozma) fn ozma_close_modal(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if !self.workspace_trust.is_trusted() || self.ozma.draining() {
+            return;
+        }
+        let Some(view) = self.ozma.as_mut() else { return };
+        if view.text_edit.is_some() && !view.apply_input(false, cx) {
+            window.focus(&view.input.focus, cx);
+            cx.notify();
+            return;
+        }
+        if view.parent.is_none() && view.settled() && view.dirty() && !view.modals.is_empty() {
+            self.ozma_ask_to_close(window, cx);
+            return;
+        }
         let Some(view) = self.ozma.as_ref().filter(|v| v.can_go_back()) else { return };
-        if !self.workspace_trust.is_trusted() || self.ozma.draining() || !self.ozma.selected(view.tab) {
+        if !self.ozma.selected(view.tab) {
             return;
         }
         let Some(parent) = view.modals.last().map(|m| m.parent) else { return };
         self.ozma.as_mut().unwrap().discard_inner_routes(parent);
         window.focus(&self.editor_focus, cx);
         self.ozma_back(cx);
+    }
+
+    fn ozma_ask_to_close(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let view = self.ozma.as_ref().expect("an open window");
+        let ticket = view.ticket();
+        let title = view.page_title().to_owned();
+        let mut prompt = view::dialog(
+            format!("Do you want to save the changes you made to {title}?"),
+            "Your changes will be lost if you don't save them.".into(), None, "Save",
+        );
+        prompt.icon = "warning";
+        prompt.buttons.insert(1, DialogButton { label: "Don't Save".into(), detail: None });
+        prompt.cancel = Some(2);
+        let answer = self.show_custom_dialog(prompt, cx);
+        cx.spawn_in(window, async move |wb, cx| {
+            let Ok(answer) = answer.await else { return };
+            let saved = wb.update_in(cx, |wb, window, cx| {
+                let view = wb.ozma.as_mut().filter(|v| v.matches(&ticket) && !v.modals.is_empty())?;
+                match answer.button {
+                    0 => {
+                        view.close_saved = true;
+                        window.focus(&wb.editor_focus, cx);
+                        return Some(wb.save_ozma(cx));
+                    }
+                    1 => {
+                        let windows = view.modals.len();
+                        wb.discard_ozma(cx);
+                        // Discarding a draft already leaves its window.
+                        if wb.ozma.as_ref().is_some_and(|v| v.modals.len() == windows) {
+                            wb.ozma_close_modal(window, cx);
+                        }
+                    }
+                    _ => {}
+                }
+                None
+            });
+            let Ok(Some(saved)) = saved else { return };
+            let _ = saved.await;
+            let _ = wb.update(cx, |wb, _| {
+                if let Some(view) = wb.ozma.get_mut(ticket.tab) {
+                    view.close_saved = false;
+                }
+            });
+        }).detach();
+    }
+
+    // The page stays in the Back history, with its draft and its position.
+    pub(in crate::workbench::ozma) fn ozma_expand_modal(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if let Some(view) = self.ozma.as_mut().filter(|v| v.idle()) {
+            view.modals.clear();
+            view.frames.hide();
+            window.focus(&self.editor_focus, cx);
+            cx.notify();
+        }
     }
 }

@@ -9,7 +9,7 @@ use serde_json::{Value, json};
 
 mod modal;
 mod prompts;
-pub(super) use modal::{Modal, WindowTarget};
+pub(super) use modal::{Backdrop, Modal, WindowTarget};
 pub(super) use prompts::Choice;
 
 #[derive(Default)]
@@ -188,7 +188,9 @@ impl View {
         // TableCell.vue and FormControl.vue pass the value to attrToButtons without
         // a record ID. Other links resolve their own source ID before reaching here.
         let defaults = link.get("default_values").unwrap_or(&link["defaultValues"]);
-        Route::named(link, self.home_at(scope), None, defaults)
+        let mut route = Route::named(link, self.home_at(scope), None, defaults)?;
+        self.click_target(scope, link, &mut route.window);
+        Some(route)
     }
 
     pub(super) fn tab_request(&mut self, route: &Route, reload: bool) -> Value {
@@ -301,6 +303,8 @@ impl View {
 
     fn reset_navigation(&mut self) {
         self.filters = None;
+        self.field = None;
+        self.attempted = false;
         self.frames.clear();
         self.search = Default::default();
         self.copied_refs = None;
