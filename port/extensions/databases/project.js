@@ -9,7 +9,7 @@ const path = require('node:path');
 
 const marker = path.join('.islecode', 'database.json');
 const engines = ['postgres', 'mysql', 'mariadb', 'mongodb', 'sqlite', 'files', 'ozma'];
-const texts = ['id', 'engine', 'name', 'host', 'user', 'database', 'authSource', 'path'];
+const texts = ['id', 'engine', 'name', 'host', 'user', 'database', 'authSource', 'path', 'username'];
 
 // The address of a login, checked the same way whether it was typed or read from a project.
 function reachable({ engine, host, port, database, user }) {
@@ -31,7 +31,7 @@ function profile(value) {
 	const kept = {};
 	for (const key of texts) if (typeof value[key] === 'string') kept[key] = value[key];
 	for (const key of ['port', 'used']) if (Number.isInteger(value[key])) kept[key] = value[key];
-	for (const key of ['tls', 'production', 'remember']) if (typeof value[key] === 'boolean') kept[key] = value[key];
+	for (const key of ['tls', 'production', 'remember', 'confidential']) if (typeof value[key] === 'boolean') kept[key] = value[key];
 	if (Array.isArray(value.paths) && value.paths.every(file => typeof file === 'string')) kept.paths = value.paths;
 	if (!kept.id || !kept.name) return;
 	if (kept.engine === 'sqlite') return kept.path ? kept : undefined;

@@ -1,5 +1,7 @@
 'use strict';
 
+const { secretsOf } = require('./vault');
+
 // Type names and error handling shared by the panel's requests and the agent's.
 
 const pgTypes = { 16: 'bool', 17: 'bytea', 19: 'name', 20: 'int8', 21: 'int2', 23: 'int4', 25: 'text', 26: 'oid', 114: 'json', 700: 'float4',
@@ -32,8 +34,8 @@ function mongoType(value) {
 // Removes what an agent must never learn from a driver's message.
 function scrub(error, profile, password, limit = 1000) {
 	let text = String(error?.message || error || 'Request failed');
-	if (password) text = text.replaceAll(password, '[hidden]');
-	for (const secret of [profile.path, ...profile.paths ?? [], profile.host, profile.user]) {
+	for (const secret of secretsOf(profile, password)) text = text.replaceAll(secret, '[hidden]');
+	for (const secret of [profile.path, ...profile.paths ?? [], profile.host, profile.user, profile.username]) {
 		if (!secret) continue;
 		const escaped = secret.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
 		text = text.replace(new RegExp('(?<![\\w-])' + escaped + '(?![\\w-])', 'gi'), '[hidden]');

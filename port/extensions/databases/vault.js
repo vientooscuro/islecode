@@ -7,8 +7,8 @@
 const { createHash } = require('node:crypto');
 
 // What a login reaches, as an opaque name.
-const addressOf = ({ engine, host, port, user, database, authSource, tls, path, paths }, scope = '') => createHash('sha256')
-	.update(JSON.stringify([scope, engine, host, port, user, database, authSource, tls, path, paths].map(value => value ?? null))).digest('hex');
+const addressOf = ({ engine, host, port, user, database, authSource, tls, path, paths, username }, scope = '') => createHash('sha256')
+	.update(JSON.stringify([scope, engine, host, port, user, database, authSource, tls, path, paths, ...username ? [username] : []].map(value => value ?? null))).digest('hex');
 
 // `scope` is a random name of the project, kept outside of it.
 function create(secrets, scope) {
@@ -31,4 +31,14 @@ function create(secrets, scope) {
 	};
 }
 
-module.exports = { create, addressOf };
+// A login of a person at an OAuth server has a password and maybe a client secret. They travel and
+// are kept as one string; every other login is its password alone.
+const pack = (profile, password, secret) => profile.username ? JSON.stringify({ password, ...secret && { secret } }) : password;
+
+// Every secret in that string, to keep them out of messages.
+function secretsOf(profile, password) {
+	if (!profile?.username) return password ? [password] : [];
+	try { return Object.values(JSON.parse(password)).filter(value => typeof value === 'string' && value); } catch { return password ? [password] : []; }
+}
+
+module.exports = { create, addressOf, pack, secretsOf };

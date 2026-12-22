@@ -73,13 +73,29 @@ async function profileFor(input, engines) {
 	if (!host) throw Error('Enter a host or instance.');
 	if (engine === 'ozma') {
 		if (!projects.reachable({ engine, host, database })) throw Error('Use an instance name, or a URL without credentials or query parameters.');
-		return { id, engine, name: name || host, host, user, database, ...remember };
+		const username = field('username');
+		if (username && !user) throw Error('Enter the client ID to sign in with a user name.');
+		return { id, engine, name: name || host, host, user, database, ...username && { username }, ...remember };
 	}
 	const port = Number(input.port);
 	if (!projects.reachable({ engine, host, port, database, user })) {
 		throw Error('Check the host, port, database and user.');
 	}
 	return { id, name: name || database, engine, host, port, database, user, authSource: field('authSource'), tls: input.tls === true, ...remember };
+}
+
+// What the form of an Ozma connection carries besides the profile, or undefined to ask for it.
+function credentials(profile, message) {
+	if (profile.engine !== 'ozma') return;
+	const [secret, password] = ['secret', 'password'].map(key => typeof message[key] === 'string' ? message[key] : '');
+	if (secret && !profile.user) throw Error('Enter the client ID of this client secret.');
+	if (password && !profile.username) throw Error('Enter the user name of this password.');
+	if (profile.username) {
+		// A later login asks for the client secret too.
+		if (secret) profile.confidential = true;
+		return password ? vaults.pack(profile, password, secret) : undefined;
+	}
+	return secret || undefined;
 }
 
 const failure = message => ({ error: message, hint: message });
@@ -322,7 +338,7 @@ function activate(context, standalone = false) {
 
 	// Opens a saved or new profile: the password input, then a session that loads its catalog.
 	// Resolves to { session }, { cancelled: true } or { error }.
-	function open(profile, { wants, agent, save, secret } = {}) {
+	function open(profile, { wants, agent, save, typedIn } = {}) {
 		const existing = attempts.get(profile.id);
 		if (existing) {
 			if (wants) existing.wants = wants;
@@ -335,7 +351,7 @@ function activate(context, standalone = false) {
 		const attempt = { wants, agent };
 		attempts.set(profile.id, attempt);
 		refreshTree();
-		return attempt.promise = dial(profile, attempt, save, secret).finally(() => {
+		return attempt.promise = dial(profile, attempt, save, typedIn).finally(() => {
 			attempts.delete(profile.id);
 			refreshTree();
 		});
@@ -348,6 +364,7 @@ function activate(context, standalone = false) {
 			'This project names a connection that was not used on this computer yet.', '',
 			trees.labels[engine] + ': ' + location(profile),
 			user && (engine === 'ozma' ? 'Client: ' : 'User: ') + user,
+			profile.username && 'User: ' + profile.username,
 			engine === 'ozma' && user && 'Sign-in server: ' + (database || 'account.ozma.io'),
 			!['sqlite', 'files', 'ozma'].includes(engine) && !tls && 'The connection is not encrypted.',
 			engine === 'ozma' && [profile.host, user && database].some(address => /^http:/i.test(address || '')) && 'The connection is not encrypted.',
@@ -355,8 +372,8 @@ function activate(context, standalone = false) {
 		return answer === 'Connect';
 	}
 
-	// `secret` was typed in the form: it is used instead of a remembered one, and nothing is asked.
-	async function dial(profile, attempt, save, secret) {
+	// `typedIn` came with the form: it is used instead of a remembered password, and nothing is asked.
+	async function dial(profile, attempt, save, typedIn) {
 		const started = epoch;
 		const kept = () => profiles().some(p => p.id === profile.id);
 		const stored = kept();
@@ -367,10 +384,10 @@ function activate(context, standalone = false) {
 			if (stored && !await confirmConnection(profile)) return { cancelled: true };
 			await approve(profile);
 		}
-		const saved = secret === undefined ? await vault.get(profile) : undefined;
-		let password = secret ?? saved ?? '';
-		if (secret === undefined && saved === undefined && profile.engine !== 'sqlite' && (profile.user || profile.engine === 'ozma')) {
-			const label = profile.engine !== 'ozma' ? 'Password' : profile.user ? 'Client Secret' : 'Access Token';
+		const saved = typedIn === undefined ? await vault.get(profile) : undefined;
+		let password = typedIn ?? saved ?? '';
+		// Resolves to undefined when the person dismissed the input or the login is no longer wanted.
+		const ask = async label => {
 			const prompt = [label, profile.name !== profile.host && profile.name, profile.host,
 				profile.engine === 'ozma' && profile.user && (profile.database || 'account.ozma.io')].filter(Boolean).join(' · ');
 			// The host shows one input at a time; a second one would dismiss the first.
@@ -387,8 +404,13 @@ function activate(context, standalone = false) {
 				}
 			});
 			inputs = turn.then(() => {}, () => {});
-			password = await turn;
-			if (password === undefined) return { cancelled: true };
+			return turn;
+		};
+		if (typedIn === undefined && saved === undefined && profile.engine !== 'sqlite' && (profile.user || profile.engine === 'ozma')) {
+			password = await ask(profile.engine !== 'ozma' || profile.username ? 'Password' : profile.user ? 'Client Secret' : 'Access Token');
+			const secret = password !== undefined && profile.username && profile.confidential ? await ask('Client Secret') : '';
+			if (password === undefined || secret === undefined) return { cancelled: true };
+			password = vaults.pack(profile, password, secret);
 		}
 		// A profile forgotten while its password was asked is not connected.
 		if (!wanted() || !await canDispatch() || !wanted() || (stored && !kept())) return { cancelled: true };
@@ -416,9 +438,8 @@ function activate(context, standalone = false) {
 			const existing = [...sessions.values()].find(session => session.profile.id === profile.id);
 			if (existing?.loaded) return show(existing);
 			if (existing) return void (existing.wants = wants);
-			const secret = !message.id && profile.engine === 'ozma' && typeof message.secret === 'string' && message.secret || undefined;
-			if (secret && !profile.user) throw Error('Enter the client ID of this client secret.');
-			const outcome = await open(profile, { wants, secret, save: !message.id && (message.save === true || !!project) });
+			const typedIn = message.id ? undefined : credentials(profile, message);
+			const outcome = await open(profile, { wants, typedIn, save: !message.id && (message.save === true || !!project) });
 			if (owner !== panelId || asking !== question) return;
 			if (outcome.cancelled) cancelled();
 			else if (outcome.error) send({ type: wants.home ? 'error' : 'connectError', error: outcome.error });
