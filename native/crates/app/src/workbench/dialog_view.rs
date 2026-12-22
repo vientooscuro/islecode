@@ -117,6 +117,8 @@ pub(super) struct ShownDialog {
     pub(super) focused: usize,
     reply: oneshot::Sender<DialogResult>,
     pub(super) inputs: Vec<ShownInput>,
+    /// dialog.css `.dialog-message-container` `overflow-y: auto`: what does not fit the dialog's height scrolls.
+    pub(super) message_scroll: gpui::ScrollHandle,
     /// The window whose focus the inputs take, and the element that has it back when the dialog closes.
     window: Option<(AnyWindowHandle, Option<FocusHandle>)>,
 }
@@ -158,7 +160,7 @@ impl Workbench {
         let inputs = dialog.inputs.iter().map(|input| ShownInput { input: InputBox::new(input.value.clone()), view: InputView::default(), focus: cx.focus_handle() }).collect();
         let mac = crate::keybindings::OS == crate::keybindings::Os::Macintosh;
         let mnemonics = dialog.buttons.iter().map(|button| parse_button_mnemonic(&button.label, mac)).collect();
-        self.dialogs.push(ShownDialog { checked: dialog.checkbox_checked, dialog, mnemonics, show_mnemonics: false, focused: 0, reply, inputs, window: None });
+        self.dialogs.push(ShownDialog { checked: dialog.checkbox_checked, dialog, mnemonics, show_mnemonics: false, focused: 0, reply, inputs, message_scroll: Default::default(), window: None });
         cx.notify();
         receiver
     }
@@ -350,12 +352,13 @@ impl Workbench {
             let focused = shown.inputs[index].focus.is_focused(window);
             let border = if focused { self.color("focusBorder") } else { self.theme.color("input.border").unwrap_or_default() };
             let look = InputLook { password: input.password, placeholder: Some(input.placeholder.clone()), focused };
-            div().pt(px(15.)).flex().child(div().flex_1().h(px(26.)).flex().items_center().px(px(6.)).border_1().border_color(border).bg(self.color("input.background")).child(self.input_text(InputId::Dialog(index), look, cx)))
+            div().flex_none().pt(px(15.)).flex().child(div().flex_1().h(px(26.)).flex().items_center().px(px(6.)).border_1().border_color(border).bg(self.color("input.background")).child(self.input_text(InputId::Dialog(index), look, cx)))
         });
         let inputs: Vec<_> = inputs.collect();
         let checkbox = dialog.checkbox.as_ref().map(|label| {
             div()
                 .id("dialog-checkbox")
+                .flex_none()
                 .pt(px(15.))
                 .flex()
                 .cursor_pointer()
@@ -373,23 +376,22 @@ impl Workbench {
             true => div().size(px(40.)).flex_none().rounded(px(12.)).flex().items_center().justify_center().bg(gpui::Rgba { a: 0.16, ..tint }).child(self.icon(dialog.icon, 24., 22., tint)),
             false => self.icon(dialog.icon, 24., 24., tint),
         };
+        let message = div()
+            .id("dialog-message")
+            .flex()
+            .flex_col()
+            .pl(px(if island { 14. } else { 8. }))
+            .pr(px(20.))
+            .child(div().flex_none().mt(px(2.)).mb(px(if island { 6. } else { 12. })).min_h(px(22.)).when(island, |title| title.text_size(px(15.)).line_height(px(20.))).flex().items_center().font_weight(FontWeight::SEMIBOLD).map(|title| if island { title.child(div().flex_1().min_w_0().child(dialog.message.clone())) } else { title.child(dialog.message.clone()) }))
+            .child(body.flex_none())
+            .children(inputs)
+            .children(checkbox);
         let message_row = div()
             .flex()
+            .min_h_0()
             .when(!island, |row| row.pt(px(16.)).px(px(8.)))
             .child(icon)
-            .child(
-                div()
-                    .flex_1()
-                    .min_w(px(0.))
-                    .flex()
-                    .flex_col()
-                    .pl(px(if island { 14. } else { 8. }))
-                    .pr(px(20.))
-                    .child(div().mt(px(2.)).mb(px(if island { 6. } else { 12. })).min_h(px(22.)).when(island, |title| title.text_size(px(15.)).line_height(px(20.))).flex().items_center().font_weight(FontWeight::SEMIBOLD).map(|title| if island { title.child(div().flex_1().min_w_0().child(dialog.message.clone())) } else { title.child(dialog.message.clone()) }))
-                    .child(body)
-                    .children(inputs)
-                    .children(checkbox),
-            );
+            .child(self.scrollable("dialog-message", Some(&shown.message_scroll), message, cx).flex_1());
         // dialog.ts: the close action resolves with the cancel button; notificationsDialogs.css puts it 8px from the corner.
         let close = dialog.cancel.map(|cancel| {
             self.icon("close", 22., 16., foreground)
@@ -414,6 +416,8 @@ impl Workbench {
             .id("custom-dialog")
             .relative()
             .w(px(width))
+            // dialog.css: `max-height: 90vh`; the message shrinks, the buttons stay.
+            .max_h(window.viewport_size().height * 0.9)
             .p(px(if island { ISLAND_PADDING } else { 4. }))
             .flex()
             .flex_col()
@@ -425,7 +429,7 @@ impl Workbench {
             .line_height(px(18.2))
             .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
             .child(message_row)
-            .child(div().pt(px(if island { 20. } else { 16. })).flex().child(buttons.w_full()))
+            .child(div().flex_none().pt(px(if island { 20. } else { 16. })).flex().child(buttons.w_full()))
             .children(close);
         // frostedGlass.css (1.148): the glass sits on `.dialog-shadow`, behind the dialog box's border.
         let dialog_shadow = div()
