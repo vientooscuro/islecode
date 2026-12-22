@@ -6,6 +6,7 @@ const { randomUUID } = require('node:crypto');
 const { existsSync, realpathSync } = require('node:fs');
 const { lstat, mkdir, readdir, writeFile } = require('node:fs/promises');
 const path = require('node:path');
+const { URL } = require('node:url');
 
 const { scrub, sourceName, dialectOf } = require(path.join(__dirname, 'shared.js'));
 const { refusal, statementAt } = require(path.join(__dirname, 'readonly.js'));
@@ -35,6 +36,15 @@ function shownValue(value) {
 	const points = [...plain(value ?? '').replace(/\s+/g, ' ')];
 	return points.length <= 96 ? points.join('')
 		: points.slice(0, 64).join('') + ' … ' + (points.length - 96) + ' more characters … ' + points.slice(-32).join('');
+}
+
+// The server of an address is never shortened, only what follows it.
+function shownAddress(address, rest = '') {
+	try {
+		const { origin, pathname } = new URL(address);
+		if (origin !== 'null') return origin + shownValue(pathname);
+	} catch {}
+	return plain(address) + shownValue(rest);
 }
 
 // A source of files is named after its file or folder.
@@ -359,8 +369,9 @@ function activate(context, standalone = false) {
 		// What the file is free to say comes last, after where the login goes.
 		const answer = await say.showWarningMessage('Connect to ' + shownValue(profile.name) + ' for the first time?', { modal: true, detail: [
 			'This project names a connection that was not used on this computer yet.', '',
-			trees.labels[engine] + ': ' + shownValue(location(profile)),
-			engine === 'ozma' && user && 'Sign-in server: ' + shownValue(database || 'account.ozma.io'),
+			trees.labels[engine] + ': ' + (engine === 'ozma' ? shownAddress(profile.host) : ['sqlite', 'files'].includes(engine) ? shownValue(location(profile))
+				: shownAddress(profile.host + ':' + profile.port, '/' + (database ?? ''))),
+			engine === 'ozma' && user && 'Sign-in server: ' + shownAddress(database || 'account.ozma.io'),
 			!['sqlite', 'files', 'ozma'].includes(engine) && !tls && 'The connection is not encrypted.',
 			engine === 'ozma' && [profile.host, user && database].some(address => /^http:/i.test(address || '')) && 'The connection is not encrypted.',
 			user && (engine === 'ozma' ? 'Client: ' : 'User: ') + shownValue(user),

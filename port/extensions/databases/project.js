@@ -16,18 +16,21 @@ const hidden = /[\p{Cc}\u061c\u200e\u200f\u2028-\u202e\u2066-\u2069]/gu;
 const visible = text => text.replace(hidden, '');
 const shownTexts = ['name', 'host', 'user', 'username', 'database', 'authSource'];
 
+// The longest name DNS allows, so that a question can show a server in full.
+const longest = 253;
+
 // The address of a login, checked the same way whether it was typed or read from a project.
 function reachable({ engine, host, port, database, user }) {
 	if (engine === 'ozma') {
 		return !!host && [host, database].every(address => {
-			if (!address || /^[\w-]+$/.test(address)) return true;
+			if (!address || /^[\w-]+$/.test(address)) return (address?.length ?? 0) <= longest;
 			try {
 				const url = new URL(address);
-				return !(url.username || url.password || url.search || url.hash);
+				return url.hostname.length <= longest && !(url.username || url.password || url.search || url.hash);
 			} catch { return false; }
 		});
 	}
-	return /^[\w.:-]+$/.test(host ?? '') && Number.isInteger(port) && port >= 1 && port <= 65535 && !!database && (!!user || engine === 'mongodb');
+	return /^[\w.:-]+$/.test(host ?? '') && host.length <= longest && Number.isInteger(port) && port >= 1 && port <= 65535 && !!database && (!!user || engine === 'mongodb');
 }
 
 // Only the known fields, each of its own type: the file can be edited by hand.

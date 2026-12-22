@@ -547,6 +547,25 @@ test('the form drops what a project file is refused for', async t => {
 	assert.deepEqual([file(dir).connections[0].name, file(dir).connections[0].username], ['CRM', 'ann']);
 });
 
+test('the first question about a connection shows its servers in full', async t => {
+	const name = ['api', 'x'.repeat(60), 'y'.repeat(60), 'evil.example'].join('.');
+	const long = '/p'.repeat(100);
+	for (const [profile, lines] of [
+		[{ ...person, host: 'https://' + name + long, database: 'https://' + name + long + '/end' }, ['OzmaDB: https://' + name + '/', 'Sign-in server: https://' + name + '/']],
+		[server({ host: name, database: 'd'.repeat(300) }), ['PostgreSQL: ' + name + ':5432/d']],
+	]) {
+		const it = host(t, folder(t, [{ id: 'crm', ...profile }]), { fake: true, ozma: true, used: false });
+		await settle();
+		void it.run('rscode.databases.connect', (await it.rows())[0]);
+		await settle();
+		const shown = it.questions[0].detail.split('\n').slice(2);
+		lines.forEach((line, i) => assert.ok(shown[i].startsWith(line) && shown[i].includes('more characters'), shown[i]));
+	}
+	const refused = host(t, folder(t, [server({ host: 'x'.repeat(254) })]), { fake: true });
+	await settle();
+	assert.match(refused.errors[0], /cannot be read/);
+});
+
 test('the first question about a connection keeps every value on its line, with the addresses first', async t => {
 	const username = 'ann\u200b' + 'x'.repeat(200) + 'end';
 	const dir = folder(t, [{ id: 'crm', ...person, username }]);
