@@ -7,6 +7,7 @@ use crate::theme::{color_mix, contrast_ratio, make_opaque};
 use gpui::{AnyElement, ClickEvent, Context, Div, FontWeight, Rgba, Role, Stateful, div, prelude::*, px};
 use serde_json::{Value, json};
 
+pub(super) use menu::page::MenuState;
 pub(super) use timeline::{Events, Timeline, needs_author, timeline_defaults};
 
 fn reference_column(model: &Model) -> Option<usize> {

@@ -197,7 +197,7 @@ fn typed_filter_pickers_resolve_their_own_sources_without_patching_rows(cx: &mut
     cx.simulate_keystrokes("escape");
     cx.run_until_parked();
     wb.update(cx, |wb, _| assert!(!wb.ozma.as_ref().unwrap().filters_open()));
-    click(cx, "ozma-argument-chip-active");
+    click(cx, "ozma-argument-remove-active");
     assert_eq!(sent(&mut remove)["args"], json!({"tags":[1,2],"owner":1,"level":"high"}));
 }
 
@@ -793,7 +793,7 @@ fn input_chips_can_remove_visible_filters_of_a_view_that_asks_for_no_editor(cx: 
     let mut request = open(&wb, cx, json!({"q":"A","scope":8}), &view);
     assert!(cx.debug_bounds("ozma-filters").is_some());
     assert!(cx.debug_bounds("ozma-argument-chip-scope").is_none());
-    click(cx, "ozma-argument-chip-q");
+    click(cx, "ozma-argument-remove-q");
     assert_eq!(sent(&mut request)["args"], json!({"scope":8}));
     let mut retry = reply(&wb, cx, json!({"error":"Unavailable"}));
     assert!(cx.debug_bounds("ozma-argument-q").is_some(), "the failed change can be retried");
@@ -811,7 +811,7 @@ fn input_chips_validation_errors_open_the_form_on_the_wrong_value(cx: &mut gpui:
         json!([{"name":"q","argType":{"type":"string"},"optional":true},{"name":"scope","argType":{"type":"int"}}]),
     );
     let mut request = open(&wb, cx, json!({"q":"A","scope":"invalid"}), &view);
-    click(cx, "ozma-argument-chip-q");
+    click(cx, "ozma-argument-remove-q");
     assert!(request.try_recv().unwrap().is_none());
     assert!(cx.debug_bounds("ozma-argument-error-scope").is_some());
 }

@@ -296,6 +296,7 @@ impl Workbench {
             })
             .text_color(if primary { p.on_accent } else { p.text })
             .when(primary, |el| el.bg(p.accent))
+            .when(primary && self.theme.kind.is_high_contrast(), |el| el.border_1().border_color(p.control))
             .when(native, |el| el.focus_visible(move |d| d.border_1().border_color(p.focus)))
             .hover(|el| el.bg(if primary { crate::theme::color_mix(p.accent, 0.9, p.text) } else { p.selected }))
     }
@@ -657,6 +658,15 @@ impl Workbench {
                 );
             }
             if view.layout == Layout::Table {
+                if view.design.native() && view.width.get() < 640. {
+                    bar = bar.child(self.ozma_button("ozma-columns", super::chrome::label("Columns…"), false, cx, |wb, _, cx| {
+                        if let Some(view) = wb.ozma.as_mut().filter(|v| v.idle()) {
+                            view.grid.columns.open = true;
+                            view.grid.columns.layouts = false;
+                            cx.notify();
+                        }
+                    }));
+                }
                 bar = bar.child(
                     self.ozma_button("ozma-density", if view.compact { "Comfortable" } else { "Compact" }, false, cx, |wb, _, cx| {
                         if let Some(view) = wb.ozma.as_mut() {

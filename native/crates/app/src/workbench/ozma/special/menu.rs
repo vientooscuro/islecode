@@ -1,5 +1,7 @@
 //! OzmaCRM views/Menu.vue and views/menu/MenuEntry.vue. A JSON cell can hold a tree, while the
 //! two-column format groups rows under the first appearance of each category name.
+pub(super) mod page;
+
 use super::{Model, View, Workbench, variant};
 use crate::theme::color_mix;
 use gpui::{AnyElement, Context, Div, FontWeight, Role, div, prelude::*, px, relative, rgb};
@@ -157,6 +159,9 @@ impl Workbench {
             Ok(entries) => entries,
             Err(message) => return div().p(px(12.)).child(message).into_any_element(),
         };
+        if view.design.native() && model.scope == 0 {
+            return self.ozma_menu_page(view, model, &entries, cx);
+        }
         let style = MenuStyle {
             scope: model.scope,
             editorial: view.design.cards(),

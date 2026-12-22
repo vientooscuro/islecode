@@ -6,7 +6,7 @@ use crate::{
     workbench::{
         dialog_view::ShownInput,
         input_box_view::{InputId, InputLook, InputView},
-        ozma::model,
+        ozma::{design::{self, FieldLook as _}, model},
     },
 };
 use gpui::{AnyElement, ClickEvent, Context, Keystroke, Role, Window, div, prelude::*, px};
@@ -126,6 +126,7 @@ impl View {
         self.input.input = InputBox::default();
         let filter = match self.filters.as_ref().filter(|e| e.open && e.input.is_none()) {
             Some(editor) => editor.find.clone(),
+            None if self.layout == Layout::Menu && self.search.scope == 0 => self.menu.find.clone(),
             None => self.grid_at(self.search.scope).filter.clone(),
         };
         self.input.input.set_value(filter);
@@ -352,12 +353,7 @@ impl Workbench {
             if view.input.view.marked.is_some() {
                 return false;
             }
-            match key.key.as_str() {
-                "escape" => self.ozma_dismiss_filters(true, window, cx),
-                "enter" if view.input.focus.is_focused(window) => view.apply_arguments(view.filters.as_ref().unwrap().scope, cx),
-                _ => return false,
-            }
-            return true;
+            return self.ozma_filter_key(key, window, cx);
         }
         if self.ozma_range_key(key, window, cx) {
             window.prevent_default();
@@ -397,6 +393,11 @@ impl Workbench {
             self.ozma_save_creation(cx);
             return true;
         }
+        if (self.editor_focus.is_focused(window) || self.ozma.as_ref().is_some_and(|v| v.input.focus.is_focused(window))) && self.ozma_menu_key(key, window, cx)
+            || self.ozma_page_key(key, window, cx)
+        {
+            return true;
+        }
         if key.key == "/"
             && !key.modifiers.control
             && !key.modifiers.platform
@@ -407,7 +408,8 @@ impl Workbench {
                 .or_else(|| view.expanded_scope())
                 .or_else(|| self.editor_focus.is_focused(window).then_some(0))
         {
-            if view.detail_at(scope).is_some() || view.layout_at(scope) != Layout::Table || view.model_at(scope).is_none() {
+            let searched = view.layout_at(scope) == Layout::Table || scope == 0 && view.layout == Layout::Menu && view.menu_searchable();
+            if view.detail_at(scope).is_some() || !searched || view.model_at(scope).is_none() {
                 return false;
             }
             if view.search.scope != scope {
@@ -472,7 +474,7 @@ impl Workbench {
             return self.ozma_input_field(view, window, cx);
         }
         let p = self.ozma_palette();
-        let draft = &view.grid_at(scope).filter;
+        let draft = if view.layout_at(scope) == Layout::Menu { &view.menu.find } else { &view.grid_at(scope).filter };
         let id = model.ui_id(if active { "ozma-input" } else { "ozma-search-placeholder" });
         let selector = id.clone();
         div()
@@ -483,13 +485,10 @@ impl Workbench {
             .flex_1()
             .min_w_0()
             .max_w(px(475.))
-            .h(px(32.))
-            .gap(px(7.))
-            .px(px(10.))
-            .rounded(px(8.))
-            .bg(p.surface)
-            .border_1()
-            .border_color(p.control)
+            .field_look(&p)
+            .h(px(design::CONTROL))
+            .gap(px(design::SMALL))
+            .border_color(self.field_border(false, None, p.control))
             .text_color(if draft.is_empty() { p.muted } else { p.text })
             .child(self.icon("search", 16., 14., p.muted))
             .child(div().min_w_0().truncate().child(if draft.is_empty() {
@@ -569,17 +568,17 @@ impl Workbench {
                 view.note_height(window)
             } else if multiline {
                 142.
+            } else if edit.is_none() {
+                design::CONTROL
             } else {
                 32.
             }))
             .when(view.form_note_height().is_some(), |d| d.h_full())
-            .gap(px(7.))
-            .px(px(if inline { 8. } else { 10. }))
+            .gap(px(design::SMALL))
+            .field_look(&p)
             .py(px(3.))
-            .rounded(px(if inline { 6. } else { 8. }))
-            .bg(background)
-            .border_1()
-            .border_color(if focused { p.focus } else { p.control })
+            .when(edit.is_some(), |d| d.bg(background))
+            .border_color(self.field_border(focused, None, p.control))
             .when(colors.is_some(), |d| d.font_family("Menlo").text_size(px(13.)))
             .when(rich.is_some(), |d| d.text_size(px(14.)))
             .child(self.styled_input_text(view.input_id(), look, colors, rich, foreground, cx))

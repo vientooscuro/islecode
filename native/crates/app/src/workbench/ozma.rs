@@ -11,6 +11,7 @@ mod delimited;
 mod design;
 mod edit;
 mod export;
+mod failure;
 mod form;
 mod frame;
 mod home;
@@ -146,6 +147,10 @@ pub(super) struct View {
     // What a view that did not load can be given. A model carries its own.
     parameters: Option<Box<arguments::Arguments>>,
     origin: home::Origin,
+    failure: failure::Cause,
+    menu: special::MenuState,
+    // The width of the last drawn header, for what depends on the group and not the window.
+    width: std::cell::Cell<f32>,
     calendar: Option<Calendar>,
     picker: Option<edit::Picker>,
     anchor: gpui::Point<gpui::Pixels>,
@@ -204,6 +209,9 @@ impl View {
             filters: None,
             parameters: None,
             origin: Default::default(),
+            failure: Default::default(),
+            menu: Default::default(),
+            width: Default::default(),
             calendar: None,
             picker: None,
             anchor: Default::default(),

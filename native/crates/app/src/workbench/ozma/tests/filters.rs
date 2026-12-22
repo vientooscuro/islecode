@@ -143,6 +143,7 @@ fn every_layout_with_arguments_has_a_filters_control_with_the_number_of_values(c
 
 fn columns() -> Value {
     let mut view = page(json!({"type":"table"}), json!([]));
+    view["result"]["columnAttributes"][1]["visible"] = true.into();
     view["info"]["columns"][0]["name"] = "title".into();
     view["info"]["columns"][0]["valueType"] = json!({"type":"string"});
     view["info"]["columns"][1]["name"] = "stage".into();
@@ -197,7 +198,7 @@ fn a_table_without_arguments_filters_all_its_rows_by_its_columns(cx: &mut gpui::
     let op = sent(&mut request);
     assert_eq!((&op["filters"], &op["search"]), (&filters, &json!("find")));
     let mut request = reply(&wb, cx, json!({"view":view}));
-    click(cx, "ozma-argument-chip-column:stage");
+    click(cx, "ozma-argument-remove-column:stage");
     assert_eq!(sent(&mut request)["filters"], json!([filters[0], filters[2]]));
     let mut request = reply(&wb, cx, json!({"view":view}));
     click(cx, "ozma-back");
@@ -246,4 +247,71 @@ fn a_long_form_is_searched_by_caption_and_a_default_only_goes_back(cx: &mut gpui
     click(cx, "ozma-argument-clear-company");
     click(cx, "ozma-arguments-apply");
     assert_eq!(sent(&mut request)["args"], json!({}));
+}
+
+#[gpui::test]
+fn chips_are_edited_removed_and_cleared_and_tab_walks_the_form(cx: &mut gpui::TestAppContext) {
+    let (wb, cx) = fixture(cx);
+    let view = page(json!({"type":"table"}), json!([
+        {"name":"a","argType":{"type":"string"},"optional":true},
+        {"name":"b","argType":{"type":"enum","values":["one","two"]},"optional":true},
+        {"name":"c","argType":{"type":"int"}}
+    ]));
+    let mut request = open(&wb, cx, json!({"a":"first","b":"one","c":3}), json!({"view":view}));
+    assert!(cx.debug_bounds("ozma-argument-remove-c").is_none(), "a required value is changed, not removed");
+    click(cx, "ozma-argument-chip-a");
+    cx.simulate_input("second");
+    // An enum waits for Enter, so that Tab can pass it.
+    cx.simulate_keystrokes("tab");
+    assert!(cx.debug_bounds("ozma-option-0").is_none());
+    cx.simulate_keystrokes("tab");
+    cx.simulate_input("4");
+    cx.simulate_keystrokes("shift-tab enter");
+    cx.run_until_parked();
+    click(cx, "ozma-option-1");
+    cx.simulate_keystrokes("cmd-enter");
+    cx.run_until_parked();
+    assert_eq!(sent(&mut request)["args"], json!({"a":"second","b":"two","c":4}));
+}
+
+#[gpui::test]
+fn clear_all_keeps_required_values(cx: &mut gpui::TestAppContext) {
+    let (wb, cx) = fixture(cx);
+    let mut view = columns();
+    view["info"]["arguments"] = json!([{"name":"a","argType":{"type":"string"},"optional":true},{"name":"c","argType":{"type":"int"}}]);
+    let mut request = open(&wb, cx, json!({"a":"first","c":3}), json!({"view":view}));
+    wb.update(cx, |wb, cx| {
+        let v = wb.ozma.as_mut().unwrap();
+        assert!(v.begin_filters(0, cx));
+        v.choose_op(0, 2, Op::NotEmpty, cx);
+        v.apply_arguments(0, cx);
+    });
+    assert_eq!(sent(&mut request)["filters"].as_array().unwrap().len(), 1);
+    let mut request = reply(&wb, cx, json!({"view":view}));
+    cx.simulate_keystrokes("escape");
+    click(cx, "ozma-arguments-clear");
+    let op = sent(&mut request);
+    assert_eq!((op["args"].clone(), op.get("filters")), (json!({"c":3}), None));
+}
+
+#[gpui::test]
+fn a_page_without_a_view_says_what_happened(cx: &mut gpui::TestAppContext) {
+    use failure::Cause;
+    for (answer, cause) in [
+        (json!({"error":"Unreachable","offline":true}), Cause::Offline),
+        (json!({"reload":true,"error":"Denied","status":403}), Cause::Denied),
+        (json!({"error":"Missing","status":404}), Cause::Missing),
+        (json!({"error":"Broken","status":500}), Cause::Refused),
+        (json!({"error":"Odd"}), Cause::Unknown),
+    ] {
+        let (wb, cx) = fixture(cx);
+        let mut request = open(&wb, cx, json!({}), answer);
+        wb.read_with(cx, |wb, _| assert_eq!(wb.ozma.as_ref().unwrap().failure, cause));
+        assert!(cx.debug_bounds("ozma-status").is_some() && cx.debug_bounds("ozma-edit-source").is_some());
+        assert!(cx.debug_bounds("ozma-set-filters").is_none());
+        // The letter of a page works without a page, too.
+        cx.simulate_keystrokes("r");
+        cx.run_until_parked();
+        assert_eq!(sent(&mut request)["type"], "load");
+    }
 }

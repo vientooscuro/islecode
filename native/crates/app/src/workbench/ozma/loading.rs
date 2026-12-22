@@ -1,6 +1,6 @@
 //! Build the page (including Markdown, image headers and barcode matrices) off the UI thread.
 //! A UserView owns a single reply channel. Keep the reply while a page is being prepared.
-use super::{arguments::Arguments, Layout, Model, Outcome, PageRequest, Phase, View, Workbench, pages::PageMove, realtime::{self, Patch}};
+use super::{arguments::Arguments, failure::Cause, Layout, Model, Outcome, PageRequest, Phase, View, Workbench, pages::PageMove, realtime::{self, Patch}};
 use gpui::Context;
 use serde_json::Value;
 // Board groups and applied arguments precede the first rows. No continuation
@@ -23,7 +23,7 @@ enum Page {
     Unchanged(usize, String),
     Invalid(usize),
     Restart(Box<PageRequest>),
-    Reload(Box<PageRequest>, String),
+    Reload(Box<PageRequest>, String, Cause),
     Error(Box<PageRequest>, Failure),
     Selection(Result<Model, String>, bool),
 }
@@ -33,11 +33,12 @@ struct Failure {
     // Known only when the first page of a root view was refused.
     arguments: Option<Box<Arguments>>,
     refused: Option<(String, String)>,
+    cause: Cause,
 }
 
 impl From<String> for Failure {
     fn from(message: String) -> Self {
-        Self { message, arguments: None, refused: None }
+        Self { message, arguments: None, refused: None, cause: Cause::Unknown }
     }
 }
 
@@ -45,10 +46,10 @@ impl Failure {
     fn new(message: String, data: &Value, request: &PageRequest) -> Self {
         let parameters = &data["parameters"];
         if request.scope != 0 || request.redirects.pending.is_some() || !parameters.is_object() {
-            return message.into();
+            return Self { cause: Cause::of(data), ..message.into() };
         }
         let refused = parameters["argument"].as_str().map(|name| (name.to_owned(), parameters["reason"].as_str().unwrap_or_default().to_owned()));
-        Self { message, arguments: Arguments::unanswered(parameters, &request.args), refused }
+        Self { message, arguments: Arguments::unanswered(parameters, &request.args), refused, cause: Cause::of(data) }
     }
 }
 
@@ -129,7 +130,7 @@ impl View {
             if let Some(request) = &mut loading {
                 if data["reload"] == true {
                     let Some(request) = loading else { unreachable!() };
-                    return Page::Reload(request, data["error"].as_str().unwrap_or("Reload the view.").to_owned());
+                    return Page::Reload(request, data["error"].as_str().unwrap_or("Reload the view.").to_owned(), Cause::of(&data));
                 }
                 if data["error"].is_null() {
                     if request.movement.changes_arguments() && (data["unchanged"] == true || !data["rowPatch"].is_null()) {
@@ -168,7 +169,7 @@ impl View {
                         }
                         Err(message) => {
                             let Some(request) = loading else { unreachable!() };
-                            return Page::Reload(request, message.into());
+                            return Page::Reload(request, message.into(), Cause::Unknown);
                         }
                     }
                 }
@@ -209,7 +210,7 @@ impl View {
                         .prepared()
                     }
                     Err(_) if patch.is_some() => Page::Invalid(request.scope),
-                    Err(message) if data["error"].is_null() && matches!(request.movement, PageMove::Append | PageMove::Prefix) => Page::Reload(request, message),
+                    Err(message) if data["error"].is_null() && matches!(request.movement, PageMove::Append | PageMove::Prefix) => Page::Reload(request, message, Cause::Unknown),
                     Err(message) => {
                         let failure = Failure::new(message, &data, &request);
                         Page::Error(request, failure)
@@ -277,7 +278,7 @@ impl View {
     }
 
     fn page_error(&mut self, request: PageRequest, failure: Failure, cx: &mut Context<Workbench>) {
-        let Failure { message: error, arguments, refused } = failure;
+        let Failure { message: error, arguments, refused, cause } = failure;
         if self.live.inflight.is_some() {
             self.live.failed();
             return;
@@ -294,6 +295,7 @@ impl View {
             if self.model.is_some() {
                 self.status.push_str(&format!(" Load failed: {error}"));
             } else {
+                self.failure = cause;
                 // Nothing but this text says why the tab is empty.
                 self.status = [self.status.trim(), &error].join(" ").trim_start().to_owned();
                 self.ask_arguments(arguments, refused.as_ref().map(|(name, reason)| (name.as_str(), reason.as_str())), cx);
@@ -378,10 +380,11 @@ impl View {
                 self.send(op);
                 return;
             }
-            Page::Reload(request, message) => {
+            Page::Reload(request, message, cause) => {
                 self.cache.clear();
                 self.live.inflight = None;
                 self.parameters = None;
+                self.failure = cause;
                 self.require_reload(request.scope, message, cx);
                 return;
             }
@@ -461,6 +464,7 @@ impl View {
         }
         self.revision += 1;
         self.parameters = None;
+        self.failure = Cause::Unknown;
         self.cache.stale = false;
         let Labels { request, mut model, restricted, events, .. } = *page;
         let changed = request.movement.changes_arguments();

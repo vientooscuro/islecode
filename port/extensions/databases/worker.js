@@ -152,7 +152,8 @@ parentPort.on('message', async message => {
 			}
 		} catch (error) {
 			const detail = exporting ? exportError(error) : String(error.message || 'Request failed');
-			parentPort.postMessage({ ...request, error: masked(detail).slice(0, 1000), ...(error.parameters && { parameters: error.parameters }) });
+			parentPort.postMessage({ ...request, error: masked(detail).slice(0, 1000), ...(error.status && { status: error.status }), ...(error.offline && { offline: true }),
+				...(error.parameters && { parameters: error.parameters }) });
 		}
 		return;
 	}

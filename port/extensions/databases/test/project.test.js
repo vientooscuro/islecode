@@ -657,3 +657,13 @@ test('the source of a view opens from the tree or a tab without loading the view
 	await settle();
 	assert.equal(it.workers()[0].sent.length, sent);
 });
+
+test('the view of a tab whose connection ended opens again over a new login', async t => {
+	const it = await crmProject(t, [{ schema: 'crm', name: 'people', kind: 'View', id: 2 }]);
+	await it.run('rscode.databases.disconnect');
+	void it.run('rscode.databases.openView', { connection: 'crm', schema: 'crm', name: 'people', args: { id: 3 } });
+	await settle();
+	it.workers()[1].emit('message', { items: [{ schema: 'crm', name: 'people', kind: 'View', id: 2 }] });
+	await settle();
+	assert.deepEqual(it.views.filter(view => view.open).map(view => [view.name, view.args]), [['people', { id: 3 }]]);
+});

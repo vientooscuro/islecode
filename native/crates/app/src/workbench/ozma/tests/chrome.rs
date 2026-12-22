@@ -81,22 +81,26 @@ fn a_split_keeps_search_actions_and_dirty_controls_inside_the_group(cx: &mut gpu
     });
     cx.run_until_parked();
     assert!(bounds(cx, "ozma-body").size.width < px(500.));
+    // One row at any width: the search folds into its icon and the columns into View Options.
     assert!(bounds(cx, "ozma-title").size.width >= px(72.));
-    assert!(bounds(cx, "ozma-input").size.width >= px(104.));
-    assert!(bounds(cx, "ozma-input").top() >= bounds(cx, "ozma-title").bottom());
-    separate(
-        cx,
-        &[
-            "ozma-title",
-            "ozma-input",
-            "ozma-reload",
-            "ozma-filters",
-            "ozma-columns",
-            "ozma-new",
-            "ozma-actions",
-            "ozma-more",
-        ],
-    );
+    assert!(cx.debug_bounds("ozma-input").is_none() && cx.debug_bounds("ozma-columns").is_none());
+    let controls = ["ozma-title", "ozma-reload", "ozma-search-open", "ozma-filters", "ozma-new", "ozma-actions", "ozma-more"];
+    separate(cx, &controls);
+    let y = bounds(cx, "ozma-reload").center().y;
+    for name in controls {
+        assert!((bounds(cx, name).center().y - y).abs() < px(3.), "{name}");
+    }
+    click(cx, "ozma-search-open");
+    assert!(cx.debug_bounds("ozma-title").is_none());
+    assert!(bounds(cx, "ozma-input").size.width >= px(200.));
+    cx.simulate_keystrokes("escape");
+    cx.run_until_parked();
+    assert!(cx.debug_bounds("ozma-title").is_some());
+    click(cx, "ozma-more");
+    click(cx, "ozma-columns");
+    assert!(cx.debug_bounds("ozma-visible-0").is_some());
+    click(cx, "ozma-search-open");
+    cx.simulate_keystrokes("escape");
     click(cx, "ozma-actions");
     wb.read_with(cx, |wb, _| {
         let items = &wb.context_menu.as_ref().unwrap().levels[0].actions;
@@ -112,7 +116,7 @@ fn a_split_keeps_search_actions_and_dirty_controls_inside_the_group(cx: &mut gpu
     separate(
         cx,
         &[
-            "ozma-input",
+            "ozma-search-open",
             "ozma-save",
             "ozma-discard",
             "ozma-unselect",
@@ -305,10 +309,9 @@ fn compact_creation_menu_and_inline_insert_are_distinct_while_dirty(cx: &mut gpu
             "ozma-title",
             "ozma-save",
             "ozma-discard",
-            "ozma-input",
+            "ozma-search-open",
             "ozma-create-link",
             "ozma-new",
-            "ozma-columns",
         ],
     );
     let tree = cx.update(|w, _| w.debug_a11y_tree_json()).unwrap();

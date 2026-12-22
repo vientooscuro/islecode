@@ -91,6 +91,12 @@ pub(super) struct Palette {
 }
 
 impl Palette {
+    // A chip or an active control on the page itself. The selection color of a light theme is
+    // nearly the page's own.
+    pub(super) fn raised(&self) -> Rgba {
+        color_mix(self.text, 0.1, self.page)
+    }
+
     // FormGridBlock.vue::sectionTitleStyle colors the heading, not the controls underneath.
     pub(super) fn section_fill(&self, section: &super::form::geometry::Section, design: Design, high_contrast: bool) -> Option<Rgba> {
         let Some(color) = section.color.filter(|_| !high_contrast) else {

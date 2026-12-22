@@ -95,8 +95,40 @@ impl Workbench {
     pub(super) fn ozma_home_button(&self, view: &View, cx: &mut Context<Self>) -> Option<Stateful<gpui::Div>> {
         view.origin.home.then(|| {
             self.ozma_tool_icon("ozma-home", "home", "Home", cx, Self::ozma_go_home)
-                .when(view.at_home(), |d| d.bg(self.ozma_palette().selected).aria_selected(true))
+                .when(view.at_home(), |d| d.bg(self.ozma_palette().raised()).aria_selected(true))
         })
+    }
+
+    /// The letters of a page that has the focus and no text input, as OzmaCRM has "/" for its search.
+    pub(super) fn ozma_page_key(&mut self, key: &gpui::Keystroke, window: &mut Window, cx: &mut Context<Self>) -> bool {
+        if key.modifiers != gpui::Modifiers::none() || !self.editor_focus.is_focused(window) {
+            return false;
+        }
+        let Some(view) = self.ozma.as_ref().filter(|v| v.input.view.marked.is_none() && v.text_edit.is_none()) else { return false };
+        match key.key.as_str() {
+            "h" if view.origin.home => self.ozma_go_home(window, cx),
+            "b" if view.can_go_back() => self.ozma_back(cx),
+            "f" if view.can_filter(0) => self.ozma_open_filters(0, window, cx),
+            "r" if view.idle() && !view.dirty() && view.live.inflight.is_none() => {
+                let offset = view.route.query.offset;
+                self.ozma_page(0, offset, None, cx);
+            }
+            _ => return false,
+        }
+        true
+    }
+
+    /// The title of a toolbar control with its key.
+    pub(super) fn ozma_hint(&self, title: &'static str) -> String {
+        let key = match title {
+            "Home" => "H",
+            "Back" => "B",
+            "Filters" => "F",
+            "Refresh" => "R",
+            "Search" => "/",
+            _ => return super::chrome::label(title),
+        };
+        format!("{} ({key})", super::chrome::label(title))
     }
 
     /// Edit Source in the menu of a tab. A page that is busy, closed or was never read has no free

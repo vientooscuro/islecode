@@ -339,23 +339,34 @@ function activate(context, standalone = false) {
 		void vscode.commands.executeCommand('setContext', 'rscode.databases.mainView', offered);
 	}
 
-	// `connection` is the id of a profile, and without one it is the Ozma connection used last.
-	async function openMain(connection, startup = false) {
+	// The login of a profile by its id, connected if it is not. Without an id it is the Ozma connection used last.
+	async function ozmaSession(id) {
 		if (!await canDispatch()) return;
-		const id = typeof connection === 'string' ? connection : undefined;
 		const find = () => id ? live().find(session => session.profile.id === id) : focused('ozma');
-		let session = find();
-		if (!session) {
-			const profile = profiles().find(p => id ? p.id === id : p.engine === 'ozma');
-			if (!profile) return void say.showInformationMessage('Connect an Ozma database first.');
-			const reply = await connectSaved(profile.id);
-			if (reply.error) say.showErrorMessage(profile.name + ': ' + reply.error);
-			session = find();
-			if (!session) return;
-		}
+		const session = find();
+		if (session) return session;
+		const profile = profiles().find(p => id ? p.id === id : p.engine === 'ozma');
+		if (!profile) return void say.showInformationMessage('Connect an Ozma database first.');
+		const reply = await connectSaved(profile.id);
+		if (reply.error) say.showErrorMessage(profile.name + ': ' + reply.error);
+		return find();
+	}
+
+	async function openMain(connection, startup = false) {
+		const session = await ozmaSession(typeof connection === 'string' ? connection : undefined);
+		if (!session) return;
 		const item = session.catalog.find(isMain);
 		if (!item) return void say.showInformationMessage(session.profile.name + ' has no main UserView (user.main).');
 		await session.openUserView({ item, args: '{}', main: startup ? 'startup' : 'show' });
+	}
+
+	// The view of a tab whose connection ended.
+	async function openView({ connection, schema, name, args }) {
+		const session = await ozmaSession(connection);
+		if (!session) return;
+		const item = session.catalog.find(item => item.kind === 'View' && item.schema === schema && item.name === name);
+		if (!item) return void say.showInformationMessage('The UserView ' + schema + '.' + name + ' no longer exists.');
+		await session.openUserView({ item, args: JSON.stringify(args ?? {}) });
 	}
 
 	// The code of a view without loading the view. `target` is a row of the tree, or what the
@@ -1086,6 +1097,7 @@ function activate(context, standalone = false) {
 	if (vscode.commands.getCommands) void verifyTrust(true);
 	if (ozma) register('rscode.databases.openMain', connection => openMain(connection));
 	if (ozma) register('rscode.databases.editSource', editSource);
+	if (ozma) register('rscode.databases.openView', openView);
 	if (project) {
 		openProject();
 		offerMain();

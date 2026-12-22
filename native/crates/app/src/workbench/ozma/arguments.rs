@@ -34,6 +34,11 @@ impl Argument {
             .or_else(|| (self.info["optional"] == true).then_some(&Value::Null))
     }
 
+    // An argument that takes no null only goes back to its default.
+    fn empty(&self) -> Value {
+        if self.info["optional"] == true { Value::Null } else { self.default_value().cloned().unwrap_or_default() }
+    }
+
     pub fn nullable(&self) -> bool {
         self.default_value().is_some()
     }
@@ -195,6 +200,16 @@ impl Arguments {
         Some(known)
     }
 
+    /// The values that a closed view waits for, by their captions.
+    pub fn wanted(&self) -> String {
+        let names: Vec<_> = self.visible.iter().map(|&i| &self.fields[i]).filter(|arg| arg.value.is_none()).map(|arg| arg.caption.as_str()).collect();
+        match names.split_last() {
+            None => super::chrome::label("The server refused a value. Change it and apply."),
+            Some((only, [])) => format!("{} {only}.", super::chrome::label("This view needs a value for")),
+            Some((last, rest)) => format!("{} {} {} {last}.", super::chrome::label("This view needs values for"), rest.join(", "), super::chrome::label("and")),
+        }
+    }
+
     fn missing(&self) -> Option<usize> {
         self.visible.iter().copied().find(|&i| self.fields[i].value.is_none())
     }
@@ -285,7 +300,8 @@ impl Arguments {
                 }
                 let chip = match &arg.column {
                     Some(column) => column.applied.is_some(),
-                    None => arg.info["optional"] == true && args.get(&arg.name).is_some_and(|value| !value.is_null()),
+                    // A record form gets its record this way. Its title already says which one.
+                    None => (arg.info["optional"] == true || root.is_some() && Layout::from_attrs(attrs) != Layout::Form) && args.get(&arg.name).is_some_and(|value| !value.is_null()),
                 };
                 if enabled || chip {
                     arg.format();
@@ -337,12 +353,18 @@ impl Arguments {
         self.show_button && self.visible.iter().any(|&i| self.root || !design.cards() || self.fields[i].name != "id")
     }
 
-    fn chip_label(&self, index: usize) -> String {
+    // How a value relates to its caption: "Name:" for an argument, "Name contains" for a column.
+    fn chip_parts(&self, index: usize) -> (String, &str) {
         let arg = &self.fields[index];
         match arg.column.as_ref().and_then(|c| Some(c.title(c.applied.as_ref()?.op()))) {
-            Some(op) => format!("{} {op} {}", arg.caption, arg.display).trim_end().to_owned(),
-            None => format!("{}: {}", arg.caption, arg.display),
+            Some(op) => (format!(" {}", super::chrome::label(op).to_lowercase()), &arg.display),
+            None => (":".into(), &arg.display),
         }
+    }
+
+    fn chip_label(&self, index: usize) -> String {
+        let (relation, value) = self.chip_parts(index);
+        format!("{}{relation} {value}", self.fields[index].caption).trim_end().to_owned()
     }
 
     // The values that narrow this page, also the ones a view requires and so has no chip for.
@@ -428,6 +450,8 @@ pub(super) struct Editor {
     found: Option<Vec<usize>>,
     // The first value a closed view waits for gets the focus once.
     pub reveal: Option<usize>,
+    // The field the keyboard is on.
+    at: Option<usize>,
     scroll: UniformListScrollHandle,
 }
 
@@ -451,6 +475,7 @@ impl Editor {
             find: String::new(),
             found: None,
             reveal: None,
+            at: None,
             scroll: UniformListScrollHandle::new(),
         }
     }
@@ -541,7 +566,7 @@ impl View {
         Some(editor.value(args.fields.get(index)?, index))
     }
 
-    fn begin_filters(&mut self, scope: usize, cx: &mut Context<Workbench>) -> bool {
+    pub(super) fn begin_filters(&mut self, scope: usize, cx: &mut Context<Workbench>) -> bool {
         if !self.can_filter(scope)
             || self.filters.as_ref().is_some_and(|e| e.open || (e.timer.is_some() && e.scope != scope))
             || self.arguments_at(scope).is_none_or(|a| !a.has_editor(self.design))
@@ -984,6 +1009,7 @@ impl Workbench {
             return;
         }
         let name = args.fields[index].name.clone();
+        let empty = args.fields[index].empty();
         if !view.begin_filters(scope, cx) {
             return;
         }
@@ -993,8 +1019,31 @@ impl Workbench {
         {
             arg.set_op(op);
         }
-        view.update_argument(scope, &name, Value::Null, cx);
+        view.update_argument(scope, &name, empty, cx);
         view.filters.as_mut().unwrap().open = false;
+        view.apply_arguments(scope, cx);
+    }
+
+    fn ozma_clear_filters(&mut self, scope: usize, cx: &mut Context<Self>) {
+        let Some(view) = self.ozma.as_mut() else { return };
+        if !view.begin_filters(scope, cx) {
+            return;
+        }
+        let mut editor = Editor::new(scope);
+        let args = view.arguments_mut(scope).unwrap();
+        for i in args.chips.clone() {
+            if !args.allows(i) || !args.fields[i].nullable() {
+                continue;
+            }
+            let arg = &mut args.fields[i];
+            if let Some(op) = arg.column.as_ref().map(|c| c.ops[0]) {
+                arg.set_op(op);
+            }
+            editor.draft.insert(i, arg.empty());
+        }
+        editor.open = false;
+        view.filters = Some(editor);
+        view.reset_input();
         view.apply_arguments(scope, cx);
     }
 
@@ -1006,8 +1055,7 @@ impl Workbench {
             return;
         };
         let name = arg.name.clone();
-        // An argument that takes no null only goes back to its default.
-        let empty = if arg.info["optional"] == true { Value::Null } else { arg.default_value().cloned().unwrap_or_default() };
+        let empty = arg.empty();
         view.filters.as_mut().unwrap().input = None;
         view.reset_input();
         view.update_argument(scope, &name, empty, cx);

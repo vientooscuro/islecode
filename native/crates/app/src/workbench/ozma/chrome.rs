@@ -1,6 +1,6 @@
 //! Islands header for the root UserView. The containing editor group determines
 //! how many CRM commands stay inline. Their menus consume the remaining suffix.
-use super::{Layout, Model, Phase, View, Workbench};
+use super::{Layout, Model, Phase, View, Workbench, design::{self, Typeset as _}};
 use crate::workbench::{islands, part_view::redraw_after_frame};
 use gpui::{AnyElement, Context, Div, FontWeight, Role, SharedString, Stateful, Window, canvas, div, prelude::*, px};
 use std::cell::Cell;
@@ -41,15 +41,28 @@ impl View {
         query.can_append() && !self.grid.pending_search && self.grid.filter.trim() == query.search
     }
 
+    // In a narrow group the search takes the place of the title while it is used.
+    fn searching(&self, window: &Window) -> bool {
+        self.search.scope == 0
+            && !self.filters_open()
+            && self.text_edit.is_none()
+            && self.picker.is_none()
+            && self.selection.is_none()
+            && (self.input.focus.is_focused(window) || self.can_clear_search())
+    }
+
     fn can_clear_search(&self) -> bool {
         (self.idle() || self.search.running == Some(0))
             && self.calendar.is_none()
             && self.input.view.marked.is_none()
             && !self.filters_active()
-            && self.layout == Layout::Table
             && self.detail.is_none()
             && self.model.is_some()
-            && !self.grid.filter.is_empty()
+            && match self.layout {
+                Layout::Table => !self.grid.filter.is_empty(),
+                Layout::Menu => !self.menu.find.is_empty(),
+                _ => false,
+            }
     }
 }
 
@@ -72,8 +85,8 @@ impl Workbench {
     ) -> Stateful<Div> {
         let text = label(title);
         self.ozma_icon_button(id, icon, title, cx, run)
-            .aria_label(text.clone())
-            .tooltip(self.title_tooltip(text))
+            .aria_label(text)
+            .tooltip(self.title_tooltip(self.ozma_hint(title)))
     }
 
     fn ozma_width(id: &'static str, view: &View, window: &mut Window, cx: &mut Context<Self>) -> (f32, AnyElement) {
@@ -120,27 +133,43 @@ impl Workbench {
 
     pub(super) fn ozma_chrome(&self, view: &View, layout: Layout, title: &str, window: &mut Window, cx: &mut Context<Self>) -> Div {
         let (width, measure) = Self::ozma_width("ozma-chrome-width", view, window, cx);
+        view.width.set(width);
         let expanded = view.expanded_scope().is_some();
         let table = layout == Layout::Table && !expanded;
-        let split = width < if table { 800. } else { 640. };
-        let compact = width < 540. || view.dirty() && width < 1050. || !view.grid.selected.is_empty() && width < 1150.;
-        let mut first = row().h(px(islands::HEADER_HEIGHT)).child(self.ozma_heading(view, layout, title, width, cx));
+        let searchable = !expanded && (table || layout == Layout::Menu && view.menu_searchable());
+        // One row at any width. What does not fit folds: labels first, then the search and the
+        // column chooser, then the commands of the view into their menu.
+        let narrow = width < 640.;
+        let compact = width < 860. || view.dirty() && width < 1050. || !view.grid.selected.is_empty() && width < 1150.;
+        let searching = narrow && searchable && view.searching(window);
+        let mut bar = row().h(px(design::TOOLBAR)).child(self.ozma_heading(view, layout, title, width, searching, cx));
         if view.model.is_some() && (view.dirty() || view.can_reconcile()) {
-            first = self.ozma_context(first, view, width < 700., cx);
+            bar = self.ozma_context(bar, view, width < 700., cx);
         }
 
         let mut controls = row();
         if let Some(model) = view.model.as_ref().filter(|_| !expanded) {
-            if table && (view.show_controls() || view.search.running == Some(0) || view.text_edit.is_some()) {
-                let search = row()
-                    .min_w(px(100.))
-                    .when(split, |d| d.flex_1())
-                    .when(!split, |d| d.w(px((width * 0.20).clamp(154., 300.))))
-                    .child(self.ozma_search(view, model, window, cx))
-                    .when(view.can_clear_search(), |d| {
-                        d.child(self.ozma_tool_icon("ozma-clear-search", "close", "Clear Search", cx, Self::ozma_clear_search))
-                    });
-                controls = controls.child(search);
+            if searchable && (view.show_controls() || view.search.running == Some(0) || view.text_edit.is_some()) {
+                controls = controls.child(if narrow && !searching {
+                    self.ozma_tool_icon("ozma-search-open", "search", "Search", cx, |wb, window, cx| {
+                        if let Some(view) = wb.ozma.as_mut().filter(|v| v.idle()) {
+                            view.search.scope = 0;
+                            view.reset_input();
+                            window.focus(&view.input.focus, cx);
+                            cx.notify();
+                        }
+                    })
+                    .into_any_element()
+                } else {
+                    row()
+                        .when(searching, |d| d.flex_1())
+                        .when(!searching, |d| d.w(px((width * 0.22).clamp(150., 320.))))
+                        .child(self.ozma_search(view, model, window, cx))
+                        .when(view.can_clear_search(), |d| {
+                            d.child(self.ozma_tool_icon("ozma-clear-search", "close", "Clear Search", cx, Self::ozma_clear_search))
+                        })
+                        .into_any_element()
+                });
             }
             if view.show_controls() {
                 let mut modes = 0.;
@@ -148,60 +177,46 @@ impl Workbench {
                     let limit = (width * 0.20).clamp(68., 240.);
                     (controls, modes) = self.ozma_argument_controls(controls, view, model, Some((limit, compact)), cx);
                 }
-                if table {
-                    controls = controls.child(self.ozma_column_options(view, cx));
-                }
                 // Reserve room for the title, search, state and fixed actions.
                 // Measure no field text or menu contents during a resize.
-                let base = match (split, table) {
-                    (true, true) => 545.,
-                    (true, false) => 380.,
-                    (false, true) => 845.,
-                    (false, false) => 610.,
-                };
-                let mut reserve = base + modes;
-                if !split {
-                    if view.dirty() {
-                        reserve += 180.;
-                    }
-                    if view.live.status().is_some() && width >= 960. {
-                        reserve += 110.;
-                    }
+                let mut reserve = if table { 780. } else { 560. } + modes;
+                if view.dirty() {
+                    reserve += 180.;
+                }
+                if view.live.status().is_some() && width >= 960. {
+                    reserve += 110.;
                 }
                 if table && !view.grid.selected.is_empty() && !compact {
                     reserve += 220.;
                 } else if model.has_creation() && model.can_insert() && (view.dirty() || view.route.metadata_only()) {
                     reserve += if compact { 48. } else { 140. };
                 }
-                let slots = ((width - reserve) / super::buttons::row_width(1)) as usize;
+                let slots = ((width - reserve).max(0.) / super::buttons::row_width(1)) as usize;
                 controls = self.ozma_commands(controls, view, model, slots, compact, cx);
-                if split {
-                    first = first.child(self.ozma_view_options(view, cx));
-                } else {
-                    controls = controls.child(self.ozma_view_options(view, cx));
+                if table && !narrow {
+                    controls = controls.child(self.ozma_column_options(view, cx));
                 }
+                controls = controls.child(self.ozma_view_options(view, cx));
             }
         }
         let controls = controls
             .id("ozma-toolbar")
             .role(Role::Toolbar)
             .overflow_x_scroll()
-            .when(!split, |d| d.flex_initial());
-        let header = div().relative().w_full().min_w_0().flex_none().flex().flex_col().child(measure);
-        if split {
-            header.child(first).child(controls)
-        } else {
-            header.child(first.child(controls))
-        }
+            .map(|d| if searching { d.flex_1() } else { d.flex_initial() });
+        div().relative().w_full().min_w_0().flex_none().child(measure).child(bar.child(controls))
     }
 
-    fn ozma_heading(&self, view: &View, layout: Layout, title: &str, width: f32, cx: &mut Context<Self>) -> Div {
+    fn ozma_heading(&self, view: &View, layout: Layout, title: &str, width: f32, searching: bool, cx: &mut Context<Self>) -> Div {
         let p = self.ozma_palette();
         let expanded = view.expanded_scope().is_some();
-        let mut heading = row().flex_1().gap(px(7.)).when(width >= 640., |d| d.min_w(px(185.)));
+        let mut heading = row().map(|d| if searching { d } else { d.flex_1() }).when(width >= 640., |d| d.min_w(px(240.)));
         heading = heading.children(self.ozma_home_button(view, cx).filter(|_| !expanded));
         if !expanded && view.can_go_back() {
             heading = heading.child(self.ozma_tool_icon("ozma-back", "arrow-left", "Back", cx, |wb, _, cx| wb.ozma_back(cx)));
+        }
+        if searching {
+            return heading;
         }
         let icon = match layout {
             Layout::Table => "table",
@@ -211,22 +226,21 @@ impl Workbench {
             Layout::Menu => "list-tree",
             Layout::MultiSelect => "references",
         };
-        heading = heading.when(width >= 400., |d| d.child(self.icon(icon, 18., 16., p.link))).child(
+        heading = heading.when(width >= 560. && view.model.is_some(), |d| d.child(self.icon(icon, 20., 16., p.link))).child(
             div()
                 .id("ozma-title")
                 .debug_selector(|| "ozma-title".into())
                 .min_w_0()
                 .truncate()
-                .text_size(px(16.))
-                .line_height(px(21.))
-                .font_weight(FontWeight::SEMIBOLD)
+                .type_size(design::TITLE)
+                .font_weight(design::STRONG)
                 .tooltip(self.title_tooltip(title.to_owned()))
                 .child(title.to_owned()),
         );
         if let Some(model) = &view.model
             && layout == Layout::Table
             && !expanded
-            && width >= 310.
+            && width >= 480.
         {
             let count = view.table_count(model);
             heading = heading.child(
@@ -303,7 +317,7 @@ impl Workbench {
                 .text_size(px(12.))
                 .whitespace_nowrap()
                 .child(div().size(px(7.)).rounded_full().bg(dot))
-                .when(width >= 960. || (500.0..640.0).contains(&width), |d| {
+                .when(width >= 960., |d| {
                     d.child(div().max_w(px(108.)).truncate().child(label(status)))
                 }),
         )
@@ -359,7 +373,7 @@ impl Workbench {
         cx.notify();
     }
 
-    fn ozma_loading(&self, activity: &'static str, labelled: bool) -> Stateful<Div> {
+    pub(super) fn ozma_loading(&self, activity: &'static str, labelled: bool) -> Stateful<Div> {
         let p = self.ozma_palette();
         let icon = if self.is_motion_reduced() {
             self.icon("loading", 24., 16., p.link)
@@ -389,6 +403,9 @@ impl Workbench {
             .bg(p.surface)
             .rounded(px(7.))
             .child(status.to_owned());
+        if let Some(reopen) = self.ozma_reopen_button(view, false, cx) {
+            return row().bg(p.surface).rounded(px(design::FIELD_RADIUS)).pr(px(design::TIGHT)).child(message.min_w_0().flex_1()).child(reopen).into_any_element();
+        }
         // A failed search can leave an appendable old page on screen. In that
         // case the footer cannot retry the new query using the old boundary.
         if view.design.native() && view.can_retry_page() {
@@ -401,64 +418,6 @@ impl Workbench {
                 .into_any_element();
         }
         message.into_any_element()
-    }
-
-    pub(super) fn ozma_unavailable(&self, view: &View, window: &Window, cx: &mut Context<Self>) -> AnyElement {
-        let p = self.ozma_palette();
-        let content = div().flex().flex_col().flex_1().min_h_0().min_w_0().items_center().justify_center().gap(px(8.));
-        if let Some(activity) = view.activity() {
-            return content.child(self.ozma_loading(activity, true)).into_any_element();
-        }
-        let offset = view.route.query.offset;
-        let form = self.ozma_argument_card(view, window, cx);
-        let asking = form.is_some();
-        let live = asking || view.show_controls();
-        let mut actions = row().gap(px(8.));
-        if !asking && live && view.arguments_at(0).is_some() {
-            actions = actions.child(self.ozma_button("ozma-set-filters", label("Set Filters"), true, cx, |wb, window, cx| wb.ozma_open_filters(0, window, cx)));
-        }
-        if live && view.offers_closed_source() {
-            actions = actions.child(self.ozma_button("ozma-edit-source", label("Edit Source"), false, cx, |wb, window, cx| {
-                // The form gives the reply channel back first and keeps what was typed.
-                wb.ozma_dismiss_filters(false, window, cx);
-                if let Some(ticket) = wb.ozma.as_ref().map(|v| v.button_ticket()) {
-                    wb.ozma_edit_source(ticket, 0, cx);
-                }
-            }));
-        }
-        if !asking && live {
-            let primary = view.arguments_at(0).is_none();
-            actions = actions.child(self.ozma_button("ozma-retry", label("Retry"), primary, cx, move |wb, _, cx| wb.ozma_page(0, offset, None, cx)));
-        }
-        content
-            .id("ozma-unavailable")
-            .debug_selector(|| "ozma-unavailable".into())
-            .role(Role::Status)
-            .child(self.icon(if asking { "filter" } else { "warning" }, 28., 22., if asking { p.link } else { p.muted }))
-            .child(
-                div()
-                    .font_weight(FontWeight::SEMIBOLD)
-                    .text_size(px(15.))
-                    .child(label(if asking { "Set Filters to Open This View" } else { "View Unavailable" })),
-            )
-            .when(!view.status.is_empty(), |d| {
-                d.child(
-                    div()
-                        .id("ozma-status")
-                        .debug_selector(|| "ozma-status".into())
-                        .flex_none()
-                        .max_h(px(140.))
-                        .max_w(px(620.))
-                        .min_w_0()
-                        .overflow_y_scroll()
-                        .text_color(p.muted)
-                        .text_center()
-                        .child(view.status.clone()),
-                )
-            })
-            .children(form)
-            .child(actions)
-            .into_any_element()
     }
 
     pub(super) fn ozma_empty(&self, view: &View, table: bool) -> Div {

@@ -365,7 +365,9 @@ impl View {
     }
 
     pub(super) fn search_placeholder(&self, scope: usize) -> &'static str {
-        if !self.page_dirty(scope) {
+        if scope == 0 && self.layout == Layout::Menu {
+            "Find a Page"
+        } else if !self.page_dirty(scope) {
             "Search"
         } else if self.model_at(scope).is_some_and(|m| m.rows.len() > 500) {
             "Search After Saving"
@@ -376,6 +378,13 @@ impl View {
 
     pub(super) fn search_changed(&mut self, cx: &mut Context<Workbench>) {
         let scope = self.search.scope;
+        if scope == 0 && self.layout == Layout::Menu {
+            // The whole menu is on the page, so its search asks the server nothing.
+            if self.input.view.marked.is_none() {
+                self.find_in_menu(self.input.input.value.clone());
+            }
+            return;
+        }
         if !(self.idle() || self.search.running == Some(scope) || self.live.inflight.is_some())
             || self.model_at(scope).is_none() || self.layout_at(scope) != Layout::Table || self.detail_at(scope).is_some()
         {

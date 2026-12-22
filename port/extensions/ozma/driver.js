@@ -580,7 +580,7 @@ async function connect({ host, user, database, username }, password = '') {
 		const response = await fetch(url, {
 			method, body, headers, redirect: 'error',
 			signal: AbortSignal.any([controller.signal, AbortSignal.timeout(30000)]),
-		}).catch(() => { throw own(new InconclusiveResponse('Ozma request failed. Check the endpoint, TLS and connection.')); });
+		}).catch(() => { throw Object.assign(own(new InconclusiveResponse('Ozma request failed. Check the endpoint, TLS and connection.')), { offline: true }); });
 		if (!response.ok) {
 			// An OAuth server names what it refused with a code of its own, such as unauthorized_client.
 			const refusal = url === tokenUrl ? undefined : await refusalOf(response);
@@ -1217,7 +1217,7 @@ async function connect({ host, user, database, username }, password = '') {
 		} catch (error) {
 			if (scoped && error instanceof AccessDenied) {
 				revoke(error);
-				return reload(told(error));
+				return { ...reload(told(error)), status: error.status };
 			}
 			if (error instanceof InconclusiveResponse && source?.kind === 'patch' && wire?.empty && source.next === wire &&
 				previous?.pageToken === source.token && previous.epoch === generation && live.find(source.token) === source &&

@@ -886,7 +886,7 @@ fn userview_edge_back_closes_detail_when_the_writable_join_target_changed(cx: &m
     }
 }
 
-fn preview_theme(wb: &mut Workbench, theme: &str, cx: &mut gpui::Context<Workbench>) {
+pub(super) fn preview_theme(wb: &mut Workbench, theme: &str, cx: &mut gpui::Context<Workbench>) {
     if theme == "Default High Contrast" {
         let defaults = exthost::scan::scan_extension(&wb.app_root.join("extensions/theme-defaults"), true).unwrap();
         wb.color_themes.extend(crate::theme::color_themes(&[defaults]).unwrap());
@@ -972,36 +972,6 @@ fn native_special_board_centers_counts_without_changing_card_heights(cx: &mut gp
 }
 
 #[gpui::test]
-fn native_special_menu_separates_nested_categories_and_keeps_four_columns(cx: &mut gpui::TestAppContext) {
-    let (wb, cx) = fixture(cx);
-    let groups: Vec<_> = (0..5)
-        .map(|i| {
-            json!({
-                "name":format!("Group {i}"),"size":if i == 0 {12} else {3},
-                "content":[{"name":"Open","ref":{"name":"open"}}]
-            })
-        })
-        .collect();
-    let _request = open(
-        &wb,
-        cx,
-        json!({
-            "info":{"columns":[{"name":"menu","valueType":{"type":"json"}}]},
-            "result":{"attributes":{"type":"menu"},"rows":[{"values":[{"value":{"name":"","content":groups}}]}]}
-        }),
-    );
-    let top = cx.debug_bounds("ozma-menu-group-1").unwrap();
-    let first = cx.debug_bounds("ozma-menu-group-3").unwrap();
-    let next = cx.debug_bounds("ozma-menu-group-5").unwrap();
-    let last = cx.debug_bounds("ozma-menu-group-9").unwrap();
-    let gap = gpui::px(8.)..=gpui::px(10.);
-    assert!(gap.contains(&(first.top() - top.bottom())), "{top:?} {first:?}");
-    assert!(gap.contains(&(next.left() - first.right())), "{first:?} {next:?}");
-    assert_eq!(last.top(), first.top());
-    assert_eq!(last.right(), top.right());
-}
-
-#[gpui::test]
 fn native_special_embedded_history_wraps_long_comments_under_a_compact_read_only_status(cx: &mut gpui::TestAppContext) {
     let (wb, cx) = fixture(cx);
     let window = cx.update(|window, _| window.window_handle());
@@ -1039,6 +1009,8 @@ fn centered_menu_keeps_both_ends_reachable_and_centers_short_content(cx: &mut gp
             "name":format!("Group {i}"),
             "content":[{"name":"Open","ref":{"name":"open"}},{"name":"History","ref":{"name":"history"}}]
         })).collect();
+        // The web design keeps the web page's centering.
+        wb.update(cx, |wb, _| wb.profile_storage.lock().unwrap().set("islecode.ozma.userViewDesign", "ozmacrm".into()));
         let mut request = open(&wb, cx, json!({
             "info":{"columns":[{"name":"menu","valueType":{"type":"json"}}]},
             "result":{"attributes":{"type":"menu","menu_centered":true},"rows":[{"values":[{"value":groups}]}]}
