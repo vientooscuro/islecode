@@ -36,7 +36,7 @@ mod working;
 pub(super) mod tests;
 
 pub(super) const GIT_CONTAINER: &str = "rscode.panel.git";
-const GIT_VIEW: &str = "rscode.git.log";
+pub(super) const GIT_VIEW: &str = "rscode.git.log";
 const REFRESH: &str = "rscode.git.refresh";
 pub(super) const LOG_ROW: f32 = 28.;
 pub(super) const TREE_ROW: f32 = 24.;
@@ -1083,7 +1083,8 @@ impl Workbench {
         for tab in Tab::ALL {
             let active = self.git.tab == tab;
             let hover = self.color("toolbar.hoverBackground");
-            let accent = self.color("button.background");
+            let (border, fill) = self.island_pane_tab_colors();
+            let foreground = if active { "panelTitle.activeForeground" } else { "panelTitle.inactiveForeground" };
             let item = div()
                 .id(tab.label())
                 .debug_selector(move || format!("git-tab-{}", tab.label()))
@@ -1094,14 +1095,14 @@ impl Workbench {
                 .px(px(8.))
                 .flex()
                 .items_center()
-                .rounded(px(self.ui_radius(6.)))
+                .rounded(px(super::islands::CELL_RADIUS))
                 .border_1()
                 .border_color(gpui::transparent_black())
                 .text_size(px(13.))
-                .text_color(self.color("panelTitle.activeForeground"))
+                .text_color(self.foreground_or(foreground))
                 .cursor_pointer()
                 .map(|item| match active {
-                    true => item.bg(color_mix(accent, 0.3, self.color("panel.background"))).border_color(color_mix(accent, 0.55, self.color("panel.background"))),
+                    true => item.bg(fill).border_color(border),
                     false => item.hover(move |item| item.bg(hover)),
                 })
                 .child(tab.label())
@@ -1337,8 +1338,8 @@ impl Workbench {
         ];
         let search = self.git_search(GitField::Log, "Text or hash", toggles, window, cx).w(px(190.)).min_w(px(130.)).flex_shrink_1().debug_selector(|| "git-log-search".into());
         bar = bar.h(px(TOOLBAR_HEIGHT)).flex_none().flex().items_center().gap(px(2.)).px(px(4.)).child(search);
-        // The chips that do not fit are cut off; the buttons after them stay.
-        let mut chips = div().flex_1().min_w_0().overflow_hidden().flex().items_center().gap(px(2.));
+        // The chips that do not fit wrap to a line that does not show; the buttons after them stay.
+        let mut chips = div().flex_1().min_w_0().h(px(24.)).overflow_hidden().flex().flex_wrap().items_center().gap(px(2.));
         let roots = self.git_roots().len();
         for chip in [Chip::Root, Chip::Branch, Chip::User, Chip::Date, Chip::Paths].into_iter().filter(|chip| *chip != Chip::Root || roots > 1) {
             chips = chips.child(self.git_chip(chip, cx));

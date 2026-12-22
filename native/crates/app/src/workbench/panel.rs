@@ -826,7 +826,8 @@ impl Workbench {
         let bar = self.composite_bar(part);
         // The actions keep their width: the tab layout measures them, so they must not shrink for tabs that overflow.
         // paneCompositePart.css `.no-global-actions`: the separator ends the view's actions only while the part has its own.
-        let separator = !actions.is_empty();
+        // The Git tool window has its actions in its panes.
+        let separator = !actions.is_empty() && !(self.islands_design() && view_actions.as_ref().is_some_and(|(view, _)| *view == super::git_log_view::GIT_VIEW));
         let view_actions = div().relative().flex_none().h_full().flex().items_center().gap(px(4.)).child(size_tracker(bar.actions_bounds.clone())).when_some(view_actions, |bar, (view, view_actions)| {
             bar.child(self.action_bar(view, false, div().flex().items_center().child(view_actions), cx)).when(separator, |bar| bar.child(div().w(px(1.)).h(px(16.)).mx(px(4.)).bg(self.color("disabledForeground"))))
         });
@@ -917,10 +918,16 @@ impl Workbench {
 
     /// The islands design's active tab: the pill of the editor tabs.
     fn island_pane_tab_fill(&self) -> Div {
-        let high_contrast = self.theme.kind.is_high_contrast();
-        let border = self.color(if high_contrast { "contrastActiveBorder" } else { "widget.border" });
-        let fill = island_pane_tab().debug_selector(|| "active-composite-tab".into()).border_1().border_color(border);
-        if high_contrast { fill } else { fill.bg(self.color("modernTab.activeBackground")) }
+        let (border, fill) = self.island_pane_tab_colors();
+        island_pane_tab().debug_selector(|| "active-composite-tab".into()).border_1().border_color(border).bg(fill)
+    }
+
+    /// The border and the fill of the pill, also of the Git tool window's own tabs.
+    pub(super) fn island_pane_tab_colors(&self) -> (Rgba, Rgba) {
+        match self.theme.kind.is_high_contrast() {
+            true => (self.color("contrastActiveBorder"), gpui::transparent_black().into()),
+            false => (self.color("widget.border"), self.color("modernTab.activeBackground")),
+        }
     }
 
     pub(super) fn connected_pane_tab_border(&self, part: Part) -> Rgba {
@@ -1031,13 +1038,6 @@ impl Workbench {
         let filter = f32::from(bar.filter_bounds.replace(Bounds::default()).size.width);
         let filter_basis = if filter > 0. { FILTER_MAX_WIDTH } else { 0. };
         let other_actions = f32::from(bar.actions_bounds.get().size.width + bar.global_actions_bounds.get().size.width) - filter;
-        let key = (title, tabs.iter().map(|(id, _)| *id).collect(), active, filter > 0.);
-        let cached = bar.tab_layout.borrow().as_ref().filter(|(cached, actions, _)| *cached == key && other_actions <= *actions + 0.5).map(|(_, _, shown)| shown.clone());
-        let shown = match cached {
-            Some(shown) => shown,
-            None => {
-                let limit = f32::from(title) - 16. - (other_actions + filter_basis) - 8.;
-                let shown = fitting_tabs(&tabs, active, limit.max(MIN_COMPOSITE_BAR_WIDTH), overflow_action_size(part));
         if bar.actions_view.get() != active {
             let room = active.and_then(|view| bar.actions_room.borrow().get(view).copied()).unwrap_or(UNPAINTED_ACTIONS_ROOM);
             return fitting_tabs(&tabs, active, (f32::from(title) - 16. - room - 8.).max(MIN_COMPOSITE_BAR_WIDTH), overflow_action_size(part));
@@ -1045,6 +1045,13 @@ impl Workbench {
         if let Some(view) = active {
             bar.actions_room.borrow_mut().insert(view, other_actions + filter_basis);
         }
+        let key = (title, tabs.iter().map(|(id, _)| *id).collect(), active, filter > 0.);
+        let cached = bar.tab_layout.borrow().as_ref().filter(|(cached, actions, _)| *cached == key && other_actions <= *actions + 0.5).map(|(_, _, shown)| shown.clone());
+        let shown = match cached {
+            Some(shown) => shown,
+            None => {
+                let limit = f32::from(title) - 16. - (other_actions + filter_basis) - 8.;
+                let shown = fitting_tabs(&tabs, active, limit.max(MIN_COMPOSITE_BAR_WIDTH), overflow_action_size(part));
                 if other_actions > 0. {
                     *bar.tab_layout.borrow_mut() = Some((key, other_actions, shown.clone()));
                 }
@@ -1358,7 +1365,6 @@ mod tests {
             }
         });
     }
-}
     /// Before the title and the actions of a view were painted, the tabs leave room for them: a panel that opens does
     /// not draw a frame with its actions pushed out.
     #[gpui::test]
@@ -1413,3 +1419,4 @@ mod tests {
             assert!(!has_tab(workbench) && workbench.active_panel_id() != Some(id), "another view takes its place");
         });
     }
+}

@@ -2587,8 +2587,12 @@ impl Workbench {
     }
 
     /// modernUI fontRamp.css: view, part and panel tab headers capitalize their words, all caps with
-    /// `workbench.experimental.modernUIUppercaseViewHeaders`; a workspace name the user chose keeps its case.
+    /// `workbench.experimental.modernUIUppercaseViewHeaders`; a workspace name the user chose keeps its case. The islands
+    /// design leaves the short words of a title small, as its labels are written: "Run and Debug".
     fn view_header_text(&self, text: &str, preserve_case: bool) -> String {
+        if !preserve_case && self.islands_design() && self.setting("workbench.experimental.modernUIUppercaseViewHeaders") != true {
+            return title_case(text);
+        }
         header_case(text, self.setting("workbench.experimental.modernUIUppercaseViewHeaders") == true, preserve_case)
     }
 
@@ -2809,6 +2813,18 @@ fn letterpress_path() -> String {
 /// session states' `uppercase`.
 fn capitalize_words(text: &str) -> String {
     text.split(' ').map(|word| word.chars().next().map_or_else(String::new, |first| first.to_uppercase().chain(word.chars().skip(1)).collect())).collect::<Vec<_>>().join(" ")
+}
+/// `capitalize_words` but for the short words inside a title.
+fn title_case(text: &str) -> String {
+    let words = capitalize_words(text);
+    let mut words: Vec<String> = words.split(' ').map(str::to_owned).collect();
+    let last = words.len() - 1;
+    for word in words.iter_mut().take(last).skip(1) {
+        if matches!(word.as_str(), "A" | "An" | "And" | "At" | "By" | "For" | "From" | "In" | "Of" | "On" | "Or" | "The" | "To" | "With") {
+            *word = word.to_lowercase();
+        }
+    }
+    words.join(" ")
 }
 fn header_case(text: &str, uppercase: bool, preserve_case: bool) -> String {
     if uppercase {

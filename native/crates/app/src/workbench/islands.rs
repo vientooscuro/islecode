@@ -375,7 +375,7 @@ impl Workbench {
     /// The color of a stripe icon in `state`.
     pub(super) fn stripe_foreground(&self, state: StripeState) -> Rgba {
         match state {
-            StripeState::Focused if !self.theme.kind.is_high_contrast() => self.color("button.foreground"),
+            StripeState::Focused if !self.theme.kind.is_high_contrast() => self.color("focusBorder"),
             StripeState::Closed => self.color("activityBar.inactiveForeground"),
             _ => self.color("modernActivityBarItem.activeForeground"),
         }
@@ -396,7 +396,8 @@ impl Workbench {
             match state {
                 StripeState::Closed => cell.group_hover(ACTIVITY_ITEM_GROUP, move |cell| cell.bg(hover)),
                 StripeState::Open | StripeState::Focused => {
-                    let fill = self.color(if state == StripeState::Focused { "button.background" } else { "modernActivityBarItem.activeBackground" });
+                    // One highlight for an open tool window; the icon takes the accent while the focus is in it.
+                    let fill = self.color("modernActivityBarItem.activeBackground");
                     if glass {
                         cell.bg(self.glass_highlight(fill)).border_1().border_color(self.color("surface.border"))
                     } else {
