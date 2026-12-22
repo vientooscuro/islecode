@@ -415,7 +415,7 @@ impl Workbench {
         }
         let board_card = view.layout_at(scope) == Layout::Board && view.detail_at(scope).is_none();
         let table_row = !board_card && view.layout_at(scope) != Layout::Form && view.detail_at(scope).is_none();
-        let hide_tools = if board_card { model.row_actions[row].is_empty() } else { table_row && !view.grid_at(scope).selected.contains(&row) };
+        let hide_tools = if board_card { model.row_actions[row].is_empty() } else { table_row };
         let contextual = |button: gpui::Stateful<Div>| {
             button.when(hide_tools && view.design.cards() && !self.theme.kind.is_high_contrast(), |d| {
                 d.opacity(0.)

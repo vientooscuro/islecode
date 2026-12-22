@@ -902,3 +902,25 @@ fn islands_shares_spare_space_with_clipped_labels_and_keeps_drag_targets(cx: &mu
     assert_eq!(widths(cx), [px(150.), px(75.), px(564.)]);
     assert!(pending.try_recv().unwrap().is_none());
 }
+
+#[gpui::test]
+fn row_tools_float_over_the_last_column_and_reserve_nothing(cx: &mut gpui::TestAppContext) {
+    let (wb, cx) = fixture(cx);
+    let invoke = |cx: &mut gpui::VisualTestContext, data| wb.update_in(cx, |wb, w, cx| drop(wb.execute_command("_isle.ozma.userView", vec![data], w, cx)));
+    invoke(cx, json!({"session":"tools","open":true,"schema":"crm"}));
+    let mut page = model::records::tests::writable();
+    page["result"]["columnAttributes"][0]["column_width"] = json!(3000);
+    page["result"]["rows"] = json!([{"mainId":1,"domainId":1,"entityIds":{"1":{"id":1}},"values":[{"value":"A"},{"value":"new"},{"value":"end"}]}]);
+    invoke(cx, json!({"session":"tools","view":page}));
+    cx.run_until_parked();
+    wb.update(cx, |wb, cx| {
+        wb.ozma.as_ref().unwrap().grid.scroll.set_offset(gpui::point(gpui::px(-9000.), gpui::px(0.)));
+        cx.notify();
+    });
+    cx.run_until_parked();
+    // At the end of the table, the last column reaches the edge that the tools stand on.
+    let (row, last) = (cx.debug_bounds("ozma-body").unwrap(), cx.debug_bounds("ozma-column-2").unwrap());
+    assert!(row.right() - last.right() < gpui::px(20.), "{row:?} {last:?}");
+    click(cx, "ozma-open-0");
+    wb.read_with(cx, |wb, _| assert_eq!(wb.ozma.as_ref().unwrap().detail, Some(0)));
+}

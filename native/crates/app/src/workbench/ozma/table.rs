@@ -677,7 +677,9 @@ struct Projection {
     selection: bool,
     links: bool,
     fixed: f32,
+    // Room kept beside the last column, or the width of tools that float over it on hover.
     tools: f32,
+    floating: f32,
     width: f32,
     viewport: f32,
     scroll: f32,
@@ -686,7 +688,7 @@ struct Projection {
 }
 
 impl Projection {
-    fn new(view: &View, model: &Model, islands: bool, dragging: bool) -> Self {
+    fn new(view: &View, model: &Model, islands: bool, floats: bool, dragging: bool) -> Self {
         let grid = view.grid_at(model.scope);
         let mut scroll = f32::from(grid.scroll.offset().x);
         let viewport = f32::from(grid.scroll.bounds().size.width);
@@ -695,11 +697,14 @@ impl Projection {
         let mut fixed = TECHNICAL * (u8::from(selection) + u8::from(links)) as f32;
         let tools = if !view.can_edit_at(model.scope) || view.parent.is_some() || model.blank || model.attrs["soft_disabled"] == true {
             0.
-        } else if model.has_delete_action() {
-            68.
         } else {
-            36.
+            match (model.has_open_rows, model.has_delete_action()) {
+                (false, false) => 0.,
+                (true, true) => 68.,
+                _ => 36.,
+            }
         };
+        let (tools, floating) = if floats { (0., tools) } else { (tools, 0.) };
         let in_view = |left: f32, width: f32, fixed: f32| viewport <= 1. || (left < viewport + 100. && left + width > fixed - 100.);
         let mut columns = Vec::with_capacity(grid.cols.len());
         let mut offset = 0.;
@@ -781,11 +786,16 @@ impl Projection {
                 heights.push(bounds.size.height);
             }
         }
-        Self { columns, selection, links, fixed, tools, width, viewport, scroll, first, heights }
+        Self { columns, selection, links, fixed, tools, floating, width, viewport, scroll, first, heights }
     }
 }
 
 impl Workbench {
+    /// Tools that only show on hover take no room from the columns at rest.
+    fn ozma_tools_float(&self, view: &View) -> bool {
+        view.design.cards() && !self.theme.kind.is_high_contrast()
+    }
+
     fn ozma_check(&self, view: &View, model: &Model, row: Option<usize>, cx: &mut Context<Self>) -> AnyElement {
         let id = row.map_or_else(|| "ozma-check-all".to_owned(), |r| format!("ozma-check-{r}"));
         let p = self.ozma_palette();
@@ -1073,20 +1083,28 @@ impl Workbench {
             }
             line = line.child(fixed.border_r_1().border_color(p.border));
         }
-        if projection.tools > 0. {
-            let sticky = projection.viewport > projection.fixed + projection.tools;
-            let tools = sticky_surface()
+        // A header and a footer have no tools to show, and a restored row keeps its Undo in sight.
+        let width = match row {
+            Some(row) if !deleted && !model.can_delete(row) && model.row_attrs[row]["soft_disabled"] == true => projection.tools,
+            Some(_) => projection.tools + projection.floating,
+            None => projection.tools,
+        };
+        if width > 0. {
+            let sticky = projection.viewport > projection.fixed + width;
+            let resting = projection.floating > 0. && !deleted;
+            let surface = if resting { div().group_hover("ozma-row", move |d| d.bg(if hoverable { hover } else { bg })) } else { sticky_surface() };
+            let tools = surface
                 .flex()
                 .items_center()
                 .justify_end()
                 .block_mouse_except_scroll()
-                .w(px(projection.tools))
+                .w(px(width))
                 .pr(px(super::design::TIGHT))
                 .absolute()
                 .top_0()
                 .bottom_0()
                 .when(!view.design.cards(), |d| d.border_l_1().border_color(p.border))
-                .when(sticky, |el| el.left(px(projection.viewport - projection.scroll - projection.tools)))
+                .when(sticky, |el| el.left(px(projection.viewport - projection.scroll - width)))
                 .when(!sticky, |el| el.right_0())
                 .when_some(row, |el, r| el.child(self.ozma_row_tools_at(model.scope, r, cx)));
             line = line.child(tools);
@@ -1115,7 +1133,7 @@ impl Workbench {
         let scope = model.scope;
         let grid = view.grid_at(scope);
         let islands = self.ozma_flexible_table(view);
-        let projection = Rc::new(Projection::new(view, model, islands, cx.has_active_drag()));
+        let projection = Rc::new(Projection::new(view, model, islands, self.ozma_tools_float(view), cx.has_active_drag()));
         let previous = projection.viewport;
         let mut table = div()
             .flex()

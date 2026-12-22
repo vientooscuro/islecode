@@ -167,6 +167,8 @@ pub struct Model {
     pub(super) panel: super::buttons::Panel,
     pub(super) row_actions: Vec<Vec<super::buttons::RowButton>>,
     pub(super) has_row_links: bool,
+    /// Some row can be opened as a record.
+    pub(super) has_open_rows: bool,
     aliases: BTreeMap<Field, Vec<(usize, usize)>>,
     changes: BTreeMap<Field, Value>,
 }
@@ -455,6 +457,7 @@ impl Model {
             panel: Default::default(),
             row_actions: Vec::with_capacity(rows.len()),
             has_row_links: false,
+            has_open_rows: rows.iter().any(|row| row["attributes"]["soft_disabled"] != true),
             aliases: BTreeMap::new(),
             changes: BTreeMap::new(),
         };
@@ -617,6 +620,7 @@ impl Model {
         self.row_attrs.extend(page.row_attrs);
         self.row_actions.extend(page.row_actions);
         self.has_row_links |= page.has_row_links;
+        self.has_open_rows |= page.has_open_rows;
         self.records.extend(page.records);
         self.main_ids.extend(page.main_ids);
         self.selections.extend(page.selections);
