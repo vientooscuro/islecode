@@ -1,7 +1,7 @@
 'use strict';
 const test = require('node:test');
 const assert = require('node:assert/strict');
-const { scan } = require('../lib/detect');
+const { scan, crc32 } = require('../lib/detect');
 const f = require('./fake');
 
 const kinds = (text, path = 'src/a.js') => scan(text.split('\n').map((line, i) => ({ line: i, text: line })), path).map(found => found.id);
@@ -12,9 +12,9 @@ const pem = body => ['-----BEGIN ' + 'PRIVATE KEY-----', body, '-----END ' + 'PR
 
 const FORMATS = [
 	['aws-access-key', f.awsKey(), 'AK' + 'IA' + 'IOSFODNN7' + 'EXAMPLE'],
-	['github-token', f.githubToken(), 'gh' + 'p_' + noise(36)],
+	['github-token', f.githubToken(), 'gh' + 'p_' + 'x'.repeat(36)],
 	['github-token', 'github_' + 'pat_' + noise(22) + '_' + noise(59), 'github_' + 'pat_' + 'x'.repeat(22) + '_' + 'x'.repeat(59)],
-	['npm-token', f.npmToken(), 'npm' + '_' + noise(36)],
+	['npm-token', f.npmToken(), 'npm' + '_' + 'x'.repeat(36)],
 	['gitlab-token', 'glp' + 'at-' + noise(20), 'glp' + 'at-' + 'x'.repeat(20)],
 	['slack-token', 'xox' + 'b-' + noise(12, '123456789') + '-' + noise(12, '123456789', 3) + '-' + noise(24), 'xox' + 'b-your-token-here'],
 	['slack-webhook', 'https://hooks.slack.com/' + `services/T${noise(8)}/B${noise(8)}/${noise(24)}`, 'https://hooks.slack.com/services/T00000000/B00000000/' + 'X'.repeat(24)],
@@ -38,6 +38,21 @@ for (const [id, positive, near] of FORMATS) {
 		assert.deepEqual(kinds(near), []);
 	});
 }
+
+test('a token with a wrong checksum is reported with less confidence', () => {
+	assert.equal(crc32('123456789'), 0xcbf43926);
+	for (const token of ['gh' + 'p_' + noise(36), 'npm' + '_' + noise(36)]) {
+		const [found] = scan([{ line: 0, text: token }], 'a.txt');
+		assert.equal(found.doubtful, true);
+	}
+	assert.equal(scan([{ line: 0, text: f.githubToken() }], 'a.txt')[0].doubtful, undefined);
+});
+
+test('the value of a key keeps its lines apart', () => {
+	const body = [noise(64), noise(64, undefined, 3)];
+	const lines = pem(body.join('\n')).split('\n').map((text, line) => ({ line, text }));
+	assert.deepEqual(scan(lines, 'key.pem')[0].value.split('\n').slice(1, 3), body);
+});
 
 test('npmrc and Docker auth are found in their files', () => {
 	assert.deepEqual(kinds('//registry.npmjs.org/:_authToken=' + noise(36), '.npmrc'), ['npm-auth']);

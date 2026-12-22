@@ -29,7 +29,7 @@ function crc32(text) {
 	return (crc ^ 0xffffffff) >>> 0;
 }
 
-/** GitHub's and npm's tokens end in a base 62 CRC32. Either alphabet order and either span, so that no real one is refused. */
+/** GitHub's and npm's tokens end in a base 62 CRC32. The published descriptions leave room, so either alphabet order and either span pass, and a mismatch only lowers the confidence. */
 function checksum(token) {
 	const sum = token.slice(-6);
 	const whole = token.slice(0, -6);
@@ -89,9 +89,9 @@ function docker(match) {
 // [id, what, pattern, check, group of the value]
 const FORMATS = [
 	['aws-access-key', 'AWS access key', /\b(?:AKIA|ASIA)[A-Z2-7]{16}\b/g, m => real(m[0])],
-	['github-token', 'GitHub token', /\bgh[pousr]_[A-Za-z0-9]{36}\b/g, m => checksum(m[0])],
+	['github-token', 'GitHub token', /\bgh[pousr]_[A-Za-z0-9]{36}\b/g, m => real(m[0]), 0, m => checksum(m[0])],
 	['github-token', 'GitHub token', /\bgithub_pat_[A-Za-z0-9]{22}_[A-Za-z0-9]{59}\b/g, m => real(m[0])],
-	['npm-token', 'npm token', /\bnpm_[A-Za-z0-9]{36}\b/g, m => checksum(m[0])],
+	['npm-token', 'npm token', /\bnpm_[A-Za-z0-9]{36}\b/g, m => real(m[0]), 0, m => checksum(m[0])],
 	['gitlab-token', 'GitLab token', /\bglpat-[A-Za-z0-9_-]{20,100}/g, m => real(m[0])],
 	['slack-token', 'Slack token', /\bxox[abeoprs]-\d{6,15}-[A-Za-z0-9-]{10,200}/g, m => real(m[0])],
 	['slack-webhook', 'Slack webhook', /https:\/\/hooks\.slack\.com\/services\/T[A-Za-z0-9]{6,20}\/B[A-Za-z0-9]{6,20}\/[A-Za-z0-9]{20,40}/g, m => real(m[0])],
@@ -139,22 +139,22 @@ function secretValue(name, value) {
 
 function findInLine(text, path) {
 	const found = [];
-	const add = (id, what, start, end, name) => {
+	const add = (id, what, start, end, name, doubtful) => {
 		if (!found.some(other => start < other.end && end > other.start)) {
-			found.push({ id, what, start, end, ...(name && { name }) });
+			found.push({ id, what, start, end, ...(name && { name }), ...(doubtful && { doubtful }) });
 		}
 	};
-	const apply = (id, what, pattern, check, group) => {
+	const apply = (id, what, pattern, check, group, sure) => {
 		for (const match of text.matchAll(pattern)) {
 			if (check(match)) {
 				const value = match[group ?? 0];
 				const start = match.index + (group ? match[0].lastIndexOf(value) : 0);
-				add(id, what, start, start + value.length);
+				add(id, what, start, start + value.length, undefined, sure && !sure(match));
 			}
 		}
 	};
 	FILE_FORMATS.forEach(([file, id, what, pattern, check, group]) => file.test(path) && apply(id, what, pattern, check, group));
-	FORMATS.forEach(([id, what, pattern, check, group]) => apply(id, what, pattern, check, group));
+	FORMATS.forEach(([id, what, pattern, check, group, sure]) => apply(id, what, pattern, check, group, sure));
 	if (!NO_ASSIGNMENTS.test(path)) {
 		for (const match of text.matchAll(QUOTED)) {
 			if (secretValue(match[1], match[3])) {
@@ -185,9 +185,10 @@ function scan(lines, path) {
 		if (key) {
 			// A header alone is documentation; a key has a body after it.
 			const after = cut.slice(key.index + key[0].length);
-			const body = lines.slice(i + 1, i + 4).some(next => KEY_BODY.test(next.text));
+			const below = lines.slice(i + 1, i + 4).filter((next, k) => next.line === line + k + 1).map(next => next.text);
+			const body = below.some(next => KEY_BODY.test(next));
 			if (INLINE_BODY.test(after) || body) {
-				found.push({ line, start: key.index, end: key.index + key[0].length, id: 'private-key', what: 'Private key', value: key[0] + (body ? lines.slice(i + 1, i + 4).map(next => next.text).join('') : after.slice(0, 200)) });
+				found.push({ line, start: key.index, end: key.index + key[0].length, id: 'private-key', what: 'Private key', value: body ? [key[0], ...below].join('\n') : key[0] + after.slice(0, 200) });
 				return;
 			}
 		}

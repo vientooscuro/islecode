@@ -26,7 +26,7 @@ function fake(root) {
 	const vscode = {
 		Range,
 		Diagnostic: class { constructor(range, message, severity) { Object.assign(this, { range, message, severity }); } },
-		DiagnosticSeverity: { Warning: 1 },
+		DiagnosticSeverity: { Warning: 1, Information: 2 },
 		ThemeColor: class { constructor(id) { this.id = id; } },
 		ThemeIcon: class { constructor(id) { this.id = id; } },
 		CodeAction: class { constructor(title, kind) { Object.assign(this, { title, kind }); } },
@@ -133,6 +133,19 @@ test('commits not pushed are listed without their values', { timeout: 60_000 }, 
 	t.after(() => context.subscriptions.forEach(item => item.dispose()));
 	await commands.get('rscode.secretGuard.scanUnpushed')();
 	assert.equal(seen.picks.length, 1);
-	assert.match(seen.picks[0].detail, /before you push/);
+	assert.match(seen.picks[0].detail, /Not found at the tips of remote branches, rotate if it was ever pushed/);
 	assert.ok(!JSON.stringify(seen.picks).includes(value));
+});
+
+test('a repository that cannot be read is never called clean', { timeout: 60_000 }, async t => {
+	const repo = repository();
+	t.after(repo.remove);
+	fs.writeFileSync(path.join(repo.root, '.git', 'index'), 'broken');
+	const { vscode, context, commands, seen, status } = fake(repo.root);
+	activate(context, vscode);
+	t.after(() => context.subscriptions.forEach(item => item.dispose()));
+	await commands.get('rscode.secretGuard.show')();
+	assert.equal(status.text, '$(warning) Secrets not checked');
+	assert.equal(seen.messages.length, 1);
+	assert.match(seen.messages[0], /not checked/);
 });

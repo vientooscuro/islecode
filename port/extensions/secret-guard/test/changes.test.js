@@ -34,6 +34,20 @@ test('a repository without commits, and untracked links out of it', async t => {
 	assert.deepEqual(at(await changes.staged(repo.root)), ['a.txt:0']);
 });
 
+test('a key is looked for on a remote by its body, and a failed search is unknown', async t => {
+	const repo = repository();
+	t.after(repo.remove);
+	const { root } = repo;
+	const pem = seed => ['-----BEGIN ' + 'PRIVATE KEY-----', f.noise(64, undefined, seed), f.noise(64, undefined, seed + 1), '-----END ' + 'PRIVATE KEY-----'].join('\n');
+	commit(root, 'key.pem', `${pem(3)}\n`);
+	sh(root, 'update-ref', 'refs/remotes/origin/main', 'HEAD');
+	assert.equal(await changes.onRemote(root, pem(3)), true);
+	assert.equal(await changes.onRemote(root, pem(40)), false);
+	const tree = sh(root, 'rev-parse', 'HEAD^{tree}').trim();
+	fs.rmSync(path.join(root, '.git', 'objects', tree.slice(0, 2), tree.slice(2)));
+	assert.equal(await changes.onRemote(root, pem(3)), undefined);
+});
+
 test('commits not pushed are scanned, and a value a remote holds is known', async t => {
 	const repo = repository();
 	t.after(repo.remove);

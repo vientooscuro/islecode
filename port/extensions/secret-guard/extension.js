@@ -49,16 +49,20 @@ exports.activate = (context, vscode = require('vscode')) => {
 
 	async function repositories() {
 		const roots = new Map();
+		let failed = false;
 		for (const folder of vscode.workspace.workspaceFolders ?? []) {
 			if (folder.uri.scheme !== 'file' || !vscode.workspace.getConfiguration('secretGuard', folder.uri).get('enabled', true)) {
 				continue;
 			}
-			const repository = await changes.repositoryOf(folder.uri.fsPath).catch(() => undefined);
+			const repository = await changes.repositoryOf(folder.uri.fsPath).catch(error => {
+				failed = true;
+				console.warn(`${SOURCE}: ${error.message.split('\n')[0]}`);
+			});
 			if (repository) {
 				roots.set(repository.root, repository);
 			}
 		}
-		return [...roots.values()];
+		return { found: [...roots.values()], failed };
 	}
 
 	/** Staging and commits change no file of the workspace, only the index and HEAD. */
@@ -77,11 +81,11 @@ exports.activate = (context, vscode = require('vscode')) => {
 	}
 
 	async function refresh() {
-		const found = await repositories();
+		const { found, failed: unread } = await repositories();
 		watchGit(found);
 		const nextStaged = [];
 		const nextWorking = [];
-		let nextFailed = false;
+		let nextFailed = unread;
 		for (const { root } of found) {
 			try {
 				nextStaged.push(...(await changes.staged(root, abort.signal)).map(finding => keep(root, finding)));
@@ -110,7 +114,8 @@ exports.activate = (context, vscode = require('vscode')) => {
 		for (const [file, list] of byFile) {
 			diagnostics.set(vscode.Uri.file(file), list.map(finding => {
 				const range = new vscode.Range(finding.line, finding.start, finding.line, finding.end);
-				const diagnostic = new vscode.Diagnostic(range, `${finding.what} in an added line.`, vscode.DiagnosticSeverity.Warning);
+				const message = `${finding.what} in an added line${finding.doubtful ? ', but its checksum does not match' : ''}.`;
+				const diagnostic = new vscode.Diagnostic(range, message, finding.doubtful ? vscode.DiagnosticSeverity.Information : vscode.DiagnosticSeverity.Warning);
 				diagnostic.source = SOURCE;
 				diagnostic.code = finding.id;
 				return diagnostic;
@@ -118,7 +123,7 @@ exports.activate = (context, vscode = require('vscode')) => {
 		}
 		if (staged.length) {
 			status.text = `$(warning) ${count(staged.length, 'secret')} staged`;
-			status.backgroundColor = new vscode.ThemeColor('statusBarItem.warningBackground');
+			status.backgroundColor = staged.every(finding => finding.doubtful) ? undefined : new vscode.ThemeColor('statusBarItem.warningBackground');
 			status.show();
 		} else if (unstaged.length) {
 			// The Commit window commits checked files without staging them, so changes count too.
@@ -146,7 +151,11 @@ exports.activate = (context, vscode = require('vscode')) => {
 				again = false;
 				await refresh();
 			} while (again && !disposed);
-		})().catch(error => console.warn(`${SOURCE}: ${error.message.split('\n')[0]}`)).finally(() => (running = undefined));
+		})().catch(error => {
+			failed = true;
+			console.warn(`${SOURCE}: ${error.message.split('\n')[0]}`);
+			draw();
+		}).finally(() => (running = undefined));
 		return running;
 	}
 
@@ -260,8 +269,13 @@ exports.activate = (context, vscode = require('vscode')) => {
 			...staged.map(finding => ({ finding, staged: true })),
 			...unstaged.filter(finding => !isStaged.has(`${finding.path}\0${finding.hash}`)).map(finding => ({ finding, staged: false })),
 		];
+		if (failed) {
+			vscode.window.showWarningMessage(rows.length ? 'Not every repository could be checked: this list may be incomplete.' : 'Secrets not checked: Git could not read a repository.');
+		}
 		if (!rows.length) {
-			vscode.window.showInformationMessage('No secrets in the changes.');
+			if (!failed) {
+				vscode.window.showInformationMessage('No secrets in the changes.');
+			}
 			return;
 		}
 		const unstage = { iconPath: new vscode.ThemeIcon('remove'), tooltip: 'Unstage File' };
@@ -271,7 +285,7 @@ exports.activate = (context, vscode = require('vscode')) => {
 		pick.matchOnDescription = true;
 		pick.items = rows.map(({ finding, staged }) => ({
 			label: `${finding.file}:${finding.line + 1}`,
-			description: `${finding.what}${staged ? ' · staged' : ''}`,
+			description: `${finding.what}${finding.doubtful ? ' · checksum does not match' : ''}${staged ? ' · staged' : ''}`,
 			buttons: staged ? [unstage] : [],
 			finding,
 		}));
@@ -296,8 +310,10 @@ exports.activate = (context, vscode = require('vscode')) => {
 		const results = await vscode.window.withProgress({ location: vscode.ProgressLocation.Notification, title: 'Scanning commits not pushed', cancellable: true }, async (progress, token) => {
 			const controller = new AbortController();
 			token.onCancellationRequested(() => controller.abort());
-			const out = { commits: 0, truncated: false, rows: [] };
-			for (const { root } of await repositories()) {
+			const out = { commits: 0, truncated: false, failed: false, rows: [] };
+			const { found: roots, failed } = await repositories();
+			out.failed = failed;
+			for (const { root } of roots) {
 				const { commits, limit, found } = await changes.unpushed(root, controller.signal);
 				out.commits += commits;
 				out.truncated ||= commits > limit;
@@ -314,14 +330,19 @@ exports.activate = (context, vscode = require('vscode')) => {
 			return out;
 		});
 		const scanned = `${count(results.commits, 'commit')} not pushed${results.truncated ? ', the newest of them scanned' : ''}`;
+		if (results.failed) {
+			vscode.window.showWarningMessage('Not every repository could be checked: Git could not read one.');
+		}
 		if (!results.rows.length) {
-			vscode.window.showInformationMessage(`No secrets in ${scanned}.`);
+			if (!results.failed) {
+				vscode.window.showInformationMessage(`No secrets in ${scanned}.`);
+			}
 			return results;
 		}
 		const picked = await vscode.window.showQuickPick(results.rows.map(({ finding, pushed }) => ({
 			label: `${finding.file}:${finding.line + 1}`,
 			description: `${finding.what} · ${finding.commit.hash} ${finding.commit.subject}`,
-			detail: pushed ? 'Already on a remote branch: rotate it now.' : 'Not on a remote: remove it from the commit before you push.',
+			detail: pushed ? 'Already on a remote branch: rotate it now.' : `${pushed === false ? 'Not found at the tips of remote branches' : 'Remote branches could not be checked'}, rotate if it was ever pushed.`,
 			finding,
 		})), { title: `${count(results.rows.length, 'secret')} in ${scanned}`, placeHolder: 'Open the file', matchOnDescription: true });
 		if (picked) {

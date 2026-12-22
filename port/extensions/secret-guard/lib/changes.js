@@ -61,7 +61,10 @@ const found = files => files.flatMap(({ commit, file, lines }) => scan(lines, fi
 
 /** The root is spelled from `folder`, so that its files match the editor's even through a link. */
 async function repositoryOf(folder) {
-	const { code, stdout } = await run(folder, ['rev-parse', '--show-cdup', '--absolute-git-dir']);
+	const { code, stdout, stderr } = await run(folder, ['rev-parse', '--show-cdup', '--absolute-git-dir']);
+	if (code !== 0 && !stderr.includes('not a git repository')) {
+		throw new Error(stderr.trim() || `git rev-parse exited ${code}`);
+	}
 	const lines = stdout.split('\n');
 	return code === 0 && lines.length > 2 ? { root: path.resolve(folder, lines[0]), gitDir: lines[1] } : undefined;
 }
@@ -122,11 +125,28 @@ async function unpushed(root, signal) {
 	return { commits, limit: MAX_COMMITS, found: found(parsePatch(patch)) };
 }
 
-/** Whether a remote-tracking branch holds the value. It goes through stdin: arguments are visible to other processes. */
+/**
+ * Whether the tip of a remote-tracking branch holds the value; undefined when that could not be told.
+ * The value goes through stdin: arguments are visible to other processes.
+ */
 async function onRemote(root, value, signal) {
-	const refs = (await git(root, ['for-each-ref', '--count=50', '--sort=-committerdate', '--format=%(refname)', 'refs/remotes'], { signal })).split('\n').filter(Boolean);
-	const longest = value.split('\n').reduce((a, b) => (b.length > a.length ? b : a));
-	return refs.length > 0 && (await run(root, ['grep', '-q', '-F', '-f', '-', ...refs, '--'], { input: `${longest}\n`, signal })).code === 0;
+	try {
+		const refs = (await git(root, ['for-each-ref', '--count=50', '--sort=-committerdate', '--format=%(refname)', 'refs/remotes'], { signal })).split('\n').filter(Boolean);
+		if (!refs.length) {
+			return false;
+		}
+		// A key's header is in every key; a line of its body is its own.
+		const parts = value.startsWith('-----BEGIN') ? value.split(/\n|\\[rn]/).filter(part => !part.includes('-----')) : [value];
+		const longest = parts.reduce((a, b) => (b.length > a.length ? b : a), '').trim();
+		if (!longest) {
+			return undefined;
+		}
+		const { code } = await run(root, ['grep', '-q', '-F', '-f', '-', ...refs, '--'], { input: `${longest}\n`, signal });
+		return code === 0 ? true : code === 1 ? false : undefined;
+	} catch {
+		signal?.throwIfAborted();
+		return undefined;
+	}
 }
 
 module.exports = { parsePatch, repositoryOf, staged, working, unpushed, onRemote, readText };
