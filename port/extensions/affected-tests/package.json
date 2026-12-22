@@ -1,0 +1,155 @@
+{
+	"name": "affected-tests",
+	"displayName": "Affected Tests",
+	"description": "Runs the tests the current change can break, and shows whether they passed for exactly this state of the code.",
+	"version": "1.0.0",
+	"publisher": "rscode",
+	"license": "LicenseRef-IsleCode-1.1",
+	"engines": {
+		"vscode": "^1.151.0"
+	},
+	"categories": [
+		"Testing"
+	],
+	"main": "./extension.js",
+	"activationEvents": [
+		"workspaceContains:.git"
+	],
+	"capabilities": {
+		"untrustedWorkspaces": {
+			"supported": false,
+			"description": "Affected Tests runs git, build tools and the project's tests."
+		},
+		"virtualWorkspaces": false
+	},
+	"contributes": {
+		"commands": [
+			{
+				"command": "rscode.affectedTests.run",
+				"title": "Run Affected Tests",
+				"category": "Affected Tests",
+				"icon": "$(beaker)"
+			},
+			{
+				"command": "rscode.affectedTests.runAgainstDefaultBranch",
+				"title": "Run Affected Tests Against the Default Branch",
+				"category": "Affected Tests",
+				"icon": "$(git-branch)"
+			},
+			{
+				"command": "rscode.affectedTests.showResult",
+				"title": "Show Result",
+				"category": "Affected Tests"
+			},
+			{
+				"command": "rscode.affectedTests.copyEvidence",
+				"title": "Copy Test Evidence",
+				"category": "Affected Tests",
+				"icon": "$(copy)"
+			}
+		],
+		"keybindings": [
+			{
+				"command": "rscode.affectedTests.run",
+				"key": "ctrl+; t",
+				"mac": "cmd+; t"
+			}
+		],
+		"menus": {
+			"view/title": [
+				{
+					"command": "rscode.affectedTests.run",
+					"when": "view == rscode.reviewMap.view && isWorkspaceTrusted",
+					"group": "navigation@0"
+				},
+				{
+					"command": "rscode.affectedTests.runAgainstDefaultBranch",
+					"when": "view == rscode.reviewMap.view && isWorkspaceTrusted",
+					"group": "3_tests@1"
+				},
+				{
+					"command": "rscode.affectedTests.copyEvidence",
+					"when": "view == rscode.reviewMap.view && isWorkspaceTrusted",
+					"group": "1_share@2"
+				}
+			]
+		},
+		"taskDefinitions": [
+			{
+				"type": "affected-tests",
+				"required": [
+					"tool"
+				],
+				"properties": {
+					"tool": {
+						"type": "string"
+					},
+					"cwd": {
+						"type": "string"
+					}
+				}
+			}
+		],
+		"problemMatchers": [
+			{
+				"name": "affected-js",
+				"owner": "affected-tests",
+				"fileLocation": [
+					"autoDetect",
+					"${workspaceFolder}"
+				],
+				"pattern": {
+					"regexp": "^\\s*(?:at |❯ ).*?\\(?([^\\s()]+\\.[cm]?[jt]sx?):(\\d+):(\\d+)\\)?$",
+					"file": 1,
+					"line": 2,
+					"column": 3,
+					"message": 0
+				}
+			},
+			{
+				"name": "affected-python",
+				"owner": "affected-tests",
+				"fileLocation": [
+					"autoDetect",
+					"${workspaceFolder}"
+				],
+				"pattern": {
+					"regexp": "^([^\\s:]+\\.py):(\\d+): (.+)$",
+					"file": 1,
+					"line": 2,
+					"message": 3
+				}
+			},
+			{
+				"name": "affected-rust",
+				"owner": "affected-tests",
+				"fileLocation": [
+					"autoDetect",
+					"${workspaceFolder}"
+				],
+				"pattern": {
+					"regexp": "^.*panicked at ([^\\s:]+\\.rs):(\\d+):(\\d+):?(.*)$",
+					"file": 1,
+					"line": 2,
+					"column": 3,
+					"message": 0
+				}
+			},
+			{
+				"name": "affected-compiler",
+				"owner": "affected-tests",
+				"fileLocation": [
+					"autoDetect",
+					"${workspaceFolder}"
+				],
+				"pattern": {
+					"regexp": "^(?:e: )?(?:file://)?([^\\s:]+\\.(?:swift|java|kt)):(\\d+):(\\d+):? (?:error: )?(.+)$",
+					"file": 1,
+					"line": 2,
+					"column": 3,
+					"message": 4
+				}
+			}
+		]
+	}
+}
