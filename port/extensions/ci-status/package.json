@@ -1,7 +1,7 @@
 {
 	"name": "ci-status",
 	"displayName": "CI Status",
-	"description": "GitHub Actions runs of the workspace's repository: a status bar item, the runs with their jobs and steps, logs, re-run and cancel, through the GitHub CLI.",
+	"description": "GitHub Actions runs of the workspace's repository: a status bar item, the runs with their jobs and steps, why a job failed with its files and lines, logs, re-run and cancel, through the GitHub CLI.",
 	"version": "1.0.0",
 	"publisher": "rscode",
 	"license": "LicenseRef-IsleCode-1.1",
@@ -70,7 +70,7 @@
 			},
 			{
 				"command": "rscode.ciStatus.viewLog",
-				"title": "View Log",
+				"title": "Open Full Log",
 				"category": "CI Status",
 				"icon": "$(output)"
 			},
@@ -96,6 +96,28 @@
 				"title": "Cancel Run",
 				"category": "CI Status",
 				"icon": "$(debug-stop)"
+			},
+			{
+				"command": "rscode.ciStatus.showFailure",
+				"title": "Show CI Failure",
+				"category": "CI Status"
+			},
+			{
+				"command": "rscode.ciStatus.openCause",
+				"title": "Open Cause",
+				"category": "CI Status"
+			},
+			{
+				"command": "rscode.ciStatus.copySummary",
+				"title": "Copy Failure Summary",
+				"category": "CI Status",
+				"icon": "$(copy)"
+			},
+			{
+				"command": "rscode.ciStatus.sendToAgents",
+				"title": "Send to Agents",
+				"category": "CI Status",
+				"icon": "$(comment-discussion)"
 			}
 		],
 		"views": {
@@ -187,6 +209,26 @@
 					"command": "rscode.ciStatus.cancel",
 					"when": "view == rscode.ciStatus.runs && viewItem =~ /^run-(inProgress|queued)$/",
 					"group": "3_run@2"
+				},
+				{
+					"command": "rscode.ciStatus.copySummary",
+					"when": "view == rscode.ciStatus.runs && viewItem =~ /^(run-failure|job-failure|cause)$/",
+					"group": "inline@0"
+				},
+				{
+					"command": "rscode.ciStatus.viewLog",
+					"when": "view == rscode.ciStatus.runs && viewItem == cause",
+					"group": "1_log@1"
+				},
+				{
+					"command": "rscode.ciStatus.copySummary",
+					"when": "view == rscode.ciStatus.runs && viewItem =~ /^(run-failure|job-failure|cause)$/",
+					"group": "4_failure@1"
+				},
+				{
+					"command": "rscode.ciStatus.sendToAgents",
+					"when": "view == rscode.ciStatus.runs && rscode.ciStatus.agents && viewItem =~ /^(run-failure|job-failure|cause)$/",
+					"group": "4_failure@2"
 				}
 			],
 			"commandPalette": [
@@ -241,6 +283,22 @@
 				{
 					"command": "rscode.ciStatus.cancel",
 					"when": "false"
+				},
+				{
+					"command": "rscode.ciStatus.showFailure",
+					"when": "rscode.ciStatus.active"
+				},
+				{
+					"command": "rscode.ciStatus.openCause",
+					"when": "false"
+				},
+				{
+					"command": "rscode.ciStatus.copySummary",
+					"when": "rscode.ciStatus.active"
+				},
+				{
+					"command": "rscode.ciStatus.sendToAgents",
+					"when": "rscode.ciStatus.active && rscode.ciStatus.agents"
 				}
 			]
 		},
@@ -282,6 +340,11 @@
 					"type": "boolean",
 					"default": true,
 					"description": "Notify when a run of the current branch that was in progress fails."
+				},
+				"rscode.ciStatus.problems": {
+					"type": "boolean",
+					"default": true,
+					"description": "List the errors of a failed run of the checked-out commit in Problems, once its failure was opened."
 				},
 				"rscode.ciStatus.enterpriseHosts": {
 					"type": "array",
