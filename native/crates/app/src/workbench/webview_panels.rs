@@ -14,6 +14,7 @@ use serde_json::{Value, json};
 use sha2::{Digest, Sha256};
 
 use super::Workbench;
+use super::database_page::{self, PageId};
 use super::custom_editors::{CustomEditor, CustomEditors};
 use super::media_preview::MediaPreview;
 use super::opener::{ContributedOpeners, OpenOptions, Target};
@@ -80,6 +81,8 @@ pub(super) struct WebviewPanel {
     icon: Option<(PathBuf, PathBuf)>,
     /// Created when the editor first shows; released while hidden unless `retainContextWhenHidden`.
     pub(super) webview: Option<Webview>,
+    /// The page GPUI draws instead of a webview, which this panel then never has.
+    pub(super) database: Option<PageId>,
     /// overlayWebview.ts `_firstLoadPendingMessages`: the messages posted before the first webview was made.
     pub(super) first_load_messages: Option<Vec<Value>>,
     pub(super) custom: Option<CustomEditor>,
@@ -154,13 +157,13 @@ impl Workbench {
                 }
             }
             "$setHtml" => {
-                if let Some(panel) = self.webview_panel_mut(&handle) {
+                if let Some(panel) = self.webview_panel_mut(&handle).filter(|panel| panel.database.is_none()) {
                     panel.html = arg(1).as_str().unwrap_or_default().to_owned();
                     panel.update_content();
                 }
             }
             "$setOptions" => {
-                if let Some(panel) = self.webview_panel_mut(&handle) {
+                if let Some(panel) = self.webview_panel_mut(&handle).filter(|panel| panel.database.is_none()) {
                     panel.content_options = arg(1);
                     if let Some(webview) = &panel.webview {
                         webview.set_local_resource_roots(local_resource_roots(&panel.content_options));
@@ -170,6 +173,10 @@ impl Workbench {
             }
             "$postMessage" => {
                 let Some(panel) = self.webview_panel_mut(&handle) else { return Outcome::Ready(Ok(json!(false))) };
+                if let Some(page) = panel.database {
+                    let received = self.receive_database(page, args.get(1).and_then(Value::as_str).unwrap_or_default(), window, cx);
+                    return Outcome::Ready(Ok(json!(received)));
+                }
                 // deserializeWebviewMessage runs in the host page's bridge, where the ArrayBuffers are made.
                 let buffers: Vec<Value> = args.iter().skip(2).map(|buffer| buffer[VSBUFFER_KEY].clone()).collect();
                 let message = json!({ "message": arg(1), "buffers": buffers });
@@ -201,6 +208,9 @@ impl Workbench {
         let retain = init["panelOptions"]["retainContextWhenHidden"] == true;
         let mut panel = WebviewPanel::new(handle.to_owned(), WEBVIEW_PANEL_SCHEME.into(), path, view_type, title, extension, init["webviewOptions"].clone(), retain, None);
         panel.find_enabled = init["panelOptions"]["enableFindWidget"] == true;
+        if let Some(kind) = database_page::Kind::of(view_type, &panel.extension_id) {
+            panel.database = Some(self.add_database_page(handle, kind, cx));
+        }
         self.webview_panels.panels.push(panel);
         let column = &show["viewColumn"];
         // Output and Test Results have code editors, but no view column. Resolve even SIDE against
@@ -214,6 +224,7 @@ impl Workbench {
         let preserve_focus = show["preserveFocus"] == true;
         self.open_in_group(target, preserve_focus, |workbench| workbench.editors.open(document, false));
         self.editors_changed(cx);
+        self.ready_database_pages();
         if !preserve_focus {
             self.focus_webview_panel(handle, window, cx);
         }
@@ -340,6 +351,7 @@ impl Workbench {
     /// gives the keyboard back once GPUI focused one of its own elements.
     pub(super) fn update_webview_panels(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         self.update_webview_views(cx);
+        self.ready_database_pages();
         self.sync_media_fullscreen();
         let visible_views = self.visible_webview_views();
         let visible_editors = self.visible_editor_documents();
@@ -355,6 +367,10 @@ impl Workbench {
                 true => visible_views.contains(&panel.path),
                 false => visible_editors.iter().any(|visible| panel.covers(visible)),
             };
+            if let Some(page) = panel.database {
+                self.database_pages.set_visible(page, shown);
+                continue;
+            }
             if shown && panel.webview.is_none() && !panel.unavailable && webview::supported() {
                 created.push(panel.handle.clone());
             }
@@ -518,6 +534,9 @@ impl Workbench {
         let visible_editors = self.visible_editor_documents();
         for panel in &mut self.webview_panels.panels {
             let shown = visible_editors.iter().any(|visible| panel.covers(visible));
+            if let Some(page) = panel.database {
+                self.database_pages.set_visible(page, shown);
+            }
             if panel.scheme != WEBVIEW_VIEW_SCHEME && !shown && !panel.retain_context_when_hidden {
                 panel.webview = None;
             }
@@ -718,6 +737,9 @@ impl Workbench {
     /// Focuses the panel's webview, or does once it is created on the next render.
     pub(super) fn focus_webview_panel(&mut self, handle: &str, window: &mut Window, cx: &mut Context<Self>) {
         self.update_webview_panels(window, cx);
+        if let Some(page) = self.webview_panel_mut(handle).and_then(|panel| panel.database) {
+            return self.focus_database_page(page, window, cx);
+        }
         // An element's view takes the keyboard with its own focus handle; another takes it from a blurred GPUI.
         match self.webview_panel_mut(handle).and_then(|panel| panel.webview.as_ref()).and_then(|webview| webview.focus_handle(cx)) {
             Some(focus) => window.focus(&focus, cx),
@@ -735,6 +757,7 @@ impl Workbench {
         let (open, closed): (Vec<WebviewPanel>, Vec<WebviewPanel>) =
             std::mem::take(&mut self.webview_panels.panels).into_iter().partition(|panel| panel.scheme == WEBVIEW_VIEW_SCHEME || editors.all_tabs().any(|editor| panel.shows(editor)));
         self.webview_panels.panels = open;
+        self.database_pages.retain(|page| self.webview_panels.panels.iter().any(|panel| panel.database == Some(page)));
         self.release_hidden_webview_panels();
         let closed: Vec<WebviewPanel> = closed.into_iter().filter(|panel| panel.is_extensions()).collect();
         for panel in &closed {
@@ -856,7 +879,7 @@ impl Workbench {
         if panel.custom.is_some() {
             context.insert("activeCustomEditorId".into(), json!(panel.view_type));
         }
-        if panel.focused {
+        if panel.focused || panel.database.and_then(|page| self.database_pages.get(page)).is_some_and(database_page::Page::is_focused) {
             context.insert("editorAreaFocus".into(), json!(true));
         }
         context.insert("webviewFindWidgetEnabled".into(), json!(panel.find_enabled));
@@ -981,6 +1004,7 @@ impl WebviewPanel {
             state: Value::Null,
             icon: None,
             webview: None,
+            database: None,
             first_load_messages: Some(Vec::new()),
             custom,
             editor: None,
