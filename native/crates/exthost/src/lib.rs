@@ -138,8 +138,8 @@ fn bundled_runtime_paths(exe: &Path, file: &str) -> Vec<PathBuf> {
     let dir = exe.parent();
     let mut paths = Vec::new();
     if cfg!(target_os = "macos")
-        && exe.ends_with("Contents/MacOS/rscode")
-        && let Some(contents) = dir.and_then(Path::parent)
+        && let Some(macos) = dir.filter(|path| path.ends_with("Contents/MacOS"))
+        && let Some(contents) = macos.parent()
     {
         paths.push(contents.join("Resources").join(file));
     }
@@ -152,7 +152,7 @@ fn bundled_runtime_paths(exe: &Path, file: &str) -> Vec<PathBuf> {
 impl Runtime {
     /// The bundled runtime, else the one on PATH. A macOS bundle ships bun in Contents/Resources: a Mach-O in
     /// Contents/MacOS is registered by LaunchServices as a second GUI app of the bundle, which paints a second,
-    /// bouncing Dock icon for the extension host. Older bundles keep it beside rscode and are still accepted.
+    /// bouncing Dock icon for the extension host. Older bundles keep it beside the app executable and are still accepted.
     pub fn executable(self) -> PathBuf {
         let name = match self {
             Runtime::Bun => "bun",
@@ -1055,21 +1055,18 @@ mod tests {
         assert!(error.contains("bun-that-does-not-exist-42"), "{error}");
     }
 
-    /// A Mach-O in Contents/MacOS makes LaunchServices register bun as a second GUI app of the bundle and paint
-    /// a second, bouncing Dock icon. The runtime must be found in Contents/Resources first; an older bundle that
-    /// still keeps bun beside rscode must keep working.
     #[test]
     fn a_bundled_runtime_is_found_in_resources_before_macos() {
-        let exe = Path::new("/Applications/RSCode.app/Contents/MacOS/rscode");
-        let paths = bundled_runtime_paths(exe, "bun");
-        if cfg!(target_os = "macos") {
-            assert_eq!(paths, vec![
-                PathBuf::from("/Applications/RSCode.app/Contents/Resources/bun"),
-                PathBuf::from("/Applications/RSCode.app/Contents/MacOS/bun"),
-            ]);
-        } else {
-            assert_eq!(paths, vec![PathBuf::from("/Applications/RSCode.app/Contents/MacOS/bun")]);
+        for exe in ["/Applications/IsleCode.app/Contents/MacOS/islecode", "/Applications/RSCode.app/Contents/MacOS/rscode"] {
+            let exe = Path::new(exe);
+            let dir = exe.parent().unwrap();
+            let mut expected = vec![dir.join("bun")];
+            if cfg!(target_os = "macos") {
+                expected.insert(0, dir.parent().unwrap().join("Resources/bun"));
+            }
+            assert_eq!(bundled_runtime_paths(exe, "bun"), expected);
         }
+        assert_eq!(bundled_runtime_paths(Path::new("target/debug/islecode"), "bun"), [PathBuf::from("target/debug/bun")]);
     }
 
     /// The host inherits the app's working directory; a `.env` there must not reach process.env (Bun loads it by
