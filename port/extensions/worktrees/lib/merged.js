@@ -73,7 +73,7 @@ async function containedIn(root, head, base, options) {
 		return undefined;
 	}
 	const [wanted] = await patchIds(root, diff, options);
-	const log = await git(root, ['log', '-p', '--no-merges', '-n', '500', '--format=commit %H', ...plain, `${from}..${base}`], options);
+	const log = await git(root, ['log', '-p', '--no-show-signature', '--no-merges', '-n', '500', '--format=commit %H', ...plain, `${from}..${base}`], options);
 	return wanted && (await patchIds(root, log, options)).includes(wanted) ? 'squash' : undefined;
 }
 

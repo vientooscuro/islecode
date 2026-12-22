@@ -2,7 +2,7 @@
 // Worktrees: every worktree of the open repositories in the Agent Workspace, grouped by what is safe to do with it.
 const fs = require('fs');
 const path = require('path');
-const { git } = require('./lib/git');
+const { git, configure } = require('./lib/git');
 const { scan } = require('./lib/worktrees');
 const { measure, sizeOf } = require('./lib/size');
 const cleanup = require('./lib/cleanup');
@@ -16,6 +16,8 @@ const list = lines => [...lines.slice(0, LISTED), ...(lines.length > LISTED ? [`
 const count = (n, one) => `${n} ${one}${n === 1 ? '' : 's'}`;
 
 exports.activate = (context, vscode = require('vscode')) => {
+	// Only the user's own value: a workspace must not choose the program.
+	configure(vscode.workspace.getConfiguration('git').inspect('path')?.globalValue);
 	const changed = new vscode.EventEmitter();
 	const sizes = new Map();
 	let items = [];
@@ -202,14 +204,20 @@ exports.activate = (context, vscode = require('vscode')) => {
 	const fail = message => void vscode.window.showErrorMessage(message);
 	const others = item => items.map(other => other.path).filter(other => other !== item.path);
 
-	/** Ignored files and the size of a removal, for its confirmation. */
-	function losses(item, keep) {
-		const size = sizes.get(item.path);
-		return [
-			item.path,
-			[size && formatSize(size.total), mergedText(item.merged)].filter(Boolean).join(', '),
-			keep.length ? `\nIgnored files that will be lost:\n${list(keep)}` : '',
-		].filter(Boolean).join('\n');
+	/** A modal warning naming the ignored files a removal loses, all of them on request. */
+	async function confirmRemoval(message, head, lost, note, actions) {
+		const hidden = lost.length - LISTED;
+		const files = lost.length ? `\n\nIgnored files that will be lost:\n${lost.slice(0, LISTED).join('\n')}` : '';
+		const more = hidden > 0 ? `\n${count(hidden, 'more ignored file')} not shown.` : '';
+		const detail = `${head}${files}${more}${note ? `\n\n${note}` : ''}`;
+		const all = 'Show All';
+		for (;;) {
+			const answer = await vscode.window.showWarningMessage(message, { modal: true, detail }, ...actions, ...(hidden > 0 ? [all] : []));
+			if (answer !== all) {
+				return answer;
+			}
+			await vscode.window.showQuickPick(lost, { placeHolder: 'Ignored files that will be lost. Press Escape to return.', ignoreFocusOut: true });
+		}
 	}
 
 	async function removeOne(item) {
@@ -224,8 +232,10 @@ exports.activate = (context, vscode = require('vscode')) => {
 		}
 		const branch = cleanup.removableBranch(fresh);
 		const actions = branch ? ['Remove Worktree', 'Remove Worktree and Branch'] : ['Remove Worktree'];
-		const detail = `${losses(fresh, keep)}${branch ? `\n\nThe branch ${branch} stays unless you remove it too.` : ''}`;
-		const answer = await vscode.window.showWarningMessage(`Remove the worktree ${name(fresh)}?`, { modal: true, detail }, ...actions);
+		const size = sizes.get(fresh.path);
+		const head = `${fresh.path}\n${[size && formatSize(size.total), mergedText(fresh.merged)].filter(Boolean).join(', ')}`;
+		const note = branch ? `The branch ${branch} stays unless you remove it too.` : '';
+		const answer = await confirmRemoval(`Remove the worktree ${name(fresh)}?`, head, keep, note, actions);
 		if (!answer) {
 			return;
 		}
@@ -265,9 +275,8 @@ exports.activate = (context, vscode = require('vscode')) => {
 		}
 		const lines = planned.map(({ item }) => `${name(item)}${sizes.has(item.path) ? `, ${formatSize(sizes.get(item.path).total)}` : ''}`);
 		const kept = planned.flatMap(({ item, keep }) => keep.map(file => `${name(item)}: ${file}`));
-		const detail = `${list(lines)}${kept.length ? `\n\nIgnored files that will be lost:\n${list(kept)}` : ''}\n\nMerged branches stay unless you remove them too.`;
 		const both = 'Remove Worktrees and Branches';
-		const answer = await vscode.window.showWarningMessage(`Remove ${count(planned.length, 'worktree')}?`, { modal: true, detail }, 'Remove Worktrees', both);
+		const answer = await confirmRemoval(`Remove ${count(planned.length, 'worktree')}?`, list(lines), kept, 'Merged branches stay unless you remove them too.', ['Remove Worktrees', both]);
 		if (!answer) {
 			return;
 		}
@@ -320,6 +329,7 @@ exports.activate = (context, vscode = require('vscode')) => {
 				inform(`${name(item)} has no Git-ignored build output.`);
 				return;
 			}
+			await cleanup.assertNoWork(item.path, found);
 			const lines = [];
 			let total = 0;
 			for (const folder of found) {
@@ -328,7 +338,8 @@ exports.activate = (context, vscode = require('vscode')) => {
 				lines.push(`${path.relative(item.path, folder)} (${formatSize(bytes)})`);
 			}
 			const busy = item.processes.length ? `\n\nProcesses are working in this worktree: ${[...new Set(item.processes.map(entry => entry.command))].join(', ')}.` : '';
-			const detail = `${item.path}\n\n${list(lines)}${busy}`;
+			const unknown = item.processesUnknown ? '\n\nThe running processes could not be read.' : '';
+			const detail = `${item.path}\n\n${list(lines)}${busy}${unknown}`;
 			const action = 'Delete Build Output';
 			if (await vscode.window.showWarningMessage(`Delete ${formatSize(total)} of build output in ${name(item)}?`, { modal: true, detail }, action) !== action) {
 				return;
@@ -344,7 +355,7 @@ exports.activate = (context, vscode = require('vscode')) => {
 	async function compare(item) {
 		try {
 			const fork = (await git(item.repo.root, ['merge-base', item.base.ref, item.head])).trim();
-			const fields = (await git(item.repo.root, ['diff', '--name-status', '-z', '--no-renames', fork, item.head])).split('\0');
+			const fields = (await git(item.repo.root, ['diff', '--no-ext-diff', '--no-textconv', '--name-status', '-z', '--no-renames', fork, item.head])).split('\0');
 			// Read through the open repository, which shares its objects with every worktree.
 			const uri = (file, ref) => {
 				const full = vscode.Uri.file(path.join(item.repo.root, file));

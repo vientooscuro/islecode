@@ -5,6 +5,8 @@ const fs = require('fs');
 const path = require('path');
 const { scan, parseList } = require('../lib/worktrees');
 const { repository, sh, write, commit } = require('./repo');
+const { listing } = require('../lib/processes');
+const { findGit, git } = require('../lib/git');
 
 const LATER = Date.now() + 2 * 60 * 60 * 1000;
 
@@ -120,4 +122,28 @@ test('a dirty submodule makes a worktree unsaved, a clean one keeps it in use', 
 	const found = await states(repo);
 	assert.equal(found.dirty.group, 'unsaved');
 	assert.deepEqual(found.clean.reasons, ['has submodules']);
+});
+
+test('a process listing that did not end normally counts as unknown', () => {
+	const stdout = 'p1\ncnode\nn/a\n';
+	assert.equal(listing(null, stdout).length, 1);
+	assert.equal(listing({ code: 1 }, stdout).length, 1);
+	assert.equal(listing({ code: 2 }, stdout), null);
+	assert.equal(listing({ code: null, killed: true, signal: 'SIGTERM' }, stdout), null);
+	assert.equal(listing({ code: 'ERR_CHILD_PROCESS_STDIO_MAXBUFFER' }, stdout), null);
+});
+
+test('git is found by an absolute path only, and runs no hook or monitor of the repository', { timeout: 60_000 }, async t => {
+	const repo = repository();
+	t.after(repo.remove);
+	const name = process.platform === 'win32' ? 'git.exe' : 'git';
+	write(repo.top, `bin/${name}`);
+	fs.chmodSync(path.join(repo.top, 'bin', name), 0o755);
+	const searchPath = ['.', 'bin', path.join(repo.top, 'bin')].join(path.delimiter);
+	assert.equal(findGit(undefined, searchPath), path.join(repo.top, 'bin', name));
+	assert.equal(findGit('git', 'bin'), undefined);
+	assert.equal(findGit([path.join(repo.top, 'bin', name)], ''), path.join(repo.top, 'bin', name));
+	sh(repo.root, 'config', 'core.fsmonitor', 'echo ran > monitored; false');
+	await git(repo.root, ['status', '--porcelain']);
+	assert.ok(!fs.existsSync(path.join(repo.root, 'monitored')));
 });

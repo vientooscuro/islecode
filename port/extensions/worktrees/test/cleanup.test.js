@@ -108,3 +108,25 @@ test('a missing worktree is pruned by name, and a commit only it holds is report
 	const left = sh(repo.root, 'worktree', 'list');
 	assert.ok(!left.includes(gone) && left.includes(other));
 });
+
+test('build output with a repository holding unsaved work is refused and named', { timeout: 60_000 }, async t => {
+	const repo = repository();
+	t.after(repo.remove);
+	const clone = dir => {
+		sh(repo.top, 'clone', '-q', repo.root, path.join(repo.root, dir));
+		return path.join(repo.root, dir);
+	};
+	clone('target/clean');
+	write(clone('target/.build/checkouts/dependency'), 'patched.txt');
+	write(clone('target/dirty'), 'new.txt');
+	commit(clone('target/deep/unpushed'), 'a.txt');
+	const found = await cleanup.buildFolders(repo.root);
+	await assert.rejects(cleanup.deleteBuildOutput(repo.root, found), error => {
+		assert.match(error.message, /target\/deep\/unpushed, target\/dirty$/);
+		return true;
+	});
+	assert.ok(fs.existsSync(path.join(repo.root, 'target/dirty/new.txt')));
+	fs.rmSync(path.join(repo.root, 'target/dirty'), { recursive: true });
+	fs.rmSync(path.join(repo.root, 'target/deep'), { recursive: true });
+	assert.equal((await cleanup.deleteBuildOutput(repo.root, found)).length, 1);
+});

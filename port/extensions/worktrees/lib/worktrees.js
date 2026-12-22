@@ -147,7 +147,7 @@ async function inspect(context, record) {
 	const unborn = !record.head || /^0+$/.test(record.head);
 	try {
 		if (!unborn) {
-			const [time, short, subject] = (await git(repo.root, ['log', '-1', '--format=%ct%x00%h%x00%s', record.head, '--'], options)).replace(/\n$/, '').split('\0');
+			const [time, short, subject] = (await git(repo.root, ['log', '-1', '--no-show-signature', '--no-ext-diff', '--no-textconv', '--format=%ct%x00%h%x00%s', record.head, '--'], options)).replace(/\n$/, '').split('\0');
 			item.lastCommit = { time: Number(time) * 1000, short, subject };
 			const base = target.bases[0];
 			if (base) {
