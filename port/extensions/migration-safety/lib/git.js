@@ -30,7 +30,7 @@ async function branches(cwd, signal) {
 /** Files under `cwd` that differ from `ref` or are untracked, relative to `cwd`. */
 async function changed(cwd, ref, signal) {
 	const [diff, untracked] = await Promise.all([
-		ref ? git(cwd, ['diff', '-z', '--name-only', '--relative', '--diff-filter=AMR', ref, '--', '*.sql'], signal) : '',
+		ref ? git(cwd, ['diff', '--ignore-submodules=dirty', '-z', '--name-only', '--relative', '--diff-filter=AMR', ref, '--', '*.sql'], signal) : '',
 		git(cwd, ['ls-files', '-z', '--others', '--exclude-standard', '--', '*.sql'], signal),
 	]);
 	if (diff === undefined || untracked === undefined) return undefined;

@@ -40,7 +40,7 @@ async function findBase(root) {
 async function changedFiles(root, base, signal) {
 	const changed = new Map();
 	if (base) {
-		const fields = (await git(root, ['diff', '--no-ext-diff', '--no-textconv', '--name-status', '-z', '-M', base, '--', ...PATHSPECS], signal)).split('\0');
+		const fields = (await git(root, ['diff', '--ignore-submodules=dirty', '--name-status', '-z', '-M', base, '--', ...PATHSPECS], signal)).split('\0');
 		for (let i = 0; i + 1 < fields.length; ) {
 			const status = fields[i++];
 			const from = fields[i++];
@@ -84,7 +84,7 @@ async function scanRepository(folder, { signal, home, env } = {}) {
 		let content = show.get(key);
 		if (!content) {
 			const read = () =>
-				git(root, ['show', '--no-ext-diff', '--no-textconv', key], signal).catch(error => {
+				git(root, ['show', key], signal).catch(error => {
 					if (error.code === 'ERR_CHILD_PROCESS_STDIO_MAXBUFFER') {
 						unread(file, 'large');
 					}

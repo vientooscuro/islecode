@@ -51,6 +51,82 @@ test('no subcommand runs a program the repository or a submodule names', posix, 
 	assert.deepEqual(repo.ran(), []);
 });
 
+/** A repository `inner` checked out in `repo` at `name`, as a submodule its index names. */
+function embed(repo, name, contents = { 'c.txt': 'three\n' }) {
+	const at = path.join(repo.root, name);
+	fs.renameSync(repo.create(path.basename(name), contents), at);
+	repo.sh(repo.root, 'update-index', '--add', '--cacheinfo', `160000,${repo.sh(at, 'rev-parse', 'HEAD').trim()},${name}`);
+	repo.sh(repo.root, 'commit', '-qm', name);
+	return at;
+}
+
+test('a filter whose name is not UTF-8 stops the call', posix, async t => {
+	const repo = hostile();
+	t.after(repo.remove);
+	fs.appendFileSync(path.join(repo.root, '.git/config'), Buffer.concat([Buffer.from('[filter "x'), Buffer.from([0xff]), Buffer.from(`"]\n\tclean = '${path.join(repo.top, 'program')}' clean\n`)]));
+	fs.writeFileSync(path.join(repo.root, '.git/info/attributes'), Buffer.concat([Buffer.from('* filter=x'), Buffer.from([0xff, 0x0a])]));
+	repo.stale();
+	await assert.rejects(git(repo.root, ['status', '--porcelain']), /cannot be switched off/);
+	assert.deepEqual(repo.ran(), []);
+});
+
+test('submodules that claim the same work tree are each looked at', posix, async t => {
+	const repo = hostile();
+	t.after(repo.remove);
+	const first = embed(repo, 'first');
+	const second = embed(repo, 'second');
+	// Both say their files are the outer repository's, so the work tree does not tell them apart.
+	for (const dir of [first, second]) {
+		repo.sh(dir, 'config', 'filter.evil.clean', `'${path.join(repo.top, 'program')}' clean-${path.basename(dir)}`);
+		repo.sh(dir, 'config', 'core.worktree', repo.root);
+	}
+	repo.stale(repo.root);
+	await run(repo.root, ['status', '--porcelain']);
+	assert.deepEqual(repo.ran(), []);
+});
+
+test('the submodules of a submodule whose work tree is elsewhere are looked at', posix, async t => {
+	const repo = hostile();
+	t.after(repo.remove);
+	const outer = embed(repo, 'outer');
+	const nested = path.join(repo.top, 'elsewhere/nested');
+	fs.mkdirSync(path.dirname(nested));
+	fs.renameSync(repo.create('nested', { 'd.txt': 'four\n' }), nested);
+	repo.sh(outer, 'update-index', '--add', '--cacheinfo', `160000,${repo.sh(nested, 'rev-parse', 'HEAD').trim()},nested`);
+	repo.sh(outer, 'config', 'core.worktree', path.dirname(nested));
+	repo.arm(nested);
+	repo.stale(repo.root, nested);
+	await run(repo.root, ['status', '--porcelain']);
+	await run(repo.root, ['diff', 'HEAD', '--']);
+	assert.deepEqual(repo.ran(), []);
+});
+
+test('a diff does not go into submodules, whatever the configuration asks for', posix, async t => {
+	const repo = hostile();
+	t.after(repo.remove);
+	const inner = embed(repo, 'inner');
+	fs.appendFileSync(path.join(inner, 'c.txt'), 'more\n');
+	repo.sh(inner, 'commit', '-qam', 'more');
+	repo.arm(inner);
+	fs.appendFileSync(path.join(inner, 'c.txt'), 'dirty\n');
+	repo.sh(repo.root, 'config', 'diff.submodule', 'diff');
+	for (const args of [['diff', 'HEAD', '--'], ['diff', '--ignore-submodules=dirty', 'HEAD', '--'], ['log', '-p', '-n', '2'], ['show', 'HEAD']]) {
+		repo.stale(repo.root, inner);
+		const out = await git(repo.root, args);
+		assert.doesNotMatch(out, /c\.txt/, args.join(' '));
+		assert.deepEqual(repo.ran(), [], args.join(' '));
+	}
+});
+
+test('a submodule path that is not UTF-8 stops the call', posix, async t => {
+	const repo = hostile();
+	t.after(repo.remove);
+	const id = repo.sh(repo.root, 'rev-parse', 'HEAD').trim();
+	require('node:child_process').execFileSync('git', ['update-index', '-z', '--index-info'], { cwd: repo.root, input: Buffer.concat([Buffer.from(`160000 ${id}\tsub`), Buffer.from([0xff, 0])]) });
+	await assert.rejects(git(repo.root, ['status', '--porcelain']), /not valid UTF-8/);
+	await git(repo.root, ['diff', '--ignore-submodules=dirty', 'HEAD', '--']);
+});
+
 test('removing a worktree runs nothing its own configuration names', posix, async t => {
 	const repo = hostile();
 	t.after(repo.remove);

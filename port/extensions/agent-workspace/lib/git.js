@@ -8,7 +8,7 @@ const path = require('path');
 const HARDENED = [
 	'--no-pager',
 	...[
-		'core.fsmonitor=false', 'core.hooksPath=/dev/null', 'core.sshCommand=false', 'core.askPass=false', 'core.quotePath=false', 'color.ui=false',
+		'core.fsmonitor=false', 'core.hooksPath=/dev/null', 'core.sshCommand=false', 'core.askPass=false', 'core.quotePath=false', 'color.ui=false', 'diff.submodule=short',
 		'credential.helper=', 'log.showSignature=false', 'gpg.program=false', 'gpg.ssh.program=false', 'gpg.x509.program=false',
 		'protocol.allow=never', 'safe.bareRepository=explicit',
 	].flatMap(setting => ['-c', setting]),
@@ -20,12 +20,15 @@ const INHERITED = ['GIT_DIR', 'GIT_WORK_TREE', 'GIT_INDEX_FILE', 'GIT_COMMON_DIR
 // Subcommands that run no filter, merge driver or hook. Any other one has the repository's programs looked up first.
 const INERT = new Set(['cat-file', 'check-attr', 'check-ignore', 'cherry', 'commit-tree', 'config', 'for-each-ref', 'grep', 'init', 'log', 'ls-files', 'ls-tree', 'merge-base', 'patch-id', 'remote', 'rev-list', 'rev-parse', 'show', 'symbolic-ref', 'write-tree']);
 const FLAGS = {
-	diff: ['--no-ext-diff', '--no-textconv'],
-	log: ['--no-ext-diff', '--no-textconv', '--no-show-signature'],
-	show: ['--no-ext-diff', '--no-textconv', '--no-show-signature'],
+	// `--submodule=diff` would run a diff of its own inside each submodule.
+	diff: ['--no-ext-diff', '--no-textconv', '--submodule=short'],
+	log: ['--no-ext-diff', '--no-textconv', '--submodule=short', '--no-show-signature'],
+	show: ['--no-ext-diff', '--no-textconv', '--submodule=short', '--no-show-signature'],
 	blame: ['--no-textconv'],
 };
+const UNNAMEABLE = 'The Git configuration has a name that cannot be switched off.';
 const MAX_REPOSITORIES = 500;
+const PROGRAMS = '^(filter\\..*\\.(clean|smudge|process|required)|merge\\..*\\.driver|diff\\.external|diff\\..*\\.(command|textconv)|hook\\..*)$';
 
 let configured = [];
 let resolved;
@@ -107,14 +110,23 @@ function execute(cwd, args, options = {}) {
 	});
 }
 
+/** The text of `bytes`, or an error: a name that was decoded loosely is not the name git uses. */
+function strict(bytes, message) {
+	try {
+		return new TextDecoder('utf-8', { fatal: true, ignoreBOM: true }).decode(bytes);
+	} catch {
+		throw new Error(message);
+	}
+}
+
 /** Feeds the output to `onData` as text; `onData` returns false to stop it. */
 function stream(cwd, args, onData, options = {}) {
-	const { signal, timeout = 60_000 } = options;
+	const { signal, timeout = 60_000, encoding = 'utf8' } = options;
 	return new Promise((resolve, reject) => {
 		const child = childProcess.spawn(executable(), [...HARDENED, ...args], { cwd, signal, timeout, env: environment(options), stdio: ['ignore', 'pipe', 'pipe'], windowsHide: true });
 		let stopped = false;
 		let errors = '';
-		child.stdout.setEncoding('utf8');
+		child.stdout.setEncoding(encoding);
 		child.stdout.on('data', text => {
 			if (!stopped && onData(text) === false) {
 				stopped = true;
@@ -135,16 +147,16 @@ function stream(cwd, args, onData, options = {}) {
 	});
 }
 
-/** The filters, merge drivers and hooks configured for `dir`, as `[scope, key, value]`. */
+/** The filters, drivers and hooks configured for `dir`, as `[scope, key, value]`. */
 async function programs(dir, before, options) {
-	const { code, stdout, stderr } = await execute(dir, [...before, 'config', '--show-scope', '-z', '--get-regexp', '^(filter\\..*\\.(clean|smudge|process|required)|merge\\..*\\.driver|hook\\..*)$'], options);
+	const { code, stdout, stderr } = await execute(dir, [...before, 'config', '--show-scope', '-z', '--get-regexp', PROGRAMS], { ...options, encoding: 'buffer' });
 	if (code === 1) {
 		return [];
 	}
 	if (code !== 0) {
-		throw new Error(stderr.trim() || 'The Git configuration could not be read.');
+		throw new Error(String(stderr).trim() || 'The Git configuration could not be read.');
 	}
-	const fields = stdout.split('\0');
+	const fields = strict(stdout, UNNAMEABLE).split('\0');
 	const found = [];
 	for (let i = 0; i + 1 < fields.length; i += 2) {
 		const end = fields[i + 1].indexOf('\n');
@@ -153,28 +165,49 @@ async function programs(dir, before, options) {
 	return found;
 }
 
-/** The checked out submodules of the repository `dir` is in, whose own configuration git reads for their state. */
-async function submodules(dir, options) {
-	const { code, stdout } = await execute(dir, ['rev-parse', '--show-toplevel'], options);
-	const top = stdout.replace(/\r?\n$/, '');
-	if (code !== 0 || !top) {
-		return { top: dir, inner: [] };
+/**
+ * The repository `dir` is in, by the real path of its metadata, and its checked out submodules, whose own
+ * configuration git reads for their state. `core.worktree` can put the files, and so the submodules, anywhere.
+ */
+async function submodules(dir, before, options) {
+	const found = await execute(dir, [...before, 'rev-parse', '--absolute-git-dir', '--show-toplevel'], { ...options, encoding: 'buffer' });
+	if (found.code !== 0) {
+		// A bare repository has no submodules checked out.
+		if (/must be run in a work tree/.test(String(found.stderr))) {
+			return { inner: [] };
+		}
+		throw new Error(String(found.stderr).trim() || 'The repository could not be read.');
 	}
+	const lines = strict(found.stdout, 'The path of the repository is not valid UTF-8.').split(/\r?\n/);
+	if (lines.length !== 3) {
+		throw new Error('The path of the repository has a line break.');
+	}
+	const [gitDir, top] = lines;
 	const inner = [];
 	let rest = '';
-	await stream(top, ['ls-files', '-s', '-z'], text => {
-		const records = (rest + text).split('\0');
-		rest = records.pop();
-		for (const record of records) {
-			if (record.startsWith('160000 ')) {
-				const folder = path.join(top, record.slice(record.indexOf('\t') + 1));
-				if (fs.existsSync(path.join(folder, '.git'))) {
-					inner.push(folder);
-				}
+	const take = record => {
+		if (record.startsWith('160000 ')) {
+			const name = strict(Buffer.from(record.slice(record.indexOf('\t') + 1), 'latin1'), 'The path of a submodule is not valid UTF-8.');
+			if (fs.existsSync(path.join(top, name, '.git'))) {
+				inner.push(path.join(top, name));
 			}
 		}
-	}, options);
-	return { top, inner };
+	};
+	let bad;
+	await stream(top, [...before, `--git-dir=${gitDir}`, `--work-tree=${top}`, 'ls-files', '-s', '-z'], text => {
+		const records = (rest + text).split('\0');
+		rest = records.pop();
+		try {
+			records.forEach(take);
+		} catch (error) {
+			bad = error;
+			return false;
+		}
+	}, { ...options, encoding: 'latin1' });
+	if (bad) {
+		throw bad;
+	}
+	return { id: await fs.promises.realpath(gitDir), inner };
 }
 
 /**
@@ -183,22 +216,22 @@ async function submodules(dir, options) {
  */
 async function withoutPrograms(dirs, { before = [], deep, ...options }) {
 	const found = [];
-	const queue = [...dirs];
+	const queue = dirs.map((dir, i) => ({ dir, before: i ? [] : before }));
 	const seen = new Set();
-	while (queue.length) {
-		const dir = queue.pop();
-		if (seen.size > MAX_REPOSITORIES) {
+	for (let at = 0; at < queue.length; at++) {
+		if (at >= MAX_REPOSITORIES) {
 			throw new Error('The repository has too many submodules.');
 		}
+		const next = queue[at];
+		// Always, whatever was seen: only the way further down stops at a repository that was already followed.
+		found.push(...await programs(next.dir, next.before, options));
 		if (deep) {
-			const { top, inner } = await submodules(dir, options);
-			if (seen.has(top)) {
-				continue;
+			const { id, inner } = await submodules(next.dir, next.before, options);
+			if (id !== undefined && !seen.has(id)) {
+				seen.add(id);
+				queue.push(...inner.map(dir => ({ dir, before: [] })));
 			}
-			seen.add(top);
-			queue.push(...inner);
 		}
-		found.push(...await programs(dir, before, options));
 	}
 	const own = new Map(found.filter(([scope]) => scope === 'global' || scope === 'system').map(([, key, value]) => [key, value]));
 	const off = new Map();
@@ -207,7 +240,7 @@ async function withoutPrograms(dirs, { before = [], deep, ...options }) {
 		if (key.startsWith('hook.')) {
 			off.set(`${name}.enabled`, 'false');
 		} else if (scope !== 'global' && scope !== 'system') {
-			off.set(key, own.get(key) ?? (key.startsWith('merge.') ? 'false' : ''));
+			off.set(key, own.get(key) ?? (key.startsWith('filter.') ? '' : 'false'));
 			if (key.startsWith('filter.')) {
 				off.set(`${name}.required`, own.get(`${name}.required`) ?? 'false');
 			}
@@ -216,7 +249,7 @@ async function withoutPrograms(dirs, { before = [], deep, ...options }) {
 	return [...off].flatMap(([key, value]) => {
 		// `-c` ends the key at the first "=".
 		if (key.includes('=')) {
-			throw new Error('The Git configuration has a name that cannot be switched off.');
+			throw new Error(UNNAMEABLE);
 		}
 		return ['-c', `${key}=${value}`];
 	});

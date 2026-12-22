@@ -75,7 +75,7 @@ function createLocator({ git, folder }) {
 		if (!then) {
 			return undefined;
 		}
-		const renames = await list(['diff', '--name-status', '-z', '-M', '--diff-filter=R', sha]);
+		const renames = await list(['diff', '--ignore-submodules=dirty', '--name-status', '-z', '-M', '--diff-filter=R', sha]);
 		for (let i = 0; i + 2 < renames.length; i += 3) {
 			if (renames[i + 1] === then) {
 				return { file: renames[i + 2], then };
@@ -120,7 +120,7 @@ function createLocator({ git, folder }) {
 			return { ...result, note: `Commit ${String(sha).slice(0, 7)} is not in this clone, so the line may differ.` };
 		}
 		const paths = found.file === found.then ? [found.file] : [found.then, found.file];
-		const diff = await git(['diff', '--unified=0', '--no-color', '--no-ext-diff', '--no-textconv', '-M', commit, '--', ...paths.map(item => `:(top,literal)${item}`)]);
+		const diff = await git(['diff', '--unified=0', '--ignore-submodules=dirty', '-M', commit, '--', ...paths.map(item => `:(top,literal)${item}`)]);
 		const mapped = mapLine(diff, cause.line);
 		if (mapped.status === 'same') {
 			return { ...result, line: mapped.line };
