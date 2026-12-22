@@ -658,3 +658,23 @@ fn a_long_description_leaves_the_panes_title_whole(cx: &mut TestAppContext) {
     assert_eq!(cut_title, title);
     assert!(short.size.width < long.size.width && long.right() <= header.right(), "{long:?} in {header:?}");
 }
+
+/// treeView.ts `getResourceContextActions`: the row's context menu leaves out the `inline` groups, which are its buttons.
+#[gpui::test]
+fn an_items_context_menu_leaves_out_its_inline_actions(cx: &mut TestAppContext) {
+    use crate::menus::{Entry, MenuAction, MenuId, MenuItem};
+    let roots = [(Value::Null, json!([[0, item("a", None, 0)]]))];
+    let (workbench, cx, _receiver) = shown_tree("inline-actions", json!({}), &roots, false, cx);
+    workbench.update(cx, |workbench, _| {
+        for (id, group) in [("test.inline", "inline"), ("test.open", "navigation")] {
+            let entry = Entry::Command { id: id.into(), precondition: None, toggled: None, alt: None };
+            workbench.menus.push(MenuItem { menu: MenuId::ViewItemContext, entry, title: id.into(), group: group.into(), order: 1., when: None });
+        }
+    });
+    let row = cx.debug_bounds("tree-row-a").unwrap().center();
+    cx.simulate_mouse_down(row, gpui::MouseButton::Right, gpui::Modifiers::none());
+    workbench.read_with(cx, |workbench, _| {
+        let actions = &workbench.context_menu.as_ref().expect("the menu opens").levels[0].actions;
+        assert!(matches!(&actions[..], [MenuAction::Command { id, .. }] if id == "test.open"), "{actions:?}");
+    });
+}
