@@ -1,0 +1,115 @@
+{
+	"name": "plans",
+	"displayName": "Plans",
+	"description": "Markdown plans with task lists: which are in progress and what comes next.",
+	"version": "1.0.0",
+	"publisher": "rscode",
+	"license": "LicenseRef-IsleCode-1.1",
+	"engines": {
+		"vscode": "^1.151.0"
+	},
+	"categories": [
+		"Other"
+	],
+	"main": "./extension.js",
+	"activationEvents": [
+		"onView:rscode.plans.view",
+		"onLanguage:markdown"
+	],
+	"capabilities": {
+		"untrustedWorkspaces": {
+			"supported": true,
+			"description": "Plans reads Markdown and asks git only for lists and history, with hooks, filters and the file system monitor off."
+		},
+		"virtualWorkspaces": false
+	},
+	"contributes": {
+		"commands": [
+			{
+				"command": "rscode.plans.refresh",
+				"title": "Refresh",
+				"category": "Plans",
+				"icon": "$(refresh)"
+			},
+			{
+				"command": "rscode.plans.copyNextStep",
+				"title": "Copy Next Step for an Agent",
+				"category": "Plans",
+				"icon": "$(copy)"
+			},
+			{
+				"command": "rscode.plans.toggleTask",
+				"title": "Toggle Task",
+				"category": "Plans"
+			},
+			{
+				"command": "rscode.plans.foldFinished",
+				"title": "Fold Finished Sections",
+				"category": "Plans"
+			},
+			{
+				"command": "rscode.plans.revealLine",
+				"title": "Go to Step",
+				"category": "Plans"
+			}
+		],
+		"viewsWelcome": [
+			{
+				"view": "rscode.plans.view",
+				"contents": "No plans with task lists.\nMarkdown files with - [ ] items show here, ignored files aside.\n[Refresh](command:rscode.plans.refresh)",
+				"when": "rscode.plans.state == empty"
+			}
+		],
+		"menus": {
+			"view/title": [
+				{
+					"command": "rscode.plans.refresh",
+					"when": "view == rscode.plans.view",
+					"group": "navigation"
+				}
+			],
+			"view/item/context": [
+				{
+					"command": "rscode.plans.copyNextStep",
+					"when": "view == rscode.plans.view && viewItem =~ /^(plan\\.open|task)$/",
+					"group": "inline"
+				}
+			],
+			"editor/context": [
+				{
+					"command": "rscode.plans.toggleTask",
+					"when": "editorLangId == markdown",
+					"group": "1_plans@1"
+				},
+				{
+					"command": "rscode.plans.copyNextStep",
+					"when": "editorLangId == markdown",
+					"group": "1_plans@2"
+				},
+				{
+					"command": "rscode.plans.foldFinished",
+					"when": "editorLangId == markdown",
+					"group": "1_plans@3"
+				}
+			],
+			"commandPalette": [
+				{
+					"command": "rscode.plans.revealLine",
+					"when": "false"
+				},
+				{
+					"command": "rscode.plans.toggleTask",
+					"when": "editorLangId == markdown"
+				},
+				{
+					"command": "rscode.plans.foldFinished",
+					"when": "editorLangId == markdown"
+				},
+				{
+					"command": "rscode.plans.copyNextStep",
+					"when": "editorLangId == markdown"
+				}
+			]
+		}
+	}
+}
