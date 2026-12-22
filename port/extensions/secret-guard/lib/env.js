@@ -2,7 +2,7 @@
 // The .env of a repository: written only when Git ignores it, so that a moved secret cannot be committed from there.
 const fs = require('fs');
 const path = require('path');
-const { run } = require('./git');
+const { run } = require('../../agent-workspace/lib/git');
 
 const read = async file => {
 	try {

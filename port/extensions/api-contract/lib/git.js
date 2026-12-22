@@ -1,58 +1,8 @@
 'use strict';
 // The description as it was at the merge base. Read-only git, without hooks, filters or a prompt.
-const { execFile } = require('node:child_process');
-const fs = require('node:fs');
-const path = require('node:path');
+const hardened = require('../../agent-workspace/lib/git');
 
-const BASE = ['-c', 'core.quotepath=false', '-c', 'core.fsmonitor=false', '-c', 'core.hooksPath=/dev/null', '-c', 'safe.bareRepository=explicit'];
-function environment() {
-	const env = { ...process.env, GIT_NO_LAZY_FETCH: '1', GIT_TERMINAL_PROMPT: '0', GIT_OPTIONAL_LOCKS: '0', LC_ALL: 'C' };
-	for (const name of ['GIT_DIR', 'GIT_WORK_TREE', 'GIT_INDEX_FILE', 'GIT_COMMON_DIR', 'GIT_OBJECT_DIRECTORY', 'GIT_NAMESPACE']) {
-		delete env[name];
-	}
-	if (process.platform === 'win32') {
-		env.NoDefaultCurrentDirectoryInExePath = '1';
-	}
-	return env;
-}
-
-function usable(file) {
-	try {
-		if (!path.isAbsolute(file) || !fs.statSync(file).isFile()) {
-			return false;
-		}
-		fs.accessSync(file, fs.constants.X_OK);
-		return true;
-	} catch {
-		return false;
-	}
-}
-
-/** The first of the `git.path` setting and the absolute PATH entries; a name alone could run a program of the folder. */
-function findGit(setting, searchPath = process.env.PATH ?? '', name = process.platform === 'win32' ? 'git.exe' : 'git') {
-	const fromPath = searchPath.split(path.delimiter).filter(dir => path.isAbsolute(dir)).map(dir => path.join(dir, name));
-	return [...[setting ?? []].flat().filter(file => typeof file === 'string'), ...fromPath].find(usable);
-}
-
-let configured;
-let resolved;
-
-function configure(setting) {
-	if (String(setting) !== String(configured)) {
-		configured = setting;
-		resolved = undefined;
-	}
-}
-
-function git(cwd, args, signal) {
-	return new Promise((resolve, reject) => {
-		resolved ??= findGit(configured);
-		if (!resolved) {
-			throw new Error('Git was not found.');
-		}
-		execFile(resolved, [...BASE, ...args], { cwd, env: environment(), signal, timeout: 15_000, maxBuffer: 8 * 1024 * 1024, windowsHide: true }, (error, stdout) => error ? reject(error) : resolve(stdout));
-	});
-}
+const git = (cwd, args, signal) => hardened.git(cwd, args, { signal, timeout: 15_000 });
 
 const quiet = promise => promise.then(out => out.trim(), () => '');
 
@@ -85,4 +35,4 @@ async function changed(folder, base, signal) {
 	return out.split('\0').filter(Boolean);
 }
 
-module.exports = { baseOf, show, changed, configure, findGit };
+module.exports = { baseOf, show, changed, configure: hardened.configure };

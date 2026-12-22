@@ -15,9 +15,11 @@ const CMD = name => `rscode.alreadyExists.${name}`;
 const keyOf = ({ entry, other }) => createHash('sha1').update([entry.path, entry.name, other.path, other.name].join('\0')).digest('base64');
 
 exports.activate = (context, vscode = require('vscode'), { delay = DELAY } = {}) => {
+	const say = require('../agent-workspace/lib/notify').guarded(vscode.window);
 	const { Index, check, readSource } = require('./lib/index');
 	const { included } = require('./lib/rules');
-	const { gitIn, findGit, mergeBase, changedFiles } = require('./lib/git');
+	const { gitIn, mergeBase, changedFiles } = require('./lib/git');
+	const { configure } = require('../agent-workspace/lib/git');
 	const { message, request, clean } = require('./lib/text');
 
 	const diagnostics = vscode.languages.createDiagnosticCollection('already-exists');
@@ -30,8 +32,10 @@ exports.activate = (context, vscode = require('vscode'), { delay = DELAY } = {})
 	let running = Promise.resolve();
 	const pending = new Set();
 
-	const program = () => findGit(vscode.workspace.getConfiguration('git').get('path'));
-	const gitFor = (folder, signal) => gitIn(folder.uri.fsPath, { program: program(), signal });
+	const gitFor = (folder, signal) => {
+		configure(vscode.workspace.getConfiguration('git').get('path'));
+		return gitIn(folder.uri.fsPath, { signal });
+	};
 
 	function publish(folder, state) {
 		const prefix = folder.uri.fsPath + path.sep;
@@ -137,12 +141,12 @@ exports.activate = (context, vscode = require('vscode'), { delay = DELAY } = {})
 				return vscode.window.showInformationMessage('Nothing this change adds was found elsewhere.');
 			}
 			const show = 'Show Problems';
-			if (await vscode.window.showInformationMessage(count === 1 ? '1 addition resembles existing code.' : `${count} additions resemble existing code.`, show) === show) {
+			if (await say.showInformationMessage(count === 1 ? '1 addition resembles existing code.' : `${count} additions resemble existing code.`, show) === show) {
 				await vscode.commands.executeCommand('workbench.actions.view.problems');
 			}
 		} catch (error) {
 			if (error.name !== 'AbortError') {
-				await vscode.window.showWarningMessage(`Existing code was not checked: ${clean(error.message.split('\n')[0])}`);
+				await say.showWarningMessage(`Existing code was not checked: ${clean(error.message.split('\n')[0])}`);
 			}
 		}
 	}

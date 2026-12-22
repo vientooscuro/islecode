@@ -18,6 +18,8 @@ function repository(t) {
 	sh(root, 'checkout', '-q', 'main');
 	fs.appendFileSync(path.join(root, 'a.txt'), 'main\n');
 	sh(root, 'commit', '-qam', 'main');
+	sh(root, 'branch', '-q', 'before');
+	sh(root, 'merge', '-q', '-s', 'ours', '-m', 'merge', 'side');
 	const inner = repo.create('inner', { 'c.txt': 'three\n' });
 	fs.renameSync(inner, path.join(root, 'inner'));
 	sh(root, 'update-index', '--add', '--cacheinfo', `160000,${sh(path.join(root, 'inner'), 'rev-parse', 'HEAD').trim()},inner`);
@@ -33,8 +35,8 @@ test('no subcommand runs a program the repository or a submodule names', posix, 
 	const { root } = repo;
 	const calls = [
 		['status', '--porcelain'], ['status', '--porcelain', '--ignore-submodules=none'], ['diff', 'HEAD', '--'], ['diff', '--raw', 'HEAD', '--'], ['diff', 'main', 'side'],
-		['hash-object', '--', 'a.txt'], ['blame', '--porcelain', '--', 'a.txt'], ['merge-tree', '--write-tree', 'main', 'side'],
-		['log', '-p', '-n', '3'], ['show', 'HEAD'], ['update-ref', 'refs/heads/new', 'HEAD'], ['ls-files', '-o', '-c'], ['cherry', 'main', 'side'], ['grep', '-n', 'one'],
+		['hash-object', '--', 'a.txt'], ['blame', '--porcelain', '--', 'a.txt'], ['merge-tree', '--write-tree', 'before', 'side'],
+		['log', '-p', '-n', '3'], ['log', '-p', '--diff-merges=remerge'], ['show', '--remerge-diff', 'HEAD~1'], ['show', 'HEAD'], ['update-ref', 'refs/heads/new', 'HEAD'], ['ls-files', '-o', '-c'], ['cherry', 'main', 'side'], ['grep', '-n', 'one'],
 		['worktree', 'list'], ['-c', 'core.abbrev=9', '--literal-pathspecs', 'status', '--porcelain'],
 	];
 	for (const args of calls) {
@@ -101,6 +103,42 @@ test('the submodules of a submodule whose work tree is elsewhere are looked at',
 	assert.deepEqual(repo.ran(), []);
 });
 
+test('submodules that share one git directory are told apart by their work trees', posix, async t => {
+	const repo = hostile();
+	t.after(repo.remove);
+	const first = embed(repo, 'first');
+	const nested = repo.create('nested', { 'd.txt': 'four\n' });
+	repo.sh(first, 'update-index', '--add', '--cacheinfo', `160000,${repo.sh(nested, 'rev-parse', 'HEAD').trim()},nested`);
+	repo.sh(first, 'commit', '-qm', 'nested');
+	const id = repo.sh(first, 'rev-parse', 'HEAD').trim();
+	const second = path.join(repo.root, 'second');
+	fs.mkdirSync(second);
+	fs.writeFileSync(path.join(second, '.git'), `gitdir: ${path.join(first, '.git')}\n`);
+	for (const file of ['.gitattributes', 'c.txt']) {
+		fs.copyFileSync(path.join(first, file), path.join(second, file));
+	}
+	repo.sh(repo.root, 'update-index', '--add', '--cacheinfo', `160000,${id},first`, '--cacheinfo', `160000,${id},second`);
+	fs.renameSync(nested, path.join(second, 'nested'));
+	repo.arm(path.join(second, 'nested'));
+	repo.stale(repo.root, path.join(second, 'nested'));
+	await run(repo.root, ['status', '--porcelain']);
+	assert.deepEqual(repo.ran(), []);
+});
+
+test('a repository whose folder ends in a carriage return is not taken for its neighbor', posix, async t => {
+	const repo = hostile();
+	t.after(repo.remove);
+	const inner = embed(repo, 'inner');
+	repo.arm(inner);
+	const real = `${repo.root}\r`;
+	fs.renameSync(repo.root, real);
+	// The decoy has no submodule.
+	repo.create('repository', { 'a.txt': 'one\n' });
+	repo.stale(real, path.join(real, 'inner'));
+	await run(real, ['status', '--porcelain']);
+	assert.deepEqual(repo.ran(), []);
+});
+
 test('a diff does not go into submodules, whatever the configuration asks for', posix, async t => {
 	const repo = hostile();
 	t.after(repo.remove);
@@ -143,7 +181,7 @@ test('removing a worktree runs nothing its own configuration names', posix, asyn
 
 test('a merge driver that was switched off is a conflict, never a clean merge', posix, async t => {
 	const repo = repository(t);
-	assert.equal((await run(repo.root, ['merge-tree', '--write-tree', 'main', 'side'])).code, 1);
+	assert.equal((await run(repo.root, ['merge-tree', '--write-tree', 'before', 'side'])).code, 1);
 });
 
 test('a filter the person configured globally stays, one the repository redefines falls back to it', posix, async t => {

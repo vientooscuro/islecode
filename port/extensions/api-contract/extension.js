@@ -10,6 +10,7 @@ const { literals, find } = require('./lib/usage');
 const { get, text } = require('./lib/yaml');
 const { baseOf, show, changed: changedFiles, configure } = require('./lib/git');
 const { flat } = require('./lib/safe');
+const { guarded } = require('../agent-workspace/lib/notify');
 
 const CMD = name => `rscode.apiContract.${name}`;
 const SCHEME = 'islecode-api-contract';
@@ -45,6 +46,7 @@ async function readBounded(root, file, max) {
 }
 
 exports.activate = (context, vscode = require('vscode')) => {
+	const say = guarded(vscode.window);
 	const diagnostics = vscode.languages.createDiagnosticCollection('API Contract');
 	const lensesChanged = new vscode.EventEmitter();
 	const reportChanged = new vscode.EventEmitter();
@@ -514,7 +516,7 @@ exports.activate = (context, vscode = require('vscode')) => {
 		analyses.delete(uri.fsPath);
 		const result = openDocument(uri.fsPath) ? await analysisOf(openDocument(uri.fsPath)) : await analyze(uri);
 		if (!result.changes) {
-			vscode.window.showInformationMessage(result.note ?? 'This file is not an OpenAPI or Swagger description.');
+			say.showInformationMessage(result.note ?? 'This file is not an OpenAPI or Swagger description.');
 			return;
 		}
 		const report = vscode.Uri.from({ scheme: SCHEME, path: `/${result.entry}.changes.md` });

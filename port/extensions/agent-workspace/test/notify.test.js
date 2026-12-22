@@ -15,7 +15,7 @@ test('text from outside is no link, no second line and hides nothing', () => {
 
 test('no extension of the workspace tools shows interpolated text past the guard', () => {
 	const extensions = path.join(__dirname, '../..');
-	const names = ['worktrees', 'services', 'review-map', 'dependency-guard', 'mcp-servers', 'agent-instructions', 'agent-permissions', 'provenance', 'plans', 'project-setup', 'affected-tests', 'log-reader', 'migration-safety', 'http-client', 'ci-status'];
+	const names = ['worktrees', 'services', 'review-map', 'dependency-guard', 'mcp-servers', 'agent-instructions', 'agent-permissions', 'provenance', 'plans', 'project-setup', 'affected-tests', 'log-reader', 'migration-safety', 'http-client', 'ci-status', 'already-exists', 'api-contract', 'secret-guard', 'translations'];
 	const found = [];
 	for (const name of names) {
 		const lib = path.join(extensions, name, 'lib');

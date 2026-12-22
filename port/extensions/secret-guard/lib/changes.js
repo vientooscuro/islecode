@@ -2,7 +2,7 @@
 // The added lines that hold secrets: in the working tree, in the index, and in commits no remote has.
 const fs = require('fs');
 const path = require('path');
-const { git, run } = require('./git');
+const { git, run } = require('../../agent-workspace/lib/git');
 const { scan } = require('./detect');
 
 const MAX_FILE = 1024 * 1024;

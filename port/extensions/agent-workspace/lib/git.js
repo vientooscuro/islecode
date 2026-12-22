@@ -166,7 +166,7 @@ async function programs(dir, before, options) {
 }
 
 /**
- * The repository `dir` is in, by the real path of its metadata, and its checked out submodules, whose own
+ * The repository `dir` is in, by the real paths of its metadata and its files, and its checked out submodules, whose own
  * configuration git reads for their state. `core.worktree` can put the files, and so the submodules, anywhere.
  */
 async function submodules(dir, before, options) {
@@ -178,7 +178,7 @@ async function submodules(dir, before, options) {
 		}
 		throw new Error(String(found.stderr).trim() || 'The repository could not be read.');
 	}
-	const lines = strict(found.stdout, 'The path of the repository is not valid UTF-8.').split(/\r?\n/);
+	const lines = strict(found.stdout, 'The path of the repository is not valid UTF-8.').split(process.platform === 'win32' ? /\r?\n/ : '\n');
 	if (lines.length !== 3) {
 		throw new Error('The path of the repository has a line break.');
 	}
@@ -207,7 +207,8 @@ async function submodules(dir, before, options) {
 	if (bad) {
 		throw bad;
 	}
-	return { id: await fs.promises.realpath(gitDir), inner };
+	// Two work trees can share one git directory, and hold different submodules.
+	return { id: `${await fs.promises.realpath(gitDir)}\0${await fs.promises.realpath(top)}`, inner };
 }
 
 /**
@@ -261,7 +262,9 @@ async function hardened(cwd, args, options = {}) {
 	const [command, ...rest] = args.slice(at);
 	const before = args.slice(0, at);
 	const safe = [command, ...(FLAGS[command] ?? []), ...rest];
-	if (INERT.has(command) || (command === 'worktree' && rest[0] === 'list')) {
+	// The diff of a merge against a merge made anew runs the merge drivers.
+	const remerges = ['log', 'show'].includes(command) && rest.some(arg => /^(--diff-merges|--remerge-diff|-m$|--dd$)/.test(arg));
+	if ((INERT.has(command) && !remerges) || (command === 'worktree' && rest[0] === 'list')) {
 		return [...before, ...safe];
 	}
 	const target = command === 'worktree' && rest[0] === 'remove' ? rest.at(-1) : undefined;
