@@ -24,9 +24,31 @@ const mysqlFamilies = /^(sys_|spider_|group_replication_|audit_log_|keyring_|ser
 function harmful(name, engine) {
 	if (engine === 'postgres') return functions.postgres.has(name) || (families.test(name) && !harmless.test(name));
 	if (engine === 'sqlite') return functions.sqlite.has(name);
-	// MySQL matches function names with a collation that ignores accents and letter variants.
-	const plain = name.normalize('NFKD').replace(/\p{M}/gu, '');
-	return functions.mysql.has(plain) || mysqlFamilies.test(plain);
+	return functions.mysql.has(name) || mysqlFamilies.test(name);
+}
+
+// In `from pg_catalog.pg_class` the name is a relation. Anywhere else PostgreSQL reads
+// `x.name` as name(x): `('/etc/passwd'::text).pg_read_file` reads the file.
+function inRelationPosition(tokens, dot) {
+	const schema = tokens[dot - 1]?.value;
+	if (schema !== 'pg_catalog' && schema !== 'information_schema') return false;
+	// pg_catalog.pg_class.relname names a column.
+	if (punct(tokens[dot + 2], '.')) return true;
+	const before = tokens[dot - 2];
+	if (before?.type === 'word' && ['from', 'join', 'table', 'only'].includes(before.value)) return true;
+	if (!punct(before, ',')) return false;
+	// Another item of a FROM list, not of a select list or a later clause.
+	for (let at = dot - 3, depth = 0; at >= 0; at--) {
+		const { type, value } = tokens[at];
+		if (punct(tokens[at], ')')) depth++;
+		else if (punct(tokens[at], '(')) {
+			if (!depth--) return false;
+		} else if (!depth && type === 'word') {
+			if (value === 'from') return true;
+			if (['select', 'where', 'group', 'order', 'having', 'window', 'limit', 'offset', 'returning'].includes(value)) return false;
+		}
+	}
+	return false;
 }
 
 const space = /[ \t\n\r\f\v]+/y;
@@ -46,7 +68,8 @@ function match(pattern, text, at) {
 	return pattern.exec(text)?.[0];
 }
 
-const refuse = message => { throw Error(message); };
+// `safe` marks a text of our own: it repeats at most what the query says.
+const refuse = message => { throw Object.assign(Error(message), { safe: true }); };
 const unfinished = () => refuse('The statement has an unfinished quote or comment.');
 
 function tokenize(text, engine) {
@@ -200,7 +223,12 @@ function checkStatement(text, engine) {
 	if (first.value === 'explain' || first.value === 'describe' || first.value === 'desc') checkExplain(tokens, at + 1, engine);
 	tokens.forEach((token, i) => {
 		const { type, value } = token, previous = tokens[i - 1], next = tokens[i + 1];
-		if (punct(next, '(') && value && harmful(value, engine)) refuse('The function ' + value + ' is not allowed.');
+		const call = punct(next, '(') && value;
+		// MySQL matches function names with a collation that ignores accents and letter variants,
+		// and even reads a dotless i as an i.
+		if (call && (engine === 'mysql' || engine === 'mariadb') && /[^\x00-\x7f]/.test(value)) refuse('Function names must be ASCII.');
+		const attribute = engine === 'postgres' && value && punct(previous, '.') && !inRelationPosition(tokens, i - 1);
+		if ((call || attribute) && harmful(value, engine)) refuse('The function ' + value + ' is not allowed.');
 		if (type !== 'word') return;
 		// MySQL can put a result into session variables, which changes nothing stored.
 		if (value === 'outfile' || value === 'dumpfile' || (value === 'into' && !((engine === 'mysql' || engine === 'mariadb') && punct(next, '@')))) {

@@ -126,6 +126,30 @@ test('PostgreSQL functions are refused by family, however the call is written', 
 	allowed('select * from pg_tables where tablename in (select relname from pg_class)', ['postgres']);
 });
 
+test('PostgreSQL calls a function written after a dot, so denied names are refused there too', () => {
+	for (const text of [
+		"select ('/etc/passwd'::text).pg_read_file", 'select (t.x).pg_read_file from t', 'select t.pg_read_file from t',
+		'select ((x)) . "pg_ls_dir" from t', "select ('a'::text)/* c */.query_to_xml", 'select t.nextval from t',
+		'select (t.x).pg_catalog.pg_read_file from t', 'select a, pg_catalog.pg_read_file from t pg_catalog',
+		'select 1 from t where pg_catalog.pg_read_file is null', 'select 1 from t order by 1, pg_catalog.pg_read_file',
+		'select public.pg_stat_statements from t',
+	]) refused(text, ['postgres']);
+	for (const text of [
+		'select * from pg_catalog.pg_class', 'select * from pg_catalog.pg_class c join pg_catalog.pg_namespace n on n.oid = c.relnamespace',
+		'select * from pg_catalog.pg_class, pg_catalog.pg_namespace', 'select * from t a, lateral (select 1) b, pg_catalog.pg_type',
+		'select pg_catalog.pg_class.relname from pg_catalog.pg_class', 'table pg_catalog.pg_tables', 'select * from only pg_catalog.pg_class',
+		'select * from information_schema.tables', 'select c.relname, n.nspname from pg_class c, pg_namespace n',
+		'select pg_catalog.pg_get_userbyid(10)', 'select t.pg_typeof from t',
+	]) allowed(text, ['postgres']);
+});
+
+test('a MySQL function name must be ASCII', () => {
+	for (const call of ['load_f\u0131le(\'x\')', '\u00dfleep(1)', 'sl\u00e8ep(1)', 'bas\u0435nchmark(1, 2)', '`\u0444\u0443\u043d\u043a\u0446\u0438\u044f`()', 'shop.\u043f\u043b\u0430\u043d ()']) {
+		refused('select ' + call, ['mysql', 'mariadb']);
+	}
+	allowed("select `\u0438\u043c\u044f` as \u043f\u043e\u043b\u0435, count(*), 'f\u0131le(' from `\u043b\u044e\u0434\u0438` where \u0438\u043c\u044f in (1) group by \u0438\u043c\u044f", ['mysql', 'mariadb']);
+});
+
 test('MySQL, MariaDB and SQLite functions with effects are refused', () => {
 	for (const call of ['sleep(1)', 'BENCHMARK (9, md5(1))', "get_lock('a', 1)", "release_lock('a')", 'release_all_locks()', "load_file('x')",
 		"sys_exec('x')", "sys_eval('x')", "master_pos_wait('x', 4)", "source_pos_wait('x', 4)", "`sleep`(1)", "sys.`sys_exec` (1)",
