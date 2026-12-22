@@ -22,7 +22,7 @@ use crate::commands::{Outcome, Registration};
 use crate::editor_grid::{GroupLayout, Orientation, SerializedNode};
 use crate::main_thread_quick_open::Owner;
 use crate::menus::{MenuAction, MenuId, menu_actions};
-use crate::quick_input::{Entry, Event, Item, Kind, QuickInput, Severity};
+use crate::quick_input::{Entry, Event, Glyph, Item, Kind, QuickInput, Severity};
 
 pub(super) const ENABLED_SETTING: &str = "workbench.namedLayouts.enabled";
 /// `DEFAULT_NAMED_LAYOUT_ID`: the window's own layout while no named layout is active.
@@ -169,7 +169,7 @@ impl Workbench {
     /// `pickLayout`: the layouts with the active one described and active.
     fn pick_named_layout(&mut self, layouts: Vec<NamedLayout>, placeholder: &str, window: &mut Window, cx: &mut Context<Self>, then: impl FnOnce(&mut Self, NamedLayout, &mut Window, &mut Context<Self>) + 'static) {
         let active = self.active_named_layout().id;
-        let entries = layouts.iter().enumerate().map(|(index, layout)| Entry::Item(Item { handle: index as i64, label: layout.name.clone(), description: (layout.id == active).then(|| crate::nls::localize_key(Some("vs/workbench/contrib/namedLayouts/browser/namedLayouts.contribution#activeLayout"), "Active").into_owned()), ..Item::default() })).collect();
+        let entries = layouts.iter().enumerate().map(|(index, layout)| Entry::Item(Item { handle: index as i64, label: layout.name.clone(), description: (layout.id == active).then(|| crate::nls::localize_key(Some("vs/workbench/contrib/namedLayouts/browser/namedLayouts.contribution#activeLayout"), "Active").into_owned()), glyph: Some(Glyph::Icon("layout")), ..Item::default() })).collect();
         let mut input = QuickInput::new(0, Kind::QuickPick);
         input.placeholder = Some(placeholder.to_owned());
         input.set_items(entries);

@@ -10,7 +10,7 @@ use serde_json::Value;
 
 use crate::commands::Outcome;
 use crate::keybindings::{OS, Os};
-use crate::quick_input::{Entry, Item, Kind, QuickInput, path_label};
+use crate::quick_input::{Entry, Glyph, Item, Kind, QuickInput, path_label};
 
 use super::Workbench;
 
@@ -37,7 +37,7 @@ impl Workbench {
         let active_folder = active.as_ref().and_then(|file| file.parent().map(Path::to_path_buf));
         if let Some(workspace) = self.workspace().filter(|workspace| workspace.folders.len() > 1).cloned() {
             let items = workspace.folders.iter().enumerate().map(|(index, folder)| {
-                Entry::Item(Item { handle: index as i64, label: folder.name.clone(), description: Some(path_label(folder.fs_path(), Some(&workspace))), ..Item::default() })
+                Entry::Item(Item { handle: index as i64, label: folder.name.clone(), description: Some(path_label(folder.fs_path(), Some(&workspace))), glyph: Some(Glyph::Icon("folder")), ..Item::default() })
             });
             let mut input = QuickInput::new(0, Kind::QuickPick);
             input.placeholder = Some(crate::nls::localize_key(Some("vs/workbench/contrib/externalTerminal/electron-browser/externalTerminal.contribution#selectWorkspace"), "Select workspace folder").into_owned());

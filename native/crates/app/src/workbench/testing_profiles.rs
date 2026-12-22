@@ -8,7 +8,7 @@ use super::Workbench;
 use crate::commands::Outcome;
 use crate::main_thread_quick_open::Owner;
 use crate::menus::{MenuAction, MenuId, menu_actions};
-use crate::quick_input::{Entry, Item, Kind, QuickInput};
+use crate::quick_input::{Entry, Glyph, Item, Kind, QuickInput};
 use crate::testing::{GROUP_COVERAGE, GROUP_DEBUG, GROUP_RUN, Profile};
 
 /// testProfileService.ts `userDefaults`: `{ [controllerId]: { [profileId]: isDefault } }` in the workspace.
@@ -143,7 +143,7 @@ impl Workbench {
                     entries.push(Entry::Separator(super::testing_continuous::group_name(profile.group)));
                 }
                 let picked = selected.is_some_and(|selected| selected.iter().any(|chosen| chosen.controller_id == profile.controller_id && chosen.profile_id == profile.profile_id));
-                entries.push(Entry::Item(Item { handle: profiles.len() as i64, label: profile.label.clone(), description: description.clone(), picked, ..Item::default() }));
+                entries.push(Entry::Item(Item { handle: profiles.len() as i64, label: profile.label.clone(), description: description.clone(), picked, glyph: Some(Glyph::Icon("beaker")), ..Item::default() }));
                 profiles.push(profile.clone());
             }
         }

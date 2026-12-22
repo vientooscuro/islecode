@@ -47,6 +47,7 @@ pub(crate) mod page_wheel;
 pub(crate) mod path_cache;
 pub(crate) mod pointer;
 pub(crate) mod press;
+pub(crate) mod pressed_control;
 pub(crate) mod retained;
 pub(crate) mod rounded_clip;
 pub(crate) mod rounded_clip_scene;

@@ -18,7 +18,7 @@ use crate::commands::Outcome;
 use crate::editor::{Indentation, OpenEditor};
 use crate::languages::Languages;
 use crate::main_thread_quick_open::Owner;
-use crate::quick_input::{Entry, Event, Item, Kind, QuickInput};
+use crate::quick_input::{Entry, Event, Glyph, Item, Kind, QuickInput};
 use crate::workbench::editor_options::TAB_FOCUS_MODE;
 
 /// `changeEditorIndentation${targetWindowId}` of the main window, whose `vscodeWindowId` is 1.
@@ -60,6 +60,22 @@ const INDENTATION_ACTIONS: [(&str, &str, &str); 7] = [
     ("editor.action.indentationToTabs", "Convert Indentation to Tabs", "vs/editor/contrib/indentation/browser/indentation#indentationToTabs"),
     ("editor.action.trimTrailingWhitespace", "Trim Trailing Whitespace", "vs/editor/contrib/linesOperations/browser/linesOperations#lines.trimTrailingWhitespace"),
 ];
+
+fn indentation_glyph(command: &str) -> Glyph {
+    match command {
+        "editor.action.indentUsingSpaces" => Glyph::Tinted("whitespace", "charts.blue"),
+        "editor.action.indentUsingTabs" => Glyph::Tinted("keyboard-tab", "charts.purple"),
+        "editor.action.changeTabDisplaySize" => Glyph::Icon("symbol-ruler"),
+        "editor.action.detectIndentation" => Glyph::Icon("wand"),
+        "editor.action.trimTrailingWhitespace" => Glyph::Tinted("clear-all", "charts.red"),
+        _ => Glyph::Tinted("arrow-swap", "charts.green"),
+    }
+}
+
+/// Unicode, or the letters of one region.
+fn encoding_glyph(id: &str) -> Glyph {
+    if id.starts_with("utf") { Glyph::Icon("globe") } else { Glyph::Icon("case-sensitive") }
+}
 
 impl Workbench {
     pub(super) fn register_editor_status_commands(&mut self) {
@@ -163,7 +179,7 @@ impl Workbench {
         if !editor.text_model().content_provided && self.readonly(&editor.document().scheme, &editor.document().path).is_some() {
             return self.show_label_pick(&crate::nls::localize_key(Some("vs/workbench/browser/parts/editor/editorStatus#noWritableCodeEditor"), NOT_WRITABLE), window, cx);
         }
-        let mut rows: Vec<(Entry, StatusPick)> = INDENTATION_ACTIONS.iter().map(|(id, label, key)| (Entry::Item(label_item(&crate::nls::localize_key(Some(key), label))), StatusPick::Command(id))).collect();
+        let mut rows: Vec<(Entry, StatusPick)> = INDENTATION_ACTIONS.iter().map(|(id, label, key)| (Entry::Item(Item { glyph: Some(indentation_glyph(id)), ..label_item(&crate::nls::localize_key(Some(key), label)) }), StatusPick::Command(id))).collect();
         rows.insert(3, (Entry::Separator(Some(crate::nls::localize_key(Some("vs/workbench/browser/parts/editor/editorStatus#indentConvert"), "convert file").into_owned())), StatusPick::Nothing));
         rows.insert(0, (Entry::Separator(Some(crate::nls::localize_key(Some("vs/workbench/browser/parts/editor/editorStatus#indentView"), "change view").into_owned())), StatusPick::Nothing));
         let mut input = QuickInput::new(0, Kind::QuickPick);
@@ -185,7 +201,7 @@ impl Workbench {
                     (false, true) => Some(crate::nls::localize_key(Some("vs/editor/contrib/indentation/browser/indentation#currentTabSize"), "Current Tab Size").into_owned()),
                     (false, false) => None,
                 };
-                let item = Item { description, ..label_item(&size.to_string()) };
+                let item = Item { description, picked: size == current, ..label_item(&size.to_string()) };
                 (Entry::Item(item), StatusPick::TabSize { size, insert_spaces, display_only })
             })
             .collect();
@@ -205,7 +221,11 @@ impl Workbench {
             return self.show_label_pick(&crate::nls::localize_key(Some("vs/workbench/browser/parts/editor/editorStatus#noWritableCodeEditor"), NOT_WRITABLE), window, cx);
         }
         let selected = if editor.document().eol == "\n" { 0 } else { 1 };
-        let rows = vec![(Entry::Item(label_item(&crate::nls::localize_key(Some("vs/workbench/browser/parts/editor/editorStatus#endOfLineLineFeed"), "LF"))), StatusPick::Eol(0)), (Entry::Item(label_item(&crate::nls::localize_key(Some("vs/workbench/browser/parts/editor/editorStatus#endOfLineCarriageReturnLineFeed"), "CRLF"))), StatusPick::Eol(1))];
+        let ending = |index: u64, key: &str, label: &str, glyph| (Entry::Item(Item { picked: index == selected as u64, glyph: Some(glyph), ..label_item(&crate::nls::localize_key(Some(key), label)) }), StatusPick::Eol(index));
+        let rows = vec![
+            ending(0, "vs/workbench/browser/parts/editor/editorStatus#endOfLineLineFeed", "LF", Glyph::Tinted("arrow-down", "charts.blue")),
+            ending(1, "vs/workbench/browser/parts/editor/editorStatus#endOfLineCarriageReturnLineFeed", "CRLF", Glyph::Tinted("newline", "charts.purple")),
+        ];
         let mut input = QuickInput::new(0, Kind::QuickPick);
         input.placeholder = Some(crate::nls::localize_key(Some("vs/workbench/browser/parts/editor/editorStatus#pickEndOfLine"), "Select End of Line Sequence").into_owned());
         let id = self.show_status_picker(input, rows, window, cx);
@@ -222,17 +242,17 @@ impl Workbench {
         let mut rows = Vec::new();
         // Auto Detect only for a document with text.
         if document.lines.len() > 1 || !document.lines[0].is_empty() {
-            rows.push((Entry::Item(label_item(&crate::nls::localize_key(Some("vs/workbench/browser/parts/editor/editorStatus#autoDetect"), "Auto Detect"))), StatusPick::AutoDetectLanguage));
+            rows.push((Entry::Item(Item { glyph: Some(Glyph::Icon("wand")), ..label_item(&crate::nls::localize_key(Some("vs/workbench/browser/parts/editor/editorStatus#autoDetect"), "Auto Detect")) }), StatusPick::AutoDetectLanguage));
         }
         // An untitled document without an associated file has no settings to configure (e.g. "Untitled-1").
         if document.scheme != "untitled" || editor.text_model().associated_file {
-            rows.push((Entry::Item(label_item(&crate::nls::localize_args("vs/workbench/browser/parts/editor/editorStatus#configureAssociationsExt", "Configure File Association for '{0}'...", &[&association_name(&document.path)]))), StatusPick::ConfigureFileAssociation));
-            rows.push((Entry::Item(label_item(&crate::nls::localize_args("vs/workbench/browser/parts/editor/editorStatus#configureModeSettings", "Configure '{0}' language based settings...", &[&current_name]))), StatusPick::ConfigureLanguageSettings));
+            rows.push((Entry::Item(Item { glyph: Some(Glyph::Icon("link")), ..label_item(&crate::nls::localize_args("vs/workbench/browser/parts/editor/editorStatus#configureAssociationsExt", "Configure File Association for '{0}'...", &[&association_name(&document.path)])) }), StatusPick::ConfigureFileAssociation));
+            rows.push((Entry::Item(Item { glyph: Some(Glyph::Icon("settings-gear")), ..label_item(&crate::nls::localize_args("vs/workbench/browser/parts/editor/editorStatus#configureModeSettings", "Configure '{0}' language based settings...", &[&current_name])) }), StatusPick::ConfigureLanguageSettings));
         }
         rows.push((Entry::Separator(Some(crate::nls::localize_key(Some("vs/workbench/browser/parts/editor/editorStatus#languagesPicks"), "languages (identifier)").into_owned())), StatusPick::Nothing));
         for (name, id) in self.languages.sorted_names() {
             let description = if name == current_name { crate::nls::localize_args("vs/workbench/browser/parts/editor/editorStatus#languageDescription", "({0}) - Configured Language", &[&id]) } else { crate::nls::localize_args("vs/workbench/browser/parts/editor/editorStatus#languageDescriptionConfigured", "({0})", &[&id]) };
-            let item = Item { description: Some(description), language_icon: Some(id.to_string()), ..label_item(name) };
+            let item = Item { description: Some(description), language_icon: Some(id.to_string()), picked: name == current_name, ..label_item(name) };
             rows.push((Entry::Item(item), StatusPick::Language(id.to_string())));
         }
         let mut input = QuickInput::new(0, Kind::QuickPick);
@@ -270,7 +290,11 @@ impl Workbench {
         if editor.document().scheme == "untitled" {
             return self.show_encoding_picker(false, window, cx);
         }
-        let rows = vec![(Entry::Item(label_item(&crate::nls::localize_key(Some("vs/workbench/browser/parts/editor/editorStatus#reopenWithEncoding"), "Reopen with Encoding"))), StatusPick::EncodingAction { reopen: true }), (Entry::Item(label_item(&crate::nls::localize_key(Some("vs/workbench/browser/parts/editor/editorStatus#saveWithEncoding"), "Save with Encoding"))), StatusPick::EncodingAction { reopen: false })];
+        let action = |reopen: bool, key: &str, label: &str, icon| (Entry::Item(Item { glyph: Some(Glyph::Icon(icon)), ..label_item(&crate::nls::localize_key(Some(key), label)) }), StatusPick::EncodingAction { reopen });
+        let rows = vec![
+            action(true, "vs/workbench/browser/parts/editor/editorStatus#reopenWithEncoding", "Reopen with Encoding", "refresh"),
+            action(false, "vs/workbench/browser/parts/editor/editorStatus#saveWithEncoding", "Save with Encoding", "save"),
+        ];
         let mut input = QuickInput::new(0, Kind::QuickPick);
         input.placeholder = Some(crate::nls::localize_key(Some("vs/workbench/browser/parts/editor/editorStatus#pickAction"), "Select Action").into_owned());
         input.match_on_detail = true;
@@ -296,13 +320,13 @@ impl Workbench {
         let mut rows: Vec<(Entry, StatusPick)> = sorted
             .iter()
             .map(|supported| {
-                let item = Item { description: Some(supported.id.to_string()), ..label_item(supported.label_long) };
+                let item = Item { description: Some(supported.id.to_string()), picked: supported.id == document.encoding, glyph: Some(encoding_glyph(supported.id)), ..label_item(supported.label_long) };
                 (Entry::Item(item), StatusPick::Encoding { id: supported.id.to_string(), reopen })
             })
             .collect();
         let mut active = direct.or(alias);
         if let Some(guessed) = guessed.filter(|guessed| *guessed != configured).and_then(|guessed| SUPPORTED_ENCODINGS.iter().find(|supported| supported.id == guessed)) {
-            let item = Item { description: Some(crate::nls::localize_key(Some("vs/workbench/browser/parts/editor/editorStatus#guessedEncoding"), "Guessed from content").into_owned()), ..label_item(guessed.label_long) };
+            let item = Item { description: Some(crate::nls::localize_key(Some("vs/workbench/browser/parts/editor/editorStatus#guessedEncoding"), "Guessed from content").into_owned()), glyph: Some(Glyph::Icon("lightbulb")), ..label_item(guessed.label_long) };
             rows.insert(0, (Entry::Separator(None), StatusPick::Nothing));
             rows.insert(0, (Entry::Item(item), StatusPick::Encoding { id: guessed.id.to_string(), reopen }));
             active = active.map(|index| index + 2);

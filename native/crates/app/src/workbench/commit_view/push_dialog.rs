@@ -11,7 +11,7 @@ use serde_json::Value;
 use super::{Workbench, draw::ROW_HEIGHT};
 use crate::git_command::GitRunner;
 use crate::git_commit::{Kind, Outgoing, PushRequest, PushTags, RepoPath, Repository, Target, one_line};
-use crate::quick_input::{Entry, Item, Kind as InputKind, QuickInput};
+use crate::quick_input::{Entry, Glyph, Item, Kind as InputKind, QuickInput};
 use crate::workbench::commit_check::{Stop, Surface};
 use crate::workbench::hover::HoverOptions;
 
@@ -301,7 +301,7 @@ impl Workbench {
         }
         let mut input = QuickInput::new(0, InputKind::QuickPick);
         input.placeholder = Some("Remote to Push To".to_owned());
-        input.set_items(remotes.iter().enumerate().map(|(index, remote)| Entry::Item(Item { handle: index as i64, label: remote.clone(), ..Item::default() })).collect());
+        input.set_items(remotes.iter().enumerate().map(|(index, remote)| Entry::Item(Item { handle: index as i64, label: remote.clone(), glyph: Some(Glyph::Icon("cloud")), ..Item::default() })).collect());
         let picked = self.choose(input, window, cx);
         let generation = self.commit.push.generation;
         self.await_in_window(picked, window, cx, move |workbench, picked, window, cx| {

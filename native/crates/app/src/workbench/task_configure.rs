@@ -14,7 +14,7 @@ use crate::commands::Outcome;
 use crate::editor::{Position, Selection, VerticalReveal};
 use crate::main_thread_quick_open::Owner;
 use crate::notifications::{Notification, Severity};
-use crate::quick_input::{Entry, Item, Kind, QuickInput};
+use crate::quick_input::{Entry, Glyph, Item, Kind, QuickInput};
 use crate::tasks::configuration::{CUSTOMIZED_TASK_TYPE, Task};
 use crate::workbench::editor_options::{INSERT_SPACES, TAB_SIZE};
 
@@ -82,7 +82,7 @@ impl Workbench {
                 Some(folder) => TaskPick::OpenConfig(folder),
                 None => TaskPick::OpenUserTasks,
             };
-            push_entry(&mut entries, &mut picks, Item { label: label.into(), ..Item::default() }, pick);
+            push_entry(&mut entries, &mut picks, Item { label: label.into(), glyph: Some(Glyph::Icon("file-code")), ..Item::default() }, pick);
         }
         // `QUICKOPEN_SKIP_CONFIG`: a single task is configured without the picker.
         if picks.len() == 1 && !needs_create_or_open && self.setting("task.quickOpen.skip") == true {

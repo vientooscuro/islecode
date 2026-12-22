@@ -21,7 +21,7 @@ use crate::input_box::InputBox;
 use crate::main_thread_quick_open::Owner;
 use crate::menus::MenuAction;
 use crate::profile_template::{self, Flags, PROFILE_EXTENSION};
-use crate::quick_input::{Entry, Event, Item, Kind, QuickInput};
+use crate::quick_input::{Entry, Event, Glyph, Item, Kind, QuickInput};
 use crate::user_data_profile::UserDataProfilesService;
 
 /// `CONFIG_NEW_WINDOW_PROFILE`.
@@ -1226,9 +1226,9 @@ const IMPORT_URL_HANDLE: i64 = 0;
 fn import_items(value: &str) -> Vec<Entry> {
     let mut items = Vec::new();
     if !value.is_empty() {
-        items.push(Entry::Item(Item { handle: IMPORT_URL_HANDLE, label: value.to_owned(), description: Some(crate::nls::localize_key(Some("vs/workbench/contrib/userDataProfile/browser/userDataProfilesEditor#import from url"), "Import from URL").into_owned()), ..Item::default() }));
+        items.push(Entry::Item(Item { handle: IMPORT_URL_HANDLE, label: value.to_owned(), description: Some(crate::nls::localize_key(Some("vs/workbench/contrib/userDataProfile/browser/userDataProfilesEditor#import from url"), "Import from URL").into_owned()), glyph: Some(Glyph::Icon("globe")), ..Item::default() }));
     }
-    items.push(Entry::Item(Item { handle: 1, label: crate::nls::localize_key(Some("vs/workbench/contrib/userDataProfile/browser/userDataProfilesEditor#import from file"), "Select File...").into_owned(), ..Item::default() }));
+    items.push(Entry::Item(Item { handle: 1, label: crate::nls::localize_key(Some("vs/workbench/contrib/userDataProfile/browser/userDataProfilesEditor#import from file"), "Select File...").into_owned(), glyph: Some(Glyph::Icon("folder-opened")), ..Item::default() }));
     items
 }
 

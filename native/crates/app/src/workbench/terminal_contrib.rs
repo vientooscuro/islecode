@@ -10,7 +10,7 @@ use super::terminal_view::TerminalInput;
 use crate::commands::Outcome;
 use crate::main_thread_quick_open::Owner;
 use crate::main_thread_status_bar::StatusEntry;
-use crate::quick_input::{Entry, Event, Item, Kind, QuickInput};
+use crate::quick_input::{Entry, Event, Glyph, Item, Kind, QuickInput};
 use crate::terminal::Recording;
 
 /// terminal.ts `defaultTerminalFontSize` on macOS.
@@ -176,9 +176,9 @@ impl Workbench {
     }
 
     fn show_signal_picker(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        let mut entries: Vec<Entry> = SIGNALS.iter().enumerate().map(|(index, (label, key, description))| Entry::Item(Item { handle: index as i64, label: (*label).into(), description: Some(crate::nls::localize_key(Some(key), description).into_owned()), ..Item::default() })).collect();
+        let mut entries: Vec<Entry> = SIGNALS.iter().enumerate().map(|(index, (label, key, description))| Entry::Item(Item { handle: index as i64, label: (*label).into(), description: Some(crate::nls::localize_key(Some(key), description).into_owned()), glyph: Some(Glyph::Icon("zap")), ..Item::default() })).collect();
         entries.push(Entry::Separator(None));
-        entries.push(Entry::Item(Item { handle: SIGNALS.len() as i64, label: crate::nls::localize_key(Some("vs/workbench/contrib/terminalContrib/sendSignal/browser/terminal.sendSignal.contribution#manualSignal"), "Manually enter signal").into_owned(), ..Item::default() }));
+        entries.push(Entry::Item(Item { handle: SIGNALS.len() as i64, label: crate::nls::localize_key(Some("vs/workbench/contrib/terminalContrib/sendSignal/browser/terminal.sendSignal.contribution#manualSignal"), "Manually enter signal").into_owned(), glyph: Some(Glyph::Icon("edit")), ..Item::default() }));
         let mut input = QuickInput::new(0, Kind::QuickPick);
         input.placeholder = Some(crate::nls::localize_key(Some("vs/workbench/contrib/terminalContrib/sendSignal/browser/terminal.sendSignal.contribution#selectSignal"), "Select signal to send to terminal process").into_owned());
         input.set_items(entries);

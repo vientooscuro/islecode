@@ -16,7 +16,7 @@ use crate::commands::Outcome;
 use crate::editor::Position;
 use crate::editor_history::EditorHistory;
 use crate::main_thread_quick_open::Owner;
-use crate::quick_input::{Button, Entry, Event, Item, Kind, QuickInput};
+use crate::quick_input::{Button, Entry, Event, Glyph, Item, Kind, QuickInput};
 
 const COMMANDS_PREFIX: &str = ">";
 const HELP_PREFIX: &str = "?";
@@ -444,6 +444,7 @@ impl Workbench {
                 buttons,
                 keybinding: keybinding.map(|item| item.keybinding.iter().map(|chord| chord.key_caps()).collect()).unwrap_or_default(),
                 label_highlights: pick.label_highlights,
+                glyph: super::popover::command_icon(&pick.id).map(Glyph::Icon),
                 tooltip: pick.tooltip,
                 ..Item::default()
             }));

@@ -553,7 +553,7 @@ fn the_islands_picker_header_is_one_aligned_row(cx: &mut TestAppContext) {
         assert_eq!(field.left() - check.right(), px(8.), "{name}");
         let last = if name == "full" { bounds("quick-input-custom", cx) } else { ok };
         assert_eq!((last.size.height, last.center().y), (ok.size.height, ok.center().y), "{name}");
-        assert_eq!([check.left() - header.left(), field.top() - header.top(), header.right() - last.right()], [px(10.); 3], "{name}: equal outer padding");
+        assert_eq!([check.left() - header.left(), field.top() - header.top(), header.right() - last.right()], [px(10.), px(2.), px(10.)], "{name}: equal outer padding, the popover adding its own at the top");
         if name == "plain" {
             assert_eq!(ok.left() - field.right(), px(8.));
             // Inside the field's 1px border.
@@ -581,7 +581,7 @@ fn quick_input_frame_time(cx: &mut TestAppContext) {
     const FRAMES: u32 = 200;
     let folder = Folder::new("picker-frame-time");
     let (workbench, cx) = window(&folder, "islands", cx);
-    let mut frame = |rows: i64, cx: &mut gpui::VisualTestContext| {
+    let frame = |rows: i64, cx: &mut gpui::VisualTestContext| {
         workbench.update_in(cx, |workbench, window, cx| {
             let id = workbench.quick_inputs.add(QuickInput::new(0, Kind::QuickPick), Owner::Session(1));
             workbench.show_quick_input(id, window, cx);

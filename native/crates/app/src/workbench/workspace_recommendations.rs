@@ -18,7 +18,7 @@ use crate::editor::{Position, Selection, VerticalReveal};
 use crate::extension_recommendations as recommendations;
 use crate::main_thread_quick_open::Owner;
 use crate::notifications::{Action, Notification, Run, Severity};
-use crate::quick_input::{Entry, Event, Item, Kind, QuickInput, path_label};
+use crate::quick_input::{Entry, Event, Glyph, Item, Kind, QuickInput, path_label};
 
 /// extensionsFileTemplate.ts `ExtensionsConfigurationInitialContent`.
 const EXTENSIONS_CONFIGURATION_INITIAL_CONTENT: &str = "{\n\t// See https://go.microsoft.com/fwlink/?LinkId=827846 to learn about workspace recommendations.\n\t// Extension identifier format: ${publisher}.${name}. Example: vscode.csharp\n\n\t// List of extensions which should be recommended for users of this workspace.\n\t\"recommendations\": [\n\t\t\n\t],\n\t// List of extensions recommended by {product} that should not be recommended for users of this workspace.\n\t\"unwantedRecommendations\": [\n\t\t\n\t]\n}";
@@ -57,7 +57,7 @@ impl Workbench {
                         .map(|(handle, (folder, _))| {
                             let parent = folder.fs_path().parent().map(|parent| path_label(parent, Some(&workspace))).unwrap_or_default();
                             let description = (parent != folder.name).then_some(parent);
-                            Entry::Item(Item { handle: handle as i64, label: folder.name.clone(), description, ..Item::default() })
+                            Entry::Item(Item { handle: handle as i64, label: folder.name.clone(), description, glyph: Some(Glyph::Icon("folder")), ..Item::default() })
                         })
                         .collect();
                     let mut input = QuickInput::new(0, Kind::QuickPick);
@@ -225,10 +225,10 @@ impl Workbench {
         if targets.len() == 1 {
             return self.notify_recommendation_write(write_recommendation(&home, &targets[0], &id, add), cx);
         }
-        let mut items: Vec<Entry> = folders.iter().enumerate().map(|(handle, (folder, _))| Entry::Item(Item { handle: handle as i64, label: folder.name.clone(), description: Some(localize_key(Some("vs/workbench/services/extensionRecommendations/common/workspaceExtensionsConfig#workspace folder"), "Workspace Folder").into()), ..Item::default() })).collect();
+        let mut items: Vec<Entry> = folders.iter().enumerate().map(|(handle, (folder, _))| Entry::Item(Item { handle: handle as i64, label: folder.name.clone(), description: Some(localize_key(Some("vs/workbench/services/extensionRecommendations/common/workspaceExtensionsConfig#workspace folder"), "Workspace Folder").into()), glyph: Some(Glyph::Icon("folder")), ..Item::default() })).collect();
         if targets.len() > folders.len() {
             items.push(Entry::Separator(None));
-            items.push(Entry::Item(Item { handle: folders.len() as i64, label: localize_key(Some("vs/workbench/services/extensionRecommendations/common/workspaceExtensionsConfig#workspace"), "Workspace").into(), ..Item::default() }));
+            items.push(Entry::Item(Item { handle: folders.len() as i64, label: localize_key(Some("vs/workbench/services/extensionRecommendations/common/workspaceExtensionsConfig#workspace"), "Workspace").into(), glyph: Some(Glyph::Icon("multiple-windows")), ..Item::default() }));
         }
         let mut input = QuickInput::new(0, Kind::QuickPick);
         input.placeholder = Some(placeholder.into());

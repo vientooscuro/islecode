@@ -12,7 +12,7 @@ use serde_json::{Map, Value, json};
 use super::Workbench;
 use super::dialog_view::{CustomDialog, DialogButton};
 use crate::commands::Outcome;
-use crate::quick_input::{Item, Kind, QuickInput};
+use crate::quick_input::{Glyph, Item, Kind, QuickInput};
 
 const STORAGE_KEY: &str = "extensions.trustedPublishers";
 const LEARN_MORE: &str = "https://aka.ms/vscode-extension-security";
@@ -71,7 +71,7 @@ impl Workbench {
             input.can_select_many = true;
             input.title = Some(localize_key(Some("vs/workbench/contrib/extensions/browser/extensions.contribution#trustedPublishers"), "Manage Trusted Extension Publishers").into());
             input.placeholder = Some(localize_key(Some("vs/workbench/contrib/extensions/browser/extensions.contribution#trustedPublishersPlaceholder"), "Choose which publishers to trust").into());
-            input.set_items(rows.iter().enumerate().map(|(handle, row)| crate::quick_input::Entry::Item(Item { handle: handle as i64, label: row.label.clone(), description: Some(row.description.clone()), picked: true, ..Item::default() })).collect());
+            input.set_items(rows.iter().enumerate().map(|(handle, row)| crate::quick_input::Entry::Item(Item { handle: handle as i64, label: row.label.clone(), description: Some(row.description.clone()), picked: true, glyph: Some(Glyph::Icon("shield")), ..Item::default() })).collect());
             let picked = workbench.choose(input, window, cx);
             cx.spawn(async move |workbench, cx| {
                 let Ok(Ok(Value::Array(picked))) = picked.await else { return };

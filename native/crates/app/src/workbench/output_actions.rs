@@ -14,7 +14,7 @@ use crate::main_thread_quick_open::Owner;
 use crate::menus::MenuAction;
 use crate::output::filter::{Level, parse_log_entries};
 use crate::output::{LOG_LEVELS, OUTPUT_SCHEME, OutputChannel, WINDOW_LOG_ID, log_level_name};
-use crate::quick_input::{Entry, Event, Item, Kind, QuickInput};
+use crate::quick_input::{Entry, Event, Glyph, Item, Kind, QuickInput};
 
 /// What accepting an item of an output channel picker does.
 #[derive(Clone, Debug)]
@@ -253,13 +253,13 @@ impl Workbench {
         let (extension, core): (Vec<&OutputChannel>, Vec<&OutputChannel>) = self.output.channels.iter().partition(|channel| channel.extension_id.is_some());
         let mut picks = OutputPicks::default();
         for channel in &extension {
-            picks.push(Item { label: channel.label.clone(), ..Item::default() }, OutputPick::Show(channel.id.clone()));
+            picks.push(Item { label: channel.label.clone(), glyph: Some(Glyph::Icon("output")), ..Item::default() }, OutputPick::Show(channel.id.clone()));
         }
         if !extension.is_empty() && !core.is_empty() {
             picks.entries.push(Entry::Separator(None));
         }
         for channel in &core {
-            picks.push(Item { label: channel.label.clone(), ..Item::default() }, OutputPick::Show(channel.id.clone()));
+            picks.push(Item { label: channel.label.clone(), glyph: Some(Glyph::Icon("output")), ..Item::default() }, OutputPick::Show(channel.id.clone()));
         }
         self.show_output_picker(&crate::nls::localize_key(Some("vs/workbench/contrib/output/browser/output.contribution#selectOutput"), "Select Output Channel"), picks, &[], window, cx);
     }

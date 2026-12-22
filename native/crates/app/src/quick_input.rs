@@ -5,6 +5,7 @@
 //! Events go out in `events`, in the order upstream fires them; the owner drains them after each call.
 
 use std::path::{Path, PathBuf};
+use std::rc::Rc;
 
 use config::workspace::Workspace;
 use gpui::Modifiers;
@@ -21,14 +22,14 @@ pub enum XcodePicker {
     Target,
 }
 
-/// How the Islands design draws a quick input that is not the centered widget (workbench/popover.rs).
+/// How the Islands design draws a quick input (workbench/popover.rs).
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub enum Look {
+    /// `Menu` with the checked out branch marked.
     Branches,
+    /// `Menu` with the initials of each project.
     Projects,
-    /// A short list of values, such as a filter of the Git log.
-    Choices,
-    /// Commands or things to attach: an icon, a name and what it does under it.
+    /// Any list and any input box: an icon, a name, and what it is after or under it.
     Menu,
     /// `Menu` for the models of an agent, over their reasoning effort.
     Models,
@@ -39,7 +40,8 @@ pub enum Look {
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub struct Popover {
     pub look: Look,
-    /// The action bar and the key of the button the popover hangs from; none centers it.
+    /// The action bar and the key of the button the popover hangs from; without one it is the control the pointer
+    /// pressed to open it (workbench/popover/placement.rs), or the middle of the window.
     pub anchor: Option<(&'static str, &'static str)>,
 }
 
@@ -114,6 +116,19 @@ pub enum Severity {
     Error,
 }
 
+/// The picture of a row that only the Islands design draws; upstream's list has none there.
+#[derive(Clone, PartialEq, Debug)]
+pub enum Glyph {
+    /// A codicon in the color of what it means (`popover::icon_tint`).
+    Icon(&'static str),
+    /// A codicon in a color of the theme.
+    Tinted(&'static str, &'static str),
+    /// The colors of the color theme with this settings id.
+    Theme(String),
+    /// Who the email belongs to.
+    Avatar(String),
+}
+
 #[derive(Clone, PartialEq, Debug)]
 pub struct Item {
     pub handle: i64,
@@ -153,6 +168,7 @@ pub struct Item {
     pub icon_color: Option<String>,
     /// `tooltip`: the row's hover, in place of the description's and the detail's.
     pub tooltip: Option<String>,
+    pub glyph: Option<Glyph>,
 }
 
 impl Default for Item {
@@ -182,6 +198,7 @@ impl Default for Item {
             italic: false,
             icon_color: None,
             tooltip: None,
+            glyph: None,
         }
     }
 }
@@ -220,6 +237,51 @@ pub struct Row {
     pub description_highlights: Matches,
     pub detail_highlights: Matches,
     pub checked: bool,
+}
+
+/// What the items of a list have in common, for the width and the columns of a popover.
+#[derive(Clone, Copy, Default, Debug, PartialEq, Eq)]
+pub struct Shape {
+    /// The letters of the longest name with its description and keys, and of the longest second line.
+    pub letters: usize,
+    pub detail_letters: usize,
+    pub pictures: bool,
+    pub buttons: usize,
+    /// Every description is a value, such as a time, not a text.
+    pub short_descriptions: bool,
+}
+
+/// A description no longer than this is a value.
+const VALUE_LETTERS: usize = 18;
+
+impl Shape {
+    fn of(items: &[Entry]) -> Shape {
+        let mut shape = Shape { short_descriptions: true, ..Shape::default() };
+        for item in items.iter().filter_map(|entry| if let Entry::Item(item) = entry { Some(item) } else { None }) {
+            let letters = |text: &Option<String>| text.as_deref().map_or(0, |text| text.chars().count());
+            let description = letters(&item.description);
+            let keys: usize = item.keybinding.iter().flatten().map(|key| key.chars().count() + 2).sum();
+            shape.letters = shape.letters.max(item.label.chars().count() + description + keys);
+            shape.detail_letters = shape.detail_letters.max(letters(&item.detail));
+            shape.pictures |= item.has_picture();
+            shape.buttons = shape.buttons.max(item.buttons.len());
+            shape.short_descriptions &= description <= VALUE_LETTERS;
+        }
+        shape
+    }
+}
+
+impl Item {
+    fn has_picture(&self) -> bool {
+        self.icon.is_some() || self.icon_path.is_some() || self.file_icon.is_some() || self.language_icon.is_some() || self.glyph.is_some() || self.label.starts_with("$(")
+    }
+}
+
+/// How many rows are checked, and whether all the rows in sight that can be are.
+#[derive(Clone, Copy, Default, Debug, PartialEq, Eq)]
+pub struct Tally {
+    pub checked: usize,
+    pub all: bool,
 }
 
 /// An item of one `items` assignment; a new assignment makes new items, as new objects upstream.
@@ -278,11 +340,18 @@ pub struct QuickInput {
     /// The modifiers held at the last change, to tell which one a change released.
     pub held_modifiers: Modifiers,
     pub buttons: Vec<Button>,
-    items: Vec<Entry>,
+    // Shared: each frame draws from a copy of the input, which must not copy its lists.
+    items: Rc<Vec<Entry>>,
     generation: u64,
     /// The list's elements and the order it shows the visible ones in.
-    pub rows: Vec<Row>,
-    pub order: Vec<usize>,
+    pub rows: Rc<Vec<Row>>,
+    pub order: Rc<Vec<usize>>,
+    /// Counts the changes of `rows` and `order`, for what is measured from them.
+    pub revision: u64,
+    pub shape: Shape,
+    pub tally: Tally,
+    /// Something was typed since the input showed: a short list then has its field.
+    pub typed: bool,
     pub focused: Option<usize>,
     list_selection: Vec<usize>,
     should_loop: bool,
@@ -339,10 +408,14 @@ impl QuickInput {
             quick_navigate: Vec::new(),
             held_modifiers: Modifiers::default(),
             buttons: Vec::new(),
-            items: Vec::new(),
+            items: Rc::default(),
             generation: 0,
-            rows: Vec::new(),
-            order: Vec::new(),
+            rows: Rc::default(),
+            order: Rc::default(),
+            revision: 0,
+            shape: Shape::default(),
+            tally: Tally::default(),
+            typed: false,
             focused: None,
             list_selection: Vec::new(),
             should_loop: true,
@@ -363,7 +436,8 @@ impl QuickInput {
     }
 
     pub fn set_items(&mut self, items: Vec<Entry>) {
-        self.items = items;
+        self.shape = Shape::of(&items);
+        self.items = Rc::new(items);
         self.items_updated = true;
         self.list_updates += 1;
         self.update();
@@ -372,7 +446,7 @@ impl QuickInput {
     /// `TriggerAction.REMOVE_ITEM` of pickerQuickAccess.ts: the items without it, the other active items kept.
     pub fn remove_item(&mut self, handle: i64) {
         let active: Vec<i64> = self.active_handles().into_iter().filter(|active| *active != handle).collect();
-        self.items.retain(|entry| !matches!(entry, Entry::Item(item) if item.handle == handle));
+        Rc::make_mut(&mut self.items).retain(|entry| !matches!(entry, Entry::Item(item) if item.handle == handle));
         self.items_updated = true;
         self.update();
         self.set_active_items(&active);
@@ -427,6 +501,7 @@ impl QuickInput {
         let before = self.input_box.value.clone();
         edit(&mut self.input_box);
         if self.input_box.value != before {
+            self.typed = true;
             self.value_changed();
         }
     }
@@ -446,9 +521,11 @@ impl QuickInput {
             return;
         }
         self.visible = true;
+        self.typed = false;
         // The controller empties the list for the input it shows; the items come back when they are set again.
-        self.rows.clear();
-        self.order.clear();
+        self.rows = Rc::default();
+        self.order = Rc::default();
+        self.revision += 1;
         self.focused = None;
         // quickInputController.ts `show` ends with `inputBox.setFocus()`.
         self.list_focused = false;
@@ -471,13 +548,18 @@ impl QuickInput {
         !self.title_text().is_empty() || self.buttons.iter().any(|button| button.location.is_none_or(|location| location <= 1))
     }
 
-    /// The title bar text: `getTitle()`, the title with its step.
-    pub fn title_text(&self) -> String {
-        let steps = match (self.step, self.total_steps) {
+    /// `getSteps()`: `1/3`, or the step alone.
+    pub fn steps_text(&self) -> String {
+        match (self.step, self.total_steps) {
             (Some(step), Some(total)) => crate::nls::localize_args("vs/platform/quickinput/browser/quickInput#quickInput.steps", "{0}/{1}", &[&step.to_string(), &total.to_string()]),
             (Some(step), None) => step.to_string(),
             _ => String::new(),
-        };
+        }
+    }
+
+    /// The title bar text: `getTitle()`, the title with its step.
+    pub fn title_text(&self) -> String {
+        let steps = self.steps_text();
         match (self.title.as_deref().filter(|title| !title.is_empty()), steps.is_empty()) {
             (Some(title), false) => format!("{title} ({steps})"),
             (Some(title), true) => title.to_owned(),
@@ -615,7 +697,7 @@ impl QuickInput {
         let Some(row) = self.focused else { return };
         let all_checked = self.rows[row].hidden || !self.rows[row].item.pickable || self.rows[row].checked;
         if self.rows[row].item.pickable && self.rows[row].checked != !all_checked {
-            self.rows[row].checked = !all_checked;
+            self.rows_mut()[row].checked = !all_checked;
             self.on_checked_change();
         }
     }
@@ -626,7 +708,8 @@ impl QuickInput {
         self.list_focused = false;
         if self.can_select_many {
             if self.rows[row].item.pickable {
-                self.rows[row].checked = !self.rows[row].checked;
+                let checked = &mut self.rows_mut()[row].checked;
+                *checked = !*checked;
                 self.on_checked_change();
             }
             return;
@@ -641,14 +724,29 @@ impl QuickInput {
     pub fn toggle_all(&mut self) {
         let visible: Vec<usize> = self.order.iter().copied().filter(|row| self.rows[*row].item.pickable).collect();
         let check = !visible.iter().all(|row| self.rows[*row].checked);
+        let rows = self.rows_mut();
         for row in visible {
-            self.rows[row].checked = check;
+            rows[row].checked = check;
         }
         self.on_checked_change();
     }
 
+    /// Every change of the rows goes through here, so what is measured from them follows.
+    fn rows_mut(&mut self) -> &mut [Row] {
+        self.revision += 1;
+        Rc::<Vec<Row>>::make_mut(&mut self.rows)
+    }
+
+    fn count_checked(&mut self) {
+        if self.can_select_many {
+            let mut pickable = self.order.iter().map(|row| &self.rows[*row]).filter(|row| row.item.pickable).peekable();
+            let any = pickable.peek().is_some();
+            self.tally = Tally { all: any && pickable.all(|row| row.checked), checked: self.rows.iter().filter(|row| row.checked).count() };
+        }
+    }
+
     pub fn checked_count(&self) -> usize {
-        self.rows.iter().filter(|row| row.checked).count()
+        self.tally.checked
     }
 
     /// `update()`: pushes the model's pending changes into the list. Owners call it after setting fields.
@@ -702,7 +800,7 @@ impl QuickInput {
             let rows = self.current_rows(&self.selected_items);
             if self.can_select_many {
                 let mut changed = false;
-                for (index, row) in self.rows.iter_mut().enumerate() {
+                for (index, row) in self.rows_mut().iter_mut().enumerate() {
                     let checked = rows.contains(&index);
                     changed |= row.checked != checked;
                     row.checked = checked;
@@ -719,6 +817,7 @@ impl QuickInput {
         if self.hide_input && self.can_select_many {
             self.focus(Focus::First, 0);
         }
+        self.count_checked();
     }
 
     fn try_select_first(&mut self) {
@@ -736,7 +835,7 @@ impl QuickInput {
         let mut section = 0;
         let mut section_label = None;
         let mut section_header = None;
-        for entry in &self.items {
+        for entry in self.items.iter() {
             match entry {
                 Entry::Separator(label) => {
                     section += 1;
@@ -763,16 +862,18 @@ impl QuickInput {
                 }),
             }
         }
-        self.rows = rows;
-        self.order = (0..self.rows.len()).collect();
+        self.order = Rc::new((0..rows.len()).collect());
+        self.rows = Rc::new(rows);
         self.place_separators(false);
     }
 
     /// Puts each section's separator above its first visible row; a label-sorted list shows none.
     fn place_separators(&mut self, sorted: bool) {
         let mut previous_section = None;
-        for at in 0..self.order.len() {
-            let row = &mut self.rows[self.order[at]];
+        let order = self.order.clone();
+        let rows = self.rows_mut();
+        for at in order.iter() {
+            let row = &mut rows[*at];
             let first_of_section = !sorted && row.section > 0 && previous_section != Some(row.section);
             row.header = row.section_header.clone().filter(|_| first_of_section);
             row.separator = (first_of_section && row.header.is_none()).then(|| row.section_label.clone().unwrap_or_default());
@@ -788,16 +889,17 @@ impl QuickInput {
         let query_with_whitespace = query;
         let query = query.trim();
         if query.is_empty() || !(self.match_on_label || self.match_on_description || self.match_on_detail) {
-            for row in &mut self.rows {
+            for row in self.rows_mut() {
                 row.label_highlights.clear();
                 row.description_highlights.clear();
                 row.detail_highlights.clear();
                 row.hidden = false;
             }
         } else {
-            for row in &mut self.rows {
+            let (on_label, contiguous, on_description, on_detail) = (self.match_on_label, self.match_on_label_contiguous, self.match_on_description, self.match_on_detail);
+            for row in self.rows_mut() {
                 let label = filters::parse_label_with_icons(&row.item.label);
-                let label_highlights = match (self.match_on_label, self.match_on_label_contiguous) {
+                let label_highlights = match (on_label, contiguous) {
                     (false, _) => None,
                     (true, false) => filters::matches_fuzzy_icon_aware(query, &label),
                     (true, true) => filters::matches_contiguous_icon_aware(query_with_whitespace, &label),
@@ -805,8 +907,8 @@ impl QuickInput {
                 let fuzzy = |enabled: bool, text: &Option<String>| {
                     enabled.then(|| filters::matches_fuzzy_icon_aware(query, &filters::parse_label_with_icons(text.as_deref().unwrap_or_default()))).flatten()
                 };
-                let description_highlights = fuzzy(self.match_on_description, &row.item.description);
-                let detail_highlights = fuzzy(self.match_on_detail, &row.item.detail);
+                let description_highlights = fuzzy(on_description, &row.item.description);
+                let detail_highlights = fuzzy(on_detail, &row.item.detail);
                 let matched = label_highlights.is_some() || description_highlights.is_some() || detail_highlights.is_some();
                 row.label_highlights = label_highlights.unwrap_or_default();
                 row.description_highlights = description_highlights.unwrap_or_default();
@@ -814,18 +916,20 @@ impl QuickInput {
                 row.hidden = !matched && !row.item.always_show;
             }
         }
-        self.order = (0..self.rows.len()).filter(|row| !self.rows[*row].hidden).collect();
+        let mut order: Vec<usize> = (0..self.rows.len()).filter(|row| !self.rows[*row].hidden).collect();
         let sorted = self.sort_by_label && !query.is_empty();
         if sorted {
             let look_for = query.to_lowercase();
             let rows = &self.rows;
-            self.order.sort_by(|a, b| compare_entries(&rows[*a], &rows[*b], &look_for));
+            order.sort_by(|a, b| compare_entries(&rows[*a], &rows[*b], &look_for));
         }
+        self.order = Rc::new(order);
         self.place_separators(sorted);
         if self.focused.is_some_and(|row| self.rows[row].hidden) {
             self.focused = None;
             self.on_focus_change();
         }
+        self.count_checked();
         true
     }
 
@@ -886,6 +990,7 @@ impl QuickInput {
     }
 
     fn on_checked_change(&mut self) {
+        self.count_checked();
         if !self.can_select_many || !self.visible {
             return;
         }

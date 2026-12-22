@@ -8,7 +8,7 @@ use gpui::{Context, Window};
 use super::Accept;
 use crate::workbench::keyboard::ViewWhenContext;
 use crate::filters::{fuzzy_contains, matches_fuzzy_separate};
-use crate::quick_input::{Entry, Item};
+use crate::quick_input::{Entry, Glyph, Item};
 use crate::workbench::Workbench;
 use crate::workbench::debug_commands::REPL_VIEW_ID;
 use crate::workbench::debug_view::{DEBUG_CONTAINER, DEBUG_WELCOME_VIEW};
@@ -67,7 +67,7 @@ impl Workbench {
                 entries.push(Entry::Separator(Some(separator)));
                 last_container = Some(pick.container_label);
             }
-            entries.push(Entry::Item(Item { handle: accepts.len() as i64, label: pick.label, label_highlights, ..Item::default() }));
+            entries.push(Entry::Item(Item { handle: accepts.len() as i64, label: pick.label, label_highlights, glyph: Some(Glyph::Icon("layout")), ..Item::default() }));
             accepts.push(pick.accept);
         }
         if accepts.is_empty() {

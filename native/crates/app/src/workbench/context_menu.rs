@@ -86,6 +86,8 @@ pub struct ContextMenu {
     pub(super) menubar: bool,
     /// menu.ts `enableMnemonics`: the items underline their mnemonics and a mnemonic key runs its item.
     pub(super) mnemonics: bool,
+    /// What the menu hangs from: a picker that an item opens hangs from it too.
+    anchor: Bounds<Pixels>,
     pub(super) focus: FocusHandle,
     /// None when nothing had focus, as a title bar right-click in a window without editors.
     pub(super) focus_to_return: Option<FocusHandle>,
@@ -178,6 +180,7 @@ impl Workbench {
             reaction_picker: false,
             menubar: false,
             mnemonics: false,
+            anchor,
             focus,
             focus_to_return,
             shown: self.context_menus_shown,
@@ -449,6 +452,7 @@ impl Workbench {
             _ => id.clone(),
         };
         let args = menu.args.clone();
+        window.set_pressed_control(Some(menu.anchor), cx);
         let item_run = menu.item_runs.get(&id).cloned();
         if let Some(key) = menu.primary_action_storage_key.as_ref().filter(|_| menu.remember_primary_action) {
             self.workspace_storage.lock().unwrap().set(key, id.clone());

@@ -13,7 +13,7 @@ use super::terminal_view::TerminalInput;
 use crate::commands::Outcome;
 use crate::editor::TextDocument;
 use crate::main_thread_quick_open::Owner;
-use crate::quick_input::{Button, Entry, Event, Header, Item, Kind, QuickInput};
+use crate::quick_input::{Button, Entry, Event, Glyph, Header, Item, Kind, QuickInput};
 use crate::terminal::history::{self, ShellFileHistory, TerminalPersistedHistory};
 
 const REMOVE_BUTTON: i64 = 0;
@@ -182,7 +182,7 @@ impl Workbench {
                 _ => {}
             }
             let buttons = if command.output.is_empty() { Vec::new() } else { vec![button(OUTPUT_BUTTON, "output", &crate::nls::localize_key(Some("vs/workbench/contrib/terminalContrib/history/browser/terminalRunRecentQuickPick#viewCommandOutput"), "View Command Output"))] };
-            entries.push(Entry::Item(Item { handle: picks.len() as i64, id: Some(command.timestamp.to_string()), label: format_label(&label), description: Some(description.trim().to_owned()).filter(|description| !description.is_empty()), buttons, ..Item::default() }));
+            entries.push(Entry::Item(Item { handle: picks.len() as i64, id: Some(command.timestamp.to_string()), label: format_label(&label), description: Some(description.trim().to_owned()).filter(|description| !description.is_empty()), buttons, glyph: Some(Glyph::Icon("terminal")), ..Item::default() }));
             picks.push(RecentPick { raw_label: label.clone(), command: Some(index), previous_session: false });
             seen.push(label);
         }
@@ -230,7 +230,7 @@ impl Workbench {
             entries.push(Entry::Separator(Some(crate::nls::localize_key(Some("vs/workbench/contrib/terminal/common/terminalStrings#currentSessionCategory"), "current session").into_owned())));
             for cwd in instance.cwds.iter().rev() {
                 seen.push(cwd.clone());
-                entries.push(Entry::Item(Item { handle: picks.len() as i64, label: cwd.clone(), ..Item::default() }));
+                entries.push(Entry::Item(Item { handle: picks.len() as i64, label: cwd.clone(), glyph: Some(Glyph::Icon("folder")), ..Item::default() }));
                 picks.push(RecentPick { raw_label: cwd.clone(), command: None, previous_session: false });
             }
         }
@@ -378,7 +378,7 @@ fn push_section(entries: &mut Vec<Entry>, picks: &mut Vec<RecentPick>, separator
     }
     entries.push(separator);
     for (raw_label, buttons, previous_session) in section {
-        entries.push(Entry::Item(Item { handle: picks.len() as i64, label: format_label(&raw_label), buttons, ..Item::default() }));
+        entries.push(Entry::Item(Item { handle: picks.len() as i64, label: format_label(&raw_label), buttons, glyph: Some(Glyph::Icon("history")), ..Item::default() }));
         picks.push(RecentPick { raw_label, command: None, previous_session });
     }
 }

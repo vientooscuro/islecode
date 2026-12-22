@@ -21,7 +21,7 @@ use crate::git_log::actions::{Continuation, Operation, Outcome, Place, PushPlan,
 use crate::git_log::{self, Commit, Oid, RefKind, Repository, short_name};
 use crate::menus::MenuAction;
 use crate::notifications::{Action, Notification, Run, Severity};
-use crate::quick_input::{Entry, Item, Kind, QuickInput};
+use crate::quick_input::{Entry, Glyph, Item, Kind, QuickInput};
 
 const UNDO: &str = "rscode.git.undo";
 const PUSH: &str = "rscode.git.push";
@@ -598,7 +598,7 @@ impl Workbench {
     fn reset_git_branch(&mut self, id: Oid, window: &mut Window, cx: &mut Context<Self>) {
         let mut input = QuickInput::new(0, Kind::QuickPick);
         input.placeholder = Some(format!("Reset the current branch to {}", id.short()));
-        input.set_items(ResetMode::ALL.iter().enumerate().map(|(handle, mode)| Entry::Item(Item { handle: handle as i64, label: mode.label().to_owned(), description: Some(mode.description().to_owned()), ..Item::default() })).collect());
+        input.set_items(ResetMode::ALL.iter().enumerate().map(|(handle, mode)| Entry::Item(Item { handle: handle as i64, label: mode.label().to_owned(), description: Some(mode.description().to_owned()), glyph: Some(Glyph::Icon("discard")), ..Item::default() })).collect());
         let picked = self.choose(input, window, cx);
         let asked = self.git.place();
         cx.spawn_in(window, async move |workbench, cx| {

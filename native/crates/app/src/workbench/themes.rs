@@ -14,7 +14,7 @@ use crate::command_palette::locale_compare;
 use crate::commands::Outcome;
 use crate::main_thread_quick_open::Owner;
 use crate::nls::{localize_args, localize_key};
-use crate::quick_input::{Button, Entry, Event, Item, Kind, QuickInput};
+use crate::quick_input::{Button, Entry, Event, Glyph, Item, Kind, QuickInput};
 use crate::theme::{ColorThemeEntry, ThemeKind};
 
 const COLOR_THEME_SETTING: &str = "workbench.colorTheme";
@@ -176,8 +176,11 @@ impl Workbench {
         };
         let mut input = QuickInput::new(0, Kind::QuickPick);
         input.placeholder = Some(placeholder.into_owned());
-        input.set_items(themes.iter().enumerate().map(|(handle, (_, label))| Entry::Item(Item { handle: handle as i64, label: label.clone(), ..Item::default() })).collect());
-        let picks = themes.into_iter().map(|(id, _)| id).collect();
+        input.set_items(themes.iter().enumerate().map(|(handle, (id, label))| Entry::Item(Item { handle: handle as i64, label: label.clone(), glyph: (theme_type == ThemeType::Color).then(|| Glyph::Theme(id.clone())), ..Item::default() })).collect());
+        let picks: Vec<String> = themes.into_iter().map(|(id, _)| id).collect();
+        if theme_type == ThemeType::Color {
+            self.load_theme_swatches(&picks, cx);
+        }
         let color_target = (theme_type == ThemeType::Color).then(|| (ColorThemeSetting::read(&self.settings.lock().unwrap(), self.host_colors), window.window_handle()));
         let picker = ColorThemePicker { theme_type, color_target, current, picks, completed: false, preview: None };
         let id = self.quick_inputs.add(input, Owner::ColorThemes(picker));
@@ -211,6 +214,27 @@ impl Workbench {
             Ok(_) => {}
             Err(error) => eprintln!("writing {PRODUCT_ICON_THEME_SETTING}: {error}"),
         }
+    }
+
+    /// Reads the colors `popover::glyph` shows beside the color themes, in the background: each is a file or more.
+    fn load_theme_swatches(&mut self, ids: &[String], cx: &mut Context<Self>) {
+        if !self.islands_layout() {
+            return;
+        }
+        let missing: Vec<String> = ids.iter().filter(|id| !self.quick_inputs.swatches.contains_key(*id)).cloned().collect();
+        if missing.is_empty() {
+            return;
+        }
+        let extensions = self.extensions.clone();
+        let read = cx.background_executor().spawn(async move { missing.into_iter().filter_map(|id| crate::theme::load_theme(&extensions, &id).ok().map(|theme| (id, theme_swatch(&theme)))).collect::<Vec<_>>() });
+        cx.spawn(async move |workbench, cx| {
+            let swatches = read.await;
+            let _ = workbench.update(cx, |workbench, cx| {
+                workbench.quick_inputs.swatches.extend(swatches);
+                workbench.redraw_quick_input(cx);
+            });
+        })
+        .detach();
     }
 
     /// The `selectIconTheme` action: None first, then the installed file icon themes, the current one focused.
@@ -278,6 +302,7 @@ impl Workbench {
         let dark = default(PREFERRED_DARK, DEFAULT_DARK);
         drop(settings);
         let (entries, picks) = color_theme_entries(&self.color_themes, target, &light, &dark);
+        self.load_theme_swatches(&picks, cx);
         let current = self.theme.settings_id.clone();
         let mut input = QuickInput::new(0, Kind::QuickPick);
         let (key, title) = match target {
@@ -525,6 +550,7 @@ fn color_theme_entries(themes: &[ColorThemeEntry], target: &str, default_light: 
                 handle: picks.len() as i64,
                 label: theme.label.clone(),
                 description: theme_description(theme, default),
+                glyph: Some(Glyph::Theme(theme.settings_id.clone())),
                 buttons: vec![manage_extension_button()],
                 ..Item::default()
             }));
@@ -572,6 +598,12 @@ fn product_icon_theme_entries(themes: &[crate::product_icons::ProductIconThemeEn
         picks.push(theme.settings_id.clone());
     }
     (entries, picks)
+}
+
+/// The background of the editor, and what a color theme sets apart on it.
+fn theme_swatch(theme: &crate::theme::Theme) -> [gpui::Rgba; 4] {
+    let color = |keys: &[&str]| keys.iter().find_map(|key| theme.color(key)).unwrap_or(gpui::transparent_black().into());
+    [color(&["editor.background"]), color(&["textLink.foreground", "focusBorder"]), color(&["terminal.ansiGreen", "charts.green"]), color(&["terminal.ansiMagenta", "charts.purple"])]
 }
 
 fn is_pinned(theme: &ColorThemeEntry, default: Option<&str>) -> bool {

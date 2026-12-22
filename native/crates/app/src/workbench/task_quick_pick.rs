@@ -14,7 +14,7 @@ use crate::commands::Outcome;
 use crate::dialog;
 use crate::main_thread_quick_open::Owner;
 use crate::notifications::{Notification, Severity};
-use crate::quick_input::{Button, Entry, Event, Item, Kind, QuickInput};
+use crate::quick_input::{Button, Entry, Event, Glyph, Item, Kind, QuickInput};
 use crate::tasks::configuration::{CUSTOMIZED_TASK_TYPE, Task, USER_TASKS_GROUP_KEY};
 use crate::workbench::editor_options::{INSERT_SPACES, TAB_SIZE};
 
@@ -202,7 +202,7 @@ impl Workbench {
             for task_type in types {
                 push_entry(&mut entries, &mut picks, Item { label: format!("$(folder) {task_type}"), ..Item::default() }, TaskPick::Type(task_type));
             }
-            push_entry(&mut entries, &mut picks, Item { label: crate::nls::localize_key(Some("vs/workbench/contrib/tasks/browser/taskQuickPick#taskQuickPick.showAll"), "Show All Tasks...").into_owned(), always_show: true, ..Item::default() }, TaskPick::ShowAll);
+            push_entry(&mut entries, &mut picks, Item { label: crate::nls::localize_key(Some("vs/workbench/contrib/tasks/browser/taskQuickPick#taskQuickPick.showAll"), "Show All Tasks...").into_owned(), always_show: true, glyph: Some(Glyph::Icon("tasklist")), ..Item::default() }, TaskPick::ShowAll);
         }
         let pins = self.run_task_pins(entries, &mut picks);
         input.set_items(pins.shown(&input.input_box.value).to_vec());
@@ -235,7 +235,12 @@ impl Workbench {
             false => multi_root.then(|| task.workspace_folder.as_deref().and_then(Path::file_name).map(|name| name.to_string_lossy().into_owned())).flatten(),
         };
         let detail = (self.setting("task.quickOpen.detail") != false).then(|| task.detail.clone()).flatten();
-        Item { label: task.label.clone(), description, detail, buttons: vec![configure], ..Item::default() }
+        let glyph = match () {
+            _ if in_group(task, "build") => Glyph::Icon("tools"),
+            _ if in_group(task, "test") => Glyph::Icon("beaker"),
+            _ => Glyph::Icon("play"),
+        };
+        Item { label: task.label.clone(), description, detail, buttons: vec![configure], glyph: Some(glyph), ..Item::default() }
     }
 
     pub fn task_pick_event(&mut self, id: i64, event: Event, window: &mut Window, cx: &mut Context<Self>) {
@@ -366,10 +371,10 @@ impl Workbench {
                 let detection_types: Vec<String> = match &task_type {
                     Some(task_type) => {
                         if tasks.is_empty() {
-                            push_entry(&mut entries, &mut picks, Item { label: crate::nls::localize_args("vs/workbench/contrib/tasks/browser/taskQuickPick#TaskQuickPick.noTasksForType", "No {0} tasks found. Go back ↩", &[task_type]), always_show: true, ..Item::default() }, TaskPick::GoBack);
+                            push_entry(&mut entries, &mut picks, Item { label: crate::nls::localize_args("vs/workbench/contrib/tasks/browser/taskQuickPick#TaskQuickPick.noTasksForType", "No {0} tasks found. Go back ↩", &[task_type]), always_show: true, glyph: Some(Glyph::Icon("arrow-left")), ..Item::default() }, TaskPick::GoBack);
                         } else {
                             entries.push(Entry::Separator(None));
-                            push_entry(&mut entries, &mut picks, Item { label: crate::nls::localize_key(Some("vs/workbench/contrib/tasks/browser/taskQuickPick#TaskQuickPick.goBack"), "Go back ↩").into_owned(), always_show: true, ..Item::default() }, TaskPick::GoBack);
+                            push_entry(&mut entries, &mut picks, Item { label: crate::nls::localize_key(Some("vs/workbench/contrib/tasks/browser/taskQuickPick#TaskQuickPick.goBack"), "Go back ↩").into_owned(), always_show: true, glyph: Some(Glyph::Icon("arrow-left")), ..Item::default() }, TaskPick::GoBack);
                         }
                         vec![task_type.clone()]
                     }
@@ -477,7 +482,7 @@ impl Workbench {
         }
         if let Some((label, pick)) = extra.filter(|_| !picks.iter().all(|pick| matches!(pick, TaskPick::Nothing))) {
             entries.push(Entry::Separator(None));
-            push_entry(&mut entries, &mut picks, Item { label: label.into(), ..Item::default() }, pick);
+            push_entry(&mut entries, &mut picks, Item { label: label.into(), glyph: Some(Glyph::Icon("settings-gear")), ..Item::default() }, pick);
         }
         let mut input = QuickInput::new(0, Kind::QuickPick);
         input.placeholder = Some(placeholder.into());
@@ -619,7 +624,7 @@ impl Workbench {
         let mut entries = Vec::new();
         let mut picks = Vec::new();
         for template in crate::tasks::templates::templates() {
-            let item = Item { label: template.label.into(), detail: Some(crate::nls::localize_key(Some(template.description_key), template.description).into_owned()), ..Item::default() };
+            let item = Item { label: template.label.into(), detail: Some(crate::nls::localize_key(Some(template.description_key), template.description).into_owned()), glyph: Some(Glyph::Icon("file-code")), ..Item::default() };
             push_entry(&mut entries, &mut picks, item, TaskPick::Nothing);
         }
         input.set_items(entries);

@@ -7,7 +7,7 @@ use serde_json::{Value, json};
 use super::RefsFilter;
 use crate::commands::Outcome;
 use crate::main_thread_quick_open::Owner;
-use crate::quick_input::{Entry, Event, Item, Kind, QuickInput};
+use crate::quick_input::{Entry, Event, Glyph, Item, Kind, QuickInput};
 use crate::scm_history::HistoryItemRef;
 use crate::workbench::Workbench;
 
@@ -97,12 +97,14 @@ pub(super) fn ref_picker_items(mut refs: Vec<HistoryItemRef>, filter: &RefsFilte
             handle: ALL,
             label: crate::nls::localize_key(Some("vs/workbench/contrib/scm/browser/scmHistoryViewPane#all"), "All").into_owned(),
             description: Some(crate::nls::localize_key(Some("vs/workbench/contrib/scm/browser/scmHistoryViewPane#allHistoryItemRefs"), "All history item references").into_owned()),
+            glyph: Some(Glyph::Icon("source-control")),
             ..Item::default()
         }),
         Entry::Item(Item {
             handle: AUTO,
             label: crate::nls::localize_key(Some("vs/workbench/contrib/scm/browser/scmHistoryViewPane#auto"), "Auto").into_owned(),
             description: Some(crate::nls::localize_key(Some("vs/workbench/contrib/scm/browser/scmHistoryViewPane#currentHistoryItemRef"), "Current history item reference(s)").into_owned()),
+            glyph: Some(Glyph::Icon("git-branch")),
             ..Item::default()
         }),
     ];

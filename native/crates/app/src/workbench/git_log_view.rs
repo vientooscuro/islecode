@@ -27,7 +27,7 @@ use crate::git_command::{GitLog, GitRunner};
 use crate::git_log::actions::{Continuation, Place, Stopped, Worktree};
 use crate::git_log::{self, ChangeKind, Commit, Details, FileChange, Filter, Graph, GraphRow, Half, Oid, PAGE, Query, RefKind, Refs, Repository, Revisions, Tracking};
 use crate::input_box::InputBox;
-use crate::quick_input::{Entry, Item, Kind, Look, Popover, QuickInput};
+use crate::quick_input::{Entry, Glyph, Item, Kind, Look, Popover, QuickInput};
 use crate::theme::color_mix;
 
 mod graph;
@@ -1461,7 +1461,7 @@ impl Workbench {
                 sections.push((choices.len(), "Authors"));
                 let users: BTreeMap<&str, &Arc<str>> = self.git.log.commits.iter().map(|commit| (&*commit.author, &commit.email)).collect();
                 for (user, email) in users {
-                    choices.push((Item { label: user.to_owned(), id: Some(email.to_string()), ..Item::default() }, Choice::User(user.to_owned())));
+                    choices.push((Item { label: user.to_owned(), glyph: Some(Glyph::Avatar(email.to_string())), ..Item::default() }, Choice::User(user.to_owned())));
                 }
                 sections.push((choices.len(), ""));
                 choices.push((item("Enter Another User...", "edit"), Choice::AskUser));
@@ -1488,7 +1488,7 @@ impl Workbench {
             choices_only.push(choice);
         }
         let choices = choices_only;
-        let popover = Popover { look: Look::Choices, anchor: Some((LOG_BAR, chip.name())) };
+        let popover = Popover { look: Look::Menu, anchor: Some((LOG_BAR, chip.name())) };
         let mut input = QuickInput::new(0, Kind::QuickPick);
         input.placeholder = Some(format!("Filter the log by {}", chip.name().to_lowercase()));
         input.popover = Some(popover);

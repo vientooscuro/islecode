@@ -18,7 +18,7 @@ use super::debug_view::{BREAKPOINTS_VIEW, CALL_STACK_VIEW, DEBUG_CONTAINER, DEBU
 use super::notebook_variables::NOTEBOOK_VARIABLES_VIEW;
 use super::view_panes::{EMPTY_VIEW, FILE_VIEW, OPEN_EDITORS_VIEW, OUTLINE_VIEW, PaneContainer, SCM_CHANGES_VIEW, SCM_HISTORY_VIEW, SCM_REPOSITORIES_VIEW, TIMELINE_VIEW, ViewPane};
 use crate::commands::Outcome;
-use crate::quick_input::{Entry, Item, Kind, QuickInput};
+use crate::quick_input::{Entry, Glyph, Item, Kind, QuickInput};
 
 #[cfg(test)]
 mod tests;
@@ -675,7 +675,7 @@ impl Workbench {
             };
             entries.push(Entry::Separator(Some(location)));
             for view in shown {
-                entries.push(Entry::Item(Item { handle: views.len() as i64, label: view.name.into(), ..Item::default() }));
+                entries.push(Entry::Item(Item { handle: views.len() as i64, label: view.name.into(), glyph: Some(Glyph::Icon("layout")), ..Item::default() }));
                 views.push(view.id);
             }
         }
@@ -728,7 +728,7 @@ impl Workbench {
             if let Some(separator) = separator {
                 entries.push(Entry::Separator(Some(separator.to_string())));
             }
-            entries.push(Entry::Item(Item { handle: handle as i64, label: label.clone(), ..Item::default() }));
+            entries.push(Entry::Item(Item { handle: handle as i64, label: label.clone(), glyph: Some(Glyph::Icon("layout")), ..Item::default() }));
         }
         let destinations: Vec<Destination> = destinations.into_iter().map(|(_, _, destination)| destination).collect();
         let mut input = QuickInput::new(0, Kind::QuickPick);

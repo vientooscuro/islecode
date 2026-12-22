@@ -19,7 +19,7 @@ use crate::commands::Outcome;
 use crate::diff_editor::{CustomDiff, DIFF_EDITOR_SCHEME, Side};
 use crate::editor::{ContentChanged, OpenEditor, TextDocument, uri_value};
 use crate::main_thread_quick_open::Owner;
-use crate::quick_input::{Entry, Event, Item, Kind, QuickInput};
+use crate::quick_input::{Entry, Event, Glyph, Item, Kind, QuickInput};
 
 /// `DEFAULT_EDITOR_ASSOCIATION.id`: the text editor.
 pub(super) const TEXT_EDITOR_ID: &str = "default";
@@ -750,13 +750,13 @@ impl Workbench {
                 (false, true) => Some(crate::nls::localize_key(Some("vs/workbench/services/editor/browser/openWithEditorPicker#promptOpenWith.currentDefault"), "Default").into_owned()),
                 (false, false) => None,
             };
-            entries.push(Entry::Item(Item { handle: ids.len() as i64, label, description, detail: Some(detail), ..Item::default() }));
+            entries.push(Entry::Item(Item { handle: ids.len() as i64, label, description, detail: Some(detail), glyph: Some(Glyph::Icon("window")), ..Item::default() }));
             ids.push(id);
         }
         if !configure_default && path.extension().is_some() {
             entries.push(Entry::Separator(None));
             let label = crate::nls::localize_args("vs/workbench/services/editor/browser/openWithEditorPicker#promptOpenWith.configureDefault", "Configure default editor for '{0}'...", &[&pattern]);
-            entries.push(Entry::Item(Item { handle: ids.len() as i64, label, ..Item::default() }));
+            entries.push(Entry::Item(Item { handle: ids.len() as i64, label, glyph: Some(Glyph::Icon("settings-gear")), ..Item::default() }));
             ids.push(CONFIGURE_DEFAULT_ID.to_owned());
         }
         let basename = path.file_name().map(|name| name.to_string_lossy().into_owned()).unwrap_or_default();

@@ -10,7 +10,7 @@ use super::Workbench;
 use crate::commands::Outcome;
 use crate::extension_enablement::{Enablement, EnablementState, Identifier};
 use crate::notifications::Severity;
-use crate::quick_input::{Entry, Item, Kind, QuickInput};
+use crate::quick_input::{Entry, Glyph, Item, Kind, QuickInput};
 use crate::settings_import::{self, Import, Source, Target};
 
 /// Profile storage: the first-run offer was shown.
@@ -52,7 +52,7 @@ impl Workbench {
         let mut input = QuickInput::new(0, Kind::QuickPick);
         input.placeholder = Some("Select the editor to import from".into());
         let items = sources.iter().enumerate().map(|(handle, source)| {
-            Entry::Item(Item { handle: handle as i64, label: source.name.into(), description: Some(source.user_dir.display().to_string()), ..Item::default() })
+            Entry::Item(Item { handle: handle as i64, label: source.name.into(), description: Some(source.user_dir.display().to_string()), glyph: Some(Glyph::Icon("code")), ..Item::default() })
         });
         input.set_items(items.collect());
         let picked = self.choose(input, window, cx);
