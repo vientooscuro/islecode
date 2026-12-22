@@ -61,7 +61,7 @@ async function extension(t, file) {
 	t.after(() => context.subscriptions.forEach(item => item?.dispose?.()));
 	// Arrays made inside the extension's context have another prototype.
 	const agent = async request => JSON.parse(JSON.stringify(await registrations.get('_isle.databases.agent')(request)));
-	assert.deepEqual(await agent({ type: 'sources' }), { sources: [] });
+	assert.deepEqual(await agent({ type: 'sources' }), { sources: [], saved: [] });
 	registrations.get('rscode.databases.open')();
 	await receive({ type: 'connect', profile: { engine: 'sqlite' } });
 	await catalog;
@@ -117,7 +117,7 @@ test('an agent lists, describes and queries the connected SQLite database', asyn
 	assert.deepEqual((await running).rows, [['2']]);
 
 	await panel({ type: 'disconnect' });
-	assert.deepEqual(await agent({ type: 'sources' }), { sources: [] });
+	assert.deepEqual(await agent({ type: 'sources' }), { sources: [], saved: [] });
 	assert.match((await agent({ type: 'query', source: id, text: 'select 1', limit: 1 })).error, /no longer connected/);
 });
 
@@ -161,7 +161,7 @@ test('losing workspace trust ends pending requests', async t => {
 	options.trusted = false;
 	await registrations.get('_isle.databases.checkTrust')();
 	assert.deepEqual(await running, { error: 'Workspace trust was removed.', hint: 'Workspace trust was removed.' });
-	assert.deepEqual(await agent({ type: 'sources' }), { sources: [] });
+	assert.deepEqual(await agent({ type: 'sources' }), { sources: [], saved: [] });
 });
 
 const display = ({ columns, rows }, limit) => ({ columns, rows: rows.slice(0, limit) });
@@ -341,4 +341,26 @@ test('Ozma describes entities through their permissions and runs a FunQL select'
 	const count = calls.length;
 	assert.match((await query('delete from crm.orders')).error, /Only a SELECT/);
 	assert.equal(calls.length, count);
+});
+
+test('a PostgreSQL combine input reads in batches and stops at the short one', async () => {
+	let left = 2500;
+	class Client {
+		on() {}
+		async connect() {}
+		async end() {}
+		query(query) { return typeof query === 'string' ? Promise.resolve({ rows: [] }) : query; }
+	}
+	class Cursor {
+		// An exhausted cursor answers without its result.
+		read(count, done) {
+			assert.ok(left >= 0, 'read after the short batch');
+			const rows = Array.from({ length: Math.min(count, left) }, () => ['1']);
+			left = rows.length < count ? -1 : left - rows.length;
+			done(null, rows, { fields: [{ name: 'n', dataTypeID: 20 }] });
+		}
+		async close() {}
+	}
+	const reply = await ask({ engine: 'postgres' }, id => id === 'pg' ? { Client } : Cursor, { type: 'rows', text: 'select n from t' });
+	assert.deepEqual([reply.rows.length, reply.truncated], [2500, false]);
 });
