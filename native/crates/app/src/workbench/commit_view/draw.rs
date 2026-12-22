@@ -655,10 +655,21 @@ impl Workbench {
         self.action_bar_item(bar, command, item, cx)
     }
 
+    /// What git does now, or the check before it.
+    pub(super) fn busy_text(&self, surface: Surface, busy: Option<&'static str>, cx: &mut Context<Self>) -> Div {
+        let text = div().flex_1().min_w_0().truncate().text_color(self.color("descriptionForeground"));
+        match self.commit_check_progress(surface, cx) {
+            Some(progress) => text.child(progress),
+            None => text.children(busy),
+        }
+    }
+
     fn commit_buttons(&self, cx: &mut Context<Self>) -> Div {
         let enabled = self.can_commit();
         let amends = matches!(self.commit.amend, Amend::Last { .. });
         let (commit, push) = if amends { ("Amend Commit", "Amend Commit and Push...") } else { ("Commit", "Commit and Push...") };
+        // The side bar has no room for the check's Cancel beside the other buttons.
+        let checking = self.commit_check_progress(Surface::Commit, cx).is_some();
         self.action_bar(BUTTON_BAR, false, div(), cx)
             .h(px(50.))
             .flex_none()
@@ -667,9 +678,9 @@ impl Workbench {
             .gap(px(6.))
             .px(px(INSET))
             .child(self.commit_text_button(BUTTON_BAR, COMMIT, commit, true, enabled, cx))
-            .child(self.commit_text_button(BUTTON_BAR, COMMIT_AND_PUSH, push, false, enabled, cx))
-            .child(div().flex_1().min_w_0().truncate().text_color(self.color("descriptionForeground")).children(self.commit.busy))
-            .child(self.commit_menu_tool(BUTTON_BAR, "settings-gear", COMMIT_OPTIONS, "Commit Options", Self::show_commit_options_menu, cx))
+            .children((!checking).then(|| self.commit_text_button(BUTTON_BAR, COMMIT_AND_PUSH, push, false, enabled, cx)))
+            .child(self.busy_text(Surface::Commit, self.commit.busy, cx))
+            .children((!checking).then(|| self.commit_menu_tool(BUTTON_BAR, "settings-gear", COMMIT_OPTIONS, "Commit Options", Self::show_commit_options_menu, cx)))
     }
 
     /// The diff with its toolbar, the names of its sides and the file's own checkbox.

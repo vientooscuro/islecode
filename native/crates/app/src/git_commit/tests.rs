@@ -431,6 +431,75 @@ fn hooks_cannot_include_other_changes_or_remove_checked_files() {
     }
 }
 
+/// A formatter's tree is what the commit gets, so it is asked about while git waits.
+#[cfg(unix)]
+#[test]
+fn the_tree_of_a_hook_is_approved_before_the_commit() {
+    let repo = Repo::with("hook tree", &[("a", "before"), ("b", "before")]);
+    repo.write("a", "checked");
+    repo.hook("pre-commit", "echo formatted > a\ngit add a");
+    let request = repo.request(vec![repo.whole("a")]);
+    let asked = std::sync::Mutex::new(Vec::new());
+    let ask = |answer: bool| {
+        let approve = |tree: &str| {
+            asked.lock().unwrap().push(repo.git(&["show", &format!("{tree}:a")]));
+            answer
+        };
+        repo.repository.finish(repo.repository.prepare(&request).unwrap(), Some(&approve))
+    };
+    assert!(ask(false).unwrap_err().message.contains("stopped"));
+    assert_eq!(repo.committed("a"), "before");
+    repo.no_leftovers();
+    repo.write("a", "checked");
+    let request = repo.request(vec![repo.whole("a")]);
+    let approve = |_: &str| true;
+    let committed = repo.repository.finish(repo.repository.prepare(&request).unwrap(), Some(&approve)).unwrap();
+    assert_eq!(committed.warning, None);
+    assert_eq!(repo.committed("a"), "formatted\n");
+    assert_eq!(*asked.lock().unwrap(), ["formatted"]);
+    // An unchanged tree was asked about before git ran.
+    repo.hook("pre-commit", "true");
+    repo.write("b", "checked");
+    let request = repo.request(vec![repo.whole("b")]);
+    repo.repository.finish(repo.repository.prepare(&request).unwrap(), Some(&|_| panic!("asked again"))).unwrap();
+    repo.no_leftovers();
+}
+
+#[test]
+fn a_merge_is_compared_with_every_parent() {
+    let repo = Repo::with("merge bases", &[("a", "before")]);
+    repo.git(&["checkout", "-q", "-b", "side"]);
+    repo.write("b", "side");
+    repo.git(&["add", "-A"]);
+    repo.git(&["commit", "-q", "-m", "side"]);
+    repo.git(&["checkout", "-q", "main"]);
+    repo.write("a", "main");
+    repo.git(&["commit", "-q", "-am", "main"]);
+    repo.git(&["merge", "-q", "--no-commit", "side"]);
+    let prepared = repo.repository.prepare(&repo.request(vec![repo.whole("b")])).unwrap();
+    assert_eq!(prepared.bases, [repo.git(&["rev-parse", "main"]), repo.git(&["rev-parse", "side"])]);
+}
+
+#[test]
+fn a_push_of_all_tags_counts_the_commits_only_a_tag_has() {
+    let repo = Repo::with("tagged", &[("a", "before")]);
+    repo.git(&["remote", "add", "origin", "elsewhere"]);
+    repo.git(&["update-ref", "refs/remotes/origin/main", "HEAD"]);
+    repo.git(&["checkout", "-q", "--detach"]);
+    repo.git(&["commit", "-q", "--allow-empty", "-m", "tagged"]);
+    repo.git(&["tag", "v1"]);
+    repo.git(&["checkout", "-q", "main"]);
+    repo.git(&["commit", "-q", "--allow-empty", "-m", "second"]);
+    let outgoing = repo.repository.outgoing(None).unwrap();
+    let leaving = |tags| {
+        let request = PushRequest { branch: outgoing.branch.clone(), head: outgoing.head.clone(), target: outgoing.target.clone().unwrap(), tags, set_upstream: false, force_with_lease: false };
+        repo.repository.leaving(&request).unwrap()
+    };
+    let (main, tag) = (repo.git(&["rev-parse", "main"]), repo.git(&["rev-parse", "v1"]));
+    assert_eq!(leaving(PushTags::None), (vec![main.clone()], false));
+    assert_eq!(leaving(PushTags::All), (vec![main, tag], false));
+}
+
 #[cfg(unix)]
 #[test]
 fn a_hook_cannot_stage_an_unchecked_hunk() {

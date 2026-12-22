@@ -1,6 +1,25 @@
 #!/bin/sh
 # Installed for the duration of one commit. Old Git also needs the repository's original hook here.
 set -eu
+# A hook changed the tree after the editor checked it. The editor looks at the new one while Git holds the branch, for
+# ten minutes at most, so that an editor that is gone does not hold it for good.
+ask_about() {
+    printf '%s\n' "$1" > "$RSCODE_CHECK_DIR/asked.new"
+    mv "$RSCODE_CHECK_DIR/asked.new" "$RSCODE_CHECK_DIR/asked"
+    waited=0
+    while test ! -f "$RSCODE_CHECK_DIR/answer"; do
+        if test ! -d "$RSCODE_CHECK_DIR" || test "$waited" -ge 6000; then
+            echo "The editor did not answer." >&2
+            exit 1
+        fi
+        waited=$((waited + 1))
+        sleep 0.1
+    done
+    if test "$(cat "$RSCODE_CHECK_DIR/answer")" != yes; then
+        echo "The commit was stopped." >&2
+        exit 1
+    fi
+}
 check_commit() {
     case "$1" in
         prepared|committed) ;;
@@ -41,6 +60,9 @@ check_commit() {
                 cat "$RSCODE_CHECK_DIR/selection" "$RSCODE_CHECK_DIR/proposed" | "$RSCODE_CHECK_EDITOR" --exact git_commit::selection::verify_proposed_commit --nocapture
             else
                 cat "$RSCODE_CHECK_DIR/selection" "$RSCODE_CHECK_DIR/proposed" | "$RSCODE_CHECK_EDITOR" --verify-git-commit-selection
+            fi
+            if test "$RSCODE_CHECK_ASKS" = 1; then
+                ask_about "$tree"
             fi
         fi
         printf '%s\n' "$new" > "$RSCODE_CHECK_DIR/pending"
