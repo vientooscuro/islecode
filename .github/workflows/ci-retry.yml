@@ -1,0 +1,28 @@
+name: CI retry
+
+# GitHub drops a job that got no macOS runner within 15 minutes, and the run on main ends as cancelled without a test run.
+# Such jobs start again, at most three times. A run with a job that really failed is left alone.
+on:
+  workflow_run:
+    workflows: [CI]
+    types: [completed]
+    branches: [main]
+
+permissions:
+  actions: write
+
+jobs:
+  retry:
+    if: github.event.workflow_run.event != 'pull_request' && github.event.workflow_run.conclusion != 'success' && github.event.workflow_run.run_attempt < 4
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    steps:
+      - env:
+          GH_TOKEN: ${{ github.token }}
+          RUN: repos/${{ github.repository }}/actions/runs/${{ github.event.workflow_run.id }}
+        run: |
+          jobs=$(gh api --paginate "$RUN/jobs" --jq '.jobs[] | if .conclusion == "failure" or .conclusion == "timed_out" then "failed" elif .conclusion == "cancelled" and (.runner_name // "") == "" then "dropped" else empty end')
+          echo "${jobs:-no failed or dropped jobs}"
+          if grep -q dropped <<<"$jobs" && ! grep -q failed <<<"$jobs"; then
+            gh api -X POST "$RUN/rerun-failed-jobs"
+          fi
