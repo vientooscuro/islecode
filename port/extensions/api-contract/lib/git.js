@@ -44,13 +44,13 @@ function configure(setting) {
 	}
 }
 
-function git(cwd, args, signal) {
+function git(cwd, args, signal, extra) {
 	return new Promise((resolve, reject) => {
 		resolved ??= findGit(configured);
 		if (!resolved) {
 			throw new Error('Git was not found.');
 		}
-		execFile(resolved, [...BASE, ...args], { cwd, env: environment(), signal, timeout: 15_000, maxBuffer: 8 * 1024 * 1024, windowsHide: true }, (error, stdout) => error ? reject(error) : resolve(stdout));
+		execFile(resolved, [...BASE, ...args], { cwd, env: { ...environment(), ...extra }, signal, timeout: 15_000, maxBuffer: 8 * 1024 * 1024, windowsHide: true }, (error, stdout) => error ? reject(error) : resolve(stdout));
 	});
 }
 
@@ -78,10 +78,27 @@ async function baseOf(folder, branch, signal) {
 /** The content of a file at a commit, or nothing. */
 const show = (root, base, file, signal) => git(root, ['cat-file', 'blob', `${base}:${file}`], signal).catch(() => undefined);
 
-/** The json and yaml files under `folder` that differ from the commit, relative to it. */
+// Git compares the content of a file as old as the index, through the clean filter its attributes name: a command
+// from the repository's configuration. Every configured filter is emptied for the call.
+async function withoutFilters(folder, signal) {
+	const listed = await git(folder, ['config', '--name-only', '-z', '--get-regexp', '^filter\\.'], signal).catch(error => {
+		if (error.code === 1) {
+			return '';
+		}
+		throw error;
+	});
+	const keys = listed.split('\0').filter(Boolean);
+	if (keys.some(key => key.includes('\ufffd'))) {
+		throw new Error('A filter of this repository cannot be switched off.');
+	}
+	const names = new Set(keys.map(key => key.slice(7, key.lastIndexOf('.'))));
+	const pairs = [...names].flatMap(name => [['clean', ''], ['smudge', ''], ['process', ''], ['required', 'false']].map(([part, value]) => [`filter.${name}.${part}`, value]));
+	return Object.fromEntries([['GIT_CONFIG_COUNT', String(pairs.length)], ...pairs.flatMap(([key, value], i) => [[`GIT_CONFIG_KEY_${i}`, key], [`GIT_CONFIG_VALUE_${i}`, value]])]);
+}
+
+/** The json and yaml files under `folder` that may differ from the commit, relative to it. */
 async function changed(folder, base, signal) {
-	// Plumbing that only compares file times: a content comparison would run the clean filters of the repository's config.
-	const out = await git(folder, ['diff-index', '--name-only', '-z', '--relative', '--no-renames', '--ignore-submodules=all', '--diff-filter=M', base, '--', '*.yaml', '*.yml', '*.json'], signal);
+	const out = await git(folder, ['diff-index', '--name-only', '-z', '--relative', '--no-renames', '--ignore-submodules=all', '--diff-filter=M', base, '--', '*.yaml', '*.yml', '*.json'], signal, await withoutFilters(folder, signal));
 	return out.split('\0').filter(Boolean);
 }
 
