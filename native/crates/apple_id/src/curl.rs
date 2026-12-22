@@ -2,7 +2,12 @@
 //! through stdin: a command line is visible to every user of the machine, and a file would outlive a crash.
 
 use std::io::{Read, Write};
-use std::process::{Command, Stdio};
+use std::process::{Command, ExitStatus, Stdio};
+use std::sync::atomic::AtomicBool;
+#[cfg(unix)]
+use std::sync::atomic::Ordering;
+#[cfg(unix)]
+use std::time::Duration;
 
 use zeroize::Zeroizing;
 
@@ -11,6 +16,8 @@ use crate::{Request, Response, Transport, TransportError};
 /// Windows 10 1803 and later ship curl.exe in System32.
 const CURL: &str = if cfg!(windows) { "curl" } else { "/usr/bin/curl" };
 const MAX_ANSWER: u64 = 64 * 1024 * 1024;
+#[cfg(unix)]
+const MAX_PART_ANSWER: u64 = 1024 * 1024;
 
 /// The proxy for one URL. The default leaves curl its proxy variables.
 #[derive(Clone, Default)]
@@ -36,7 +43,8 @@ impl CurlTransport {
 
 impl Transport for CurlTransport {
     fn send(&self, request: &Request) -> Result<Response, TransportError> {
-        let config = config(request, &(self.proxy)(&request.url), self.protocol).ok_or(TransportError::Unreachable)?;
+        let mut config = config(request, &(self.proxy)(&request.url), self.protocol).ok_or(TransportError::Unreachable)?;
+        config.push_str("compressed\nmax-time = 60\n");
         // `-q` comes first, or curl reads the user's ~/.curlrc, which could log or redirect the request.
         let mut child = Command::new(CURL)
             .args(["-q", "--config", "-"])
@@ -54,19 +62,72 @@ impl Transport for CurlTransport {
             let _ = child.kill();
         }
         let status = child.wait().map_err(|_| TransportError::Interrupted)?;
-        match status.code() {
-            Some(0) => parse(&answer).ok_or(TransportError::Interrupted),
-            // The name of the proxy or the host, the connection, or TLS.
-            Some(5 | 6 | 7 | 35 | 60 | 97) => Err(TransportError::Unreachable),
-            _ => Err(TransportError::Interrupted),
-        }
+        outcome(status, &answer)
+    }
+
+    /// stdin is the part here, so the config, whose URL is signed, comes through stderr: a pipe that curl reads.
+    #[cfg(unix)]
+    fn send_part(&self, request: &Request, body: &mut (dyn Read + Send), length: u64, cancel: &AtomicBool) -> Result<Response, TransportError> {
+        let mut config = config(request, &(self.proxy)(&request.url), self.protocol).ok_or(TransportError::Unreachable)?;
+        // With the length given and no chunks curl streams stdin. A part may take long, but not stand still.
+        config.push_str("http1.1\nupload-file = \"-\"\nheader = \"Transfer-Encoding:\"\nheader = \"Expect:\"\nspeed-limit = 1\nspeed-time = 60\n");
+        option(&mut config, "header", &format!("Content-Length: {length}"));
+        let (config_reader, mut config_writer) = std::io::pipe().map_err(|_| TransportError::Unreachable)?;
+        let mut child = Command::new(CURL)
+            .args(["-q", "--config", "/dev/fd/2"])
+            .env_remove("SSLKEYLOGFILE")
+            .stdin(Stdio::piped())
+            .stdout(Stdio::piped())
+            .stderr(config_reader)
+            .spawn()
+            .map_err(|_| TransportError::Unreachable)?;
+        let _ = config_writer.write_all(config.as_bytes());
+        drop(config_writer);
+        let mut stdin = child.stdin.take().expect("piped stdin");
+        let mut stdout = child.stdout.take().expect("piped stdout");
+        std::thread::scope(|scope| {
+            // It ends with curl, which closes the pipe.
+            scope.spawn(move || std::io::copy(body, &mut stdin));
+            let answer = scope.spawn(move || {
+                let mut answer = Vec::new();
+                let _ = stdout.by_ref().take(MAX_PART_ANSWER).read_to_end(&mut answer);
+                let _ = std::io::copy(&mut stdout, &mut std::io::sink());
+                answer
+            });
+            let status = loop {
+                match child.try_wait() {
+                    Ok(Some(status)) => break status,
+                    Ok(None) if !cancel.load(Ordering::Relaxed) => std::thread::sleep(Duration::from_millis(20)),
+                    _ => {
+                        let _ = child.kill();
+                        break child.wait().map_err(|_| TransportError::Interrupted)?;
+                    }
+                }
+            };
+            outcome(status, &answer.join().unwrap_or_default())
+        })
+    }
+
+    // shortcut: Windows has no /dev/fd, and the app uploads on macOS only.
+    #[cfg(not(unix))]
+    fn send_part(&self, _: &Request, _: &mut (dyn Read + Send), _: u64, _: &AtomicBool) -> Result<Response, TransportError> {
+        Err(TransportError::Unreachable)
+    }
+}
+
+fn outcome(status: ExitStatus, answer: &[u8]) -> Result<Response, TransportError> {
+    match status.code() {
+        Some(0) => parse(answer).ok_or(TransportError::Interrupted),
+        // The name of the proxy or the host, the connection, or TLS.
+        Some(5 | 6 | 7 | 35 | 60 | 97) => Err(TransportError::Unreachable),
+        _ => Err(TransportError::Interrupted),
     }
 }
 
 /// None when a value would end its line, or its header.
 fn config(request: &Request, proxy: &Proxy, protocol: &str) -> Option<Zeroizing<String>> {
     let mut config = Zeroizing::new(String::with_capacity(4096 + request.body.as_ref().map_or(0, |body| body.len() * 2)));
-    config.push_str("silent\ninclude\ngloboff\ncompressed\nsuppress-connect-headers\nconnect-timeout = 20\nmax-time = 60\n");
+    config.push_str("silent\ninclude\ngloboff\nsuppress-connect-headers\nconnect-timeout = 20\n");
     option(&mut config, "proto", protocol);
     if request.method == "HEAD" {
         config.push_str("head\n");
@@ -204,17 +265,14 @@ mod tests {
         let server = std::thread::spawn(move || {
             let (stream, _) = listener.accept().unwrap();
             let mut reader = BufReader::new(stream);
-            let mut head = String::new();
-            while !head.ends_with("\r\n\r\n") {
-                reader.read_line(&mut head).unwrap();
-            }
+            let head = read_head(&mut reader);
             let length = head.lines().find_map(|line| line.strip_prefix("Content-Length: ")).unwrap().parse().unwrap();
             let mut body = vec![0; length];
             reader.read_exact(&mut body).unwrap();
             reader.get_mut().write_all(b"HTTP/1.1 302 Found\r\nLocation: http://127.0.0.1:1/\r\nContent-Length: 2\r\n\r\nok").unwrap();
             (head, body)
         });
-        let transport = CurlTransport { proxy: Box::new(|_| Proxy { pac: Some("DIRECT".to_owned()), authorization: None }), protocol: "=http" };
+        let transport = local("=http");
         let request = request(&url);
         let answer = transport.send(&request).unwrap();
         assert_eq!((answer.status, &answer.body[..]), (302, &b"ok"[..]));
@@ -225,5 +283,60 @@ mod tests {
         assert_eq!(transport.send(&Request::new("GET", url)).unwrap_err(), TransportError::Unreachable);
         let https = CurlTransport::new(|_| Proxy::default());
         assert!(https.send(&Request::new("GET", "http://127.0.0.1:1/")).is_err());
+    }
+
+    fn read_head(reader: &mut impl BufRead) -> String {
+        let mut head = String::new();
+        while !head.ends_with("\r\n\r\n") {
+            reader.read_line(&mut head).unwrap();
+        }
+        head
+    }
+
+    fn local(protocol: &'static str) -> CurlTransport {
+        CurlTransport { proxy: Box::new(|_| Proxy { pac: Some("DIRECT".to_owned()), authorization: None }), protocol }
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn curl_streams_a_part_with_its_length() {
+        const LENGTH: usize = 3_000_000;
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let url = format!("http://{}/part?sig=1", listener.local_addr().unwrap());
+        let server = std::thread::spawn(move || {
+            let mut reader = BufReader::new(listener.accept().unwrap().0);
+            let head = read_head(&mut reader);
+            let mut body = vec![0; LENGTH];
+            reader.read_exact(&mut body).unwrap();
+            reader.get_mut().write_all(b"HTTP/1.1 200 OK\r\nETag: \"x\"\r\nContent-Length: 0\r\n\r\n").unwrap();
+            (head, body)
+        });
+        let sent: Vec<u8> = (0..LENGTH).map(|index| (index % 251) as u8).collect();
+        let request = Request::new("PUT", url).header("Content-Type", "application/octet-stream");
+        let answer = local("=http").send_part(&request, &mut &sent[..], LENGTH as u64, &AtomicBool::new(false)).unwrap();
+        assert_eq!((answer.status, answer.header("etag")), (200, Some("\"x\"")));
+        let (head, body) = server.join().unwrap();
+        assert!(head.starts_with("PUT /part?sig=1 HTTP/1.1\r\n") && head.contains(&format!("Content-Length: {LENGTH}\r\n")), "{head}");
+        assert!(!head.contains("Transfer-Encoding") && !head.contains("Expect"), "{head}");
+        assert!(body == sent);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_cancel_ends_a_part_that_stands_still() {
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let request = Request::new("PUT", format!("http://{}/", listener.local_addr().unwrap()));
+        let cancel = AtomicBool::new(false);
+        let started = std::time::Instant::now();
+        std::thread::scope(|scope| {
+            scope.spawn(|| {
+                std::thread::sleep(Duration::from_millis(200));
+                cancel.store(true, Ordering::Relaxed);
+            });
+            // Nobody reads the socket, so the part fills its buffers and stops.
+            let answer = local("=http").send_part(&request, &mut std::io::repeat(0).take(1 << 30), 1 << 30, &cancel);
+            assert_eq!(answer.unwrap_err(), TransportError::Interrupted);
+        });
+        assert!(started.elapsed() < Duration::from_secs(10));
     }
 }

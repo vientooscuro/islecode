@@ -1,10 +1,15 @@
 use std::fmt;
+use std::io::Read;
+use std::sync::atomic::AtomicBool;
 
 use zeroize::Zeroizing;
 
 /// One HTTPS exchange, without following a redirect. The app uses [`crate::CurlTransport`], tests a script.
 pub trait Transport: Send + Sync {
     fn send(&self, request: &Request) -> Result<Response, TransportError>;
+
+    /// Sends `length` bytes of `body`, without holding them in memory, and ends early once `cancel` is set.
+    fn send_part(&self, request: &Request, body: &mut (dyn Read + Send), length: u64, cancel: &AtomicBool) -> Result<Response, TransportError>;
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]

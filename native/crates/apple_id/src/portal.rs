@@ -10,6 +10,7 @@ use serde::de::DeserializeOwned;
 use serde_json::Value;
 
 pub use matching::{InstalledProfile, Mismatch, SigningNeed, certificate_fingerprint, choose_profile};
+pub(crate) use refusal::plain;
 pub use refusal::{Refusal, RefusalReason, Right};
 
 use crate::client::encode;

@@ -1,6 +1,8 @@
 //! A transport that plays a script: each request must be the next one of it.
 
 use std::collections::VecDeque;
+use std::io::Read;
+use std::sync::atomic::AtomicBool;
 use std::sync::{Arc, Mutex};
 
 use serde_json::{Value, json};
@@ -34,6 +36,10 @@ impl Sent {
 
     pub(crate) fn json(&self) -> Value {
         serde_json::from_slice(&self.body).unwrap()
+    }
+
+    pub(crate) fn headers(&self) -> &[(String, String)] {
+        &self.headers
     }
 
     pub(crate) fn text(&self) -> &str {
@@ -73,6 +79,13 @@ impl Transport for Script {
         let body = request.body.as_ref().map(|body| body.to_vec()).unwrap_or_default();
         self.sent.lock().unwrap().push(Sent { url, headers: request.headers.clone(), body });
         Ok(response)
+    }
+
+    fn send_part(&self, request: &Request, body: &mut (dyn Read + Send), length: u64, _: &AtomicBool) -> Result<Response, TransportError> {
+        let mut part = Vec::new();
+        body.read_to_end(&mut part).unwrap();
+        assert_eq!(part.len() as u64, length);
+        self.send(&Request { method: request.method, url: request.url.clone(), headers: request.headers.clone(), body: Some(part.into()) })
     }
 }
 

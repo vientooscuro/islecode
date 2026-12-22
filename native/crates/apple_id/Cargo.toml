@@ -13,6 +13,7 @@ base64 = "0.23"
 # Fixed-size integers with constant-time powers that can be wiped, which num-bigint cannot do.
 crypto-bigint = { version = "0.7.12", default-features = false, features = ["zeroize"] }
 getrandom = "0.4"
+md5 = { package = "md-5", version = "0.11" }
 pbkdf2 = "0.13"
 serde.workspace = true
 serde_json.workspace = true

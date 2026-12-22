@@ -5,7 +5,8 @@
 //!
 //! Followed: fastlane's spaceship (MIT) for the sign-in, the proof of work and the web session, fastlane-sirp
 //! (BSD-3-Clause) for the SRP details, XcodesLoginKit as the second implementation, fmsouza/xless and RevenueCat/cli
-//! (both MIT) for team API keys. [`portal`] follows spaceship too.
+//! (both MIT) for team API keys. [`portal`] follows spaceship too, and [`upload`]
+//! Apple's documentation, with sunbeam27/app-store (MIT) as a second client of the same requests.
 #![forbid(unsafe_code)]
 
 mod api_keys;
@@ -23,6 +24,7 @@ mod srp;
 #[cfg(test)]
 mod test_support;
 mod transport;
+pub mod upload;
 
 pub use api_keys::{ApiKey, KeyRole, NewApiKey};
 pub use curl::{CurlTransport, Proxy};
