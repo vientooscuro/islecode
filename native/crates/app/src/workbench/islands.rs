@@ -13,6 +13,7 @@ use super::tool_windows::STRUCTURE_COMMAND;
 use super::{ACTIVITY_ITEM_GROUP, Workbench};
 use crate::commands::Outcome;
 use crate::menus::MenuAction;
+use crate::quick_input::{Look, Popover};
 use crate::theme::{color_mix, is_lighter, make_opaque};
 
 const DESIGN_SETTING: &str = "rscode.design";
@@ -31,6 +32,7 @@ pub(super) const TREE_TWISTIE_LEFT: f32 = 18.;
 const EXPAND_ALL_FOLDERS: usize = 1000;
 const MORE_COMMAND: &str = "rscode.toolWindow.more";
 const EXPAND_ALL_COMMAND: &str = "rscode.explorer.expandAll";
+pub(crate) const REVEAL_COMMAND: &str = "rscode.revealInNavigator";
 /// The action bar of the Project title.
 const PROJECT_TITLE: &str = "islands-project-title";
 pub(super) const XCODE_VIEW: &str = "rscode.xcode.project";
@@ -107,14 +109,14 @@ fn project_initials(name: &str) -> String {
     initials
 }
 
-fn project_badge(name: &str, active: bool) -> Div {
+pub(super) fn project_badge(name: &str, active: bool) -> Div {
     div().when(active, |badge| badge.debug_selector(|| "islands-project-badge".into()))
         .size(px(20.)).flex_none().rounded(px(6.)).flex().items_center().justify_center()
         .bg(project_color(name)).text_color(gpui::white()).text_size(px(11.)).font_weight(gpui::FontWeight::SEMIBOLD).child(project_initials(name))
 }
 
 /// The branch of a checkout command's title, `$(git-branch) main*`, without its icon and dirty marks.
-fn branch_name(title: &str) -> &str {
+pub(super) fn branch_name(title: &str) -> &str {
     let name = title.trim_start();
     let name = name.strip_prefix("$(").and_then(|rest| rest.split_once(')')).map_or(name, |(_, name)| name);
     name.trim().trim_end_matches(['*', '+', '!'])
@@ -162,7 +164,12 @@ impl Workbench {
 
     /// Use the laid-out style so rows never lock settings to paint their corners.
     pub(super) fn ui_radius(&self, classic: f32) -> f32 {
-        if self.part_grid.grid.as_ref().is_some_and(super::layout::Grid::is_islands) { classic + 2. } else { classic }
+        if self.islands_layout() { classic + 2. } else { classic }
+    }
+
+    /// `islands_design` as laid out: rows ask it without locking the settings.
+    pub(super) fn islands_layout(&self) -> bool {
+        self.part_grid.grid.as_ref().is_some_and(super::layout::Grid::is_islands)
     }
 
     /// The picker previews a theme before its settings id is written to disk.
@@ -212,6 +219,7 @@ impl Workbench {
             workbench.show_more_tool_windows(window, cx);
             Outcome::done()
         });
+        self.commands.register(REVEAL_COMMAND, |workbench, _, window, cx| workbench.reveal_in_navigator(window, cx));
         self.commands.register(EXPAND_ALL_COMMAND, |workbench, _, _, cx| {
             let Some(tree) = &workbench.folder else { return Outcome::done() };
             let roots: Vec<PathBuf> = tree.workspace.folders.iter().filter_map(|folder| folder.local_path().map(Path::to_path_buf)).collect();
@@ -228,6 +236,40 @@ impl Workbench {
             .detach();
             Outcome::done()
         });
+    }
+
+    /// Xcode's Reveal in Project Navigator: the active file, selected and focused in the project tree that shows, its
+    /// parents open. A file the Xcode project does not have is shown in the folder tree, a library's file in its library.
+    fn reveal_in_navigator(&mut self, window: &mut Window, cx: &mut Context<Self>) -> Outcome {
+        let Some((scheme, path)) = self.active_editor_primary_path() else { return Outcome::done() };
+        self.show_view_container(super::view_locations::EXPLORER_CONTAINER, cx);
+        if scheme == "file" && self.reveal_in_libraries(&path, window, cx) {
+            return Outcome::done();
+        }
+        self.reveal_in_project(path, window, cx)
+    }
+
+    /// The Xcode project first, when it shows, then the folder tree.
+    pub(super) fn reveal_in_project(&mut self, path: PathBuf, window: &mut Window, cx: &mut Context<Self>) -> Outcome {
+        const SHOW_IN_FOLDERS: &str = "workbench.files.action.showActiveFileInExplorer";
+        if !(self.project_selector_available() && self.prefer_xcode_project()) {
+            return self.execute_command(SHOW_IN_FOLDERS, Vec::new(), window, cx);
+        }
+        let Outcome::Pending(found) = self.execute_command("rscode.xcode.revealActiveFile", Vec::new(), window, cx) else { return Outcome::done() };
+        cx.spawn_in(window, async move |workbench, cx| {
+            if !matches!(found.await, Ok(Ok(found)) if found == false) {
+                return;
+            }
+            let _ = workbench.update_in(cx, |workbench, window, cx| {
+                // The user can have moved on while the extension read the project.
+                if workbench.active_editor_primary_path().is_some_and(|(_, active)| active == path) {
+                    workbench.select_project_view(super::view_panes::FILE_VIEW, cx);
+                    drop(workbench.execute_command(SHOW_IN_FOLDERS, Vec::new(), window, cx));
+                }
+            });
+        })
+        .detach();
+        Outcome::done()
     }
 
     /// The traffic lights center in the title bar of the design; upstream's sit 10px from the corner.
@@ -642,7 +684,7 @@ impl Workbench {
             }));
         chip.bg(self.color("tab.activeBackground"))
             .child(close)
-            .on_click(cx.listener(|workbench, _: &ClickEvent, window, cx| drop(workbench.execute_command("workbench.action.openRecent", Vec::new(), window, cx))))
+            .on_click(cx.listener(|workbench, _: &ClickEvent, window, cx| drop(workbench.execute_command(super::project_picker::SHOW, Vec::new(), window, cx))))
     }
 
     pub(super) fn islands_title_left(&self, foreground: Rgba, cx: &mut Context<Self>) -> Div {
@@ -662,20 +704,20 @@ impl Workbench {
         } else {
             let name = self.workspace().map(|workspace| workspace.label()).filter(|name| !name.is_empty());
             // Keep the badge, gap, chevron and padding when a long branch squeezes the project name.
-            self.title_widget("islands-project", "Open Recent", cx).min_w(px(52.)).pl(px(6.)).pr(px(4.))
+            self.title_widget("islands-project", "Projects", cx).min_w(px(52.)).pl(px(6.)).pr(px(4.))
                 .map(|widget| match name {
                     Some(name) => widget.child(project_badge(&name, true)).child(div().ml(px(6.)).min_w_0().max_w(px(240.)).truncate().child(name)),
                     None => widget.child(div().min_w_0().truncate().child(crate::product::name_long().to_string())),
                 })
                 .child(chevron())
-                .child(self.action_hover("Open Recent", "workbench.action.openRecent", HoverOptions::instant()))
-                .on_click(cx.listener(|workbench, _: &ClickEvent, window, cx| drop(workbench.execute_command("workbench.action.openRecent", Vec::new(), window, cx))))
+                .child(self.action_hover("Projects", super::project_picker::SHOW, HoverOptions::instant()))
+                .on_click(cx.listener(|workbench, _: &ClickEvent, window, cx| drop(workbench.execute_command(super::project_picker::SHOW, Vec::new(), window, cx))))
         };
         let add = self.title_widget("islands-project-add", "Open Project in New Tab", cx)
             .flex_none()
             .child(self.icon("add", CELL_SIZE, ICON_SIZE, foreground))
-            .child(self.action_hover("Open Project in New Tab", "workbench.action.openProjectTab", HoverOptions::instant()))
-            .on_click(cx.listener(|workbench, _: &ClickEvent, window, cx| drop(workbench.execute_command("workbench.action.openProjectTab", Vec::new(), window, cx))));
+            .child(self.action_hover("Open Project in New Tab", super::project_picker::ADD, HoverOptions::instant()))
+            .on_click(cx.listener(|workbench, _: &ClickEvent, window, cx| drop(workbench.execute_command(super::project_picker::ADD, Vec::new(), window, cx))));
         let checkout = self.active_scm_provider().and_then(|provider| provider.status_bar_commands.first()).filter(|command| command["title"].as_str().is_some_and(|title| !branch_name(title).is_empty()));
         let branch = checkout.map(|command| {
             let title = branch_name(command["title"].as_str().unwrap_or_default()).to_owned();
@@ -694,8 +736,8 @@ impl Workbench {
                 // Git empties the command while an operation runs.
                 .when(!id.is_empty(), |widget| {
                     widget.on_click(cx.listener(move |workbench, _: &ClickEvent, window, cx| {
-                        let outcome = workbench.execute_command(&id, arguments.clone(), window, cx);
-                        super::quick_access::show_failure(id.clone(), outcome, window, cx);
+                        let popover = Popover { look: Look::Branches, anchor: Some(("islands-title", "islands-branch")) };
+                        workbench.run_in_popover(popover, &id, arguments.clone(), window, cx);
                     }))
                 })
         });

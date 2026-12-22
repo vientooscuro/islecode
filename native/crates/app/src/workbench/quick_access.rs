@@ -38,6 +38,7 @@ pub struct QuickAccess {
     pub goto_line: Option<goto_line::GotoLineState>,
     pub symbols: Option<goto_symbol::SymbolPickState>,
     pub workspace_symbols: Option<workspace_symbols::WorkspaceSymbolState>,
+    pub(super) quickly: Option<super::open_quickly::QuicklyState>,
     /// `$registerNavigateTypeSupport`'s `lastResultId` per provider handle.
     pub workspace_symbol_results: std::collections::HashMap<u64, u64>,
     /// `quickAccess.pick` of Compare Active File With: the picker and the active editor's resource it compares.
@@ -47,7 +48,7 @@ pub struct QuickAccess {
 
 impl Default for QuickAccess {
     fn default() -> Self {
-        QuickAccess { menu: command_palette::menu(&[]), history: CommandsHistory::new(command_palette::DEFAULT_HISTORY_LENGTH), editor_history: EditorHistory::default(), files: None, help_input: None, goto_line: None, symbols: None, workspace_symbols: None, workspace_symbol_results: Default::default(), compare_with: None, tf_idf: Default::default() }
+        QuickAccess { menu: command_palette::menu(&[]), history: CommandsHistory::new(command_palette::DEFAULT_HISTORY_LENGTH), editor_history: EditorHistory::default(), files: None, help_input: None, goto_line: None, symbols: None, workspace_symbols: None, quickly: None, workspace_symbol_results: Default::default(), compare_with: None, tf_idf: Default::default() }
     }
 }
 
@@ -257,7 +258,14 @@ impl Workbench {
         self.quick_access.history.set_limit(limit);
         let provider = Provider::for_value(value);
         let mut value = value.to_owned();
-        let visible = self.quick_inputs.current().filter(|input| matches!(self.quick_inputs.owner(input.id), Some(Owner::QuickAccess(_)))).map(|input| input.id);
+        let visible = self.quick_inputs.current().filter(|input| matches!(self.quick_inputs.owner(input.id), Some(Owner::QuickAccess(_))));
+        let quickly = self.quick_access.quickly.as_ref().map(|state| state.input);
+        // Open Quickly is a list of its own, whatever its text looks like: any other picker replaces it with the text.
+        let typed = visible.filter(|input| quickly == Some(input.id)).map(|input| input.input_box.value.clone()).filter(|typed| !typed.is_empty() && !preserve_value);
+        let visible = visible.map(|input| input.id).filter(|id| quickly != Some(*id));
+        if let Some(typed) = typed {
+            value = format!("{}{typed}", provider.prefix());
+        }
         if let Some(id) = visible {
             let input = self.quick_inputs.get_mut(id).expect("the visible input");
             if Provider::for_value(&input.input_box.value) == provider {
@@ -295,6 +303,9 @@ impl Workbench {
     /// `updatePickerItems`: the provider of the value fills the picker.
     pub(super) fn update_quick_access_picks(&mut self, id: i64, window: &Window, cx: &mut Context<Self>) {
         let Some(input) = self.quick_inputs.get(id) else { return };
+        if self.quick_access.quickly.as_ref().is_some_and(|state| state.input == id) {
+            return self.update_open_quickly(id, window, cx);
+        }
         let value = input.input_box.value.clone();
         let provider = Provider::for_value(&value);
         let filter = value[provider.prefix().len()..].trim().to_owned();
@@ -535,6 +546,10 @@ impl Workbench {
                 self.quick_access.compare_with.take_if(|(input, _)| *input == id);
                 self.dispose_goto_line(cx);
                 self.quick_access.symbols = None;
+                if self.quick_access.quickly.take_if(|state| state.input == id).is_some() {
+                    // The picker that replaced it can already wait for symbols of its own.
+                    self.quick_access.workspace_symbols.take_if(|state| state.input == id);
+                }
                 self.quick_inputs.remove(id);
                 if self.quick_access.files.as_ref().is_some_and(|state| state.input == id) {
                     self.quick_access.files = None;
@@ -648,7 +663,7 @@ mod goto_line;
 pub(super) mod goto_symbol;
 pub(super) mod start_debug;
 mod views;
-mod workspace_symbols;
+pub(super) mod workspace_symbols;
 
 #[cfg(test)]
 mod tests;

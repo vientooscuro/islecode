@@ -550,6 +550,8 @@
 			{"command":"workbench.action.quickOpen","mac":"ctrl+v","when":"config.rscode.keymap == 'idea' && config.git.enabled && !git.missing && !inQuickOpen && !terminalFocus && (editorTextFocus || !inputFocus)","args":">Git: "},
 			{"command":"workbench.action.quickOpen","win":"alt+`","linux":"alt+`","when":"config.rscode.keymap == 'idea' && config.git.enabled && !git.missing && !inQuickOpen && !terminalFocus","args":">Git: "},
 			{"command":"workbench.action.quickOpen","mac":"shift+cmd+o","win":"ctrl+shift+n","linux":"ctrl+shift+n","when":"config.rscode.keymap == 'idea'"},
+			{"command":"rscode.openQuickly","mac":"shift+cmd+o","win":"ctrl+shift+n","linux":"ctrl+shift+n","when":"config.rscode.keymap == 'idea' && config.rscode.design == 'islands'"},
+			{"command":"runCommands","win":"ctrl+shift+n","linux":"ctrl+shift+n","when":"config.rscode.keymap == 'idea' && terminalFocus && config.rscode.design == 'islands'","args":{"commands":["rscode.openQuickly"]}},
 			{"command":"git.checkout","win":"ctrl+shift+`","linux":"ctrl+shift+`","when":"config.rscode.keymap == 'idea' && config.git.enabled && !git.missing && gitOpenRepositoryCount != 0 && !terminalFocus"},
 			{"command":"git.branch","mac":"alt+cmd+n","win":"ctrl+alt+n","linux":"ctrl+alt+n","when":"config.rscode.keymap == 'idea' && config.git.enabled && !git.missing && focusedView == 'workbench.scm' && !inputFocus && !terminalFocus"},
 			{"command":"git.stage","mac":"alt+cmd+a","win":"ctrl+alt+a","linux":"ctrl+alt+a","when":"config.rscode.keymap == 'idea' && config.git.enabled && !git.missing && editorTextFocus && resourceScheme == file"},

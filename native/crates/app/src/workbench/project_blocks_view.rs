@@ -120,6 +120,64 @@ impl Workbench {
         }
     }
 
+    /// Opens External Libraries or Scratches down to `path` and focuses its row. False when the file is the workspace's
+    /// or no known block holds it. The libraries are looked for first if the block was never open.
+    pub(super) fn reveal_in_libraries(&mut self, path: &Path, window: &mut Window, cx: &mut Context<Self>) -> bool {
+        if !self.islands_design() || self.folder.is_none() || self.workspace().is_none_or(|workspace| workspace.folder_of(path).is_some()) {
+            return false;
+        }
+        let path = path.to_path_buf();
+        if self.explorer.blocks.trail(&path).is_none() && self.explorer.blocks.has_libraries() {
+            return false;
+        }
+        let roots = self.local_workspace_folders();
+        let known = self.explorer.blocks.has_libraries();
+        let libraries = cx.background_executor().spawn({
+            let roots = roots.clone();
+            async move { (!known).then(|| crate::external_libraries::find(&roots, crate::external_libraries::cargo_home().as_deref())) }
+        });
+        cx.spawn_in(window, async move |workbench, cx| {
+            let libraries = libraries.await;
+            let trail = workbench.update(cx, |workbench, _| {
+                if let Some(libraries) = libraries.filter(|_| workbench.local_workspace_folders() == roots) {
+                    workbench.explorer.blocks.set_libraries(libraries);
+                }
+                workbench.explorer.blocks.trail(&path)
+            });
+            let Ok(trail) = trail else { return };
+            // No library has it after all: a project can also refer to files outside its folder.
+            let Some((block, trail)) = trail else {
+                let _ = workbench.update_in(cx, |workbench, window, cx| {
+                    if workbench.active_editor_primary_path().is_some_and(|(_, active)| active == path) {
+                        drop(workbench.reveal_in_project(path, window, cx));
+                    }
+                });
+                return;
+            };
+            let (listings, trail) = cx.background_spawn(async move { (trail.iter().map(|folder| read_folder(folder)).collect::<Vec<_>>(), trail) }).await;
+            let _ = workbench.update_in(cx, |workbench, window, cx| {
+                workbench.select_project_view(super::view_panes::FILE_VIEW, cx);
+                let blocks = &mut workbench.explorer.blocks;
+                blocks.set_expanded(&Key { block, path: PathBuf::new() }, true);
+                for (folder, entries) in trail.iter().zip(listings) {
+                    blocks.set_listing(folder.clone(), entries);
+                    // The scratches' own folder is the block, not a row.
+                    if block != Block::Scratches || *folder != blocks.scratches {
+                        blocks.set_expanded(&Key { block, path: folder.clone() }, true);
+                    }
+                }
+                workbench.focus_block_row(Key { block, path }, cx);
+                window.focus(&workbench.explorer.focus.clone(), cx);
+                let above = workbench.folder.as_ref().map_or(0, |tree| tree.rows().len());
+                if let Some(row) = workbench.explorer.blocks.focused_index() {
+                    workbench.reveal_block_row(above + row, above + workbench.explorer.blocks.rows().len());
+                }
+            });
+        })
+        .detach();
+        true
+    }
+
     fn local_workspace_folders(&self) -> Vec<PathBuf> {
         self.workspace().into_iter().flat_map(|workspace| &workspace.folders).filter_map(|folder| folder.local_path().map(Path::to_path_buf)).collect()
     }

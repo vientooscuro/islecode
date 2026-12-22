@@ -3,7 +3,7 @@
 //! what changes the repository in `git_actions.rs`. git runs on the background, in a trusted workspace only, and only
 //! while the window shows.
 
-use std::collections::{BTreeSet, HashMap, HashSet};
+use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 use std::ops::Range;
 use std::path::PathBuf;
 use std::sync::Arc;
@@ -26,7 +26,7 @@ use crate::git_command::{GitLog, GitRunner};
 use crate::git_log::actions::{Continuation, Place, Stopped, Worktree};
 use crate::git_log::{self, ChangeKind, Commit, Details, FileChange, Filter, Graph, GraphRow, Half, Oid, PAGE, Query, RefKind, Refs, Repository, Revisions, Tracking};
 use crate::input_box::InputBox;
-use crate::quick_input::{Entry, Item, Kind, QuickInput};
+use crate::quick_input::{Entry, Item, Kind, Look, Popover, QuickInput};
 use crate::theme::color_mix;
 
 mod graph;
@@ -152,11 +152,17 @@ pub(super) struct Options {
     branches_width: f32,
     details_width: f32,
     files_height: f32,
+    /// The log's columns by `Sash`; zero follows the window.
+    refs_width: f32,
+    graph_width: f32,
+    author_width: f32,
+    date_width: f32,
+    hash_width: f32,
 }
 
 impl Default for Options {
     fn default() -> Self {
-        Options { author: false, date: false, hash: false, tags: true, labels_left: true, highlight: true, details: true, branches: true, group_files: true, branches_width: 0., details_width: 0., files_height: 210. }
+        Options { author: false, date: false, hash: false, tags: true, labels_left: true, highlight: true, details: true, branches: true, group_files: true, branches_width: 0., details_width: 0., files_height: 210., refs_width: 0., graph_width: 0., author_width: 0., date_width: 0., hash_width: 0. }
     }
 }
 
@@ -183,8 +189,8 @@ impl Options {
         [("author", &mut self.author), ("date", &mut self.date), ("hash", &mut self.hash), ("tags", &mut self.tags), ("labelsLeft", &mut self.labels_left), ("highlight", &mut self.highlight), ("details", &mut self.details), ("branches", &mut self.branches), ("groupFiles", &mut self.group_files)]
     }
 
-    fn sizes(&mut self) -> [(&'static str, &mut f32); 3] {
-        [("branchesWidth", &mut self.branches_width), ("detailsWidth", &mut self.details_width), ("filesHeight", &mut self.files_height)]
+    fn sizes(&mut self) -> [(&'static str, &mut f32); 8] {
+        [("branchesWidth", &mut self.branches_width), ("detailsWidth", &mut self.details_width), ("filesHeight", &mut self.files_height), ("refsWidth", &mut self.refs_width), ("graphWidth", &mut self.graph_width), ("authorWidth", &mut self.author_width), ("dateWidth", &mut self.date_width), ("hashWidth", &mut self.hash_width)]
     }
 }
 
@@ -193,6 +199,11 @@ enum Sash {
     Branches,
     Details,
     Files,
+    Refs,
+    Graph,
+    Author,
+    Date,
+    Hash,
 }
 
 /// A reference label of a commit's row.
@@ -1199,10 +1210,24 @@ impl Workbench {
     fn git_sash(&self, sash: Sash, cx: &mut Context<Self>) -> Stateful<Div> {
         let vertical = sash != Sash::Files;
         let size = self.sash_size();
-        let active = self.git.sash_hovered == Some(sash) || self.git.sash.is_some_and(|(dragged, ..)| dragged == sash);
         let cover = div().absolute().map(|cover| if vertical { cover.top_0().bottom_0().left(px(-size / 2.)).w(px(size)) } else { cover.left_0().right_0().top(px(-size / 2.)).h(px(size)) });
-        let line = div().size_full().bg(if active { self.theme.color("sash.hoverBorder").unwrap_or(self.color("focusBorder")) } else { self.git_line() });
-        let handle = cover
+        let line = div().size_full().bg(if self.git_sash_active(sash) { self.git_sash_color() } else { self.git_line() });
+        let handle = self.git_sash_handle(sash, cover, cx);
+        div().id(("git-sash-line", sash as usize)).relative().flex_none().map(|place| if vertical { place.w(px(1.)).h_full() } else { place.h(px(1.)).w_full() }).child(line).child(gpui::deferred(handle))
+    }
+
+    fn git_sash_active(&self, sash: Sash) -> bool {
+        self.git.sash_hovered == Some(sash) || self.git.sash.is_some_and(|(dragged, ..)| dragged == sash)
+    }
+
+    fn git_sash_color(&self) -> Rgba {
+        self.theme.color("sash.hoverBorder").unwrap_or(self.color("focusBorder"))
+    }
+
+    /// `cover` with the pointer's side of a sash: its cursor, its drag, and the double click that takes the size back.
+    fn git_sash_handle(&self, sash: Sash, cover: Div, cx: &mut Context<Self>) -> Stateful<Div> {
+        let vertical = sash != Sash::Files;
+        cover
             .id(("git-sash", sash as usize))
             .debug_selector(move || format!("git-sash-{sash:?}"))
             .cursor(if vertical { gpui::CursorStyle::ResizeColumn } else { gpui::CursorStyle::ResizeRow })
@@ -1223,11 +1248,11 @@ impl Workbench {
                     Sash::Branches => branches,
                     Sash::Details => details,
                     Sash::Files => workbench.git.options.files_height,
+                    column => workbench.git_columns(window).width(column),
                 };
                 workbench.git.sash = Some((sash, f32::from(position), initial));
                 cx.notify();
-            }));
-        div().id(("git-sash-line", sash as usize)).relative().flex_none().map(|place| if vertical { place.w(px(1.)).h_full() } else { place.h(px(1.)).w_full() }).child(line).child(gpui::deferred(handle))
+            }))
     }
 
     /// Follows the pointer anywhere in the window while a sash drags.
@@ -1241,7 +1266,9 @@ impl Workbench {
                     moved.update(cx, |workbench, cx| {
                         let Some((sash, start, size)) = workbench.git.sash else { return };
                         let delta = f32::from(if sash == Sash::Files { event.position.y } else { event.position.x }) - start;
-                        let size = if sash == Sash::Details { size - delta } else { size + delta };
+                        // The columns after the message grow to the left, as the details do.
+                        let from_right = matches!(sash, Sash::Details | Sash::Author | Sash::Date | Sash::Hash) || sash == Sash::Refs && !workbench.git.options.labels_left;
+                        let size = if from_right { size - delta } else { size + delta };
                         *workbench.git.options.size(sash) = size.max(60.);
                         cx.notify();
                     });
@@ -1295,6 +1322,7 @@ impl Workbench {
     }
 
     fn git_log_pane(&self, window: &Window, cx: &mut Context<Self>) -> Div {
+        self.sync_avatars();
         let git = &self.git;
         let toggle = |id: &'static str, icon: &str, title: &'static str, on: bool, cx: &mut Context<Self>, change: fn(&mut Filter)| {
             self.git_button(LOG_BAR, id, icon, title, (true, on), cx, move |workbench, _, cx| workbench.filter_git_log(change, cx)).size(px(22.)).into_any_element()
@@ -1320,7 +1348,7 @@ impl Workbench {
             .child(self.git_button(LOG_BAR, "git-log-cherry-pick", "git-pull-request-go-to-changes", "Cherry-Pick", (!git.selected.is_empty() && git.busy.is_none(), false), cx, |workbench, window, cx| workbench.cherry_pick_selection(window, cx)))
             .child(self.git_button(LOG_BAR, "git-log-options", "eye", "View Options", (true, false), cx, |workbench, window, cx| workbench.show_git_view_options(window, cx)))
             .child(self.git_button(LOG_BAR, "git-log-go-to", "search", "Go to Hash/Branch/Tag", (true, false), cx, |workbench, window, cx| workbench.go_to_git_reference(window, cx)));
-        div().flex_1().min_w_0().h_full().flex().flex_col().child(bar).children(self.stopped_banner(cx)).child(self.log_heading(window)).children(self.working_log_row(window, cx)).child(self.git_log_rows(window, cx))
+        div().flex_1().min_w_0().h_full().flex().flex_col().child(bar).children(self.stopped_banner(cx)).child(self.log_heading(window, cx)).children(self.working_log_row(window, cx)).child(self.git_log_rows(window, cx))
     }
 
     /// The bar of a rebase, merge, cherry-pick or revert that waits.
@@ -1407,38 +1435,64 @@ impl Workbench {
     }
 
     fn choose_git_filter(&mut self, chip: Chip, window: &mut Window, cx: &mut Context<Self>) {
-        let mut choices: Vec<(String, Choice)> = Vec::new();
+        let mut choices: Vec<(Item, Choice)> = Vec::new();
+        // Where a section starts, by the number of choices before it.
+        let mut sections: Vec<(usize, &str)> = Vec::new();
+        let item = |label: &str, icon: &str| Item { label: label.to_owned(), icon: Some(icon.to_owned()), ..Item::default() };
         match chip {
-            Chip::Root => choices.extend(self.git_roots().into_iter().map(|root| (root.file_name().map_or_else(|| root.display().to_string(), |name| name.to_string_lossy().into_owned()), Choice::Root(root)))),
+            Chip::Root => choices.extend(self.git_roots().into_iter().map(|root| (item(&root.file_name().map_or_else(|| root.display().to_string(), |name| name.to_string_lossy().into_owned()), "repo"), Choice::Root(root)))),
             Chip::Branch => {
-                choices.push(("HEAD".into(), Choice::Branch("HEAD".into())));
-                choices.extend(self.git.refs.refs.iter().map(|reference| (reference.short().to_owned(), Choice::Branch(reference.name.clone()))));
+                choices.push((item("HEAD", "target"), Choice::Branch("HEAD".into())));
+                for (kind, title, icon) in [(RefKind::Local, "Local", "git-branch"), (RefKind::Remote, "Remote", "cloud"), (RefKind::Tag, "Tags", "tag")] {
+                    sections.push((choices.len(), title));
+                    let current = self.git.refs.branch.as_deref();
+                    choices.extend(self.git.refs.refs.iter().filter(|reference| reference.kind == kind).map(|reference| {
+                        let description = (current == Some(reference.name.as_str())).then(|| "Current".to_owned());
+                        (Item { description, ..item(reference.short(), icon) }, Choice::Branch(reference.name.clone()))
+                    }));
+                }
             }
             Chip::User => {
-                choices.push(("Me".into(), Choice::Me));
-                let users: BTreeSet<&str> = self.git.log.commits.iter().map(|commit| &*commit.author).collect();
-                choices.extend(users.into_iter().map(|user| (user.to_owned(), Choice::User(user.to_owned()))));
-                choices.push(("Enter Another User...".into(), Choice::AskUser));
+                choices.push((item("Me", "account"), Choice::Me));
+                sections.push((choices.len(), "Authors"));
+                let users: BTreeMap<&str, &Arc<str>> = self.git.log.commits.iter().map(|commit| (&*commit.author, &commit.email)).collect();
+                for (user, email) in users {
+                    choices.push((Item { label: user.to_owned(), id: Some(email.to_string()), ..Item::default() }, Choice::User(user.to_owned())));
+                }
+                sections.push((choices.len(), ""));
+                choices.push((item("Enter Another User...", "edit"), Choice::AskUser));
             }
             Chip::Date => {
-                choices.extend([("Last 24 Hours", 1), ("Last 7 Days", 7), ("Last 30 Days", 30), ("Last 365 Days", 365)].map(|(label, days)| (label.to_owned(), Choice::Days(days))));
-                choices.push(("Select Dates...".into(), Choice::AskDates));
+                choices.extend([("Last 24 Hours", 1), ("Last 7 Days", 7), ("Last 30 Days", 30), ("Last 365 Days", 365)].map(|(label, days)| (item(label, "history"), Choice::Days(days))));
+                sections.push((choices.len(), ""));
+                choices.push((item("Select Dates...", "calendar"), Choice::AskDates));
             }
             Chip::Paths => {
                 if let Some(path) = self.active_path_in_git_root() {
-                    choices.push((path.clone(), Choice::Path(path)));
+                    choices.push((item(&path, "file"), Choice::Path(path)));
+                    sections.push((choices.len(), ""));
                 }
-                choices.push(("Select Files and Folders...".into(), Choice::PickPaths));
-                choices.push(("Enter a Path...".into(), Choice::AskPath));
+                choices.push((item("Select Files and Folders...", "folder-opened"), Choice::PickPaths));
+                choices.push((item("Enter a Path...", "edit"), Choice::AskPath));
             }
         }
+        let mut entries = Vec::with_capacity(choices.len() + sections.len());
+        let mut choices_only = Vec::with_capacity(choices.len());
+        for (handle, (item, choice)) in choices.into_iter().enumerate() {
+            entries.extend(sections.iter().filter(|(start, _)| *start == handle).map(|(_, title)| Entry::Separator(Some((*title).to_owned()))));
+            entries.push(Entry::Item(Item { handle: handle as i64, ..item }));
+            choices_only.push(choice);
+        }
+        let choices = choices_only;
+        let popover = Popover { look: Look::Choices, anchor: Some((LOG_BAR, chip.name())) };
         let mut input = QuickInput::new(0, Kind::QuickPick);
         input.placeholder = Some(format!("Filter the log by {}", chip.name().to_lowercase()));
-        input.set_items(choices.iter().enumerate().map(|(handle, (label, _))| Entry::Item(Item { handle: handle as i64, label: label.clone(), ..Item::default() })).collect());
+        input.popover = Some(popover);
+        input.set_items(entries);
         let picked = self.choose(input, window, cx);
         cx.spawn_in(window, async move |workbench, cx| {
             let Some(index) = picked.await.ok().and_then(Result::ok).and_then(|handle| handle.as_u64()) else { return };
-            let Some((_, choice)) = choices.into_iter().nth(index as usize) else { return };
+            let Some(choice) = choices.into_iter().nth(index as usize) else { return };
             let _ = workbench.update_in(cx, |workbench, window, cx| workbench.apply_git_choice(choice, window, cx));
         })
         .detach();
@@ -1576,6 +1630,7 @@ impl Workbench {
         };
         let muted = self.color("descriptionForeground");
         let color = self.lane_color(git.log.graph.get(row).map_or(0, |node| node.color));
+        self.request_avatar(&commit.email, cx);
         let graph = self.commit_graph(row, columns, color, background.unwrap_or(panel));
         let reference = self.reference_cell(row, columns, color);
         let (left, right) = if columns.left { (Some(reference), None) } else { (None, Some(reference)) };
@@ -1608,7 +1663,7 @@ impl Workbench {
             .child(graph)
             .child(div().flex_1().min_w_0().mx(px(8.)).truncate().debug_selector(move || format!("git-subject-{row}")).when(current && is_head, |subject| subject.font_weight(gpui::FontWeight::MEDIUM)).child(commit.subject.to_string()))
             .children(right)
-            .when(columns.author > 0., |line| line.child(div().flex_none().ml(px(COLUMN_GAP)).w(px(columns.author)).debug_selector(move || format!("git-author-{row}")).truncate().child(SharedString::from(commit.author.clone()))))
+            .when(columns.author > 0., |line| line.child(div().flex_none().ml(px(COLUMN_GAP)).w(px(columns.author)).debug_selector(move || format!("git-author-{row}")).flex().items_center().gap(px(6.)).child(self.avatar_circle(&commit.email, &commit.author, 18.)).child(div().min_w_0().truncate().child(SharedString::from(commit.author.clone())))))
             .when(columns.date > 0., |line| line.child(div().flex_none().ml(px(COLUMN_GAP)).w(px(columns.date)).debug_selector(move || format!("git-date-{row}")).truncate().child(date_text(commit.time, "%d.%m.%Y, %H:%M"))))
             .when(columns.hash > 0., |line| line.child(div().flex_none().ml(px(COLUMN_GAP)).w(px(columns.hash)).truncate().text_color(muted).child(commit.id.short())))
             .on_mouse_down(MouseButton::Left, cx.listener(move |workbench, event: &MouseDownEvent, window, cx| {
@@ -1810,7 +1865,7 @@ impl Workbench {
             let id = details.id;
             let mut people = div().flex().flex_wrap().gap_x(px(6.)).text_color(muted);
             people = people.child(div().id(SharedString::from(format!("git-details-{id}"))).cursor_pointer().text_color(self.color("textLink.foreground")).child(id.short()).on_click(cx.listener(move |_, _: &ClickEvent, _, cx| cx.write_to_clipboard(gpui::ClipboardItem::new_string(id.to_string())))));
-            people = people.child(format!("{} <{}> on {when}", details.author, details.email));
+            people = people.child(div().min_w_0().child(format!("{} <{}> on {when}", details.author, details.email)));
             let body = body.trim_matches('\n');
             content = content.child(
                 div()
@@ -1820,7 +1875,7 @@ impl Workbench {
                     .gap(px(6.))
                     .child(div().font_weight(gpui::FontWeight::SEMIBOLD).child(subject.to_owned()))
                     .children((!body.is_empty()).then(|| div().child(body.to_owned())))
-                    .child(people)
+                    .child(div().flex().items_center().gap(px(8.)).child(self.avatar_circle(&details.email, &details.author, 26.)).child(people.flex_1().min_w_0()))
                     .children(committed.map(|text| div().text_color(muted).child(text))),
             );
         }
@@ -1981,6 +2036,11 @@ impl Options {
             Sash::Branches => &mut self.branches_width,
             Sash::Details => &mut self.details_width,
             Sash::Files => &mut self.files_height,
+            Sash::Refs => &mut self.refs_width,
+            Sash::Graph => &mut self.graph_width,
+            Sash::Author => &mut self.author_width,
+            Sash::Date => &mut self.date_width,
+            Sash::Hash => &mut self.hash_width,
         }
     }
 }

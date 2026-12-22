@@ -132,6 +132,17 @@ impl FileIconTheme {
         self.icon(self.definition_id(&path.to_string_lossy().to_lowercase(), language_id, kind)?, font_size, line_height, foreground)
     }
 
+    /// The file's icon `size` wide, for a large row. None when the theme draws it as a font's glyph, or over a mask.
+    pub fn large_file_icon(&self, path: &Path, language_id: &str, kind: ThemeKind, size: f32, foreground: Rgba) -> Option<AnyElement> {
+        path.file_name()?;
+        let definition = self.definitions.get(self.definition_id(&path.to_string_lossy().to_lowercase(), language_id, kind)?)?;
+        let image = definition.image.as_ref()?;
+        Some(match self.uses_current_color {
+            true => svg().external_path(image.to_string_lossy().into_owned()).size(px(size)).text_color(foreground).into_any_element(),
+            false => img(image.clone()).size(px(size)).into_any_element(),
+        })
+    }
+
     /// fileIconThemeData.ts `hasFolderIcons`: the explorer then draws an icon after each folder's twistie and
     /// stops aligning file icons with twisties.
     pub fn has_folder_icons(&self) -> bool {

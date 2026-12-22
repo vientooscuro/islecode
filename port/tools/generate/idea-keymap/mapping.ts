@@ -383,7 +383,7 @@ export const mapping: Record<string, Rule | Rule[]> = {
 	'Vcs.RollbackChangedLines': { command: 'git.revertSelectedRanges', when: `${GIT} && ${EDIT} && resourceScheme == file` },
 	'Vcs.QuickListPopupAction': { command: 'workbench.action.quickOpen', args: '>Git: ', when: `${GIT} && ${PALETTE}` },
 	// After every other rule of quickOpen, as a command's label shows its last key.
-	GotoFile: { command: 'workbench.action.quickOpen' },
+	GotoFile: [{ command: 'workbench.action.quickOpen' }, { command: 'rscode.openQuickly', when: ISLANDS }],
 	'Git.Branches': { command: 'git.checkout', when: `${GIT} && gitOpenRepositoryCount != 0` },
 	'Git.CreateNewBranch': { command: 'git.branch', when: `${GIT} && ${SCM}` },
 	'Git.Add': { command: 'git.stage', when: `${GIT} && ${EDITOR} && resourceScheme == file` },

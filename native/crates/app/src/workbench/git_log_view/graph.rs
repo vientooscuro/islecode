@@ -2,9 +2,11 @@
 //! GraphRow is computed as the page loads. Painting reads only visible rows.
 
 use super::*;
+use crate::workbench::avatars::initials;
 
 const SUBJECT_MIN: f32 = 158.;
 const LABEL_PAD: f32 = 7.;
+const COLUMN_MIN: f32 = 56.;
 const WORKING_LANE: f32 = 16.;
 const FIRST_LANE: f32 = 38.;
 const LANE_WIDTH: f32 = 22.;
@@ -23,25 +25,41 @@ pub(super) struct Columns {
 
 impl Columns {
     pub(super) fn new(width: f32, lanes: u16, options: Options) -> Self {
+        // A width the user dragged wins over the automatic one while the message keeps its least width.
+        let chosen = |width: f32| (width > 0.).then_some(width);
         let mut budget = (width - SUBJECT_MIN - COLUMN_GAP * 2.).max(0.);
         // Leave a gap between parallel strokes even with all the optional columns turned on.
         let minimum = FIRST_LANE + NODE_RADIUS + 3. + 3. * f32::from(lanes.saturating_sub(1));
-        let refs = (width * 0.15).clamp(96., 240.).min((budget - minimum).max(56.)).min(budget);
+        let least_graph = if options.graph_width > 0. { COLUMN_MIN } else { minimum };
+        let refs = chosen(options.refs_width).map_or_else(|| (width * 0.15).clamp(96., 240.), |refs| refs.max(COLUMN_MIN)).min((budget - least_graph).max(COLUMN_MIN)).min(budget);
         budget -= refs;
-        let mut take = |active: bool, wanted: f32| {
-            if active && budget >= wanted + COLUMN_GAP + minimum {
+        let mut take = |active: bool, dragged: f32, automatic: f32| {
+            // A column dragged too wide takes what there is. One without a chosen width goes away when it does not fit.
+            let wanted = chosen(dragged).map_or(automatic, |width| width.max(COLUMN_MIN).min((budget - COLUMN_GAP - least_graph).max(COLUMN_MIN)));
+            if active && budget >= wanted + COLUMN_GAP + least_graph {
                 budget -= wanted + COLUMN_GAP;
                 wanted
             } else {
                 0.
             }
         };
-        let author = take(options.author && width >= AUTHOR_FROM, if width < LOG_ROOM { AUTHOR_NARROW } else { AUTHOR_WIDTH });
-        let date = take(options.date && width >= DATE_FROM, if width < LOG_ROOM { DATE_NARROW } else { DATE_WIDTH });
-        let hash = take(options.hash, HASH_WIDTH);
-        let graph = (width * 0.34).clamp(minimum, 420.).min(budget).floor();
+        let author = take(options.author && width >= AUTHOR_FROM, options.author_width, if width < LOG_ROOM { AUTHOR_NARROW } else { AUTHOR_WIDTH });
+        let date = take(options.date && width >= DATE_FROM, options.date_width, if width < LOG_ROOM { DATE_NARROW } else { DATE_WIDTH });
+        let hash = take(options.hash, options.hash_width, HASH_WIDTH);
+        let graph = chosen(options.graph_width).map_or_else(|| (width * 0.34).clamp(minimum, 420.), |graph| graph.max(COLUMN_MIN)).min(budget).floor();
         let spacing = ((graph - FIRST_LANE - NODE_RADIUS - 3.) / f32::from(lanes.saturating_sub(1).max(1))).clamp(0., LANE_WIDTH);
         Self { refs, graph, author, date, hash, left: options.labels_left, spacing }
+    }
+
+    pub(super) fn width(self, sash: Sash) -> f32 {
+        match sash {
+            Sash::Refs => self.refs,
+            Sash::Graph => self.graph,
+            Sash::Author => self.author,
+            Sash::Date => self.date,
+            Sash::Hash => self.hash,
+            Sash::Branches | Sash::Details | Sash::Files => 0.,
+        }
     }
 
     fn lane(self, column: u16) -> f32 {
@@ -55,23 +73,36 @@ impl Workbench {
         Columns::new(width, self.git.log.walk.lanes, self.git.options)
     }
 
-    pub(super) fn log_heading(&self, window: &Window) -> Div {
+    pub(super) fn log_heading(&self, window: &Window, cx: &mut Context<Self>) -> Div {
         let columns = self.git_columns(window);
         let border = self.git_line();
         let label = |text: &'static str, id: &'static str| {
-            div().h_full().pl(px(LABEL_PAD)).flex().items_center().border_r_1().border_color(border).overflow_hidden()
-                .debug_selector(move || id.to_owned()).child(div().truncate().child(text))
+            div().h_full().relative().pl(px(LABEL_PAD)).flex().items_center().border_r_1().border_color(border)
+                .debug_selector(move || id.to_owned()).child(div().min_w_0().truncate().child(text))
         };
-        let reference = || label("BRANCH / TAG", "git-header-refs").w(px(columns.refs)).flex_none();
+        let mut metadata = |text, id, sash, width: f32| (width > 0.).then(|| label(text, id).w(px(width + COLUMN_GAP)).flex_none().child(self.log_column_sash(sash, true, cx)));
+        let trailing = [
+            metadata("AUTHOR", "git-header-author", Sash::Author, columns.author),
+            metadata("DATE", "git-header-date", Sash::Date, columns.date),
+            metadata("HASH", "git-header-hash", Sash::Hash, columns.hash),
+        ];
+        let reference = label("BRANCH / TAG", "git-header-refs").w(px(columns.refs)).flex_none().child(self.log_column_sash(Sash::Refs, !columns.left, cx));
+        let (left, right) = if columns.left { (Some(reference), None) } else { (None, Some(reference)) };
         div().flex().items_center().whitespace_nowrap().flex_none().overflow_hidden().h(px(23.)).bg(self.color("activityBar.background"))
             .text_size(px(11.)).font_weight(gpui::FontWeight::MEDIUM).text_color(self.foreground_or("descriptionForeground"))
-            .when(columns.left, |bar| bar.child(reference()))
-            .child(label("GRAPH", "git-header-graph").w(px(columns.graph)).flex_none())
+            .children(left)
+            .child(label("GRAPH", "git-header-graph").w(px(columns.graph)).flex_none().child(self.log_column_sash(Sash::Graph, false, cx)))
             .child(label("COMMIT MESSAGE", "git-header-message").flex_1().min_w_0())
-            .when(!columns.left, |bar| bar.child(reference()))
-            .when(columns.author > 0., |bar| bar.child(label("AUTHOR", "git-header-author").w(px(columns.author + COLUMN_GAP)).flex_none()))
-            .when(columns.date > 0., |bar| bar.child(label("DATE", "git-header-date").w(px(columns.date + COLUMN_GAP)).flex_none()))
-            .when(columns.hash > 0., |bar| bar.child(label("HASH", "git-header-hash").w(px(columns.hash + COLUMN_GAP)).flex_none()))
+            .children(right)
+            .children(trailing.into_iter().flatten())
+    }
+
+    /// The sash on an edge of a heading: the left one of a column after the message, which takes the space that is left.
+    fn log_column_sash(&self, sash: Sash, left: bool, cx: &mut Context<Self>) -> impl IntoElement + use<> {
+        let size = self.sash_size().max(7.);
+        let cover = div().absolute().top_0().bottom_0().w(px(size)).flex().justify_center().map(|cover| if left { cover.left(px(-size / 2.)) } else { cover.right(px(-size / 2.)) });
+        let active = self.git_sash_active(sash);
+        gpui::deferred(self.git_sash_handle(sash, cover, cx).child(div().w(px(2.)).h_full().when(active, |line| line.bg(self.git_sash_color()))))
     }
 
     pub(super) fn lane_color(&self, color: u8) -> Rgba {
@@ -173,9 +204,13 @@ impl Workbench {
         );
         let mut frame = div().flex_none().relative().h_full().w(px(columns.graph)).overflow_hidden().child(graph.size_full());
         if show_author {
-            let author = initials(&commit.author);
-            frame = frame.child(div().absolute().left(px(x - radius)).top_0().w(px(radius * 2.)).h_full().flex().items_center().justify_center()
-                .text_color(self.foreground_or("foreground")).text_size(px(9.)).font_weight(gpui::FontWeight::MEDIUM).child(author));
+            let node = div().absolute().left(px(x - radius)).top_0().w(px(radius * 2.)).h_full().flex().items_center().justify_center();
+            // The disc under the picture stays as its ring in the lane's color.
+            let inner = px(radius * 2. - 3.);
+            frame = frame.child(match self.avatar_picture(&commit.email) {
+                Some(picture) => node.child(gpui::img(picture).size(inner).rounded_full()),
+                None => node.text_color(self.foreground_or("foreground")).text_size(px(9.)).font_weight(gpui::FontWeight::MEDIUM).child(initials(&commit.author)),
+            });
         }
         frame
     }
@@ -201,13 +236,6 @@ impl Workbench {
         );
         div().flex_none().h_full().w(px(columns.graph)).overflow_hidden().child(graph.size_full())
     }
-}
-
-fn initials(name: &str) -> String {
-    let mut words = name.split_whitespace();
-    let first = words.next().and_then(|word| word.chars().next());
-    let last = words.next_back().and_then(|word| word.chars().next());
-    first.into_iter().chain(last).map(|ch| ch.to_uppercase().next().unwrap_or(ch)).collect()
 }
 
 fn disc(window: &mut Window, center: gpui::Point<gpui::Pixels>, radius: f32, color: Rgba) {
@@ -243,7 +271,18 @@ mod tests {
             assert!(layout.lane(lanes - 1) + NODE_RADIUS <= layout.graph);
             assert!(layout.graph + layout.refs + layout.author + layout.date + layout.hash + SUBJECT_MIN <= width);
         }
-        assert_eq!(initials("Ana María Ruiz"), "AR");
-        assert_eq!(initials("张"), "张");
+    }
+
+    #[test]
+    fn a_dragged_column_keeps_its_width_and_the_message_its_least_one() {
+        let options = Options { author: true, date: true, hash: true, ..Options::default() };
+        let automatic = Columns::new(1200., 3, options);
+        let dragged = Columns::new(1200., 3, Options { refs_width: 300., graph_width: 90., author_width: 200., ..options });
+        assert_eq!((dragged.refs, dragged.graph, dragged.author), (300., 90., 200.));
+        assert_eq!((dragged.date, dragged.hash), (automatic.date, automatic.hash), "the others stay automatic");
+        let wide = Columns::new(700., 3, Options { refs_width: 5000., graph_width: 5000., author_width: 5000., ..options });
+        assert!(wide.graph >= 0. && wide.graph + wide.refs + wide.author + wide.date + wide.hash + SUBJECT_MIN <= 700.);
+        let wide = Columns::new(700., 3, Options { author_width: 5000., ..options });
+        assert!(wide.author > AUTHOR_NARROW, "a column dragged too wide takes what there is");
     }
 }

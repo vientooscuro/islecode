@@ -13,6 +13,7 @@ use super::super::part_grid::TOGGLE_FULL_WIDTH_PANEL;
 use super::super::part_grid::tests::{Stores, open, stores};
 use super::super::themes::HostColorScheme;
 use super::{PANEL_STRIPE, STATUS_BAR_HEIGHT, StripeState, TITLE_BAR_HEIGHT, branch_name, editor_entry_rank, project_color, project_initials};
+use crate::commands::Outcome;
 use crate::host_sync::HostSync;
 use crate::languages::Languages;
 use crate::menus::MenuAction;
@@ -193,6 +194,67 @@ fn the_branch_of_the_active_repository_shows_beside_the_project(cx: &mut TestApp
         .map(|id| shown(cx, id).unwrap());
     assert!(project.right() < add.left() && add.right() < branch.left());
     assert!(branch.right() <= build.left() && build.right() <= scheme.left());
+}
+
+/// The branch list of the git extension, and the name box that can follow it, open under the branch chip.
+#[gpui::test]
+fn the_branch_chip_hosts_the_quick_inputs_of_its_command(cx: &mut TestAppContext) {
+    let folder = Folder::new("branch-popover");
+    let (workbench, cx) = window(&folder, "islands", cx);
+    let (sender, receiver) = futures::channel::oneshot::channel();
+    let pending = std::cell::RefCell::new(Some(receiver));
+    workbench.update_in(cx, |workbench, window, cx| {
+        workbench.commands.register("git.checkout", move |_, _, _, _| Outcome::Pending(pending.borrow_mut().take().expect("one checkout")));
+        let root = json!({ "scheme": "file", "path": folder.0.join("OzmaBot") });
+        workbench.handle_scm_request("$registerSourceControl", &[json!(0), Value::Null, json!("git"), json!("Git"), root], window, cx);
+        let checkout = json!({ "id": "git.checkout", "title": "$(git-branch) main*", "tooltip": "Checkout Branch/Tag..." });
+        workbench.handle_scm_request("$updateSourceControl", &[json!(0), json!({ "statusBarCommands": [checkout] })], window, cx);
+        cx.notify();
+    });
+    cx.run_until_parked();
+    click("islands-branch", cx);
+    let show = |session: i64, params: Value, cx: &mut VisualTestContext| {
+        let mut params = params;
+        params["id"] = json!(session);
+        params["visible"] = json!(true);
+        workbench.update_in(cx, |workbench, window, cx| {
+            workbench.handle_quick_open_request(exthost::session::ForwardedRequest { req: 1, proxy: "MainThreadQuickOpen", method: "$createOrUpdate".into(), args: vec![params] }, window, cx);
+        });
+        cx.run_until_parked();
+    };
+    let items = json!([
+        { "handle": 0, "label": "Create new branch..." },
+        { "type": "separator", "label": "branches" },
+        { "handle": 1, "label": "$(git-branch) main", "description": "1 minute ago", "detail": "Ana \u{2022} 7c4ed8f \u{2022} Fix the tide table" },
+    ]);
+    show(1, json!({ "type": "quickPick", "items": items }), cx);
+    let (chip, popover) = (shown(cx, "islands-branch").unwrap(), shown(cx, "popover").expect("the list hangs from the chip"));
+    assert!(popover.top() >= chip.bottom() && popover.left() <= chip.left() + px(1.));
+    assert_eq!(shown(cx, "popover-row-1").unwrap().size.height, px(46.), "a branch shows its last commit");
+    show(2, json!({ "type": "inputBox", "placeholder": "Branch name" }), cx);
+    assert!(shown(cx, "popover").is_some(), "the name box opens in the same place");
+
+    run(&workbench, "workbench.action.closeQuickOpen", cx);
+    sender.send(Ok(Value::Null)).unwrap();
+    cx.run_until_parked();
+    show(3, json!({ "type": "inputBox" }), cx);
+    assert!(shown(cx, "popover").is_none(), "the command ended, so another extension's input is centered");
+}
+
+#[gpui::test]
+fn reveal_in_navigator_focuses_the_active_file_in_the_tree(cx: &mut TestAppContext) {
+    let folder = Folder::new("reveal");
+    let (workbench, cx) = window(&folder, "islands", cx);
+    set(&workbench, "explorer.autoReveal", json!(false), cx);
+    let file = folder.0.join("OzmaBot/api/auth.py");
+    workbench.update_in(cx, |workbench, window, cx| workbench.open_file(file.clone(), true, window, cx));
+    run(&workbench, "workbench.action.toggleSidebarVisibility", cx);
+    assert!(!workbench.read_with(cx, |workbench, _| workbench.is_part_visible(Part::SideBar)));
+    run(&workbench, super::REVEAL_COMMAND, cx);
+    workbench.update_in(cx, |workbench, window, _| {
+        assert!(workbench.is_part_visible(Part::SideBar) && workbench.explorer.focus.is_focused(window));
+        assert_eq!(workbench.folder.as_ref().unwrap().focused.as_deref(), Some(file.as_path()));
+    });
 }
 
 #[gpui::test]
@@ -738,6 +800,7 @@ fn project_tabs_keep_dirty_editors_and_close_only_the_selected_project(cx: &mut 
     let second_path = folder.0.join("OzmaBot/api");
     let add = |cx: &mut VisualTestContext| {
         click("islands-project-add", cx);
+        click("popover-row-0", cx);
         cx.simulate_path_prompt_response(|options| {
             assert!(options.directories && !options.files);
             Some(vec![second_path.clone()])
@@ -761,6 +824,7 @@ fn project_tabs_keep_dirty_editors_and_close_only_the_selected_project(cx: &mut 
     cx.simulate_input("!");
     first.read_with(cx, |workbench, _| assert!(workbench.editors.active().unwrap().text_model().version_id > version));
     click("islands-project-add", cx);
+    click("popover-row-0", cx);
     cx.simulate_path_prompt_response(|_| None);
     cx.run_until_parked();
     assert_eq!(root(cx).entity_id(), first.entity_id());
