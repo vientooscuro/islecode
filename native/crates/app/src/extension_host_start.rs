@@ -18,7 +18,7 @@ use exthost::main_thread_storage::MainThreadStorage;
 use exthost::main_thread_workspace::MainThreadWorkspace;
 use exthost::rpc::Arg;
 use exthost::scan::ScannedExtension;
-use exthost::session::{ForwardedRequest, Session, SessionPaths, init_data, workspace_data};
+use exthost::session::{Session, SessionPaths, init_data, workspace_data};
 use exthost::{ExtensionHost, HostOptions, Inbox, Runtime, WakingSender};
 use futures::StreamExt;
 use futures::channel::mpsc::{UnboundedSender, unbounded};
@@ -29,7 +29,7 @@ use storage::state::FileStorage;
 
 use crate::host_sync::{HostMessage, HostSync};
 use crate::languages::Languages;
-use crate::main_thread::{HostRequest, WorkbenchMainThread};
+use crate::main_thread::{HostEvent, HostRequest, WorkbenchMainThread};
 use crate::theme::ThemeKind;
 use crate::workbench::Workbench;
 use crate::workbench::extension_host_restart::{serve_host_requests, serve_main_thread_requests};
@@ -76,13 +76,13 @@ impl Workbench {
     pub(crate) fn spawn_extension_host(&mut self, start: HostStart, launch: HostLaunch, development: Option<ExtensionDevelopment>, window: &mut Window, cx: &mut Context<Self>) -> oneshot::Receiver<()> {
         let HostStart { inbox, messages } = start;
         let (status, mut status_lines) = unbounded::<String>();
-        let (request_sender, requests) = unbounded::<ForwardedRequest>();
+        let (request_sender, requests) = unbounded::<HostEvent>();
         let (reply_sender, replies) = channel();
         let reply_sender = WakingSender::new(reply_sender, inbox.waker());
         let (main_thread_sender, main_thread_requests) = unbounded::<HostRequest>();
         let user = self.extensions_viewlet.user.as_ref().expect("the user extensions are set at startup").clone_for_profile();
         let extensions = WindowExtensions { builtins: self.extensions_viewlet.builtins.clone(), user, running: self.extensions.clone(), proposed_api: self.proposed_api.clone() };
-        let main_thread = WorkbenchMainThread { requests: main_thread_sender, messages, waiting: Vec::new(), content_providers: Default::default(), extensions };
+        let main_thread = WorkbenchMainThread { events: request_sender, requests: main_thread_sender, messages, waiting: Vec::new(), content_providers: Default::default(), extensions };
         let host_debug = self.extension_host_debug.clone();
         #[cfg(target_os = "macos")]
         let host_debug = {
@@ -111,7 +111,7 @@ impl Workbench {
             .name("exthost-session".into())
             .spawn(move || {
                 let runs_tests = window_state.development.as_ref().is_some_and(|development| development.tests_path.is_some());
-                if let Err(error) = run_extension_host(window_state, main_thread, request_sender, replies, inbox, &status, &shutdown)
+                if let Err(error) = run_extension_host(window_state, main_thread, replies, inbox, &status, &shutdown)
                     && !shutdown.is_closed()
                 {
                     if runs_tests {
@@ -203,7 +203,6 @@ fn exthost_entry(app_root: &Path) -> PathBuf {
 fn run_extension_host(
     window_state: WindowState,
     main_thread: WorkbenchMainThread,
-    workbench_requests: UnboundedSender<ForwardedRequest>,
     workbench_replies: Receiver<(u32, Result<Value, Value>)>,
     inbox: Inbox,
     status: &UnboundedSender<String>,
@@ -258,8 +257,9 @@ fn run_extension_host(
             MainThreadSecretState::in_memory()
         }),
     });
+    let workbench_requests = main_thread.events.clone();
     session.forward(main_thread_commands::path, move |request| {
-        let _ = workbench_requests.unbounded_send(request);
+        let _ = workbench_requests.unbounded_send(HostEvent::Request(request));
     }, workbench_replies);
     session.main_thread = Some(Box::new(main_thread));
     session.notify("ExtHostStatusBar", "$acceptStaticEntries", vec![json!(main_thread_status_bar::static_entry_dtos(&extensions))]);
