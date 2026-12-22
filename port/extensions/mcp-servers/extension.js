@@ -12,6 +12,7 @@ const { check } = require('./lib/check');
 const { writeFile } = require('./lib/write');
 const { consent, escape, fitsModal, wrapped } = require('./lib/consent');
 const { ServersProvider, checkTargets, plural } = require('./lib/view');
+const { guarded } = require('../agent-workspace/lib/notify');
 
 const VIEW = 'rscode.mcpServers.view';
 const CMD = name => `rscode.mcpServers.${name}`;
@@ -23,6 +24,7 @@ const running = new Map();
 
 /** `user` stands in for the person's home folder and environment in tests: Bun's homedir() ignores a changed HOME. */
 exports.activate = (context, user = { home: os.homedir(), env: process.env }) => {
+	const say = guarded(vscode.window);
 	const { home, env } = user;
 	const root = () => {
 		const folder = vscode.workspace.workspaceFolders?.[0];
@@ -164,10 +166,10 @@ exports.activate = (context, user = { home: os.homedir(), env: process.env }) =>
 	/** A native modal when everything fits in it, else the whole text in an editor with the buttons beside it. */
 	async function confirm(question, detail, action) {
 		if (fitsModal(detail)) {
-			return vscode.window.showWarningMessage(question, { modal: true, detail }, action);
+			return say.showWarningMessage(question, { modal: true, detail }, action);
 		}
 		await vscode.window.showTextDocument(await vscode.workspace.openTextDocument(previewUri('commands-to-check.txt', `${wrapped(detail)}\n`)), { preview: true });
-		return vscode.window.showWarningMessage(`${question} Read the commands in the editor first.`, action, 'Cancel');
+		return say.showWarningMessage(`${question} Read the commands in the editor first.`, action, 'Cancel');
 	}
 
 	async function allowed(entries) {
@@ -235,7 +237,7 @@ exports.activate = (context, user = { home: os.homedir(), env: process.env }) =>
 		await save();
 	}
 
-	const fail = (what, error) => vscode.window.showErrorMessage(`${what}: ${error.message}.`);
+	const fail = (what, error) => say.showErrorMessage(`${what}: ${error.message}.`);
 
 	/** Reads `source` afresh, applies `change` to its text and writes it back. */
 	async function rewrite(source, file, change) {
@@ -281,7 +283,7 @@ exports.activate = (context, user = { home: os.homedir(), env: process.env }) =>
 		const { source, name } = found.entry;
 		const action = 'Remove';
 		const detail = `Deletes its entry from ${source.label}, with its settings and any secrets written there. This cannot be undone.`;
-		if ((await vscode.window.showWarningMessage(`Remove "${name}" from ${AGENTS[source.agent]}?`, { modal: true, detail }, action)) !== action) {
+		if ((await say.showWarningMessage(`Remove "${name}" from ${AGENTS[source.agent]}?`, { modal: true, detail }, action)) !== action) {
 			return;
 		}
 		try {
@@ -339,7 +341,7 @@ exports.activate = (context, user = { home: os.homedir(), env: process.env }) =>
 				const useReferences = 'Use Environment References';
 				const useSecrets = 'Copy the Secrets';
 				const detail = `Git does not ignore ${target.label}, so a commit would publish the secrets written in this entry. With environment references the file names ${safe.names.join(', ')}, and you set those variables where the agent starts.`;
-				const answer = await vscode.window.showWarningMessage(`${target.label} can be committed`, { modal: true, detail }, useReferences, useSecrets);
+				const answer = await say.showWarningMessage(`${target.label} can be committed`, { modal: true, detail }, useReferences, useSecrets);
 				if (!answer) {
 					return;
 				}
@@ -359,7 +361,7 @@ exports.activate = (context, user = { home: os.homedir(), env: process.env }) =>
 			await vscode.commands.executeCommand('vscode.diff', previewUri(`before.${extension}`, formats.preview(target, name, existing?.raw)), previewUri(`after.${extension}`, formats.preview(target, name, next)), title, { preview: true });
 			const write = 'Write';
 			const needs = variables.length ? ` Set ${variables.join(', ')} for ${AGENTS[target.agent]}.` : '';
-			if ((await vscode.window.showInformationMessage(`Write ${name} to ${target.label}?${needs}`, write, 'Cancel')) !== write) {
+			if ((await say.showInformationMessage(`Write ${name} to ${target.label}?${needs}`, write, 'Cancel')) !== write) {
 				return;
 			}
 			await rewrite(target, target.file, text => formats.edit(target, text, name, { set: next }));
@@ -377,7 +379,7 @@ exports.activate = (context, user = { home: os.homedir(), env: process.env }) =>
 		const [first, ...rest] = server.effective;
 		const others = rest.filter(entry => model.approvalKey(entry) !== model.approvalKey(first));
 		if (!others.length) {
-			await vscode.window.showInformationMessage(`${server.name} has the same settings in every agent.`);
+			await say.showInformationMessage(`${server.name} has the same settings in every agent.`);
 			return;
 		}
 		let other = others[0];

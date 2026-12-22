@@ -8,6 +8,7 @@ const { EXACT } = require('./lib/match');
 const { AGENTS, cardBody, confidenceLabel, resumeCommand } = require('./lib/card');
 const { logHomes, rootOf } = require('./lib/sessions');
 const { relative } = require('./lib/git');
+const { guarded } = require('../agent-workspace/lib/notify');
 
 const CMD = name => `rscode.provenance.${name}`;
 const SCHEME = 'rscode-turn';
@@ -16,6 +17,7 @@ const MAX_TINTED = 5000;
 
 // The API and the log folders are parameters so that a test brings its own.
 exports.activate = (context, vscode = require('vscode'), homes = logHomes()) => {
+	const say = guarded(vscode.window);
 	const finder = new Finder(homes);
 	const controller = vscode.comments.createCommentController('rscode.provenance', 'Why This Line');
 	const documents = new Map();
@@ -53,7 +55,7 @@ exports.activate = (context, vscode = require('vscode'), homes = logHomes()) => 
 				return undefined;
 			}
 			// The message of a parse or file error can quote a log.
-			void vscode.window.showErrorMessage(`${title} failed: ${error?.code ?? error?.name ?? 'error'}. The file must be in a Git repository.`);
+			void say.showErrorMessage(`${title} failed: ${error?.code ?? error?.name ?? 'error'}. The file must be in a Git repository.`);
 			return undefined;
 		} finally {
 			clearTimeout(timer);
@@ -131,7 +133,7 @@ exports.activate = (context, vscode = require('vscode'), homes = logHomes()) => 
 			const { session } = card.match;
 			const command = resumeCommand(session);
 			await vscode.env.clipboard.writeText(command);
-			void vscode.window.showInformationMessage(`Copied "${command}". Run it in ${path.basename(session.cwd)} to open the conversation.`);
+			void say.showInformationMessage(`Copied "${command}". Run it in ${path.basename(session.cwd)} to open the conversation.`);
 		}
 	};
 

@@ -10,7 +10,7 @@ const files = require('../lib/files');
 const { parse } = require('../lib/parser');
 const { problems } = require('../lib/language');
 const { prepare } = require('../lib/prepare');
-const { notify } = require('../lib/notify');
+const { notify } = require('../../agent-workspace/lib/notify');
 
 const resolver = (extra = {}) => new Resolver({
 	file: [], line: 0, environment: new Map(), responses: new Map(), requestNames: new Set(), dotenv: () => undefined, now: () => 1_700_000_000_000, ...extra,

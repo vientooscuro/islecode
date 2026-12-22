@@ -4,6 +4,7 @@ const path = require('node:path');
 const { plan, LIMITS } = require('./lib/select');
 const repo = require('./lib/repo');
 const { commandLine, confirmation, duration, markdown } = require('./lib/evidence');
+const { guarded } = require('../agent-workspace/lib/notify');
 
 const CMD = name => `rscode.affectedTests.${name}`;
 const LAST = 'last';
@@ -11,6 +12,7 @@ const APPROVED = 'approved';
 const LABEL = { running: ['sync~spin', 'running'], passed: ['pass', 'passed'], failed: ['error', 'failed'], outdated: ['history', 'outdated'] };
 
 exports.activate = (context, vscode = require('vscode')) => {
+	const say = guarded(vscode.window);
 	const folder = vscode.workspace.workspaceFolders?.[0];
 	const status = vscode.window.createStatusBarItem('rscode.affectedTests', vscode.StatusBarAlignment.Left, 39);
 	status.name = 'Affected Tests';
@@ -23,7 +25,7 @@ exports.activate = (context, vscode = require('vscode')) => {
 	let watcher;
 	let terminal;
 
-	const info = message => void vscode.window.showInformationMessage(message);
+	const info = message => void say.showInformationMessage(message);
 	const root = () => folder.uri.fsPath;
 
 	function show(state) {
@@ -133,7 +135,7 @@ exports.activate = (context, vscode = require('vscode')) => {
 			const page = fresh.slice(at, at + PAGE);
 			const more = fresh.length - at - page.length;
 			const detail = `${page.map(step => confirmation(step, root)).join('\n\n')}\n\n${more ? `${more} more are shown next. ` : ''}${warning}`;
-			if ((await vscode.window.showWarningMessage(question, { modal: true, detail }, 'Run')) !== 'Run') {
+			if ((await say.showWarningMessage(question, { modal: true, detail }, 'Run')) !== 'Run') {
 				return false;
 			}
 			page.forEach(step => approved.add(shape(step)));
@@ -217,7 +219,7 @@ exports.activate = (context, vscode = require('vscode')) => {
 			await vscode.window.withProgress({ location: vscode.ProgressLocation.Window, title: 'Affected Tests', cancellable: true }, (_, token) => execute(branch, token));
 		} catch (error) {
 			if (error.name !== 'AbortError') {
-				void vscode.window.showErrorMessage(`Affected Tests: ${String(error.stderr || error.message).trim().split('\n')[0].slice(0, 300)}`);
+				void say.showErrorMessage(`Affected Tests: ${String(error.stderr || error.message).trim().split('\n')[0].slice(0, 300)}`);
 			}
 		} finally {
 			running = false;

@@ -11,6 +11,7 @@ const { LogStore, SCHEME, logLocation, stepFolds } = require('./lib/logs');
 const { createExplain } = require('./lib/explain');
 const { statusText } = require('./lib/model');
 const { slug } = require('./lib/remotes');
+const { guarded } = require('../agent-workspace/lib/notify');
 
 const VIEW = 'rscode.ciStatus.runs';
 const CMD = name => `rscode.ciStatus.${name}`;
@@ -38,6 +39,7 @@ const execGit = (root, args) => git(root, args, { maxBuffer: 1024 * 1024, timeou
 const inside = (child, parent) => child === parent || child.startsWith(parent.endsWith(path.sep) ? parent : parent + path.sep);
 
 exports.activate = context => {
+	const say = guarded(vscode.window);
 	const folder = vscode.workspace.workspaceFolders?.[0];
 	if (!folder || folder.uri.scheme !== 'file') {
 		return;
@@ -146,7 +148,7 @@ exports.activate = context => {
 		const why = 'Show CI Failure';
 		const failed = 'View Failed Steps Log';
 		const browser = 'Open in Browser';
-		const choice = await vscode.window.showErrorMessage(`${run.workflow} #${run.number} failed on ${run.branch}: ${run.title}`, why, failed, browser);
+		const choice = await say.showErrorMessage(`${run.workflow} #${run.number} failed on ${run.branch}: ${run.title}`, why, failed, browser);
 		if (choice === why) {
 			await explain.showFailure();
 		} else if (choice === failed) {
@@ -159,15 +161,15 @@ exports.activate = context => {
 	/** gh's sign-in and install hints, as a notification with the button that helps. */
 	async function showProblem(error) {
 		if (error.kind === 'signedOut') {
-			if ((await vscode.window.showWarningMessage(MESSAGES.signedOut, 'Sign In')) === 'Sign In') {
+			if ((await say.showWarningMessage(MESSAGES.signedOut, 'Sign In')) === 'Sign In') {
 				await vscode.commands.executeCommand(CMD('signIn'));
 			}
 		} else if (error.kind === 'missing') {
-			if ((await vscode.window.showWarningMessage(MESSAGES.missing, 'Install GitHub CLI')) === 'Install GitHub CLI') {
+			if ((await say.showWarningMessage(MESSAGES.missing, 'Install GitHub CLI')) === 'Install GitHub CLI') {
 				await vscode.commands.executeCommand(CMD('installGh'));
 			}
 		} else {
-			await vscode.window.showErrorMessage(error.message);
+			await say.showErrorMessage(error.message);
 		}
 	}
 
@@ -187,13 +189,13 @@ exports.activate = context => {
 		if (!node?.run || !controller.repo) {
 			return;
 		}
-		const answer = await vscode.window.showWarningMessage(question(node.run), { modal: true }, action);
+		const answer = await say.showWarningMessage(question(node.run), { modal: true }, action);
 		if (answer !== action) {
 			return;
 		}
 		try {
 			await run(controller.repo, node.run.id);
-			vscode.window.showInformationMessage(done(node.run));
+			say.showInformationMessage(done(node.run));
 		} catch (error) {
 			await showProblem(error);
 		}

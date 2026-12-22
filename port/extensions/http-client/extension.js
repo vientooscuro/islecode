@@ -11,7 +11,7 @@ const render = require('./lib/render');
 const { toCurl, toHttp } = require('./lib/curl');
 const { History } = require('./lib/history');
 const language = require('./lib/language');
-const { notify } = require('./lib/notify');
+const { notify } = require('../agent-workspace/lib/notify');
 
 const HTTP = 'http';
 const RESPONSE = 'http-response';

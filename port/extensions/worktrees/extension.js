@@ -9,6 +9,7 @@ const cleanup = require('./lib/cleanup');
 const { createConflicts } = require('./lib/conflicts');
 const { byPath, conflictsText, orderText, shown } = require('./lib/conflict-text');
 const { GROUPS, formatSize, formatAge, mergedText, description, name } = require('./lib/model');
+const { guarded, plain } = require('../agent-workspace/lib/notify');
 
 const VIEW = 'rscode.worktrees.view';
 const CMD = command => `rscode.worktrees.${command}`;
@@ -22,6 +23,7 @@ const count = (n, one) => `${n} ${one}${n === 1 ? '' : 's'}`;
 let close;
 
 exports.activate = (context, vscode = require('vscode')) => {
+	const say = guarded(vscode.window);
 	// Only the user's own value: a workspace must not choose the program.
 	configure(vscode.workspace.getConfiguration('git').inspect('path')?.globalValue);
 	const changed = new vscode.EventEmitter();
@@ -323,8 +325,8 @@ exports.activate = (context, vscode = require('vscode')) => {
 		}
 	}
 
-	const inform = message => void vscode.window.showInformationMessage(message);
-	const fail = message => void vscode.window.showErrorMessage(message);
+	const inform = message => void say.showInformationMessage(message);
+	const fail = message => void say.showErrorMessage(message);
 	const others = item => items.map(other => other.path).filter(other => other !== item.path);
 
 	/** A modal warning naming the ignored files a removal loses, all of them on request. */
@@ -335,7 +337,7 @@ exports.activate = (context, vscode = require('vscode')) => {
 		const detail = `${head}${files}${more}${note ? `\n\n${note}` : ''}`;
 		const all = 'Show All';
 		for (;;) {
-			const answer = await vscode.window.showWarningMessage(message, { modal: true, detail }, ...actions, ...(hidden > 0 ? [all] : []));
+			const answer = await say.showWarningMessage(message, { modal: true, detail }, ...actions, ...(hidden > 0 ? [all] : []));
 			if (answer !== all) {
 				return answer;
 			}
@@ -409,7 +411,7 @@ exports.activate = (context, vscode = require('vscode')) => {
 				if (token.isCancellationRequested) {
 					break;
 				}
-				progress.report({ message: name(item) });
+				progress.report({ message: plain(name(item)) });
 				try {
 					await cleanup.remove(item, folders(), { deleteBranch: answer === both, known: keep });
 					sizes.delete(item.path);
@@ -420,7 +422,7 @@ exports.activate = (context, vscode = require('vscode')) => {
 			}
 		});
 		if (skipped.length) {
-			void vscode.window.showWarningMessage(`Removed ${count(removed, 'worktree')}, kept ${skipped.length}. ${skipped.join('; ')}`);
+			void say.showWarningMessage(`Removed ${count(removed, 'worktree')}, kept ${skipped.length}. ${skipped.join('; ')}`);
 		} else {
 			inform(`Removed ${count(removed, 'worktree')}.`);
 		}
@@ -435,7 +437,7 @@ exports.activate = (context, vscode = require('vscode')) => {
 				'Git forgets this worktree. If it is on a disk that is not connected, connect it first.',
 				lost ? `\nNo branch or tag holds its commit ${item.head.slice(0, 10)}; create a branch first to keep it.` : '',
 			].filter(Boolean).join('\n');
-			if (await vscode.window.showWarningMessage(`Prune the missing worktree ${name(item)}?`, { modal: true, detail }, 'Prune Worktree') !== 'Prune Worktree') {
+			if (await say.showWarningMessage(`Prune the missing worktree ${name(item)}?`, { modal: true, detail }, 'Prune Worktree') !== 'Prune Worktree') {
 				return;
 			}
 			await cleanup.prune(item);
@@ -464,7 +466,7 @@ exports.activate = (context, vscode = require('vscode')) => {
 			const unknown = item.processesUnknown ? '\n\nThe running processes could not be read.' : '';
 			const detail = `${item.path}\n\n${list(lines)}${busy}${unknown}`;
 			const action = 'Delete Build Output';
-			if (await vscode.window.showWarningMessage(`Delete ${formatSize(total)} of build output in ${name(item)}?`, { modal: true, detail }, action) !== action) {
+			if (await say.showWarningMessage(`Delete ${formatSize(total)} of build output in ${name(item)}?`, { modal: true, detail }, action) !== action) {
 				return;
 			}
 			await cleanup.deleteBuildOutput(item.path, found, others(item));

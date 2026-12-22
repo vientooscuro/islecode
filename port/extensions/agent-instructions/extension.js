@@ -15,6 +15,7 @@ const { transcript } = require('./lib/transcript');
 const { tree } = require('./lib/tree');
 const editor = require('./lib/editor');
 const { formatTokens } = require('./lib/tokens');
+const { guarded } = require('../agent-workspace/lib/notify');
 
 const VIEW = 'rscode.agentInstructions.view';
 const CMD = name => `rscode.agentInstructions.${name}`;
@@ -37,6 +38,7 @@ function workAroundMissingTreeRefetch(changed) {
 }
 
 exports.activate = (context, vscode = require('vscode'), home = os.homedir()) => {
+	const say = guarded(vscode.window);
 	const folder = vscode.workspace.workspaceFolders?.[0];
 	if (!folder || folder.uri.scheme !== 'file') {
 		return;
@@ -294,20 +296,20 @@ exports.activate = (context, vscode = require('vscode'), home = os.homedir()) =>
 		const seen = readers(built, settings()).get(file);
 		const choices = sharePlans(built, rel, AGENTS.map(agent => agent.id).filter(id => !seen.includes(id)));
 		if (!choices.length) {
-			return void vscode.window.showInformationMessage(`There is no link or import that would share ${rel}: its format is read by those agents only, or the other files already exist.`);
+			return void say.showInformationMessage(`There is no link or import that would share ${rel}: its format is read by those agents only, or the other files already exist.`);
 		}
 		const choice = await vscode.window.showQuickPick(choices, { title: `Share ${rel} With Other Agents`, placeHolder: 'How to share it' });
 		if (!choice) {
 			return;
 		}
 		const confirm = choice.op.type === 'link' ? 'Create Link' : choice.op.type === 'create' ? 'Create File' : 'Add Line';
-		if (await vscode.window.showWarningMessage(choice.label, { modal: true, detail: describe(choice.op) }, confirm) !== confirm) {
+		if (await say.showWarningMessage(choice.label, { modal: true, detail: describe(choice.op) }, confirm) !== confirm) {
 			return;
 		}
 		try {
 			await apply(root, choice.op);
 		} catch (error) {
-			return void vscode.window.showErrorMessage(`Could not share ${rel}: ${error.message}`);
+			return void say.showErrorMessage(`Could not share ${rel}: ${error.message}`);
 		}
 		walked = undefined;
 		await refresh();

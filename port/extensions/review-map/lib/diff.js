@@ -4,6 +4,9 @@ const vscode = require('vscode');
 const fs = require('node:fs/promises');
 const path = require('node:path');
 const { git } = require('./git');
+const { guarded } = require('../../agent-workspace/lib/notify');
+
+const say = guarded(vscode.window);
 
 const SCHEME = 'rscode-review-map';
 const MAX_DOCUMENT = 8 * 1024 * 1024;
@@ -41,9 +44,9 @@ const current = (change, file) => (file.status === 'D' ? documentUri(file.path, 
 
 async function openChange(change, file, line) {
 	if (file.submodule) {
-		void vscode.window.showInformationMessage(`${file.path} is a submodule or a nested repository: review it in its own folder.`);
+		void say.showInformationMessage(`${file.path} is a submodule or a nested repository: review it in its own folder.`);
 	} else if (file.newMode === '120000') {
-		void vscode.window.showInformationMessage(`${file.path} is a symbolic link; it is not followed.`);
+		void say.showInformationMessage(`${file.path} is a symbolic link; it is not followed.`);
 	} else if ((file.binary || file.status === 'U') && file.status !== 'D') {
 		await vscode.commands.executeCommand('vscode.open', current(change, file), { preview: true });
 	} else {
