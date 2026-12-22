@@ -9,7 +9,7 @@ use gpui::{FocusHandle, Keystroke, Subscription};
 use super::super::super::input_box_view::{InputId, InputLook, InputView};
 use super::super::SettingsEditor;
 use super::*;
-use crate::apple_account::{self, AppleAccount, CodeRequest, Failure, State};
+use crate::apple_account::{AppleAccount, CodeRequest, Failure, State};
 use crate::input_box::InputBox;
 use config::product::name_long as product_name;
 use crate::secure_input::SecureInput;
@@ -127,8 +127,6 @@ pub(super) struct AccountPage {
     subscriptions: Vec<Subscription>,
     /// Draws the page after a change in any window.
     changes: Option<Task<()>>,
-    /// The account of the last start, until the Keychain answers.
-    remembered: Option<Account>,
 }
 
 impl AccountPage {
@@ -145,7 +143,6 @@ impl AccountPage {
             secure: None,
             subscriptions: Vec::new(),
             changes: None,
-            remembered: None,
         }
     }
 
@@ -202,13 +199,12 @@ impl Workbench {
     pub(super) fn load_apple_account(&mut self, cx: &mut Context<Self>) {
         let account = self.apple_account.clone();
         let page = &mut self.settings_editor.xcode.accounts;
-        page.remembered = apple_account::remembered(&self.profile_storage.lock().unwrap());
         page.error = None;
         if page.changes.is_none() {
             let mut changes = account.changes();
             page.changes = Some(cx.spawn(async move |workbench, cx| {
                 while changes.next().await.is_some() {
-                    if workbench.update(cx, |workbench, cx| workbench.apple_account_changed(cx)).is_err() {
+                    if workbench.update(cx, |_, cx| cx.notify()).is_err() {
                         return;
                     }
                 }
@@ -226,7 +222,7 @@ impl Workbench {
                 loaded => loaded.map(drop),
             };
             let _ = workbench.update(cx, |workbench, cx| {
-                workbench.apple_account_changed(cx);
+                cx.notify();
                 let page = &mut workbench.settings_editor.xcode.accounts;
                 // The card shows an expired session, and somebody signing out meanwhile is no failure.
                 if let Err(failure) = loaded && page.round == round && !matches!(failure, Failure::SignedOut | Failure::Apple(apple_id::Error::SessionExpired)) {
@@ -235,11 +231,6 @@ impl Workbench {
             });
         })
         .detach();
-    }
-
-    fn apple_account_changed(&mut self, cx: &mut Context<Self>) {
-        apple_account::remember(&mut self.profile_storage.lock().unwrap(), &self.apple_account.state());
-        cx.notify();
     }
 
     pub(super) fn close_account_form(&mut self) {
@@ -419,7 +410,7 @@ impl Workbench {
                     }
                 }
                 done(workbench, result, window, cx);
-                workbench.apple_account_changed(cx);
+                cx.notify();
             });
         })
         .detach();
@@ -792,10 +783,9 @@ impl Workbench {
 
     fn unread_card(&self, framed: Option<&Control>, cx: &mut Context<Self>) -> AnyElement {
         let page = &self.settings_editor.xcode.accounts;
-        let (title, line) = page.remembered.as_ref().map_or_else(|| ("Apple Account".to_owned(), String::new()), |account| (account.name.clone(), account.email.clone()));
-        let line = if page.error.is_none() && line.is_empty() { "Reading the account from the Keychain...".to_owned() } else { line };
+        let line = if page.error.is_none() { "Reading the account from the Keychain..." } else { "" };
         let retry = page.error.is_some().then(|| div().flex().child(self.account_press(Press::Retry, "Retry", "Retry".into(), framed, cx)));
-        self.xcode_card("account-card-unread").child(self.account_head(title, line)).children(self.account_error_line()).children(retry).into_any_element()
+        self.xcode_card("account-card-unread").child(self.account_head("Apple Account".into(), line.into())).children(self.account_error_line()).children(retry).into_any_element()
     }
 
     fn sign_in_card(&self, framed: Option<&Control>, window: &Window, cx: &mut Context<Self>) -> AnyElement {

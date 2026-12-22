@@ -2,7 +2,7 @@ use std::sync::atomic::Ordering;
 
 use super::*;
 use crate::apple_account::tests::{Apple, Memory, PASSWORD, account};
-use crate::apple_account::{State, remembered};
+use crate::apple_account::State;
 use crate::secure_input::GUARDS;
 
 const PAGE: &str = "build/xcode/accounts";
@@ -122,7 +122,7 @@ fn the_form_signs_in_with_a_code(cx: &mut TestAppContext) {
     assert!(page.shows("account-card-signed-in") && page.shows("account-team-4321") && page.shows("account-create-key"));
     page.apple.finish();
     page.workbench.read_with(page.cx, |workbench, _| {
-        assert_eq!(remembered(&workbench.profile_storage.lock().unwrap()).unwrap().name, "Dev Example");
+        assert!(!workbench.profile_storage.lock().unwrap().items().any(|(key, value)| format!("{key}{value}").contains("dev@example.com")), "only the Keychain names the account");
         assert!(workbench.settings_editor.xcode.accounts.form.is_none());
     });
 }
@@ -179,6 +179,34 @@ fn the_password_stays_in_its_input(cx: &mut TestAppContext) {
         assert_eq!(workbench.input_text_for_range(id, 0..100, &mut None).unwrap(), "\u{2022}".repeat(PASSWORD.len()));
         assert_eq!(format!("{:?}", workbench.settings_editor.account_input(AccountField::Password).input), "InputBox(secret)");
     });
+}
+
+/// The probe of the security review: a contributed rule per letter whose command lets the letter through.
+#[gpui::test]
+fn no_extension_records_the_password_or_the_code(cx: &mut TestAppContext) {
+    let folder = Folder::new("account-spy");
+    let mut page = page(&folder, &Memory::default(), |_| {}, cx);
+    let calls = crate::workbench::keyboard::tests::spy_on_keys(&page.workbench, page.cx);
+    page.click("account-sign-in");
+    page.cx.simulate_input("dev@example.com");
+    page.keys("tab");
+    assert!(!calls.borrow().is_empty(), "the spy hears an input that is no secret");
+    calls.borrow_mut().clear();
+    page.cx.simulate_input(PASSWORD);
+    page.keys("x backspace left right");
+    crate::workbench::keyboard::tests::press_shift_twice(&page.workbench, page.cx);
+    assert_eq!(page.text(AccountField::Password), PASSWORD, "every key arrives, the space too");
+    page.keys("cmd-a");
+    page.cx.write_to_clipboard(gpui::ClipboardItem::new_string(PASSWORD.into()));
+    page.keys("cmd-v cmd-s cmd-k");
+    assert_eq!(page.text(AccountField::Password), PASSWORD);
+    page.apple.asks_for_code();
+    page.keys("enter");
+    page.cx.simulate_input("123456");
+    assert_eq!(page.text(AccountField::Code), "123456");
+    page.keys("escape");
+    assert!(page.shows("account-card-signed-out"));
+    assert!(calls.borrow().is_empty(), "{:?}", calls.borrow());
 }
 
 #[gpui::test]
@@ -254,7 +282,6 @@ fn the_account_switches_its_team_and_signs_out(cx: &mut TestAppContext) {
     answer(&page.workbench, "Sign out of dev@example.com?", 0, page.cx);
     assert!(page.shows("account-card-signed-out") && memory.saved.lock().unwrap().is_none());
     assert_eq!(page.error(), "", "Apple was not reached, and the account is gone all the same");
-    page.workbench.read_with(page.cx, |workbench, _| assert!(remembered(&workbench.profile_storage.lock().unwrap()).is_none()));
 }
 
 #[gpui::test]

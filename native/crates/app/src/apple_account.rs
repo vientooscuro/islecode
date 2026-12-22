@@ -12,10 +12,6 @@ use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 
 use apple_id::{Account, CodeTarget, Error, Phone, Progress, SecondFactor, Secret, Session, SignIn, Transport};
 use futures::channel::mpsc::{UnboundedReceiver, UnboundedSender, unbounded};
-use storage::Storage;
-
-/// Name, email and teams, to show before the Keychain is read. The session is in the Keychain only.
-const STORAGE_KEY: &str = "rscode.appleAccount";
 
 #[derive(Clone, PartialEq)]
 pub enum State {
@@ -251,22 +247,18 @@ impl AppleAccount {
         if progress.is_ok() {
             work.sign_in = None;
         }
-        if !self.is_current(attempt) {
-            return Err(Failure::Canceled);
-        }
         match progress {
-            Ok(Progress::SignedIn(session)) => self.signed_in(&mut work, session),
+            Ok(Progress::SignedIn(session)) => self.signed_in(&mut work, session, attempt),
             Ok(Progress::NeedsCode(factor)) => {
-                let request = CodeRequest::of(&factor);
+                self.advance(attempt, CodeRequest::of(&factor))?;
                 work.factor = Some(factor);
-                self.shared().publish(request);
+                Ok(())
             }
             Err(error) => {
                 self.rest(attempt);
-                return Err(error.into());
+                Err(if self.is_current(attempt) { error.into() } else { Failure::Canceled })
             }
         }
-        Ok(())
     }
 
     /// Sends a new code. Blocking.
@@ -276,9 +268,9 @@ impl AppleAccount {
 
     /// The state stays at the code after an error that another code or another press can mend. Blocking.
     pub fn submit_code(&self, code: &str) -> Result<(), Failure> {
+        let attempt = self.shared().attempt;
         let (mut work, session) = self.with_factor(|factor| factor.submit(code))?;
-        self.signed_in(&mut work, session);
-        Ok(())
+        self.signed_in(&mut work, session, attempt)
     }
 
     fn with_factor<T>(&self, call: impl FnOnce(&mut SecondFactor) -> apple_id::Result<T>) -> Result<(MutexGuard<'_, Work>, T), Failure> {
@@ -296,7 +288,10 @@ impl AppleAccount {
         match result {
             Ok(value) => {
                 let request = CodeRequest::of(factor);
-                self.shared().publish(request);
+                if let Err(canceled) = self.advance(attempt, request) {
+                    work.factor = None;
+                    return Err(canceled);
+                }
                 Ok((work, value))
             }
             Err(error) => {
@@ -339,9 +334,22 @@ impl AppleAccount {
         session.map_or(Ok(()), |session| Ok(session.sign_out()?))
     }
 
-    fn signed_in(&self, work: &mut Work, session: Session) {
+    /// The state comes before the Keychain: from here on it is a sign-out that ends the session, not a cancel.
+    fn signed_in(&self, work: &mut Work, session: Session, attempt: u64) -> Result<(), Failure> {
+        self.advance(attempt, State::SignedIn(Arc::new(session.account().clone())))?;
         *work = Work { read: true, session: Some(session), ..Work::default() };
         self.keep(work);
+        Ok(())
+    }
+
+    /// Moves the sign-in `attempt` on, unless it was canceled: one lock for the question and the answer.
+    fn advance(&self, attempt: u64, state: State) -> Result<(), Failure> {
+        let mut shared = self.shared();
+        if shared.attempt != attempt {
+            return Err(Failure::Canceled);
+        }
+        shared.publish(state);
+        Ok(())
     }
 
     fn read(&self, work: &mut Work) -> Result<(), Failure> {
@@ -409,23 +417,4 @@ fn ends_sign_in(error: &Error) -> bool {
         error,
         Error::WrongCode | Error::TooManyCodesSent | Error::CodeNotSent | Error::RateLimited | Error::Offline | Error::Interrupted | Error::ServiceUnavailable { .. } | Error::ProtocolChanged { .. }
     )
-}
-
-/// The account of the last start, to show until the Keychain answers.
-pub fn remembered(storage: &Storage) -> Option<Account> {
-    serde_json::from_str(storage.get(STORAGE_KEY)?).ok()
-}
-
-/// Keeps who is signed in with the profile. A sign-in on its way changes nothing.
-pub fn remember(storage: &mut Storage, state: &State) {
-    match state {
-        State::SignedIn(account) | State::Expired(account) => {
-            let account = serde_json::to_string(&**account).expect("an account is JSON");
-            if storage.get(STORAGE_KEY) != Some(&account) {
-                storage.set(STORAGE_KEY, account);
-            }
-        }
-        State::SignedOut => storage.delete(STORAGE_KEY),
-        State::Unread | State::SigningIn | State::NeedsCode(_) => {}
-    }
 }
