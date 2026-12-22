@@ -417,7 +417,7 @@ impl Workbench {
             .bg(background_color)
     }
 
-    fn database_icon_button(&self, id: &'static str, icon: &'static str, label: &'static str, enabled: bool, colors: Colors) -> Stateful<Div> {
+    pub(super) fn database_icon_button(&self, id: &'static str, icon: &'static str, label: &'static str, enabled: bool, colors: Colors) -> Stateful<Div> {
         let hover = self.theme.color("toolbar.hoverBackground").unwrap_or(colors.hover);
         self.icon(icon, 28., 16., colors.icon)
             .id(id)

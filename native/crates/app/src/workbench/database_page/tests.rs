@@ -422,8 +422,9 @@ fn the_home_screen_draws_in_every_kind_of_theme_and_when_narrow(cx: &mut TestApp
         assert!(it.shown("database-form"), "{name}");
     }
     let top = |it: &mut Fixture, selector: &'static str| it.cx.debug_bounds(selector).unwrap().origin.y;
-    assert_eq!(top(&mut it, "database-engine-postgres"), top(&mut it, "database-engine-mariadb"), "three in a row");
-    assert!(top(&mut it, "database-engine-postgres") < top(&mut it, "database-engine-mongodb"));
+    assert_eq!(top(&mut it, "database-engine-postgres"), top(&mut it, "database-engine-mongodb"), "four in a row");
+    assert_eq!(top(&mut it, "database-engine-sqlite"), top(&mut it, "database-engine-ozma"), "three in the last one");
+    assert!(top(&mut it, "database-engine-postgres") < top(&mut it, "database-engine-sqlite"));
     let used = it.cx.update(|window, _| window.viewport_size().width) - it.cx.debug_bounds("database-page").unwrap().size.width;
     it.cx.simulate_resize(gpui::size(used + px(340.), px(900.)));
     it.cx.run_until_parked();
