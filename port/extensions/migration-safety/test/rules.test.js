@@ -7,15 +7,16 @@ const { emptySchema, learnText } = require('../lib/schema');
 const { RULES } = require('../lib/explain');
 
 /** Findings of `sql` as a migration at `path`. */
-function run(sql, { path = 'migrations/002_change.sql', dialect = 'postgresql', history, versions, outside, hints, pair } = {}) {
+function run(sql, { path = 'migrations/002_change.sql', dialect = 'postgresql', history, versions, outside, hints, pair, projectLockTimeout } = {}) {
 	const info = classify(path, sql.slice(0, 2000), hints);
 	const schema = emptySchema();
 	if (history) learnText(schema, history, dialect);
-	return analyze({ text: sql, info, dialect, versions, schema, outside, pair });
+	return analyze({ text: sql, info, dialect, versions, schema, outside, pair, projectLockTimeout });
 }
 const rules = (sql, options) => run(sql, options).map(f => f.rule);
 
 const PG = {};
+const TIMEOUTS = { projectLockTimeout: true };
 const MY = { dialect: 'mysql' };
 const SQLX = { path: 'migrations/002_change.sql', hints: { sqlx: true } };
 const HISTORY = { history: 'CREATE TABLE users (id int, name varchar(50), code text, price numeric(10,2), seen timestamp);' };
@@ -49,7 +50,7 @@ const CASES = {
 	'unbatched-write': [PG, ["UPDATE users SET plan = 'free';", 'DELETE FROM events;', "UPDATE users SET plan = 'free' WHERE plan IS NULL;", "BEGIN; ALTER TABLE users ADD COLUMN plan text; UPDATE users SET plan = 'x' WHERE created < now(); COMMIT;", "WITH x AS (SELECT 1) UPDATE users SET a = 1;"],
 		["UPDATE users SET plan = 'pro' WHERE id = 5;", "DELETE FROM settings WHERE key = 'old';", 'UPDATE users SET a = 1 WHERE id BETWEEN 1 AND 1000;', 'DELETE FROM e WHERE id IN (SELECT id FROM e LIMIT 1000);', 'CREATE TABLE t (a int); UPDATE t SET a = 1;', 'INSERT INTO users (id) VALUES (1) ON CONFLICT (id) DO UPDATE SET id = 1;',
 			'DO $$ BEGIN LOOP UPDATE users SET a = 1 WHERE a IS NULL; EXIT WHEN NOT FOUND; COMMIT; END LOOP; END $$;']],
-	'lock-timeout': [PG, ['ALTER TABLE users ADD COLUMN a int;', 'DROP TABLE users;'],
+	'lock-timeout': [TIMEOUTS, ['ALTER TABLE users ADD COLUMN a int;', 'DROP TABLE users;'],
 		["SET lock_timeout = '2s'; ALTER TABLE users ADD COLUMN a int;", "SET LOCAL lock_timeout TO '2s'; ALTER TABLE users ADD COLUMN a int;", 'CREATE TABLE t (id int); ALTER TABLE t ADD COLUMN a int;', 'ALTER TABLE users VALIDATE CONSTRAINT c;', 'INSERT INTO users VALUES (1);']],
 	'enum-in-transaction': [SQLX, ["ALTER TYPE mood ADD VALUE 'calm'; UPDATE users SET mood = 'calm' WHERE id = 1;", "ALTER TYPE mood ADD VALUE IF NOT EXISTS 'calm'; INSERT INTO t VALUES ('calm');"],
 		["ALTER TYPE mood ADD VALUE 'calm';", "ALTER TYPE mood ADD VALUE 'calm'; INSERT INTO t VALUES ('happy');", "-- no-transaction\nALTER TYPE mood ADD VALUE 'calm'; INSERT INTO t VALUES ('calm');"]],
@@ -77,9 +78,17 @@ for (const [rule, [options, positives, negatives]] of Object.entries(CASES)) {
 
 test('severity: locks and data loss warn, the rest informs', () => {
 	const severity = (sql, options) => Object.fromEntries(run(sql, options).map(f => [f.rule, f.severity]));
-	assert.deepStrictEqual(severity('CREATE INDEX i ON users (a);'), { 'index-concurrently': 'warning', 'lock-timeout': 'information' });
-	assert.deepStrictEqual(severity('ALTER TABLE users RENAME TO u;'), { rename: 'information', 'lock-timeout': 'information' });
+	assert.deepStrictEqual(severity('CREATE INDEX i ON users (a);', TIMEOUTS), { 'index-concurrently': 'warning', 'lock-timeout': 'information' });
+	assert.deepStrictEqual(severity('ALTER TABLE users RENAME TO u;', TIMEOUTS), { rename: 'information', 'lock-timeout': 'information' });
 	assert.strictEqual(severity('DROP TABLE users;').drop, 'warning');
+});
+
+test('lock-timeout speaks only where the project already sets it, else the other hovers do', () => {
+	assert.deepStrictEqual(rules('ALTER TABLE users ADD COLUMN a int;'), []);
+	const plain = run('DROP TABLE users;');
+	assert.deepStrictEqual(plain.map(f => [f.rule, f.noLockTimeout]), [['drop', true]]);
+	assert.deepStrictEqual(run('DROP TABLE users;', TIMEOUTS).map(f => [f.rule, f.noLockTimeout]), [['drop', undefined], ['lock-timeout', undefined]]);
+	assert.deepStrictEqual(rules("DROP TABLE users; SET lock_timeout = '1s'; DROP TABLE b;"), ['drop', 'lock-timeout', 'drop']);
 });
 
 test('versions change the answer', () => {
@@ -149,7 +158,7 @@ test('quick fixes write the safe form and leave nothing to fix', () => {
 		['ALTER TABLE users ADD CONSTRAINT u UNIQUE (email);', 'unique-without-index', {}, /^CREATE UNIQUE INDEX CONCURRENTLY u ON users \(email\);\nALTER TABLE users ADD CONSTRAINT u UNIQUE USING INDEX u;$/],
 		['ALTER TABLE users ADD COLUMN t uuid NOT NULL DEFAULT gen_random_uuid();', 'volatile-default', {}, /ADD COLUMN t uuid;\nALTER TABLE users ALTER COLUMN t SET DEFAULT gen_random_uuid\(\);\n-- Backfill/],
 		['REFRESH MATERIALIZED VIEW s;', 'refresh-concurrently', {}, /VIEW CONCURRENTLY s/],
-		["ALTER TABLE users ADD a int;", 'lock-timeout', {}, /^SET lock_timeout = '5s';\nALTER/],
+		["ALTER TABLE users ADD a int;", 'lock-timeout', TIMEOUTS, /^SET lock_timeout = '5s';\nALTER/],
 		['ALTER TABLE u MODIFY a bigint;', 'mysql-blocking-alter', MY, /bigint, ALGORITHM=INPLACE, LOCK=NONE;/],
 	];
 	for (const [sql, rule, options, expected] of cases) {

@@ -1,10 +1,12 @@
 'use strict';
 const path = require('node:path');
+const { stat } = require('node:fs/promises');
 const vscode = require('vscode');
 const git = require('./lib/git');
 const size = require('./lib/size');
 const { check, identify } = require('./lib/check');
 const { RULES } = require('./lib/explain');
+const { regular } = require('./lib/project');
 
 const SOURCE = 'Migration Safety';
 const DATABASES = 'rscode.databases';
@@ -100,6 +102,10 @@ exports.activate = context => {
 					text.appendText(value);
 					text.appendMarkdown('\n\n');
 				}
+				if (finding.noLockTimeout) {
+					text.appendText(`Also: ${RULES['lock-timeout'].safe}`);
+					text.appendMarkdown('\n\n');
+				}
 				const measured = sizes.get(`${document.uri}\n${finding.table}`);
 				if (measured) text.appendText(measured);
 				return text;
@@ -184,7 +190,9 @@ exports.activate = context => {
 				if (controller.signal.aborted || checked >= 200) break;
 				const uri = vscode.Uri.file(path.join(cwd, relative));
 				const options = settings(uri);
-				if (!options.enabled || !await identify(cwd, uri.fsPath, '', { globs: options.globs, cache })) continue;
+				const real = await regular(cwd, uri.fsPath);
+				if (!options.enabled || !real || (await stat(real)).size > options.maxBytes) continue;
+				if (!await identify(cwd, uri.fsPath, '', { globs: options.globs, cache })) continue;
 				const document = await workspace.openTextDocument(uri);
 				listed.add(uri.toString());
 				await run(document, controller.signal);

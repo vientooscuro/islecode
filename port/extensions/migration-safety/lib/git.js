@@ -3,9 +3,13 @@
 
 const { execFile } = require('node:child_process');
 
+// The repository's own configuration must not run anything, fetch or prompt.
+const SAFE = ['-c', 'core.fsmonitor=false', '-c', 'core.hooksPath=/dev/null', '-c', 'safe.bareRepository=explicit'];
+const ENV = { GIT_NO_LAZY_FETCH: '1', GIT_TERMINAL_PROMPT: '0', GIT_OPTIONAL_LOCKS: '0' };
+
 function git(cwd, args, signal) {
 	return new Promise(resolve => {
-		execFile('git', ['-c', 'core.fsmonitor=false', ...args], { cwd, signal, timeout: 5000, maxBuffer: 4 * 1024 * 1024, windowsHide: true },
+		execFile('git', [...SAFE, ...args], { cwd, signal, timeout: 5000, maxBuffer: 4 * 1024 * 1024, windowsHide: true, env: { ...process.env, ...ENV } },
 			(error, stdout) => resolve(error ? undefined : stdout));
 	});
 }
@@ -19,7 +23,7 @@ async function defaultBranch(cwd, signal) {
 }
 
 /** The committed text of `path`, relative to `cwd`; undefined when the ref does not have it. */
-const show = (cwd, ref, path, signal) => git(cwd, ['show', `${ref}:./${path}`], signal);
+const show = (cwd, ref, path, signal) => git(cwd, ['show', '--no-textconv', `${ref}:./${path}`], signal);
 
 /** The names directly inside `cwd` on `ref`. */
 async function list(cwd, ref, signal) {
@@ -35,7 +39,7 @@ async function branches(cwd, signal) {
 /** Files under `cwd` that differ from `ref` or are untracked, relative to `cwd`. */
 async function changed(cwd, ref, signal) {
 	const [diff, untracked] = await Promise.all([
-		ref ? git(cwd, ['diff', '-z', '--name-only', '--relative', '--diff-filter=AMR', ref, '--', '*.sql'], signal) : '',
+		ref ? git(cwd, ['diff', '--no-ext-diff', '--no-textconv', '-z', '--name-only', '--relative', '--diff-filter=AMR', ref, '--', '*.sql'], signal) : '',
 		git(cwd, ['ls-files', '-z', '--others', '--exclude-standard', '--', '*.sql'], signal),
 	]);
 	if (diff === undefined || untracked === undefined) return undefined;

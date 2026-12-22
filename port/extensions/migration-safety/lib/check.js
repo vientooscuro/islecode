@@ -42,16 +42,37 @@ async function siblings(root, info, known, globs) {
 const byVersion = (a, b) => compareVersions(a.version ?? '0', b.version ?? '0') || (a.name < b.name ? -1 : 1);
 
 /** What the folder's first migrations are written in, when the file itself does not tell. */
-async function folderDialect(others, cache, group) {
+async function folderDialect(root, others, cache, group) {
 	const key = `dialect\n${group}`;
 	if (cache?.has(key)) return cache.get(key).value;
 	let value;
 	for (const other of others.slice(0).sort(byVersion).slice(0, 10)) {
-		value = sniffDialect(await read(other.file) ?? '');
+		value = sniffDialect(await read(root, other.file) ?? '');
 		if (value) break;
 	}
 	if (value) cache?.set(key, { at: Date.now(), value });
 	return value;
+}
+
+/** Whether another migration of the folder sets lock_timeout, newest first. */
+async function usesLockTimeout(root, others, file, dialect, cache, group, signal) {
+	const key = `timeout\n${group}`;
+	let setters = cache?.get(key);
+	if (!setters || Date.now() - setters.at >= 30000) {
+		setters = { at: Date.now(), value: [] };
+		let budget = MAX_HISTORY;
+		// Two are enough to answer for any file, itself included.
+		for (const other of others.slice(0).sort(byVersion).reverse()) {
+			const body = await read(root, other.file);
+			if (body === undefined) continue;
+			if ((budget -= body.length) < 0 || signal?.aborted) break;
+			if (!/lock_timeout/i.test(body)) continue;
+			if (scan(body, dialect).statements.map(parse).some(op => op.op === 'set' && op.name === 'lock_timeout')) setters.value.push(other.file);
+			if (setters.value.length > 1) break;
+		}
+		if (!signal?.aborted) cache?.set(key, setters);
+	}
+	return setters.value.some(other => other !== file);
 }
 
 /** Tables a file needs to exist already. */
@@ -75,7 +96,7 @@ function uses(statements) {
 }
 
 /** Findings that need the other files. They are about the whole file, so an allow comment anywhere covers them. */
-async function crossFile({ root, file, text, info, others, statements, dialect, trusted, signal, cache }) {
+async function crossFile({ root, file, text, info, known, others, statements, dialect, trusted, signal, cache }) {
 	const found = [];
 	const first = statements[0]?.tokens[0] ?? { start: 0, end: 0 };
 	const report = (rule, severity, message, at = first) => found.push({ rule, severity, start: at.start, end: at.end, message });
@@ -113,18 +134,18 @@ async function crossFile({ root, file, text, info, others, statements, dialect, 
 		const later = rest.filter(o => !onBranch.has(entry(o)) && o.direction === 'up' && byVersion(o, info) > 0).slice(0, 20);
 		const needed = later.length ? uses(statements) : [];
 		for (const other of needed.length ? later : []) {
-			const body = await read(other.file);
+			const body = await read(root, other.file);
 			if (body === undefined) continue;
 			const creates = new Set(scan(body, dialect).statements.map(parse).filter(op => op.op === 'createTable' && !op.ifNotExists).map(op => op.table.base));
 			const use = needed.find(u => creates.has(u.name));
 			if (use) report('migration-order', 'warning', `${use.name} is created by ${other.name}, which runs after this file.`, use.statement.tokens[0]);
 		}
 
-		const names = await branchNames(group, info, branch, cache, signal);
+		const names = info.tool === 'prisma' ? [] : await branchNames(group, info, branch, cache, signal);
 		for (const [name, on] of names) {
-			const version = /^[VU]?(\d+(?:[._]\d+)*?)(?:__|[_-])/.exec(name)?.[1]?.replace(/_/g, '.');
-			if (version === undefined || compareVersions(version, info.version) || rest.concat(info).some(o => entry({ file: o.file ?? file }) === name)) continue;
-			if (info.tool === 'flyway' ? name.startsWith('U') : /\.down\.sql$/i.test(name)) continue;
+			const theirs = classify(`${info.group}/${name}`, '', known);
+			if (theirs?.version === undefined || theirs.direction === 'down' || compareVersions(theirs.version, info.version)) continue;
+			if (rest.concat(info).some(o => entry({ file: o.file ?? file }) === name)) continue;
 			report('duplicate-version', 'information', `${on} has ${name} with the same version ${info.version}.`);
 		}
 	}
@@ -155,7 +176,7 @@ async function check({ root, file, text, dialect: chosen, versions, globs, disab
 	const { info, known } = identified;
 	const others = await siblings(root, info, known, globs);
 	const dialect = chosen && chosen !== 'auto' ? chosen
-		: known.dialect ?? (info.tool === 'supabase' ? 'postgresql' : sniffDialect(text) ?? await folderDialect(others, cache, info.group));
+		: known.dialect ?? (info.tool === 'supabase' ? 'postgresql' : sniffDialect(text) ?? await folderDialect(root, others, cache, info.group));
 	const statements = scan(text, dialect).statements;
 
 	const schema = emptySchema();
@@ -163,18 +184,19 @@ async function check({ root, file, text, dialect: chosen, versions, globs, disab
 	if (/\b(?:type|modify|change|not\s+null)\b/i.test(text)) {
 		let budget = MAX_HISTORY;
 		for (const other of others.filter(o => o.file !== file && o.direction === 'up' && byVersion(o, info) < 0).sort(byVersion)) {
-			const body = await read(other.file);
+			const body = await read(root, other.file);
 			if (body === undefined) continue;
 			if ((budget -= body.length) < 0 || signal?.aborted) break;
 			learnText(schema, body, dialect);
 		}
 	}
 
-	const { found, pair } = await crossFile({ root, file, text, info, others, statements, dialect, trusted, signal, cache });
-	const up = info.direction === 'down' && pair ? await read(pair.file) : undefined;
+	const { found, pair } = await crossFile({ root, file, text, info, known: identified.known, others, statements, dialect, trusted, signal, cache });
+	const up = info.direction === 'down' && pair ? await read(root, pair.file) : undefined;
 	const findings = analyze({
 		text, info, dialect, versions, schema,
-		outside: info.tool === 'flyway' && await scriptOutsideTransaction(file),
+		projectLockTimeout: dialect === 'postgresql' && await usesLockTimeout(root, others, file, dialect, cache, info.group, signal),
+		outside: info.tool === 'flyway' && await scriptOutsideTransaction(root, file),
 		pair: up === undefined ? undefined : scan(up, dialect).statements,
 		extra: found,
 	}).filter(f => !disabled.includes(f.rule));

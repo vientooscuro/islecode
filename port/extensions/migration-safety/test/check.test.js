@@ -60,6 +60,26 @@ test('duplicate versions, missing down files and data lost on the way down', asy
 	assert.deepStrictEqual((await p.at('migrations/002_b.up.sql')).rules, ['duplicate-version']);
 });
 
+test('another migration that sets lock_timeout makes the omission an inconsistency', async t => {
+	const p = project({ 'supabase/migrations/1_a.sql': 'ALTER TABLE u ADD a int;', 'supabase/migrations/2_b.sql': 'ALTER TABLE u ADD b int;' });
+	t.after(p.remove);
+	assert.deepStrictEqual((await p.at('supabase/migrations/2_b.sql')).rules, []);
+	p.write('supabase/migrations/1_a.sql', "SET lock_timeout = '2s';\nALTER TABLE u ADD a int;");
+	assert.deepStrictEqual((await p.at('supabase/migrations/2_b.sql')).rules, ['lock-timeout']);
+});
+
+test('config reads stay inside the workspace and take regular files only', async t => {
+	const outside = fs.mkdtempSync(path.join(os.tmpdir(), 'migsafety-out-'));
+	const p = project({ 'migrations/1_a.sql': 'CREATE INDEX i ON u (a);' });
+	t.after(() => { p.remove(); fs.rmSync(outside, { recursive: true, force: true }); });
+	fs.writeFileSync(path.join(outside, 'env'), 'DATABASE_URL=postgres://localhost/x\n');
+	fs.symlinkSync(path.join(outside, 'env'), path.join(p.root, '.env'));
+	assert.strictEqual((await p.at('migrations/1_a.sql')).dialect, undefined);
+	fs.rmSync(path.join(p.root, '.env'));
+	execFileSync('mkfifo', [path.join(p.root, '.env')]);
+	assert.strictEqual((await p.at('migrations/1_a.sql')).dialect, undefined);
+});
+
 test('git: edits to committed files, order between new files and versions taken on other branches', async t => {
 	const p = project({ 'db/migration/V1__init.sql': 'CREATE TABLE u (id int);\n', 'db/migration/V5__five.sql': 'CREATE TABLE five (id int);\n' });
 	t.after(p.remove);

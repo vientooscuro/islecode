@@ -10,6 +10,8 @@ const { RULES } = require('./explain');
 
 const DDL = new Set(['createTable', 'createIndex', 'alterTable', 'dropTable', 'dropIndex', 'dropSchema', 'renameTables', 'truncate']);
 const VOLATILE = /^(?:random|gen_random_uuid|uuid_generate_v1|uuid_generate_v1mc|uuid_generate_v4|uuidv4|uuidv7|clock_timestamp|timeofday|nextval|gen_random_bytes)$/i;
+const LOCKING = new Set(['index-concurrently', 'volatile-default', 'set-not-null', 'column-type', 'constraint-not-valid', 'unique-without-index',
+	'rename', 'drop', 'truncate', 'rewrite-table', 'refresh-concurrently']);
 const ALLOW = /^islecode:\s*allow\s+([\w-]+)\s*(.*)$/i;
 
 const quote = name => /^[a-z_][a-z0-9_$]*$/.test(name) ? name : `"${name.replace(/"/g, '""')}"`;
@@ -100,7 +102,7 @@ function downData(statements, up, report) {
 }
 
 /**
- * `file` is { text, info, dialect, versions: { postgresql, mysql, mariadb }, outside, schema, pair: statements of the up file }.
+ * `file` is { text, info, dialect, versions: { postgresql, mariadb }, outside, schema, pair, projectLockTimeout }.
  * Returns findings { rule, severity, start, end, message, table?, fix? } with offsets into the text.
  */
 function analyze(file) {
@@ -132,11 +134,14 @@ function analyze(file) {
 	const report = (rule, severity, at, message, more) => {
 		const finding = { rule, severity, start: at.start, end: at.end, message, ...more };
 		findings.push(finding);
+		if (pg && !adopted && !lockTimeout && LOCKING.has(rule)) finding.noLockTimeout = true;
 		windows.has(owner) && (finding.window = windows.get(owner));
 		return finding;
 	};
 
 	let lockTimeout = false;
+	// Without lock_timeout anywhere the advice is a habit the project does not have: the other hovers carry it.
+	const adopted = file.projectLockTimeout || scanned.statements.some(s => { const op = parse(s); return op.op === 'set' && op.name === 'lock_timeout'; });
 	let timeoutReported = false;
 	let fkChecksOff = false;
 	let tx;
@@ -178,7 +183,7 @@ function analyze(file) {
 	/** A lock that blocks an existing table until the transaction ends. */
 	const strong = (table, at, referenced) => {
 		if (!pg || !table || isNew(table)) return;
-		if (!lockTimeout && !timeoutReported) {
+		if (adopted && !lockTimeout && !timeoutReported) {
 			timeoutReported = true;
 			const line = lineStart(statement.start);
 			report('lock-timeout', 'information', at, `This waits for a strong lock on ${table.base} without lock_timeout; queries queue behind it.`,

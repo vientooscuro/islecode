@@ -20,24 +20,60 @@ function compareVersions(a, b) {
 	return 0;
 }
 
-/** A glob over a workspace-relative path: `**`, `*`, `?` and `{a,b}`. */
-function globToRegExp(glob) {
-	let source = '';
-	let braces = 0;
-	for (let i = 0; i < glob.length; i++) {
-		const c = glob[i];
-		if (c === '*' && glob[i + 1] === '*') {
-			i++;
-			if (glob[i + 1] === '/') { i++; source += '(?:.*/)?'; }
-			else source += '.*';
-		} else if (c === '*') source += '[^/]*';
-		else if (c === '?') source += '[^/]';
-		else if (c === '{') { braces++; source += '(?:'; }
-		else if (c === '}' && braces) { braces--; source += ')'; }
-		else if (c === ',' && braces) source += '|';
-		else source += c.replace(/[.+^$()|[\]\\{}]/, '\\$&');
+/** The brace-free forms of a glob, at most 64. */
+function expand(glob) {
+	const open = glob.indexOf('{');
+	if (open < 0) return [glob];
+	let depth = 0;
+	let from = open + 1;
+	const choices = [];
+	for (let i = open; i < glob.length; i++) {
+		if (glob[i] === '{') depth++;
+		else if (glob[i] === '}' && !--depth) {
+			choices.push(glob.slice(from, i));
+			const result = [];
+			for (const choice of choices) {
+				for (const form of expand(glob.slice(0, open) + choice + glob.slice(i + 1))) if (result.length < 64) result.push(form);
+			}
+			return result;
+		} else if (glob[i] === ',' && depth === 1) {
+			choices.push(glob.slice(from, i));
+			from = i + 1;
+		}
 	}
-	return new RegExp(`^${source}${')'.repeat(braces)}$`);
+	return [glob];
+}
+
+/** One brace-free glob against a path, in time proportional to the product of their lengths. */
+function matches(glob, path) {
+	// reached[i]: the pattern so far matches the first i characters.
+	let reached = new Uint8Array(path.length + 1);
+	reached[0] = 1;
+	for (let g = 0; g < glob.length; g++) {
+		const next = new Uint8Array(path.length + 1);
+		const c = glob[g];
+		if (c === '*') {
+			const deep = glob[g + 1] === '*';
+			const folders = deep && glob[g + 2] === '/';
+			g += folders ? 2 : deep ? 1 : 0;
+			let open = 0;
+			for (let i = 0; i <= path.length; i++) {
+				// `**/` is nothing, or anything that ends with a slash.
+				if (folders) next[i] = reached[i] || (open && path[i - 1] === '/') ? 1 : 0;
+				open = reached[i] || (open && (deep || path[i - 1] !== '/')) ? 1 : 0;
+				if (!folders) next[i] = open;
+			}
+		} else {
+			for (let i = 0; i < path.length; i++) if (reached[i] && (c === '?' ? path[i] !== '/' : path[i] === c)) next[i + 1] = 1;
+		}
+		reached = next;
+	}
+	return reached[path.length] === 1;
+}
+
+/** A glob over a workspace-relative path: `**`, `*`, `?` and `{a,b}`. */
+function matchGlob(glob, path) {
+	return glob.length <= 256 && path.length <= 1024 && expand(glob).some(form => matches(form, path));
 }
 
 /** The tool a file says it is written for, from its first lines. */
@@ -70,7 +106,7 @@ function classify(path, head = '', hints = {}, globs = []) {
 	if (parent === 'migrations' && dirs.at(-2) === 'supabase') return info('supabase');
 	const marked = marker(head);
 	if (marked) return info(marked);
-	const flyway = /^([VU])(\d+(?:[._]\d+)*)__.+\.sql$/.exec(file);
+	const flyway = /^([VU])(\d[\d._]*?)__.+\.sql$/.exec(file);
 	if (flyway) return info('flyway', { version: flyway[2].replace(/_/g, '.'), direction: flyway[1] === 'U' ? 'down' : 'up' });
 	if (/^R__.+\.sql$/.test(file) && /migration|flyway/i.test(dir)) return info('flyway', { version: undefined, repeatable: true });
 	const inMigrations = dirs.some(part => /^(?:migrations?|migrate|changelogs?)$/i.test(part));
@@ -79,7 +115,7 @@ function classify(path, head = '', hints = {}, globs = []) {
 	if (reversible && NUMBERED.test(file)) return info('golang-migrate', { direction });
 	if (parent === 'migrate' && dirs.at(-2) === 'db' && NUMBERED.test(file)) return info('rails');
 	if (inMigrations) return info('generic', { direction });
-	if (globs.some(glob => globToRegExp(glob).test(path))) return info('generic', { direction });
+	if (globs.some(glob => matchGlob(glob, path))) return info('generic', { direction });
 	return undefined;
 }
 
@@ -158,4 +194,4 @@ const TOOL_NAMES = {
 	dbmate: 'dbmate', goose: 'goose', supabase: 'Supabase', rails: 'The migration runner', generic: 'The migration runner',
 };
 
-module.exports = { classify, segments, leaveTransaction, compareVersions, globToRegExp, TOOL_NAMES };
+module.exports = { classify, segments, leaveTransaction, compareVersions, matchGlob, TOOL_NAMES };

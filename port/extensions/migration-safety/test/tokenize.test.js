@@ -2,7 +2,7 @@
 const test = require('node:test');
 const assert = require('node:assert');
 const { scan, sniffDialect } = require('../lib/tokenize');
-const { classify, compareVersions, globToRegExp } = require('../lib/conventions');
+const { classify, compareVersions, matchGlob } = require('../lib/conventions');
 
 const heads = (sql, dialect) => scan(sql, dialect).statements.map(s => s.tokens[0].v.toUpperCase());
 
@@ -77,6 +77,11 @@ test('versions and globs', () => {
 	assert.strictEqual(classify('migrations/20260105_add.sql').version, '20260105');
 	assert.ok(compareVersions('1.9', '1.10') < 0);
 	assert.strictEqual(compareVersions('002', '2'), 0);
-	assert.ok(globToRegExp('db/{a,b}/*.sql').test('db/b/x.sql'));
-	assert.ok(!globToRegExp('db/*.sql').test('db/a/x.sql'));
+	const yes = [['db/{a,b}/*.sql', 'db/b/x.sql'], ['db/**/*.sql', 'db/x.sql'], ['db/**/*.sql', 'db/a/b/x.sql'], ['**/m?.sql', 'm1.sql'], ['a/**', 'a/b/c.sql'], ['{x,y/{z,w}}.sql', 'y/w.sql']];
+	const no = [['db/*.sql', 'db/a/x.sql'], ['db/**/*.sql', 'dbx/x.sql'], ['**/m.sql', 'am.sql'], ['a.sql', 'absql'], ['db/{a,b}/*.sql', 'db/c/x.sql']];
+	for (const [glob, path] of yes) assert.ok(matchGlob(glob, path), `${glob} ${path}`);
+	for (const [glob, path] of no) assert.ok(!matchGlob(glob, path), `${glob} ${path}`);
+	const started = Date.now();
+	assert.ok(!matchGlob(`${'*a'.repeat(100)}b`, 'a'.repeat(1000)));
+	assert.ok(Date.now() - started < 1000);
 });
