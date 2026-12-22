@@ -119,14 +119,6 @@ test('the private file not ignored by Git is found, and .gitignore mends it', as
 	fs.rmSync(root, { recursive: true, force: true });
 });
 
-test('git is taken by an absolute path only', { skip: process.platform === 'win32' }, () => {
-	const root = scratch();
-	fs.writeFileSync(path.join(root, 'git'), '', { mode: 0o755 });
-	assert.equal(files.findGit(undefined, `.${path.delimiter}bin`), undefined);
-	assert.equal(files.findGit('git', root), path.join(root, 'git'));
-	assert.equal(files.findGit(path.join(root, 'git'), ''), path.join(root, 'git'));
-	fs.rmSync(root, { recursive: true, force: true });
-});
 
 test('a notification carries no link, control or bidi characters from a file', () => {
 	const shown = [];

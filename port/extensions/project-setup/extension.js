@@ -6,7 +6,7 @@ const path = require('path');
 const { runChecks } = require('./lib/checks');
 const { missingFiles, copyFiles } = require('./lib/worktree');
 const { addToEnv } = require('./lib/variables');
-const { createGit, run: runner } = require('./lib/run');
+const { createGit } = require('./lib/run');
 const { report } = require('./lib/report');
 
 const VIEW = 'rscode.projectSetup.view';
@@ -49,7 +49,7 @@ function treeItem(vscode, node) {
 // The API, the environment and the home folder are parameters so a test never reads the machine's own.
 exports.activate = (context, vscode = require('vscode'), { env = process.env, home = os.homedir() } = {}) => {
 	const changed = new vscode.EventEmitter();
-	const git = createGit(runner, env);
+	const git = createGit(env);
 	const contexts = context.subscriptions;
 	let findings = [];
 	let checked = false;

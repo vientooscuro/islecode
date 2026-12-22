@@ -1,12 +1,12 @@
 'use strict';
 // MCP Servers: the servers every coding agent is configured with, as one list, with what each loads into a request.
 const vscode = require('vscode');
-const childProcess = require('child_process');
 const fs = require('fs');
 const os = require('os');
 const path = require('path');
 const formats = require('./lib/formats');
 const jsonc = require('./lib/jsonc');
+const git = require('../agent-workspace/lib/git');
 const model = require('./lib/model');
 const { check } = require('./lib/check');
 const { writeFile } = require('./lib/write');
@@ -294,7 +294,7 @@ exports.activate = (context, user = { home: os.homedir(), env: process.env }) =>
 
 	/** Whether Git leaves the file out of commits. */
 	const ignored = (folder, file) =>
-		new Promise(resolve => childProcess.execFile('git', ['check-ignore', '-q', '--', file], { cwd: folder, timeout: 10_000 }, error => resolve(!error)));
+		git.run(folder, ['check-ignore', '-q', '--', file], { timeout: 10_000 }).then(({ code }) => code === 0, () => false);
 
 	const previewUri = (name, text) => {
 		const uri = vscode.Uri.from({ scheme: PREVIEW, path: `/${previews.size}/${name}` });

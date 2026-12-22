@@ -1,7 +1,7 @@
 'use strict';
 // Reads the dependency files of a repository at the base, at HEAD and in the working tree, through git.
-const childProcess = require('child_process');
 const path = require('path');
+const hardened = require('../../agent-workspace/lib/git');
 const { parseManifest, manifestKind, clean } = require('./manifests');
 const { parseLock, LOCK_FILES } = require('./locks');
 const { compareProject } = require('./compare');
@@ -16,17 +16,7 @@ const PATHSPECS = ['package.json', 'Cargo.toml', 'pyproject.toml', '*requirement
 );
 const SKIPPED = /(^|\/)(node_modules|vendor|\.build|Pods|\.venv|venv)\//;
 
-function git(cwd, args, signal) {
-	return new Promise((resolve, reject) => {
-		// A repository must not get to run a program of its own while it is read.
-		childProcess.execFile(
-			'git',
-			['-c', 'core.fsmonitor=false', '-c', 'core.hooksPath=/dev/null', '-c', 'safe.bareRepository=explicit', '-c', 'core.quotepath=false', ...args],
-			{ cwd, signal, maxBuffer: MAX_FILE, timeout: 15_000, env: { ...process.env, GIT_OPTIONAL_LOCKS: '0', GIT_NO_LAZY_FETCH: '1', GIT_TERMINAL_PROMPT: '0' } },
-			(error, stdout) => (error ? reject(error) : resolve(stdout)),
-		);
-	});
-}
+const git = (cwd, args, signal) => hardened.git(cwd, args, { signal, maxBuffer: MAX_FILE, timeout: 15_000 });
 
 const attempt = promise => promise.then(value => value.trim(), () => '');
 

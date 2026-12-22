@@ -2,7 +2,7 @@
 // Worktrees: every worktree of the open repositories in the Agent Workspace, grouped by what is safe to do with it.
 const fs = require('fs');
 const path = require('path');
-const { git, configure } = require('./lib/git');
+const { git, configure } = require('../agent-workspace/lib/git');
 const { scan } = require('./lib/worktrees');
 const { measure, sizeOf } = require('./lib/size');
 const cleanup = require('./lib/cleanup');

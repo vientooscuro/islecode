@@ -4,6 +4,7 @@ const path = require('path');
 const { parse, requestAt, label } = require('./lib/parser');
 const { Resolver, placeholders, isSecretName, mask, MASK } = require('./lib/variables');
 const files = require('./lib/files');
+const git = require('../agent-workspace/lib/git');
 const { prepare } = require('./lib/prepare');
 const { send } = require('./lib/client');
 const render = require('./lib/render');
@@ -37,6 +38,7 @@ function parseDocument(document) {
 const requestKey = (document, request) => `${document.uri.toString()}\n${request.name ?? `${request.method} ${request.url}`}`;
 
 exports.activate = (context, vscode = require('vscode')) => {
+	git.configure(vscode.workspace.getConfiguration('git').inspect?.('path')?.globalValue);
 	const roots = () => (vscode.workspace.workspaceFolders ?? []).filter(folder => folder.uri.scheme === 'file').map(folder => folder.uri.fsPath);
 	// Where the document's relative paths start.
 	const directoryOf = document => (document.uri.scheme === 'file' ? path.dirname(document.uri.fsPath) : roots()[0]);
@@ -87,7 +89,7 @@ exports.activate = (context, vscode = require('vscode')) => {
 				continue;
 			}
 			warned.add(file);
-			const state = await files.gitState(file, vscode.workspace.getConfiguration('git').get('path'));
+			const state = await files.gitState(file);
 			if (state === 'tracked') {
 				void tell('Warning', `${files.PRIVATE_ENV_FILE} is committed to Git. Remove it from the index and rotate the secrets it holds.`);
 			} else if (state === 'unignored') {

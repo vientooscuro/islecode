@@ -1,20 +1,10 @@
 'use strict';
-const childProcess = require('child_process');
 const fs = require('fs');
 const path = require('path');
+const hardened = require('../../agent-workspace/lib/git');
 const { worktreeHomes } = require('./sessions');
 
-// The repository's own configuration can name programs to run.
-const SAFE = ['-c', 'core.fsmonitor=false', '-c', 'core.hooksPath=/dev/null', '-c', 'safe.bareRepository=explicit', '-c', 'core.quotePath=false'];
-const ENV = { GIT_NO_LAZY_FETCH: '1', GIT_TERMINAL_PROMPT: '0', GIT_OPTIONAL_LOCKS: '0' };
-
-function git(cwd, args, input, env) {
-	return new Promise((resolve, reject) => {
-		const child = childProcess.execFile('git', [...SAFE, ...args], { cwd, env: { ...process.env, ...ENV, ...env }, maxBuffer: 8 * 1024 * 1024, timeout: 15_000 }, (error, stdout) => (error ? reject(error) : resolve(stdout)));
-		child.stdin?.on('error', () => {});
-		child.stdin?.end(input ?? '');
-	});
-}
+const git = (cwd, args, input) => hardened.git(cwd, args, { input, timeout: 15_000 });
 
 const real = dir => {
 	try {
@@ -71,20 +61,11 @@ function parseBlame(output) {
 	return entries;
 }
 
-// `blame --contents` puts the text through the clean filter its attributes name, a command from the repository's
-// configuration: every configured filter is emptied for that call.
-async function withoutFilters(top) {
-	const keys = (await git(top, ['config', '--name-only', '--get-regexp', '^filter\\.']).catch(() => '')).split('\n').filter(Boolean);
-	const names = new Set(keys.map(key => key.slice(7, key.lastIndexOf('.'))));
-	const pairs = [...names].flatMap(name => [['clean', ''], ['smudge', ''], ['process', ''], ['required', 'false']].map(([part, value]) => [`filter.${name}.${part}`, value]));
-	return Object.fromEntries([['GIT_CONFIG_COUNT', String(pairs.length)], ...pairs.flatMap(([key, value], i) => [[`GIT_CONFIG_KEY_${i}`, key], [`GIT_CONFIG_VALUE_${i}`, value]])]);
-}
-
 // Blame of the lines as they are in the editor, saved or not. A file git does not know is all uncommitted.
 async function blame(top, relative, contents, first, last) {
 	const range = first === undefined ? [] : ['-L', `${first + 1},${last + 1}`];
 	try {
-		return parseBlame(await git(top, ['blame', '--porcelain', '--no-textconv', '-M', '-C', ...range, '--contents', '-', '--', relative], contents, await withoutFilters(top)));
+		return parseBlame(await git(top, ['blame', '--porcelain', '-M', '-C', ...range, '--contents', '-', '--', relative], contents));
 	} catch {
 		return [];
 	}

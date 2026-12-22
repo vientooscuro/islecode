@@ -4,11 +4,10 @@ const childProcess = require('node:child_process');
 const crypto = require('node:crypto');
 const fs = require('node:fs');
 const path = require('node:path');
+const hardened = require('../../agent-workspace/lib/git');
 
 const MAX_READ = 512 * 1024;
 const MAX_CHANGED = 3000;
-const BASE = ['-c', 'core.quotepath=false', '-c', 'core.fsmonitor=false', '-c', 'core.hooksPath=/dev/null', '-c', 'safe.bareRepository=explicit'];
-const GIT_ENV = { GIT_NO_LAZY_FETCH: '1', GIT_TERMINAL_PROMPT: '0', GIT_OPTIONAL_LOCKS: '0', LC_ALL: 'C' };
 // What a test run itself leaves behind; it must not make its own result outdated.
 const RUN_LEFTOVERS = /(^|\/)(__pycache__|\.pytest_cache|node_modules|target|\.build|\.gradle|coverage|\.nx|\.turbo)\/|\.pyc$|(^|\/)\.coverage$/;
 
@@ -26,7 +25,7 @@ function exec(command, args, { cwd, env, signal, timeout = 60_000 } = {}) {
 	});
 }
 
-const git = (cwd, args, signal) => exec('git', [...BASE, ...args], { cwd, env: GIT_ENV, signal });
+const git = (cwd, args, signal) => hardened.git(cwd, args, { signal, timeout: 60_000, maxBuffer: 16 * 1024 * 1024 });
 const quiet = promise => promise.then(out => out.trim(), () => '');
 const zList = out => out.split('\0').filter(Boolean);
 

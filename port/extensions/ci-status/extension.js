@@ -2,8 +2,8 @@
 // CI Status: the GitHub Actions runs of the workspace's repository in a status bar item and a tree under Source
 // Control, for the checked-out branch or the whole repository. GitHub is reached through the GitHub CLI only.
 const vscode = require('vscode');
-const childProcess = require('child_process');
 const path = require('path');
+const { git } = require('../agent-workspace/lib/git');
 const { createGh, MESSAGES } = require('./lib/gh');
 const { Controller } = require('./lib/controller');
 const { Poller } = require('./lib/poller');
@@ -33,11 +33,7 @@ function settings() {
 	};
 }
 
-function execGit(root, args) {
-	return new Promise((resolve, reject) => {
-		childProcess.execFile('git', args, { cwd: root, maxBuffer: 1024 * 1024, timeout: 15_000 }, (error, stdout) => (error ? reject(error) : resolve(stdout)));
-	});
-}
+const execGit = (root, args) => git(root, args, { maxBuffer: 1024 * 1024, timeout: 15_000 });
 
 const inside = (child, parent) => child === parent || child.startsWith(parent.endsWith(path.sep) ? parent : parent + path.sep);
 

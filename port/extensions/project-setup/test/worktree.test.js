@@ -8,7 +8,7 @@ const { createGit } = require('../lib/run');
 const repo = require('./repo');
 
 test.after(repo.clean);
-const git = createGit(undefined, repo.env);
+const git = createGit(repo.env);
 
 function linked(files) {
 	const main = repo.repository({ '.gitignore': '.env*\nconfig/\nnode_modules/\n*.log\nnotes.txt\nlinked\n', 'a.txt': 'a' });

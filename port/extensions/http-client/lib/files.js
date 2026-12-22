@@ -2,7 +2,7 @@
 // Reads of the workspace's files: bounded, regular files, never through a link out of the allowed folders.
 const fs = require('fs');
 const path = require('path');
-const childProcess = require('child_process');
+const { run } = require('../../agent-workspace/lib/git');
 
 const ENV_FILE = 'http-client.env.json';
 const PRIVATE_ENV_FILE = 'http-client.private.env.json';
@@ -168,54 +168,16 @@ function dotenv(directory, roots, name) {
 	}
 }
 
-function usable(file) {
-	try {
-		if (!path.isAbsolute(file) || !fs.statSync(file).isFile()) {
-			return false;
-		}
-		fs.accessSync(file, fs.constants.X_OK);
-		return true;
-	} catch {
-		return false;
-	}
-}
-
-// The first of the `git.path` setting and the absolute PATH entries: a name alone could run a program of the folder.
-function findGit(setting, searchPath = process.env.PATH ?? '', name = process.platform === 'win32' ? 'git.exe' : 'git') {
-	const fromPath = searchPath.split(path.delimiter).filter(dir => path.isAbsolute(dir)).map(dir => path.join(dir, name));
-	return [...[setting ?? []].flat().filter(file => typeof file === 'string'), ...fromPath].find(usable);
-}
-
-// The repository is untrusted: no hooks, no fsmonitor, no bare repository found on the way, no lazy fetch.
-function git(program, directory, args) {
-	const env = { ...process.env, LC_ALL: 'C', GIT_NO_LAZY_FETCH: '1', GIT_TERMINAL_PROMPT: '0', GIT_OPTIONAL_LOCKS: '0', NoDefaultCurrentDirectoryInExePath: '1' };
-	for (const name of ['GIT_DIR', 'GIT_WORK_TREE', 'GIT_INDEX_FILE', 'GIT_COMMON_DIR', 'GIT_OBJECT_DIRECTORY', 'GIT_NAMESPACE']) {
-		delete env[name];
-	}
-	return new Promise(resolve => {
-		childProcess.execFile(program, ['-c', 'core.fsmonitor=false', '-c', 'core.hooksPath=/dev/null', '-c', 'safe.bareRepository=explicit', ...args], {
-			cwd: directory,
-			timeout: 10_000,
-			maxBuffer: 64 * 1024,
-			env,
-			windowsHide: true,
-		}, error => resolve(error ? error.code : 0));
-	});
-}
-
 // 'ignored', 'unignored', 'tracked', or undefined outside a repository or without git.
-async function gitState(file, setting) {
-	const program = findGit(setting);
-	if (!program) {
-		return;
-	}
+async function gitState(file) {
 	const directory = path.dirname(file);
 	const name = path.basename(file);
-	const ignored = await git(program, directory, ['check-ignore', '-q', '--', name]);
+	const code = args => run(directory, args, { timeout: 10_000, maxBuffer: 64 * 1024 }).then(result => result.code, () => undefined);
+	const ignored = await code(['check-ignore', '-q', '--', name]);
 	if (ignored !== 0 && ignored !== 1) {
 		return;
 	}
-	if (await git(program, directory, ['ls-files', '--error-unmatch', '--', name]) === 0) {
+	if (await code(['ls-files', '--error-unmatch', '--', name]) === 0) {
 		return 'tracked';
 	}
 	return ignored === 0 ? 'ignored' : 'unignored';
@@ -236,4 +198,4 @@ function addToGitignore(file, roots) {
 	fs.appendFileSync(target, `${text && !text.endsWith('\n') ? '\n' : ''}${path.basename(file)}\n`);
 }
 
-module.exports = { inside, under, contained, readRegular, findGit, chain, loadEnvironments, parseDotenv, dotenv, gitState, addToGitignore, ENV_FILE, PRIVATE_ENV_FILE };
+module.exports = { inside, under, contained, readRegular, chain, loadEnvironments, parseDotenv, dotenv, gitState, addToGitignore, ENV_FILE, PRIVATE_ENV_FILE };
