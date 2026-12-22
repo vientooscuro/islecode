@@ -9,7 +9,8 @@ const { runInNewContext } = require('node:vm');
 const { tmpdir } = require('node:os');
 const path = require('node:path');
 const { statementAt } = require('../readonly');
-const { addressOf, create: vaultOf } = require('../vault');
+const { addressOf, create: vaultOf, pack } = require('../vault');
+const { scrub } = require('../shared');
 
 const settle = async () => { for (let i = 0; i < 12; i++) await new Promise(resolve => setImmediate(resolve)); };
 const plain = value => value === undefined ? value : JSON.parse(JSON.stringify(value));
@@ -435,4 +436,135 @@ test('an Ozma project lists its code, opens a UserView natively and publishes on
 	assert.match((await published).error, /Reload the source/);
 	it.tickets.set('sql', { type: 'apply', source, text: 'delete from crm.people' });
 	assert.match((await it.agent({ type: 'change', ticket: 'sql' })).error, /cannot be changed with a statement/);
+});
+
+const person = { engine: 'ozma', name: 'CRM', host: 'demo', user: 'client', database: '', username: 'ann', remember: true };
+
+// A project without connections, its form on the page.
+async function form(t, options) {
+	const dir = folder(t, []);
+	const it = host(t, dir, { fake: true, ozma: true, ...options });
+	await settle();
+	const [panel] = it.panels;
+	await panel.receive({ type: 'ready' });
+	return { dir, it, panel };
+}
+
+test('the page is told the engines and that this is a project by messages', async t => {
+	const { it, panel } = await form(t);
+	const engines = ['postgres', 'mysql', 'mariadb', 'mongodb', 'sqlite', 'files', 'ozma'];
+	assert.deepEqual(panel.messages[0], { type: 'setup', engines, project: true });
+	const home = it.last(panel, 'home');
+	assert.deepEqual([home.engines, home.project], [engines, true]);
+});
+
+test('a user name and a password of the form sign in without a question, and only the user name reaches the project file', async t => {
+	const { dir, it, panel } = await form(t);
+	void panel.receive({ type: 'connect', profile: person, password: 'pass-word', secret: 'client-secret' });
+	await settle();
+	assert.equal(it.workers()[0].data.password, JSON.stringify({ password: 'pass-word', secret: 'client-secret' }));
+	assert.deepEqual(it.prompts, []);
+	it.workers()[0].emit('message', { items: [] });
+	await settle();
+	const text = JSON.stringify(file(dir));
+	assert.equal(file(dir).connections[0].username, 'ann');
+	assert.equal(file(dir).connections[0].confidential, true);
+	assert.ok(!text.includes('pass-word') && !text.includes('client-secret'), 'the project file holds no secret');
+});
+
+test('a client secret typed without a password is used, and only the password is asked', async t => {
+	const { it, panel } = await form(t, { input: () => 'asked' });
+	void panel.receive({ type: 'connect', profile: person, secret: 'client-secret' });
+	await settle();
+	assert.deepEqual(it.prompts, ['Password · CRM · demo · account.ozma.io']);
+	assert.equal(it.workers()[0].data.password, JSON.stringify({ password: 'asked', secret: 'client-secret' }));
+});
+
+test('a saved confidential login without a remembered password asks for both', async t => {
+	const dir = folder(t, [{ id: 'crm', ...person, confidential: true }]);
+	const it = host(t, dir, { fake: true, ozma: true, input: n => n === 1 ? 'pass-word' : 'client-secret' });
+	await settle();
+	void it.run('rscode.databases.connect', (await it.rows())[0]);
+	await settle();
+	assert.deepEqual(it.prompts, ['Password · CRM · demo · account.ozma.io', 'Client Secret · CRM · demo · account.ozma.io']);
+	assert.equal(it.workers()[0].data.password, JSON.stringify({ password: 'pass-word', secret: 'client-secret' }));
+});
+
+test('a user name needs a client ID, and a password needs a user name', async t => {
+	const { it, panel } = await form(t);
+	await panel.receive({ type: 'connect', profile: { ...person, user: '' }, password: 'pass-word' });
+	assert.equal(it.last(panel, 'error').error, 'Enter the client ID to sign in with a user name.');
+	await panel.receive({ type: 'connect', profile: { ...person, username: '' }, password: 'pass-word' });
+	assert.equal(it.last(panel, 'error').error, 'Enter the user name of this password.');
+	assert.equal(it.workers().length, 0);
+});
+
+test('a remembered password that the server calls an invalid grant is forgotten and asked again', async t => {
+	const dir = folder(t, [{ id: 'crm', ...person }]);
+	const secrets = new Map();
+	await vaultOn(secrets).keep(person, pack(person, 'old'));
+	const it = host(t, dir, { fake: true, ozma: true, secrets, input: () => 'new' });
+	await settle();
+	it.workers()[0].emit('message', { error: 'OAuth invalid_grant HTTP 400.' });
+	await settle();
+	assert.equal(secrets.size, 0);
+});
+
+test('each user name has its own remembered password, and a login without one keeps its address', () => {
+	const plainLogin = { ...person, username: undefined };
+	assert.notEqual(addressOf(person), addressOf({ ...person, username: 'bo' }));
+	assert.notEqual(addressOf(person), addressOf(plainLogin));
+	// The hash of the address as it was before there were user names.
+	const before = require('node:crypto').createHash('sha256')
+		.update(JSON.stringify(['here', 'ozma', 'demo', null, 'client', '', null, null, null, null])).digest('hex');
+	assert.equal(addressOf(plainLogin, 'here'), before);
+});
+
+test('messages lose the user name and both secrets, also as JSON writes them', () => {
+	const password = 'pa"ss\\', secret = 'se\ncret';
+	const sent = JSON.stringify({ password, client_secret: secret });
+	const text = scrub(Error(`user ann sent ${password} and ${secret} as ${sent}`), person, pack(person, password, secret));
+	assert.equal(text, 'user [hidden] sent [hidden] and [hidden] as {"password":"[hidden]","client_secret":"[hidden]"}');
+});
+
+test('a project file whose values could forge a question is refused', t => {
+	const { open } = require('../project');
+	for (const key of ['name', 'username', 'user', 'host', 'database']) {
+		for (const value of ['a\nUser: admin', 'a\u202enimda']) {
+			const state = open(folder(t, [{ id: 'crm', ...person, [key]: value }]));
+			assert.match(state.problem, /cannot be read/, key);
+			assert.deepEqual(state.get('connections'), []);
+		}
+	}
+});
+
+test('the form drops what a project file is refused for', async t => {
+	const { dir, it, panel } = await form(t);
+	void panel.receive({ type: 'connect', profile: { ...person, name: 'C\u202eRM', username: 'an\nn' }, password: 'pass-word' });
+	await settle();
+	it.workers()[0].emit('message', { items: [] });
+	await settle();
+	assert.deepEqual([file(dir).connections[0].name, file(dir).connections[0].username], ['CRM', 'ann']);
+});
+
+test('the first question about a connection keeps every value on its line, with the addresses first', async t => {
+	const username = 'ann\u200b' + 'x'.repeat(200) + 'end';
+	const dir = folder(t, [{ id: 'crm', ...person, username }]);
+	const it = host(t, dir, { fake: true, ozma: true, used: false });
+	await settle();
+	void it.run('rscode.databases.connect', (await it.rows())[0]);
+	await settle();
+	const lines = it.questions[0].detail.split('\n');
+	assert.deepEqual(lines.slice(2, 5), ['OzmaDB: demo', 'Sign-in server: account.ozma.io', 'Client: client']);
+	assert.equal(lines.length, 6);
+	assert.match(lines[5], /^User: ann\\u\{200b\}x+ … \d+ more characters … x+end$/);
+});
+
+test('a path of a project file cannot add a line to the first question', async t => {
+	const dir = folder(t, [{ id: 'shop', name: 'Shop', engine: 'sqlite', path: '/tmp/a\nUser: admin\u202e' }]);
+	const it = host(t, dir, { used: false });
+	await settle();
+	void it.run('rscode.databases.connect', (await it.rows())[0]);
+	await settle();
+	assert.equal(it.questions[0].detail.split('\n')[2], 'SQLite: /tmp/a\\u{a}User: admin\\u{202e}');
 });

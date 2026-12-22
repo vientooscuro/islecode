@@ -11,6 +11,11 @@ const marker = path.join('.islecode', 'database.json');
 const engines = ['postgres', 'mysql', 'mariadb', 'mongodb', 'sqlite', 'files', 'ozma'];
 const texts = ['id', 'engine', 'name', 'host', 'user', 'database', 'authSource', 'path', 'username'];
 
+// Line breaks and characters that reorder text could forge the lines of a question about a connection.
+const hidden = /[\p{Cc}\u061c\u200e\u200f\u2028-\u202e\u2066-\u2069]/gu;
+const visible = text => text.replace(hidden, '');
+const shownTexts = ['name', 'host', 'user', 'username', 'database', 'authSource'];
+
 // The address of a login, checked the same way whether it was typed or read from a project.
 function reachable({ engine, host, port, database, user }) {
 	if (engine === 'ozma') {
@@ -33,7 +38,7 @@ function profile(value) {
 	for (const key of ['port', 'used']) if (Number.isInteger(value[key])) kept[key] = value[key];
 	for (const key of ['tls', 'production', 'remember', 'confidential']) if (typeof value[key] === 'boolean') kept[key] = value[key];
 	if (Array.isArray(value.paths) && value.paths.every(file => typeof file === 'string')) kept.paths = value.paths;
-	if (!kept.id || !kept.name) return;
+	if (!kept.id || !kept.name || shownTexts.some(key => kept[key] && kept[key] !== visible(kept[key]))) return;
 	if (kept.engine === 'sqlite') return kept.path ? kept : undefined;
 	if (kept.engine === 'files') return kept.paths?.length ? kept : undefined;
 	// A file that leaves TLS out does not get an open connection by that.
@@ -81,4 +86,4 @@ function open(folder, rest) {
 	};
 }
 
-module.exports = { open, marker, reachable };
+module.exports = { open, marker, reachable, visible };

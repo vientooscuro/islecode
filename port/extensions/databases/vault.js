@@ -35,10 +35,14 @@ function create(secrets, scope) {
 // are kept as one string; every other login is its password alone.
 const pack = (profile, password, secret) => profile.username ? JSON.stringify({ password, ...secret && { secret } }) : password;
 
-// Every secret in that string, to keep them out of messages.
+// Every secret in that string, as typed and as JSON writes it, to keep them out of messages. The
+// longest goes first, so that no part of one is left.
 function secretsOf(profile, password) {
-	if (!profile?.username) return password ? [password] : [];
-	try { return Object.values(JSON.parse(password)).filter(value => typeof value === 'string' && value); } catch { return password ? [password] : []; }
+	let secrets = password ? [password] : [];
+	if (profile?.username) {
+		try { secrets = Object.values(JSON.parse(password)).filter(value => typeof value === 'string' && value); } catch {}
+	}
+	return [...new Set(secrets.flatMap(secret => [secret, JSON.stringify(secret).slice(1, -1)]))].sort((a, b) => b.length - a.length);
 }
 
 module.exports = { create, addressOf, pack, secretsOf };

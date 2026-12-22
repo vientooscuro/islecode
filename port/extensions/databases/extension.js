@@ -3,7 +3,7 @@
 const vscode = require('vscode');
 const { Worker } = require('node:worker_threads');
 const { randomUUID } = require('node:crypto');
-const { existsSync, readFileSync, realpathSync } = require('node:fs');
+const { existsSync, realpathSync } = require('node:fs');
 const { lstat, mkdir, readdir, writeFile } = require('node:fs/promises');
 const path = require('node:path');
 
@@ -25,37 +25,32 @@ const rowWidth = 60, shownRows = 12;
 // Engines whose editor can send a statement that writes.
 const writable = ['postgres', 'mysql', 'mariadb', 'sqlite'];
 const { sameItem } = sessionsOf;
-// The server refused the account, not the address: PostgreSQL, MySQL, MongoDB and Ozma.
-const refusedLogin = ({ code, error }) => ['28P01', '28000', 'ER_ACCESS_DENIED_ERROR', '18'].includes(String(code)) || /\b401\b/.test(error);
+// The server refused the account, not the address: PostgreSQL, MySQL, MongoDB and Ozma. An OAuth
+// server may answer a wrong password with 400 invalid_grant (RFC 6749 section 5.2).
+const refusedLogin = ({ code, error }) => ['28P01', '28000', 'ER_ACCESS_DENIED_ERROR', '18'].includes(String(code)) || /\b401\b|\bOAuth invalid_grant\b/.test(error);
 const dataFile = /\.(csv|tsv|json|ndjson|jsonl)$/i;
+
+// A value of a project file in a question: one line, and a long one keeps both of its ends.
+function shownValue(value) {
+	const points = [...plain(value ?? '').replace(/\s+/g, ' ')];
+	return points.length <= 96 ? points.join('')
+		: points.slice(0, 64).join('') + ' … ' + (points.length - 96) + ' more characters … ' + points.slice(-32).join('');
+}
 
 // A source of files is named after its file or folder.
 function filesProfile(uris, name) {
 	if (uris.some(uri => uri.scheme !== 'file')) throw Error('Select local files.');
 	// Resolved now, while the person means these files; a load refuses any that changed into a link.
 	const paths = uris.map(uri => realpathSync(uri.fsPath)).sort();
-	const first = path.basename(paths[0]);
+	const first = projects.visible(path.basename(paths[0]));
 	return { id: randomUUID(), engine: 'files', name: name || (paths.length > 1 ? first + ' +' + (paths.length - 1) : first), paths };
 }
 const sameFiles = (profile, paths) => profile.engine === 'files' && JSON.stringify(profile.paths) === JSON.stringify(paths);
 
-function design() {
-	return vscode.workspace.getConfiguration('rscode').get('design') === 'islands' ? 'islands' : 'classic';
-}
-
-function page(engines, tokenPath, layout = 'classic', project = false) {
-	const read = file => readFileSync(path.join(__dirname, file), 'utf8');
-	const nonce = randomUUID();
-	return read('panel.html').replaceAll('$nonce', nonce).replace('$design', layout === 'islands' ? layout : 'classic')
-		.replace('$css', () => read('panel.css'))
-		.replace('$tokens', () => readFileSync(tokenPath, 'utf8'))
-		.replace('$script', () => ['const engines = ' + JSON.stringify(engines) + ', project = ' + !!project + ';', read('grid.js'), read('results.js'), read('panel.js')].join('\n'));
-}
-
 async function profileFor(input, engines) {
 	const { engine } = input;
 	if (!engines.includes(engine)) throw Error('Unsupported engine.');
-	const field = key => typeof input[key] === 'string' ? input[key].trim() : '';
+	const field = key => typeof input[key] === 'string' ? projects.visible(input[key]).trim() : '';
 	const id = randomUUID(), remember = input.remember === true && { remember: true };
 	let name = field('name');
 	if (engine === 'files') {
@@ -67,7 +62,7 @@ async function profileFor(input, engines) {
 		const [file] = await vscode.window.showOpenDialog({ canSelectMany: false, openLabel: 'Open SQLite Database' }) || [];
 		if (!file) return;
 		if (file.scheme !== 'file') throw Error('Select a local database file.');
-		return { id, engine, name: name || path.basename(file.fsPath), path: file.fsPath };
+		return { id, engine, name: name || projects.visible(path.basename(file.fsPath)), path: file.fsPath };
 	}
 	const host = field('host'), user = field('user'), database = field('database');
 	if (!host) throw Error('Enter a host or instance.');
@@ -84,18 +79,19 @@ async function profileFor(input, engines) {
 	return { id, name: name || database, engine, host, port, database, user, authSource: field('authSource'), tls: input.tls === true, ...remember };
 }
 
-// What the form of an Ozma connection carries besides the profile, or undefined to ask for it.
+// What the form of an Ozma connection carries besides the profile: `typedIn` is a whole login, `secret`
+// a client secret whose password is still to be asked. With neither, everything is asked.
 function credentials(profile, message) {
-	if (profile.engine !== 'ozma') return;
+	if (profile.engine !== 'ozma') return {};
 	const [secret, password] = ['secret', 'password'].map(key => typeof message[key] === 'string' ? message[key] : '');
 	if (secret && !profile.user) throw Error('Enter the client ID of this client secret.');
 	if (password && !profile.username) throw Error('Enter the user name of this password.');
 	if (profile.username) {
 		// A later login asks for the client secret too.
 		if (secret) profile.confidential = true;
-		return password ? vaults.pack(profile, password, secret) : undefined;
+		return password ? { typedIn: vaults.pack(profile, password, secret) } : { secret };
 	}
-	return secret || undefined;
+	return { typedIn: secret || undefined };
 }
 
 const failure = message => ({ error: message, hint: message });
@@ -203,7 +199,7 @@ function activate(context, standalone = false) {
 		shown = undefined;
 		view++;
 		const { sessions: open, saved } = roster();
-		send({ type: 'home', profiles: saved, sessions: open, engine: requested?.engine, error,
+		send({ type: 'home', engines, project: !!project, profiles: saved, sessions: open, engine: requested?.engine, error,
 			connecting: [...sessions.values()].some(s => !s.loaded && s.wants?.owner === panelId), ...extra });
 	}
 
@@ -338,7 +334,7 @@ function activate(context, standalone = false) {
 
 	// Opens a saved or new profile: the password input, then a session that loads its catalog.
 	// Resolves to { session }, { cancelled: true } or { error }.
-	function open(profile, { wants, agent, save, typedIn } = {}) {
+	function open(profile, { wants, agent, save, typedIn, secret } = {}) {
 		const existing = attempts.get(profile.id);
 		if (existing) {
 			if (wants) existing.wants = wants;
@@ -351,7 +347,7 @@ function activate(context, standalone = false) {
 		const attempt = { wants, agent };
 		attempts.set(profile.id, attempt);
 		refreshTree();
-		return attempt.promise = dial(profile, attempt, save, typedIn).finally(() => {
+		return attempt.promise = dial(profile, attempt, save, typedIn, secret).finally(() => {
 			attempts.delete(profile.id);
 			refreshTree();
 		});
@@ -359,21 +355,22 @@ function activate(context, standalone = false) {
 
 	// A connection of the project file that was never used on this computer.
 	async function confirmConnection(profile) {
-		const { engine, user, database, tls } = profile;
-		const answer = await say.showWarningMessage('Connect to ' + profile.name + ' for the first time?', { modal: true, detail: [
+		const { engine, user, database, tls, username } = profile;
+		// What the file is free to say comes last, after where the login goes.
+		const answer = await say.showWarningMessage('Connect to ' + shownValue(profile.name) + ' for the first time?', { modal: true, detail: [
 			'This project names a connection that was not used on this computer yet.', '',
-			trees.labels[engine] + ': ' + location(profile),
-			user && (engine === 'ozma' ? 'Client: ' : 'User: ') + user,
-			profile.username && 'User: ' + profile.username,
-			engine === 'ozma' && user && 'Sign-in server: ' + (database || 'account.ozma.io'),
+			trees.labels[engine] + ': ' + shownValue(location(profile)),
+			engine === 'ozma' && user && 'Sign-in server: ' + shownValue(database || 'account.ozma.io'),
 			!['sqlite', 'files', 'ozma'].includes(engine) && !tls && 'The connection is not encrypted.',
 			engine === 'ozma' && [profile.host, user && database].some(address => /^http:/i.test(address || '')) && 'The connection is not encrypted.',
-		].filter(line => line !== false && line !== undefined && line !== null).join('\n') }, 'Connect');
+			user && (engine === 'ozma' ? 'Client: ' : 'User: ') + shownValue(user),
+			username && 'User: ' + shownValue(username),
+		].filter(line => typeof line === 'string').join('\n') }, 'Connect');
 		return answer === 'Connect';
 	}
 
-	// `typedIn` came with the form: it is used instead of a remembered password, and nothing is asked.
-	async function dial(profile, attempt, save, typedIn) {
+	// What came with the form is used instead of a remembered password, and is not asked again.
+	async function dial(profile, attempt, save, typedIn, typedSecret) {
 		const started = epoch;
 		const kept = () => profiles().some(p => p.id === profile.id);
 		const stored = kept();
@@ -384,7 +381,7 @@ function activate(context, standalone = false) {
 			if (stored && !await confirmConnection(profile)) return { cancelled: true };
 			await approve(profile);
 		}
-		const saved = typedIn === undefined ? await vault.get(profile) : undefined;
+		const saved = typedIn === undefined && !typedSecret ? await vault.get(profile) : undefined;
 		let password = typedIn ?? saved ?? '';
 		// Resolves to undefined when the person dismissed the input or the login is no longer wanted.
 		const ask = async label => {
@@ -408,7 +405,7 @@ function activate(context, standalone = false) {
 		};
 		if (typedIn === undefined && saved === undefined && profile.engine !== 'sqlite' && (profile.user || profile.engine === 'ozma')) {
 			password = await ask(profile.engine !== 'ozma' || profile.username ? 'Password' : profile.user ? 'Client Secret' : 'Access Token');
-			const secret = password !== undefined && profile.username && profile.confidential ? await ask('Client Secret') : '';
+			const secret = password !== undefined && profile.username && profile.confidential ? typedSecret || await ask('Client Secret') : '';
 			if (password === undefined || secret === undefined) return { cancelled: true };
 			password = vaults.pack(profile, password, secret);
 		}
@@ -438,8 +435,8 @@ function activate(context, standalone = false) {
 			const existing = [...sessions.values()].find(session => session.profile.id === profile.id);
 			if (existing?.loaded) return show(existing);
 			if (existing) return void (existing.wants = wants);
-			const typedIn = message.id ? undefined : credentials(profile, message);
-			const outcome = await open(profile, { wants, typedIn, save: !message.id && (message.save === true || !!project) });
+			const typed = message.id ? {} : credentials(profile, message);
+			const outcome = await open(profile, { wants, ...typed, save: !message.id && (message.save === true || !!project) });
 			if (owner !== panelId || asking !== question) return;
 			if (outcome.cancelled) cancelled();
 			else if (outcome.error) send({ type: wants.home ? 'error' : 'connectError', error: outcome.error });
@@ -574,6 +571,8 @@ function activate(context, standalone = false) {
 
 	// The page asked for the panel's first screen.
 	function ready(owner) {
+		// The page is not told anything by its markup, so this comes before all else.
+		send({ type: 'setup', engines, project: !!project });
 		void offerAgent(owner);
 		if (requested?.files) {
 			const { files } = requested;
@@ -720,7 +719,7 @@ function activate(context, standalone = false) {
 			let change = type === 'remember' ? { remember: !profile.remember } : { production: !profile.production };
 			if (type === 'remember' && profile.remember) await vault.forget(profile);
 			if (type === 'rename') {
-				const name = (await vscode.window.showInputBox({ prompt: 'Connection Name', value: profile.name }))?.trim();
+				const name = projects.visible(await vscode.window.showInputBox({ prompt: 'Connection Name', value: profile.name }) ?? '').trim();
 				change = name ? { name } : undefined;
 			}
 			if (change) await keep(profiles().map(p => p.id === id ? { ...p, ...change } : p));
@@ -803,7 +802,6 @@ function activate(context, standalone = false) {
 			// On the home screen no session is on the page to file the error under.
 			if (panelId === id) send({ type: 'error', error: e.message, session: shown && (message.session ?? shown) });
 		}));
-		panel.webview.html = page(engines, tokenPath, design(), !!project);
 		context.subscriptions.push(panel);
 	}
 
@@ -839,7 +837,7 @@ function activate(context, standalone = false) {
 		const view = vscode.window.createTreeView('rscode.databases.project', { treeDataProvider: tree, showCollapseAll: true });
 
 		tabs = objectTabs.create(vscode, {
-			session: sessionOf, connect: profile => connectSaved(profile.id), allowed, design, production,
+			session: sessionOf, connect: profile => connectSaved(profile.id), allowed, production,
 			writes: engine => writable.includes(engine),
 			async confirm(session, text) {
 				const answer = await say.showWarningMessage('Run a statement that changes ' + session.profile.name + '?', { modal: true,
@@ -961,7 +959,7 @@ function activate(context, standalone = false) {
 		});
 		register('rscode.databases.addConnection', () => {
 			reveal();
-			if (panel) send({ type: 'home', form: true, profiles: roster().saved, sessions: roster().sessions });
+			if (panel) send({ type: 'home', engines, project: !!project, form: true, profiles: roster().saved, sessions: roster().sessions });
 		});
 		register('rscode.databases.refreshTree', () => {
 			tree.refresh(true);
@@ -1000,10 +998,7 @@ function activate(context, standalone = false) {
 		}
 	}
 
-	context.subscriptions.push({ dispose: stopAll }, vscode.workspace.onDidChangeConfiguration(event => {
-		if (panel && event.affectsConfiguration('rscode.design')) send({ type: 'design', design: design() });
-		if (event.affectsConfiguration('rscode.design')) tabs?.design();
-	}));
+	context.subscriptions.push({ dispose: stopAll });
 	register('_isle.databases.checkTrust', () => verifyTrust());
 	register('_isle.databases.agent', agentRequest);
 	const views = () => [...sessions.values()].flatMap(session => [...session.userViews]);
@@ -1037,4 +1032,4 @@ function activate(context, standalone = false) {
 	});
 }
 
-module.exports = { activate, page };
+module.exports = { activate };

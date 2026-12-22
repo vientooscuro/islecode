@@ -192,7 +192,7 @@ test('a reopened panel gets no reply meant for the page before it, from either s
 	workers()[0].emit('message', { result: { columns: ['secret'], rows: [] } });
 	workers()[1].emit('message', { result: { columns: ['secret'], rows: [] } });
 	await settle();
-	assert.ok(messages.every(m => m.type === 'catalog'));
+	assert.ok(messages.every(m => m.type === 'catalog' || m.type === 'setup'));
 });
 
 test('an idle session ends alone, and losing trust ends all of them', async t => {
