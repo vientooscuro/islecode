@@ -281,6 +281,25 @@ fn shortcuts_of_punctuation_work_on_the_us_positions_of_a_cyrillic_layout() {
     }
 }
 
+/// Ctrl+В is Ctrl+D and Cmd+С is Cmd+C: every letter shortcut stays on its US position.
+#[test]
+fn letter_shortcuts_work_on_the_us_positions_of_a_cyrillic_layout() {
+    let raw: Map<String, Value> = "abcdefghijklmnopqrstuvwxyz"
+        .chars()
+        .zip("фисвуапршолдьтщзйкыегмцчня".chars())
+        .map(|(us, typed)| (format!("Key{}", us.to_ascii_uppercase()), serde_json::json!({ "value": typed.to_string(), "withShift": typed.to_uppercase().to_string() })))
+        .collect();
+    let mapper = KeyboardMapper { linux: false, os: Os::Macintosh, ..KeyboardMapper::new(false, &Value::Object(raw), false) };
+    for letter in 'a'..='z' {
+        for modifiers in ["ctrl", "cmd", "alt", "ctrl+shift", "shift+cmd", "alt+cmd", "ctrl+cmd"] {
+            let binding = parse_keybinding(&format!("{modifiers}+{letter}"))[0];
+            let code = scan_code(&format!("Key{}", letter.to_ascii_uppercase()));
+            let pressed = ScanCodeChord { ctrl: binding.ctrl, shift: binding.shift, alt: binding.alt, meta: binding.meta, scan_code: code };
+            assert_eq!(mapper.resolve_chord(&binding), [pressed], "{modifiers}+{letter}");
+        }
+    }
+}
+
 /// The menu's key equivalent of a US position is the US character, not the one the layout types there.
 #[test]
 fn menu_shortcuts_of_a_cyrillic_layout_keep_the_us_character() {
