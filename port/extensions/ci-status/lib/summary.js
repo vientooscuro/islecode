@@ -51,7 +51,7 @@ function workflowSteps(yaml) {
 /** The command of the step the API calls `stepName`, or undefined when it is not plain or not certain. */
 function reproduceCommand(yaml, stepName) {
 	// A default working directory or shell would change what the command does.
-	if (/^\s*defaults:/m.test(yaml)) {
+	if (/^[ \t]*defaults:/m.test(yaml)) {
 		return undefined;
 	}
 	const matches = workflowSteps(yaml).filter(step => (step.name ?? `Run ${step.run.split('\n')[0]}`) === stepName);

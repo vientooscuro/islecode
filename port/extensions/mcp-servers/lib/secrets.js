@@ -4,7 +4,7 @@
 
 const HIDDEN = '\u2022\u2022\u2022\u2022';
 const SECRET_NAME = /token|key|secret|passw|passwd|pwd|auth|credential|cookie|session|signature|(^|[_-])(sig|pat|code|dsn|jwt)($|[_-])|connection.?string/i;
-const KNOWN_PREFIX = /(?:sk|pk|rk)[-_][A-Za-z0-9_-]{12,}|gh[pousr]_[A-Za-z0-9]{16,}|github_pat_[A-Za-z0-9_]{20,}|glpat-[A-Za-z0-9_-]{16,}|xox[abposr]-[A-Za-z0-9-]{8,}|AKIA[0-9A-Z]{16}|AIza[0-9A-Za-z_-]{30,}|eyJ[A-Za-z0-9_-]{8,}\.[A-Za-z0-9_-]{8,}\.[A-Za-z0-9_-]*|(?:ntn|secret|lin_api|figd|npm|hf)_[A-Za-z0-9]{16,}/g;
+const KNOWN_PREFIX = /(?:sk|pk|rk)[-_][A-Za-z0-9_-]{12,}|gh[pousr]_[A-Za-z0-9]{16,}|github_pat_[A-Za-z0-9_]{20,}|glpat-[A-Za-z0-9_-]{16,}|xox[abposr]-[A-Za-z0-9-]{8,}|AKIA[0-9A-Z]{16}|AIza[0-9A-Za-z_-]{30,}|(?<![A-Za-z0-9_-])eyJ[A-Za-z0-9_-]{8,}\.[A-Za-z0-9_-]{8,}\.[A-Za-z0-9_-]*|(?:ntn|secret|lin_api|figd|npm|hf)_[A-Za-z0-9]{16,}/g;
 const REFERENCE = /\$\{[A-Za-z_][A-Za-z0-9_]*\}|\$\{(?:env|input):[^}:]+\}|\$\{workspaceFolder\}/g;
 const SAFE_HEADERS = new Set(['accept', 'content-type', 'user-agent', 'mcp-protocol-version']);
 
@@ -23,7 +23,7 @@ function looksSecret(value) {
 }
 
 /** `${NAME:-default}` keeps the name; a default may be a secret. */
-const hideDefaults = value => value.replace(/(\$\{[A-Za-z_][A-Za-z0-9_]*:-)([^}]*)\}/g, (all, head, rest) => (rest ? `${head}${HIDDEN}}` : all));
+const hideDefaults = value => value.replace(/(\$\{[A-Za-z_][A-Za-z0-9_]*:-)([^}]*)(\}|$)/g, (all, head, rest, end) => (rest ? head + HIDDEN + end : all));
 
 /** A header or env value: what is left of it besides references and an authorization scheme. */
 function literalPart(value) {
@@ -32,7 +32,7 @@ function literalPart(value) {
 
 function maskValue(value) {
 	const text = String(value);
-	if (/\$\{[A-Za-z_][A-Za-z0-9_]*:-[^}]+\}/.test(text)) {
+	if (/\$\{[A-Za-z_][A-Za-z0-9_]*:-[^}]+(?:\}|$)/.test(text)) {
 		return hideDefaults(text);
 	}
 	if (!literalPart(text)) {
@@ -119,7 +119,7 @@ function argSecrets(args) {
 		}
 		next = false;
 		if (arg.includes('://')) {
-			const start = arg.search(/[a-z][a-z0-9+.-]*:\/\//i);
+			const start = arg.search(/[a-z][a-z0-9+.-]{0,30}:\/\//i);
 			for (const part of urlSecrets(arg.slice(start))) {
 				found.push({ index, start: start + part.start, end: start + part.end });
 			}
@@ -128,7 +128,7 @@ function argSecrets(args) {
 			if (literalPart(value) && (SECRET_NAME.test(flag[1]) || looksSecret(value))) {
 				found.push({ index, start: flag[0].length });
 			}
-		} else if (header && /^(authorization|cookie|[a-z0-9-]*(key|token|secret)[a-z0-9-]*):/i.test(arg)) {
+		} else if (header && /^(authorization|cookie)$|key|token|secret/i.test(arg.slice(0, arg.indexOf(':')))) {
 			if (literalPart(arg.slice(header[0].length))) {
 				found.push({ index, start: header[0].length });
 			}
@@ -171,7 +171,7 @@ function redactor(values) {
 		return result
 			.replace(KNOWN_PREFIX, HIDDEN)
 			.replace(/\b(Bearer|Basic)\s+[A-Za-z0-9._~+/=-]{8,}/g, `$1 ${HIDDEN}`)
-			.replace(/[a-z][a-z0-9+.-]*:\/\/[^\s"'<>]+/gi, maskUrl)
+			.replace(/[a-z][a-z0-9+.-]{0,30}:\/\/[^\s"'<>]+/gi, maskUrl)
 			.replace(/[A-Za-z0-9_+=-]{20,}/g, word => (looksRandom(word) ? HIDDEN : word));
 	};
 }

@@ -139,7 +139,8 @@ impl Idea {
         match self {
             Self::Changes { .. } => "Review my uncommitted changes. Point out bugs, risky edits and missing tests.".into(),
             Self::Problems { .. } => "Explain these problems and suggest a fix for each, the errors first.".into(),
-            Self::Data { source, .. } => format!("What is in {}? Describe the main tables and how they relate.", source.name),
+            // A connection's name can hold a host, and the provider knows the source by its alias.
+            Self::Data { .. } => "What is in the attached database? Describe the main tables and how they relate.".into(),
             Self::Selection { file } => format!("Explain what the selected code in {file} does and what could go wrong."),
             Self::File { file, .. } => format!("Explain what {file} does and how its parts fit together."),
             Self::Boards { .. } | Self::Task => String::new(),

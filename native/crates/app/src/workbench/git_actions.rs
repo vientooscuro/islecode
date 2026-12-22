@@ -5,16 +5,18 @@ use std::path::{Path, PathBuf};
 use std::rc::Rc;
 use std::sync::Arc;
 
-use gpui::{Bounds, ClickEvent, Context, Div, KeyDownEvent, Pixels, Point, PromptLevel, Role, Window, div, prelude::*, px};
+use gpui::{Bounds, ClickEvent, Context, Div, KeyDownEvent, Pixels, Point, PromptLevel, Role, Task, Window, div, prelude::*, px};
 use serde_json::{Value, json};
 
 use super::Workbench;
+use super::commit_check::{Stop, Surface};
 use super::context_menu::ItemRun;
 use super::dialog_view::{CustomDialog, DialogButton, DialogInput, DialogResult};
 use super::git_log_view::{FORM_BAR, GitField, Reload, TREE_ROW};
 use super::input_box_view::{InputId, InputLook};
 use crate::commands::Outcome as CommandOutcome;
 use crate::git_command::GitError;
+use crate::git_commit::{self, CHECKED_COMMITS};
 use crate::git_log::actions::{Continuation, Operation, Outcome, Place, PushPlan, ResetMode, Step, StepAction, UndoPoint, Update, Worktree};
 use crate::git_log::{self, Commit, Oid, RefKind, Repository, short_name};
 use crate::menus::MenuAction;
@@ -165,6 +167,25 @@ impl Workbench {
         work: impl FnOnce(&Repository) -> Result<T, GitError> + Send + 'static,
         done: impl FnOnce(&mut Workbench, T, &mut Window, &mut Context<Workbench>) + 'static,
     ) {
+        self.run_git_task(window, cx, label, |_, repository, asked, cx| {
+            cx.background_executor().spawn(async move {
+                if let Some(asked) = asked {
+                    repository.require_place(&asked)?;
+                }
+                work(&repository).map_err(Stop::from)
+            })
+        }, done);
+    }
+
+    /// `run_git` of what is not all git. `start` also gets where HEAD has to be, when a question named it.
+    pub(super) fn run_git_task<T: 'static>(
+        &mut self,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+        label: &'static str,
+        start: impl FnOnce(&mut Workbench, Arc<Repository>, Option<Place>, &mut Context<Workbench>) -> Task<Result<T, Stop>>,
+        done: impl FnOnce(&mut Workbench, T, &mut Window, &mut Context<Workbench>) + 'static,
+    ) {
         let asked = self.git.asked.take();
         if !self.workspace_trust.is_trusted() {
             return self.notify_warning(format!("{label} is not available in Restricted Mode."));
@@ -176,13 +197,7 @@ impl Workbench {
             return self.notify_warning(format!("{label} did not run, as {running} is still running."));
         }
         self.git.busy = Some(label);
-        let running = repository.clone();
-        let answer = cx.background_executor().spawn(async move {
-            if let Some(asked) = asked {
-                running.require_place(&asked)?;
-            }
-            work(&running)
-        });
+        let answer = start(self, repository.clone(), asked, cx);
         cx.spawn_in(window, async move |workbench, cx| {
             let answer = answer.await;
             let _ = workbench.update_in(cx, |workbench, window, cx| {
@@ -191,7 +206,8 @@ impl Workbench {
                 match answer {
                     Ok(answer) if here => done(workbench, answer, window, cx),
                     Ok(_) => {}
-                    Err(error) => workbench.notify_error(format!("{label}: {}", error.message)),
+                    Err(Stop::Cancelled) => {}
+                    Err(Stop::Failed(error)) => workbench.notify_error(format!("{label}: {}", error.message)),
                 }
                 // Also after a failure, which can have changed something.
                 workbench.refresh_git_window(Reload::IfChanged, cx);
@@ -451,7 +467,22 @@ impl Workbench {
             return self.notify_warning("Cannot force push to a protected branch.".to_owned());
         }
         let target = format!("{}/{}", plan.remote, plan.target);
-        self.run_git(window, cx, "Push", move |repository| repository.push(&plan, force), move |workbench, (), _, _| workbench.inform_git(format!("Pushed to {target}.")));
+        self.run_git_task(window, cx, "Push", move |workbench, repository, asked, cx| {
+            let commits: Vec<String> = plan.commits.iter().take(CHECKED_COMMITS).map(|commit| commit.id.to_string()).collect();
+            let (checked, more) = (git_commit::Repository::new(repository.git.clone()), plan.commits.len() > CHECKED_COMMITS);
+            let checked = workbench.check_push(Surface::Log, move || Ok(vec![(checked, commits, more)]), cx);
+            cx.spawn(async move |_, cx| {
+                let note = checked.await?;
+                let push = async move {
+                    if let Some(asked) = asked {
+                        repository.require_place(&asked)?;
+                    }
+                    repository.push(&plan, force)
+                };
+                cx.background_executor().spawn(push).await?;
+                Ok(note)
+            })
+        }, move |workbench, note, _, _| workbench.notify_sent(format!("Pushed to {target}."), note));
     }
 
     pub(super) fn rename_git_branch(&mut self, name: String, window: &mut Window, cx: &mut Context<Self>) {

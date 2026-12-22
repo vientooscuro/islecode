@@ -1,7 +1,7 @@
 'use strict';
 const fs = require('fs');
 const path = require('path');
-const { git, run } = require('./git');
+const { git, run } = require('../../agent-workspace/lib/git');
 const { defaultBranch, mergedInto } = require('./merged');
 const { workingDirectories } = require('./processes');
 

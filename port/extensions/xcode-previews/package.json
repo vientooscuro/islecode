@@ -17,9 +17,7 @@
 		"rscode.xcode"
 	],
 	"activationEvents": [
-		"workspaceContains:Package.swift",
-		"workspaceContains:**/project.pbxproj",
-		"workspaceContains:**/contents.xcworkspacedata"
+		"workspaceContains:Package.swift"
 	],
 	"capabilities": {
 		"untrustedWorkspaces": {

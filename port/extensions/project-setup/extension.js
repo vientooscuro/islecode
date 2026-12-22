@@ -6,8 +6,9 @@ const path = require('path');
 const { runChecks } = require('./lib/checks');
 const { missingFiles, copyFiles } = require('./lib/worktree');
 const { addToEnv } = require('./lib/variables');
-const { createGit, run: runner } = require('./lib/run');
+const { createGit } = require('./lib/run');
 const { report } = require('./lib/report');
+const { guarded } = require('../agent-workspace/lib/notify');
 
 const VIEW = 'rscode.projectSetup.view';
 const CMD = name => `rscode.projectSetup.${name}`;
@@ -48,8 +49,9 @@ function treeItem(vscode, node) {
 
 // The API, the environment and the home folder are parameters so a test never reads the machine's own.
 exports.activate = (context, vscode = require('vscode'), { env = process.env, home = os.homedir() } = {}) => {
+	const say = guarded(vscode.window);
 	const changed = new vscode.EventEmitter();
-	const git = createGit(runner, env);
+	const git = createGit(env);
 	const contexts = context.subscriptions;
 	let findings = [];
 	let checked = false;
@@ -163,6 +165,10 @@ exports.activate = (context, vscode = require('vscode'), { env = process.env, ho
 	}
 
 	async function copyMissing() {
+		if (!vscode.workspace.isTrusted) {
+			void vscode.window.showInformationMessage('Trust the workspace to copy files from its main worktree.');
+			return;
+		}
 		const root = folder()?.uri.fsPath;
 		const result = root && await missingFiles(root, git);
 		if (!result) {
@@ -184,7 +190,7 @@ exports.activate = (context, vscode = require('vscode'), { env = process.env, ho
 		}
 		const { copied, failed } = await copyFiles(result, picked.map(item => item.label));
 		if (failed.length) {
-			void vscode.window.showWarningMessage(`Copied ${copied.length}, not ${failed.length}: ${failed.slice(0, 3).map(f => `${f.file} (${f.reason})`).join(', ')}`);
+			void say.showWarningMessage(`Copied ${copied.length}, not ${failed.length}: ${failed.slice(0, 3).map(f => `${f.file} (${f.reason})`).join(', ')}`);
 		} else {
 			vscode.window.setStatusBarMessage(`Copied ${copied.length} ${copied.length === 1 ? 'file' : 'files'} from the main worktree`, 5000);
 		}
@@ -199,7 +205,7 @@ exports.activate = (context, vscode = require('vscode'), { env = process.env, ho
 		try {
 			await addToEnv(folder().uri.fsPath, names);
 		} catch (error) {
-			void vscode.window.showErrorMessage(`Could not add to .env: ${error.message}`);
+			void say.showErrorMessage(`Could not add to .env: ${error.message}`);
 			return;
 		}
 		await vscode.window.showTextDocument(uriOf('.env'));

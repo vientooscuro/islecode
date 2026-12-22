@@ -117,6 +117,7 @@ impl Workbench {
         self.semantic_tokens_content_changed(&uri_string(&scheme, &path), cx);
         self.rainbow_content_changed(&change.model, cx);
         self.cell_status_bar_content_changed(&scheme, &path, cx);
+        self.code_lens_content_changed(&change.model, cx);
         search
     }
 
@@ -179,7 +180,6 @@ impl Workbench {
         }
         self.schedule_keybinding_marks(cx);
         self.schedule_unsupported_settings_markers(cx);
-        self.code_lens_content_changed(cx);
         self.refresh_commenting_ranges(true, cx);
         self.inlay_hints_content_changed(cx);
         self.color_detector_content_changed(cx);

@@ -6,7 +6,6 @@ const os = require('node:os');
 const path = require('node:path');
 const { execFileSync } = require('node:child_process');
 const { scan, remote } = require('../lib/scan');
-const { findGit, SAFE, ENV } = require('../lib/git');
 const { group, age } = require('../lib/status');
 const { excluder } = require('../lib/glob');
 
@@ -99,12 +98,6 @@ test('a committed plan is as old as its commit, unsaved text wins, links out are
 	}
 });
 
-test('git is an absolute path, cannot reach a remote and remote worktree paths are refused', () => {
-	assert.strictEqual(findGit('git', '.:bin'), undefined);
-	assert.ok(path.isAbsolute(findGit(undefined)));
-	for (const flag of ['protocol.allow=never', 'core.sshCommand=false', 'credential.helper=', 'core.askPass=false']) {
-		assert.ok(SAFE.includes(flag), flag);
-	}
-	assert.deepStrictEqual([ENV.GIT_ALLOW_PROTOCOL, ENV.NoDefaultCurrentDirectoryInExePath], ['', '1']);
+test('remote worktree paths are refused', () => {
 	assert.deepStrictEqual(['//host/share', '\\\\?\\C:\\x', '/dev/fd', 'relative', '/tmp/tree'].map(remote), [true, true, true, true, false]);
 });

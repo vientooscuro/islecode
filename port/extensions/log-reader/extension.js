@@ -13,6 +13,7 @@ const { suggestions } = require('./lib/suggest');
 const { forAgent } = require('./lib/agent');
 const { findPaths, resolvePath, fileInside, looksStructured } = require('./lib/links');
 const { clean, clip } = require('./lib/clean');
+const { guarded, plain } = require('../agent-workspace/lib/notify');
 
 const SCHEME = 'rscode-log';
 const EVENT_SCHEME = 'rscode-log-event';
@@ -29,6 +30,7 @@ const AGAIN = 'Open the Log Again';
 const INVISIBLE = /[\u200b-\u200f\u202a-\u202e\u2066-\u2069]/g;
 
 exports.activate = (context, vscode = require('vscode')) => {
+	const say = guarded(vscode.window);
 	const views = new Map();
 	// Unique across restarts: a restored tab must not read another session's log.
 	const run = Date.now().toString(36);
@@ -71,7 +73,7 @@ exports.activate = (context, vscode = require('vscode')) => {
 	};
 
 	const withProgress = (title, work) =>
-		vscode.window.withProgress({ location: vscode.ProgressLocation.Notification, title, cancellable: true }, (progress, token) => work({ cancelled: () => token.isCancellationRequested }));
+		vscode.window.withProgress({ location: vscode.ProgressLocation.Notification, title: plain(title), cancellable: true }, (progress, token) => work({ cancelled: () => token.isCancellationRequested }));
 
 	async function load(view) {
 		// A notification only for a read that takes long.
@@ -100,7 +102,7 @@ exports.activate = (context, vscode = require('vscode')) => {
 			await load(view);
 		} catch (error) {
 			views.delete(view.id);
-			await vscode.window.showErrorMessage(`Cannot read the log: ${error.message}`);
+			await say.showErrorMessage(`Cannot read the log: ${error.message}`);
 			return;
 		}
 		const document = await vscode.workspace.openTextDocument(uriOf(view));
@@ -167,7 +169,7 @@ exports.activate = (context, vscode = require('vscode')) => {
 
 	async function openText(name, text) {
 		if (!text?.trim()) {
-			await vscode.window.showInformationMessage(`${name} has no text.`);
+			await say.showInformationMessage(`${name} has no text.`);
 			return;
 		}
 		await show(register(new LogView({ specs: [{ name, text }], name, roots: roots() })));

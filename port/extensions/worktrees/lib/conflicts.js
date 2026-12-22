@@ -4,7 +4,7 @@
 // text conversions, applies, and nothing is written into it.
 const fs = require('fs');
 const path = require('path');
-const { git, run } = require('./git');
+const { git, run } = require('../../agent-workspace/lib/git');
 
 const BRANCHES = 12;
 const FILES = 2000;

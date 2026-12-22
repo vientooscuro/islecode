@@ -1,7 +1,8 @@
-//! workbench/contrib/folding with the `SyntaxRangeProvider` of editor/contrib/folding: the active editor's model
+//! workbench/contrib/folding with the `SyntaxRangeProvider` of editor/contrib/folding: the model of every shown editor
 //! folds by the extension `FoldingRangeProvider`s registered for it (`editor.defaultFoldingRangeProvider` picks
 //! one extension), else by its indentation and markers.
 
+use std::collections::HashMap;
 use std::time::{Duration, Instant};
 
 use config::configuration::Overrides;
@@ -10,6 +11,7 @@ use serde_json::{Value, json};
 
 use super::Workbench;
 use crate::commands::Outcome;
+use crate::editor::OpenEditor;
 use crate::editor::folding::{FoldingRegions, MAX_FOLDING_REGIONS, SyntaxRange, compute_ranges_limited, sanitize_ranges};
 use crate::language_feature_debounce::FeatureDebounce;
 use crate::language_features::Candidate;
@@ -22,10 +24,13 @@ const DEFAULT_MAXIMUM_REGIONS: usize = 5000;
 
 #[derive(Default)]
 pub(super) struct FoldingProviders {
-    /// Each trigger's number: an update or provider answer of an older one does nothing (`foldingRegionPromise.cancel`).
+    /// The last trigger's number.
     generation: u64,
-    /// The model id and version of the active editor last triggered for.
-    seen: Option<(u32, u32)>,
+    /// The last trigger of each shown editor, by its model id: an update or provider answer of an older one does nothing
+    /// (`foldingRegionPromise.cancel`).
+    generations: HashMap<u32, u64>,
+    /// The model ids and versions of the shown editors last triggered for.
+    seen: Vec<(u32, u32)>,
     /// Each update Delayer trigger of the editors whose model another editor edited: an older one does nothing.
     stale_generation: u64,
     /// folding.ts `updateDebounceInfo`: `for(foldingRangeProvider, 'Folding', { min: 200 })`, max `min ** 2`.
@@ -75,12 +80,22 @@ impl Workbench {
         settings.get_value(Some("editor.foldingMaximumRegions"), overrides).and_then(|value| value.as_u64()).map_or(DEFAULT_MAXIMUM_REGIONS, |limit| (limit as usize).clamp(10, MAX_FOLDING_REGIONS))
     }
 
+    /// The editors with a `FoldingController`: the active one and the one each other group shows.
+    fn folding_editors(&self) -> impl Iterator<Item = &OpenEditor> {
+        self.editors.active().into_iter().chain(self.editors.other_shown_editors())
+    }
+
     /// folding.ts `onModelChanged` and `onDidChangeModelContent`: another model shown or new content triggers.
     pub(super) fn folding_model_changed(&mut self, cx: &mut Context<Self>) {
-        let active = self.editors.active().map(|editor| (editor.model_id, editor.text_model().version_id));
-        if active.is_some() && active != self.folding_providers.seen {
-            self.folding_providers.seen = active;
-            self.trigger_folding_model_changed(cx);
+        let state = |editor: &OpenEditor| (editor.model_id, editor.text_model().version_id);
+        if self.folding_editors().map(state).eq(self.folding_providers.seen.iter().copied()) {
+            return;
+        }
+        let shown: Vec<_> = self.folding_editors().map(state).collect();
+        let seen = std::mem::replace(&mut self.folding_providers.seen, shown.clone());
+        self.folding_providers.generations.retain(|id, _| shown.iter().any(|(shown, _)| shown == id));
+        for state in shown.into_iter().filter(|state| !seen.contains(state)) {
+            self.trigger_editor_folding(state.0, cx);
         }
     }
 
@@ -96,23 +111,33 @@ impl Workbench {
             cx.background_executor().timer(delay).await;
             let _ = workbench.update(cx, |workbench, cx| {
                 if generation == workbench.folding_providers.stale_generation {
-                    workbench.editors.refresh_stale_folding();
-                    workbench.folding_regions_changed(cx);
+                    // The shown editors' own triggers compute theirs.
+                    let FoldingProviders { seen, .. } = &workbench.folding_providers;
+                    workbench.editors.refresh_stale_folding(|id| seen.iter().any(|(seen, _)| *seen == id));
+                    workbench.folding_regions_changed(None, cx);
                 }
             });
         })
         .detach();
     }
 
-    /// `triggerFoldingModelChanged` of the active editor: its regions are computed again after the update delay, the
-    /// `updateScheduler` Delayer's `defaultDelay` learned from how long the updates took.
+    /// `triggerFoldingModelChanged` of every shown editor.
     pub(crate) fn trigger_folding_model_changed(&mut self, cx: &mut Context<Self>) {
-        let Some(editor) = self.editors.active() else { return };
-        let model_id = editor.model_id;
+        let shown: Vec<u32> = self.folding_editors().map(|editor| editor.model_id).collect();
+        for model_id in shown {
+            self.trigger_editor_folding(model_id, cx);
+        }
+    }
+
+    /// `triggerFoldingModelChanged`: the editor's regions are computed again after the update delay, the
+    /// `updateScheduler` Delayer's `defaultDelay` learned from how long the updates took.
+    fn trigger_editor_folding(&mut self, model_id: u32, cx: &mut Context<Self>) {
+        let Some(editor) = self.folding_editors().find(|editor| editor.model_id == model_id) else { return };
         let key = self.folding_debounce_key(model_id, &editor.document());
         let delay = self.folding_providers.debounce.get(&key);
         self.folding_providers.generation += 1;
         let generation = self.folding_providers.generation;
+        self.folding_providers.generations.insert(model_id, generation);
         cx.spawn(async move |workbench, cx| {
             cx.background_executor().timer(delay).await;
             let _ = workbench.update(cx, |workbench, cx| workbench.compute_folding_ranges(generation, model_id, cx));
@@ -123,21 +148,23 @@ impl Workbench {
     /// `getRangeProvider` then `SyntaxRangeProvider.compute`: every selected provider's `$provideFoldingRanges`;
     /// with none (or `editor.foldingStrategy` `indentation`) the model folds by indentation.
     fn compute_folding_ranges(&mut self, generation: u64, model_id: u32, cx: &mut Context<Self>) {
-        if generation != self.folding_providers.generation {
+        if self.folding_providers.generations.get(&model_id) != Some(&generation) {
             return;
         }
-        let Some(editor) = self.editors.active().filter(|editor| editor.model_id == model_id) else { return };
+        let Some(editor) = self.folding_editors().find(|editor| editor.model_id == model_id) else { return };
         let started = cx.background_executor().now();
         let handles = self.folding_range_providers(&editor.document().uri(), &editor.document().language_id);
         let (uri, version, line_count) = (editor.document().uri(), editor.text_model().version_id, editor.document().lines.len());
         let document = editor.document();
         let limit = self.folding_limit(&Overrides { resource: Some(&document.path), override_identifier: Some(&document.language_id) });
         drop(document);
-        let editor = self.editors.active_mut().expect("found above");
+        let editor = self.editors.any_code_editor_mut(model_id).expect("found above");
+        // Another group can have edited the model since the last frame.
+        editor.sync_with_model();
         editor.folding_limit = limit;
         if handles.is_empty() {
             editor.apply_syntax_folding(None, false);
-            self.folding_regions_changed(cx);
+            self.folding_regions_changed(Some(model_id), cx);
             self.folding_updated(model_id, cx.background_executor().now() - started);
             return;
         }
@@ -147,7 +174,7 @@ impl Workbench {
             for call in calls {
                 answers.push(call.await.ok().and_then(Result::ok).unwrap_or(Value::Null));
                 // A newer trigger drops the remaining calls, which cancels them on the host.
-                if workbench.read_with(cx, |workbench, _| workbench.folding_providers.generation != generation).unwrap_or(true) {
+                if workbench.read_with(cx, |workbench, _| workbench.folding_providers.generations.get(&model_id) != Some(&generation)).unwrap_or(true) {
                     return;
                 }
             }
@@ -159,21 +186,23 @@ impl Workbench {
     /// `collectSyntaxRanges`: the ranges of every provider that answered with an array, valid for the model's
     /// lines, ranked by the provider's order; none answering an array falls back to the indentation provider.
     fn apply_folding_answers(&mut self, model_id: u32, version: u32, line_count: usize, answers: Vec<Value>, started: Instant, cx: &mut Context<Self>) {
-        let Some(editor) = self.editors.active().filter(|editor| editor.model_id == model_id && editor.text_model().version_id == version) else { return };
+        let Some(editor) = self.folding_editors().find(|editor| editor.model_id == model_id && editor.text_model().version_id == version) else { return };
         let document = editor.document();
         let overrides = Overrides { resource: Some(&document.path), override_identifier: Some(&document.language_id) };
         let limit = self.folding_limit(&overrides);
         let fold_imports = self.settings.lock().unwrap().get_value(Some("editor.foldingImportsByDefault"), &overrides) == Some(json!(true));
         let regions = syntax_regions(&answers, line_count, limit);
         drop(document);
-        self.editors.active_mut().expect("found above").apply_syntax_folding(regions, fold_imports);
-        self.folding_regions_changed(cx);
+        let editor = self.editors.any_code_editor_mut(model_id).expect("found above");
+        editor.sync_with_model();
+        editor.apply_syntax_folding(regions, fold_imports);
+        self.folding_regions_changed(Some(model_id), cx);
         self.folding_updated(model_id, cx.background_executor().now() - started);
     }
 
     /// `updateDebounceInfo.update` with the time from the update's start until its regions were applied.
     fn folding_updated(&mut self, model_id: u32, elapsed: Duration) {
-        let editor = self.editors.active().expect("the active editor is the one folding");
+        let Some(editor) = self.folding_editors().find(|editor| editor.model_id == model_id) else { return };
         let key = self.folding_debounce_key(model_id, &editor.document());
         self.folding_providers.debounce.update(&key, elapsed);
     }
@@ -199,23 +228,26 @@ impl Workbench {
         selected.map(|registration| registration.handle).collect()
     }
 
-    /// `$emitFoldingRangeEvent`: a provider whose `onDidChangeFoldingRanges` fired folds the active model again.
+    /// `$emitFoldingRangeEvent`: a provider whose `onDidChangeFoldingRanges` fired folds its shown models again.
     pub(crate) fn folding_range_event(&mut self, event_handle: &Value, cx: &mut Context<Self>) {
-        let Some(editor) = self.editors.active() else { return };
-        let uri = editor.document().uri();
-        let language = editor.document().language_id.clone();
-        let registrations = self.language_features.ordered("$registerFoldingRangeProvider", &Candidate { uri: &uri, language: &language });
-        if registrations.iter().any(|registration| registration.event_handle.is_some_and(|handle| event_handle.as_u64() == Some(handle))) {
-            self.trigger_folding_model_changed(cx);
+        let Some(event_handle) = event_handle.as_u64() else { return };
+        let provided = |editor: &&OpenEditor| {
+            let document = editor.document();
+            let registrations = self.language_features.ordered("$registerFoldingRangeProvider", &Candidate { uri: &document.uri(), language: &document.language_id });
+            registrations.iter().any(|registration| registration.event_handle == Some(event_handle))
+        };
+        let changed: Vec<u32> = self.folding_editors().filter(provided).map(|editor| editor.model_id).collect();
+        for model_id in changed {
+            self.trigger_editor_folding(model_id, cx);
         }
     }
 
-    /// The hidden lines can have changed: the host hears the visible ranges, the active editor and the status bar's
+    /// The hidden lines can have changed: the host hears the visible ranges, the editors and the status bar's
     /// language status draw again.
-    fn folding_regions_changed(&mut self, cx: &mut Context<Self>) {
+    fn folding_regions_changed(&mut self, model_id: Option<u32>, cx: &mut Context<Self>) {
         self.host.send_visible_ranges(&self.editors);
         self.refresh_language_status(cx);
-        self.notify_active_editor_parts(cx);
+        self.notify_editor_parts(model_id, cx);
     }
 }
 

@@ -53,11 +53,12 @@ test('another project is named by its repository, the home folder by nothing', a
 	assert.equal(await projectName(root, root), '');
 });
 
-test('git is run so that the repository cannot make it run anything', async () => {
+test('git is asked for worktrees only in a trusted workspace', async () => {
 	const calls = [];
 	const empty = { listening: async () => ({ listening: [], hidden: new Set() }), table: async () => new Map(), cwds: async () => new Map() };
-	await scanner(empty, { folders: () => ['/nowhere'], trusted: () => true, exec: async (file, args, options) => (calls.push({ file, args, options }), '') }).scan();
-	const git = calls.find(call => call.file === 'git');
-	assert.deepEqual(git.args.slice(0, 6), ['-c', 'core.fsmonitor=false', '-c', 'core.hooksPath=/dev/null', '-c', 'safe.bareRepository=explicit']);
-	assert.deepEqual(git.options.env, { GIT_NO_LAZY_FETCH: '1', GIT_TERMINAL_PROMPT: '0', GIT_OPTIONAL_LOCKS: '0' });
+	const git = async (cwd, args) => void calls.push([cwd, ...args]);
+	await scanner(empty, { folders: () => ['/nowhere'], trusted: () => false, git }).scan();
+	assert.deepEqual(calls, []);
+	await scanner(empty, { folders: () => ['/nowhere'], trusted: () => true, git }).scan();
+	assert.deepEqual(calls, [['/nowhere', 'worktree', 'list', '--porcelain']]);
 });

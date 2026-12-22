@@ -62,7 +62,7 @@ function repoRow(item, seen, key) {
 		tooltip: {
 			title: visible(item.title),
 			lines: [state && `${state} since you last marked this list as seen`, item.file, item.scripts.length ? `Runs files of this repository: ${item.scripts.map(visible).join(', ')}` : '', item.note],
-			code: clip(item.detail.split('\n').map(visible).join('\n'), 4000),
+			code: clip(redact(item.detail.split('\n').map(visible).join('\n')), 4000),
 		},
 		open: { path: item.path, line: item.line }, context: 'entry',
 	};
@@ -188,8 +188,9 @@ function tree(models, seen) {
 }
 
 /** Inline code that nothing inside can close. */
-function quote(text) {
-	const safe = redact(visible(text));
+function quote(text, max) {
+	// Redacted before it is cut: half a secret is not recognized.
+	const safe = clip(redact(visible(text)), max);
 	const fence = '`'.repeat((safe.match(/`+/g) ?? []).reduce((max, run) => Math.max(max, run.length), 0) + 1);
 	return `${fence} ${safe} ${fence}`;
 }
@@ -210,7 +211,7 @@ function report(models, seen) {
 		lines.push('', '## Comes With This Repository', '', ...(model.repo.length ? [] : ['Nothing that runs.']));
 		for (const item of model.repo) {
 			const state = change(item, seen[model.root]);
-			lines.push(`- ${visible(item.title)} (${[item.file, state.toLowerCase()].filter(Boolean).join(', ')}): ${quote(clip(item.detail, 500))}`);
+			lines.push(`- ${visible(item.title)} (${[item.file, state.toLowerCase()].filter(Boolean).join(', ')}): ${quote(item.detail, 500)}`);
 		}
 		for (const [name, agent] of [['Claude Code', model.claude], ['Codex', model.codex]]) {
 			if (!agent.present) {
@@ -219,8 +220,8 @@ function report(models, seen) {
 			lines.push('', `## Runs Without Asking: ${name}`, '');
 			for (const row of agent.runs) {
 				const rule = row.rule ?? row.detail;
-				const except = row.except?.length ? `, except ${row.except.map(quote).join(', ')}` : '';
-				lines.push(`- ${row.title} (${sourceNames(row.sources)}${except})${rule !== undefined ? `: ${quote(clip(rule, 500))}` : ''}`);
+				const except = row.except?.length ? `, except ${row.except.map(rule => quote(rule)).join(', ')}` : '';
+				lines.push(`- ${row.title} (${sourceNames(row.sources)}${except})${rule !== undefined ? `: ${quote(rule, 500)}` : ''}`);
 			}
 		}
 	}

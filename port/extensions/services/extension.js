@@ -8,6 +8,7 @@ const { ServicesProvider, portsLabel } = require('./lib/view');
 const { signal, exited } = require('./lib/stop');
 const { probe, urlFor, taken } = require('./lib/http');
 const { plain } = require('./lib/mask');
+const { guarded } = require('../agent-workspace/lib/notify');
 
 const VIEW = 'rscode.services.view';
 const SCHEME = 'rscode-service';
@@ -19,6 +20,7 @@ const reason = error => plain(String(error.message).split('\n')[0]);
 const describeRow = row => `${row.name} on ${row.ports.map(port => `port ${port}`).join(', ')}`;
 
 exports.activate = context => {
+	const say = guarded(vscode.window);
 	const register = (name, handler) => context.subscriptions.push(vscode.commands.registerCommand(CMD(name), handler));
 	const setContext = (key, value) => void vscode.commands.executeCommand('setContext', `rscode.services.${key}`, value);
 	const system = createSystem();
@@ -115,7 +117,7 @@ exports.activate = context => {
 		if (url) {
 			await vscode.env.openExternal(vscode.Uri.parse(url));
 		} else {
-			void vscode.window.showInformationMessage(`Port ${port} does not answer HTTP.`);
+			void say.showInformationMessage(`Port ${port} does not answer HTTP.`);
 		}
 	}
 
@@ -139,14 +141,14 @@ exports.activate = context => {
 	async function stopContainer(row) {
 		const action = 'Stop Container';
 		const detail = `Docker container ${row.name} (${row.image}). Whatever it has not written to a volume stays in the stopped container; open connections are dropped.`;
-		if ((await vscode.window.showWarningMessage(`Stop ${describeRow(row)}?`, { modal: true, detail }, action)) !== action) {
+		if ((await say.showWarningMessage(`Stop ${describeRow(row)}?`, { modal: true, detail }, action)) !== action) {
 			return;
 		}
 		await dockerStop(row);
 	}
 
 	async function dockerStop(row) {
-		await run(scanner.docker, ['stop', row.container], { timeout: 30_000 }).catch(error => void vscode.window.showErrorMessage(`Could not stop ${row.name}: ${reason(error)}`));
+		await run(scanner.docker, ['stop', row.container], { timeout: 30_000 }).catch(error => void say.showErrorMessage(`Could not stop ${row.name}: ${reason(error)}`));
 		scanner.containers.after = 0;
 		await reread();
 	}
@@ -162,7 +164,7 @@ exports.activate = context => {
 		await Promise.all(rows.map(async row => {
 			const result = await signal(system, row, 'SIGTERM');
 			if (REFUSALS[result]) {
-				void vscode.window.showWarningMessage(`${describeRow(row)} ${REFUSALS[result]}`);
+				void say.showWarningMessage(`${describeRow(row)} ${REFUSALS[result]}`);
 			} else if (result === 'sent' && !(await exited(system, row))) {
 				stubborn.push(row);
 			}
@@ -174,7 +176,7 @@ exports.activate = context => {
 		const force = 'Force Stop';
 		const names = stubborn.map(row => `${describeRow(row)} (process ${row.pid})`).join('\n');
 		// Not awaited: the notification may stay unanswered for hours.
-		void vscode.window.showWarningMessage(`${stubborn.length === 1 ? stubborn[0].name : `${stubborn.length} processes`} did not exit after 5 seconds.`, force).then(async choice => {
+		void say.showWarningMessage(`${stubborn.length === 1 ? stubborn[0].name : `${stubborn.length} processes`} did not exit after 5 seconds.`, force).then(async choice => {
 			if (choice !== force) {
 				return;
 			}
@@ -183,7 +185,7 @@ exports.activate = context => {
 				for (const row of stubborn) {
 					const result = await signal(system, row, 'SIGKILL');
 					if (REFUSALS[result]) {
-						void vscode.window.showWarningMessage(`${describeRow(row)} ${REFUSALS[result]}`);
+						void say.showWarningMessage(`${describeRow(row)} ${REFUSALS[result]}`);
 					}
 				}
 				await reread();
@@ -200,7 +202,7 @@ exports.activate = context => {
 		}
 		const action = 'Stop';
 		const detail = `Process ${row.pid}${row.cwd ? ` in ${row.cwd}` : ''}\n${row.command.slice(0, 300)}\n\nIts open connections and anything it keeps only in memory are lost.`;
-		if ((await vscode.window.showWarningMessage(`Stop ${describeRow(row)}?`, { modal: true, detail }, action)) === action) {
+		if ((await say.showWarningMessage(`Stop ${describeRow(row)}?`, { modal: true, detail }, action)) === action) {
 			await terminate([row]);
 		}
 	}
@@ -221,7 +223,7 @@ exports.activate = context => {
 		}
 		const action = 'Stop';
 		const detail = `${picked.map(item => `${describeRow(item.row)} (process ${item.row.pid})`).join('\n')}\n\nTheir open connections and anything they keep only in memory are lost.`;
-		if ((await vscode.window.showWarningMessage(`Stop ${picked.length} orphaned process${picked.length === 1 ? '' : 'es'}?`, { modal: true, detail }, action)) === action) {
+		if ((await say.showWarningMessage(`Stop ${picked.length} orphaned process${picked.length === 1 ? '' : 'es'}?`, { modal: true, detail }, action)) === action) {
 			await terminate(picked.map(item => item.row));
 		}
 	}
@@ -246,7 +248,7 @@ exports.activate = context => {
 		const holders = result.rows.filter(row => row.ports.includes(port));
 		if (!holders.length) {
 			const hidden = result.hidden.has(port) || (await taken(port));
-			void vscode.window.showInformationMessage(hidden ? `Port ${port} is taken by a process you cannot see, most likely of another user or the system.` : `Port ${port} is free.`);
+			void say.showInformationMessage(hidden ? `Port ${port} is taken by a process you cannot see, most likely of another user or the system.` : `Port ${port} is free.`);
 			return;
 		}
 		const row = holders.length === 1 ? holders[0] : (await vscode.window.showQuickPick(
@@ -265,7 +267,7 @@ exports.activate = context => {
 			row.canStop ? '' : 'It cannot be stopped from here.',
 		].filter(Boolean).join('\n');
 		const actions = [...(row.canStop ? [stopAction] : []), ...(row.pid ? [show] : [])];
-		const choice = await vscode.window.showWarningMessage(`Port ${port} is held by ${row.name}.`, { modal: true, detail: `${detail}${row.canStop ? '\n\nStopping drops its open connections and anything it keeps only in memory.' : ''}` }, ...actions);
+		const choice = await say.showWarningMessage(`Port ${port} is held by ${row.name}.`, { modal: true, detail: `${detail}${row.canStop ? '\n\nStopping drops its open connections and anything it keeps only in memory.' : ''}` }, ...actions);
 		if (choice === show) {
 			await showCommand(row);
 		} else if (choice === stopAction) {

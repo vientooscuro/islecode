@@ -250,6 +250,7 @@ const TREE: &[Node] = &[
         children: &[
             leaf("versionControl/scm", "Changes", &[section("", &["scm.*"])]),
             leaf("versionControl/git", "Git", &[section("", &["git.enabled", "git.path", "git.autofetch", "git.*"])]),
+            leaf("versionControl/commit", "Commit", &[section("Checks Before a Commit or Push", &["rscode.commit.*"])]),
             leaf("versionControl/github", "GitHub", &[section("", &["github.*"])]),
             leaf("versionControl/review", "Code Review", &[section("", &["comments.*"])]),
             leaf("versionControl/history", "Local History", &[section("", &["workbench.localHistory.*", "timeline.*"])]),

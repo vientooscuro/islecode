@@ -131,9 +131,10 @@ async function copyFiles({ main, top }, files) {
 	return { copied, failed };
 }
 
-async function worktreeFindings({ root, git, signal }) {
-	const result = await missingFiles(root, git, signal);
-	const wanted = result?.files.filter(file => file.recommended) ?? [];
+async function worktreeFindings({ root, git, signal, trusted = true }) {
+	// The folder itself says where its main worktree is.
+	const result = trusted && await missingFiles(root, git, signal);
+	const wanted = (result || undefined)?.files.filter(file => file.recommended) ?? [];
 	if (!wanted.length) {
 		return [];
 	}

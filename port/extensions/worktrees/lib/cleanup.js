@@ -2,7 +2,7 @@
 // Every destructive step: each one reads the state again and uses Git without force.
 const fs = require('fs');
 const path = require('path');
-const { git, run } = require('./git');
+const { git, run } = require('../../agent-workspace/lib/git');
 const { scan } = require('./worktrees');
 const { BUILD_FOLDERS, ignoredOnly, inCheckouts, isRepository } = require('./size');
 

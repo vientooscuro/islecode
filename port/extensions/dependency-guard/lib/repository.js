@@ -1,7 +1,7 @@
 'use strict';
 // Reads the dependency files of a repository at the base, at HEAD and in the working tree, through git.
-const childProcess = require('child_process');
 const path = require('path');
+const hardened = require('../../agent-workspace/lib/git');
 const { parseManifest, manifestKind, clean } = require('./manifests');
 const { parseLock, LOCK_FILES } = require('./locks');
 const { compareProject } = require('./compare');
@@ -16,17 +16,7 @@ const PATHSPECS = ['package.json', 'Cargo.toml', 'pyproject.toml', '*requirement
 );
 const SKIPPED = /(^|\/)(node_modules|vendor|\.build|Pods|\.venv|venv)\//;
 
-function git(cwd, args, signal) {
-	return new Promise((resolve, reject) => {
-		// A repository must not get to run a program of its own while it is read.
-		childProcess.execFile(
-			'git',
-			['-c', 'core.fsmonitor=false', '-c', 'core.hooksPath=/dev/null', '-c', 'safe.bareRepository=explicit', '-c', 'core.quotepath=false', ...args],
-			{ cwd, signal, maxBuffer: MAX_FILE, timeout: 15_000, env: { ...process.env, GIT_OPTIONAL_LOCKS: '0', GIT_NO_LAZY_FETCH: '1', GIT_TERMINAL_PROMPT: '0' } },
-			(error, stdout) => (error ? reject(error) : resolve(stdout)),
-		);
-	});
-}
+const git = (cwd, args, signal) => hardened.git(cwd, args, { signal, maxBuffer: MAX_FILE, timeout: 15_000 });
 
 const attempt = promise => promise.then(value => value.trim(), () => '');
 
@@ -50,7 +40,7 @@ async function findBase(root) {
 async function changedFiles(root, base, signal) {
 	const changed = new Map();
 	if (base) {
-		const fields = (await git(root, ['diff', '--no-ext-diff', '--no-textconv', '--name-status', '-z', '-M', base, '--', ...PATHSPECS], signal)).split('\0');
+		const fields = (await git(root, ['diff', '--ignore-submodules=dirty', '--name-status', '-z', '-M', base, '--', ...PATHSPECS], signal)).split('\0');
 		for (let i = 0; i + 1 < fields.length; ) {
 			const status = fields[i++];
 			const from = fields[i++];
@@ -94,7 +84,7 @@ async function scanRepository(folder, { signal, home, env } = {}) {
 		let content = show.get(key);
 		if (!content) {
 			const read = () =>
-				git(root, ['show', '--no-ext-diff', '--no-textconv', key], signal).catch(error => {
+				git(root, ['show', key], signal).catch(error => {
 					if (error.code === 'ERR_CHILD_PROCESS_STDIO_MAXBUFFER') {
 						unread(file, 'large');
 					}
@@ -180,7 +170,8 @@ async function scanRepository(folder, { signal, home, env } = {}) {
 		list: async folder => (base ? (await git(root, ['ls-tree', '--name-only', base, '--', `${path.relative(root, folder) || '.'}/`], signal).catch(() => '')).split('\n').map(name => path.posix.basename(name)) : []),
 	};
 	const dirs = [...new Set([...manifests].map(file => path.posix.dirname(file)))].filter(dir => dir !== '.');
-	const { hosts } = await privateRules(root, dirs, { home, env, project: atBase });
+	// Nothing to compare, nothing whose registry matters.
+	const { hosts } = manifests.size ? await privateRules(root, dirs, { home, env, project: atBase }) : { hosts: new Set() };
 
 	const result = { root, base, ref: base && base !== head ? ref : undefined, added: [], major: [], transitive: [], problems, files: [] };
 	const seen = new Set();

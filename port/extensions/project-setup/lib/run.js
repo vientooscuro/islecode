@@ -1,6 +1,7 @@
 'use strict';
 // Child processes: no shell, a timeout, bounded output, cancellable; a failure is a result, not an exception.
 const childProcess = require('child_process');
+const hardened = require('../../agent-workspace/lib/git');
 
 function run(command, args, { cwd, env, timeout = 5000, signal, maxBuffer = 1024 * 1024 } = {}) {
 	return new Promise(resolve => {
@@ -14,11 +15,9 @@ function run(command, args, { cwd, env, timeout = 5000, signal, maxBuffer = 1024
 	});
 }
 
-// A repository's own configuration must not run anything.
-const gitFlags = ['-c', 'core.fsmonitor=false', '-c', 'core.hooksPath=/dev/null', '-c', 'safe.bareRepository=explicit'];
-const gitEnv = env => ({ ...env, GIT_NO_LAZY_FETCH: '1', GIT_TERMINAL_PROMPT: '0', GIT_OPTIONAL_LOCKS: '0' });
-
-const createGit = (runner = run, env = process.env) => (cwd, args, options) =>
-	runner('git', [...gitFlags, ...args], { cwd, env: gitEnv(env), timeout: 10_000, maxBuffer: 4 * 1024 * 1024, ...options });
+const createGit = (env = process.env) => (cwd, args, options) =>
+	hardened.run(cwd, args, { env, timeout: 10_000, maxBuffer: 4 * 1024 * 1024, ...options }).then(
+		({ code, stdout, stderr }) => ({ ok: code === 0, stdout, stderr, missing: false, timedOut: false }),
+		error => ({ ok: false, stdout: '', stderr: '', missing: error.code === 'ENOENT', timedOut: !!error.killed }));
 
 module.exports = { run, createGit };

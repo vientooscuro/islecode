@@ -52,7 +52,7 @@ use crate::brackets::BracketRange;
 use crate::contextkey::KeyContext;
 use crate::editor::minimap::MinimapLayoutInfo;
 use crate::editor::{
-    Indentation, OpenEditor, PeekOwner, Position, Reveal, Scrollbar, Selection, VERTICAL_SCROLLBAR_WIDTH, VerticalReveal, Viewport, column_at_visible, commands,
+    Indentation, OpenEditor, PeekOwner, Position, Reveal, Scrollbar, Selection, VERTICAL_SCROLLBAR_WIDTH, Viewport, column_at_visible, commands,
     expand_tabs, line_overflow, show_more_width, column_x,
 };
 use crate::editor::folding::FoldDecoration;
@@ -1769,6 +1769,7 @@ impl Workbench {
                             .children(self.inspect_tokens_widget(editor, metrics.content_left(), metrics.char_width, window))
                     }),
             )
+            .children(self.code_lens_widgets(editor, metrics.content_left(), metrics.char_width, cx))
             // Thread widgets are view zones: they show in an editor without the focus too (a diff's other side).
             .children(self.comment_thread_widgets(editor, metrics.content_left(), metrics.char_width, window, cx))
             // Overlay widgets: placed from the editor's right edge whichever side the minimap is on. Each code editor
@@ -1779,7 +1780,6 @@ impl Workbench {
                     .children(self.lightbulb_widget(editor, metrics.content_left(), metrics.char_width, cx))
                     .children(self.paste_widget(editor, metrics.content_left(), metrics.char_width, cx))
                     .children(self.inline_progress_widget(editor, metrics.content_left(), metrics.char_width, cx))
-                    .children(self.code_lens_widgets(editor, metrics.content_left(), metrics.char_width, cx))
                     .children(self.rename_widget(editor, metrics.content_left(), metrics.char_width, window, cx))
                     .children(self.suggest_widget(editor, metrics.content_left(), metrics.char_width, window, cx))
                     .children(self.find_options_widget(minimap_width, cx))
@@ -1897,13 +1897,9 @@ impl Workbench {
         let minimap_changed = self.minimap.info != minimap;
         self.editors.viewport = viewport;
         self.minimap.info = minimap;
-        // A reveal waits for the focused editor's layout, not one an unfocused editor drawn before it.
-        let reveal = if self.editors.drawn.is_none() { self.editors.reveal_after_layout.take() } else { None };
         let rewrapped = self.configure_word_wrap();
         let editor = self.editors.active_mut().expect("laid out only with an editor open");
-        if let Some(line) = reveal {
-            editor.reveal_range(line, line, VerticalReveal::CenterIfOutsideViewport, viewport);
-        }
+        editor.reveal_after_layout(viewport);
         let scroll_width = editor.scroll_width(viewport);
         let visible_lines = editor.visible_lines(viewport);
         // viewLines.ts `_updateLineWidths`: with every line drawn, their widest is the content width.

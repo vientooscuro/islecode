@@ -9,6 +9,7 @@ const { privateRules, skipReason } = require('./lib/private');
 const { createClient, onlineFindings, registryPage } = require('./lib/online');
 const { report, hoverMarkdown, count } = require('./lib/report');
 const { DependenciesProvider } = require('./lib/view');
+const { guarded } = require('../agent-workspace/lib/notify');
 
 const VIEW = 'rscode.newDependencies.view';
 const CMD = name => `rscode.dependencyGuard.${name}`;
@@ -22,7 +23,8 @@ const SENT =
 const answerKey = item => `${item.ecosystem}:${item.key}@${item.version ?? ''}`;
 const empty = model => !model || !(model.added.length || model.major.length || model.transitive.length);
 
-exports.activate = (context, { client = createClient(), delay = 800 } = {}) => {
+exports.activate = (context, { client = createClient(), delay = 800, startDelay = 3000 } = {}) => {
+	const say = guarded(vscode.window);
 	const folder = vscode.workspace.workspaceFolders?.[0];
 	if (!folder || folder.uri.scheme !== 'file') {
 		return;
@@ -165,7 +167,7 @@ exports.activate = (context, { client = createClient(), delay = 800 } = {}) => {
 				publish();
 			} catch (error) {
 				if (!signal.aborted) {
-					await vscode.window.showWarningMessage(`Dependency Guard could not finish the online check: ${error.message}`);
+					await say.showWarningMessage(`Dependency Guard could not finish the online check: ${error.message}`);
 				}
 			}
 		});
@@ -272,9 +274,19 @@ exports.activate = (context, { client = createClient(), delay = 800 } = {}) => {
 		context.subscriptions.push(api.onDidOpenRepository(watch));
 	}
 
-	const ready = scan();
+	// The badge can wait: the first scan stays out of the window's startup unless the view is already on screen.
+	let started;
+	const ready = new Promise(resolve => {
+		started = () => void scan().then(resolve);
+	});
+	const startTimer = setTimeout(started, treeView.visible ? 0 : startDelay);
+	context.subscriptions.push(
+		{ dispose: () => clearTimeout(startTimer) },
+		treeView.onDidChangeVisibility?.(event => event.visible && !scanned && void scan()) ?? { dispose() {} },
+	);
 	void watchGit().catch(() => {});
-	return { ready };
+	// `brief` is read-only, for Pull Request Brief.
+	return { ready, brief: (root, options) => require('./lib/brief').brief(root, { ignored: context.workspaceState.get(IGNORED, []), ...options }) };
 };
 
 exports.deactivate = () => {};

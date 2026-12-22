@@ -35,6 +35,9 @@ mod tests;
 
 type HostResult = Result<Value, Value>;
 
+/// editor.ts `EditorActivation.RESTORE`: the group an editor opens in is shown without becoming the active one.
+const ACTIVATION_RESTORE: u64 = 2;
+
 impl Workbench {
     pub(crate) fn remove_decoration_type(&mut self, key: &str, cx: &mut Context<Self>) {
         self.editors.decoration_types.remove(key);
@@ -442,7 +445,16 @@ impl Workbench {
         Ok(json!(true))
     }
 
-    /// `$tryShowTextDocument`: opens the model in the group, preview unless pinned, and returns the editor's id.
+    /// `$tryShowTextDocument` of an extension: with `preserveFocus` the group is restored, not activated.
+    pub(crate) fn show_host_text_document(&mut self, uri: &Value, mut options: Value, window: &mut Window, cx: &mut Context<Self>) -> HostResult {
+        if options["preserveFocus"] == json!(true) {
+            options["activation"] = json!(ACTIVATION_RESTORE);
+        }
+        self.try_show_text_document(uri, &options, window, cx)
+    }
+
+    /// Opens the model in the group, preview unless pinned, and returns the editor's id. The group becomes the active
+    /// one unless `activation` says to only restore it (editorGroupView.ts `doOpenEditor`).
     pub(crate) fn try_show_text_document(&mut self, uri: &Value, options: &Value, window: &mut Window, cx: &mut Context<Self>) -> HostResult {
         // A notebook cell's document shows in its notebook's editor.
         if uri["scheme"] == crate::notebook::CELL_SCHEME
@@ -450,6 +462,19 @@ impl Workbench {
         {
             return shown;
         }
+        let source = self.editors.id;
+        let shown = self.show_text_document(uri, options, window, cx);
+        if options["activation"] == json!(ACTIVATION_RESTORE) && self.editors.group(source).is_some() {
+            self.activate_group(source);
+        }
+        let shown = shown?;
+        self.editors_changed(cx);
+        Ok(shown)
+    }
+
+    /// `try_show_text_document` with the group active, before anything hears of it.
+    fn show_text_document(&mut self, uri: &Value, options: &Value, window: &mut Window, cx: &mut Context<Self>) -> HostResult {
+        let source = self.editors.id;
         let (scheme, ref path) = uri_parts(uri)?;
         // editorOptions.ts applyTextEditorOptions. A jump needs the live source before switching groups or replacing a preview.
         let selection_reason = (!options["selection"].is_null()).then(|| Reason::of_source(options["selectionSource"].as_str().unwrap_or("code.navigation")));
@@ -487,7 +512,10 @@ impl Workbench {
         } else {
             return Err(serialized_error(&format!("Unable to resolve resource {scheme}:{}", path.display())));
         }
-        self.marked_text = None;
+        let stays_active = options["activation"] != json!(ACTIVATION_RESTORE) || self.editors.id == source;
+        if stays_active {
+            self.marked_text = None;
+        }
         if let Some(reason) = selection_reason {
             if reason == Reason::Jump {
                 self.leave_embedded_editor(window, cx);
@@ -506,12 +534,13 @@ impl Workbench {
             };
             editor.reveal_range(start, end, reveal, viewport);
             // Record the final selection even when the editor itself did not change.
-            self.record_navigation(Some(reason));
+            if stays_active {
+                self.record_navigation(Some(reason));
+            }
         }
         if options["preserveFocus"] != json!(true) && Self::owns_window_focus(window, cx) {
             window.focus(&self.editor_focus, cx);
         }
-        self.editors_changed(cx);
         Ok(json!(snapshot_id(self.editors.active().expect("just shown"))))
     }
 
@@ -556,7 +585,11 @@ impl Workbench {
             "untitled" => drop(self.try_open_document(resource, &Value::Null, &Value::Null, false, cx)?),
             _ => {}
         }
-        let options = open_options(args);
+        let mut options = open_options(args);
+        // editorGroupFinder.ts `handleGroupActivation`: an open to the side under `preserveFocus` keeps the active group.
+        if options["preserveFocus"] == json!(true) && options["position"] == json!(super::webview_panels::SIDE_GROUP) {
+            options["activation"] = json!(ACTIVATION_RESTORE);
+        }
         if let Err(error) = self.try_show_text_document(resource, &options, window, cx)
             && !self.open_error_placeholder(resource, &options, &error, window, cx)
         {

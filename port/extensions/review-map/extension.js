@@ -8,12 +8,14 @@ const { summary } = require('./lib/summary');
 const { MapProvider } = require('./lib/view');
 const { SCHEME, contentProvider, openChange, openSinceReview } = require('./lib/diff');
 const { watch } = require('./lib/watch');
+const { guarded } = require('../agent-workspace/lib/notify');
 
 const VIEW = 'rscode.reviewMap.view';
 const CMD = name => `rscode.reviewMap.${name}`;
 const MODE = 'reviewMap.mode';
 
 exports.activate = context => {
+	const say = guarded(vscode.window);
 	const folder = vscode.workspace.workspaceFolders?.[0];
 	const snapshots = path.join((context.storageUri ?? context.globalStorageUri).fsPath, 'reviewed');
 	const reviews = new Reviews(context.workspaceState, snapshots);
@@ -202,7 +204,7 @@ exports.activate = context => {
 			}
 			const next = nextUnreviewed(reviews, change, diffPath);
 			if (!next) {
-				void vscode.window.showInformationMessage(change.files.length ? 'Every change is reviewed.' : 'There are no changes to review.');
+				void say.showInformationMessage(change.files.length ? 'Every change is reviewed.' : 'There are no changes to review.');
 			} else if (reviews.state(change, next) === 'changed' && reviews.snapshotOf(change, next)) {
 				await openSinceReview(change, next, reviews.snapshotOf(change, next));
 				trackDiff();
@@ -225,4 +227,8 @@ exports.activate = context => {
 	);
 	setContext('mode', mode);
 	visibility();
+	// Read-only, for Pull Request Brief.
+	return {
+		brief: (root, options) => require('./lib/brief').brief(root, { baseBranch: vscode.workspace.getConfiguration('rscode.reviewMap').get('baseBranch', ''), ...options }),
+	};
 };

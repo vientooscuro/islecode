@@ -6,7 +6,7 @@ const path = require('path');
 const { scan, parseList } = require('../lib/worktrees');
 const { repository, sh, write, commit } = require('./repo');
 const { listing } = require('../lib/processes');
-const { findGit, git } = require('../lib/git');
+const { findGit, git } = require('../../agent-workspace/lib/git');
 
 const LATER = Date.now() + 2 * 60 * 60 * 1000;
 

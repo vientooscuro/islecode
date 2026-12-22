@@ -176,7 +176,7 @@ function insert(text, node, key, value) {
 	const entry = (key === undefined ? '' : `${JSON.stringify(key)}: `) + render(value, indent, format);
 	const multiline = text.slice(node.s, node.e).includes('\n');
 	if (!last) {
-		const inside = text.slice(node.s + 1, close).replace(/[ \t\r\n]+$/, '');
+		const inside = text.slice(node.s + 1, close).replace(/(?<![ \t\r\n])[ \t\r\n]+$/, '');
 		return splice(text, node.s + 1, close, `${inside}${format.eol}${indent}${entry}${format.eol}${indentOf(text, node.s)}`);
 	}
 	const comma = commaAfter(text, last.e);

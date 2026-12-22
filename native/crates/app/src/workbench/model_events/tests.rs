@@ -174,7 +174,8 @@ fn insert_at_start(file: &Path, text: &str) -> Value {
 }
 
 /// Every path tells the host first, then wakes the content listeners of the active code editor when it shows the
-/// model (codelensController.ts, inlayHintsController.ts, colorDetector.ts) and none when it does not. The shown
+/// model (codelensController.ts, inlayHintsController.ts, colorDetector.ts), only the lenses' in a group not active, and none
+/// when no group shows it. The shown
 /// editor's selection follows with the source cursor.ts gives it: coreCommands.ts `deleteRight`'s id, cursor.ts
 /// `onModelContentChanged`'s for undo, findModel.ts `replaceAll`, saveParticipants.ts `insertFinalNewLine`.
 #[gpui::test]
@@ -255,7 +256,12 @@ fn every_path_of_an_edit_tells_the_host_first_and_wakes_the_shown_editor(cx: &mu
         let mut asked: Vec<&str> = methods.iter().copied().filter(|method| providers.contains(method)).collect();
         asked.sort();
         asked.dedup();
-        let expected: &[&str] = if shown { &providers } else { &[] };
+        let expected: &[&str] = match path {
+            _ if shown => &providers,
+            // codelensController.ts is a contribution of the other group's editor too.
+            EditPath::BulkEditOfAnotherGroup => &["$provideCodeLenses"],
+            _ => &[],
+        };
         assert_eq!(asked, expected, "{path:?}");
         std::fs::remove_dir_all(dir).unwrap();
     }

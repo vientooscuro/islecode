@@ -75,3 +75,16 @@ test('activate fills the view, reports problems and copies', async t => {
 	await state.commands.get('rscode.agentInstructions.copy')({ agent: 'codex' });
 	assert.match(state.clipboard, /What Codex sees/);
 });
+
+test('activation by a Markdown file reads nothing until the view or an instruction file asks', async t => {
+	const space = scratch({ 'AGENTS.md': 'Read `docs/gone.md`.\n', 'README.md': '' });
+	const state = { commands: new Map(), diagnostics: new Map() };
+	const context = { subscriptions: [] };
+	t.after(() => (context.subscriptions.forEach(item => item.dispose()), space.remove()));
+	const vscode = fakeVscode(space.root, state);
+	vscode.window.createTreeView = () => ({ visible: false, dispose() {} });
+	const api = activate(context, vscode, space.home);
+	await new Promise(resolve => setTimeout(resolve, 20));
+	await api.settled();
+	assert.equal(state.diagnostics.size, 0);
+});

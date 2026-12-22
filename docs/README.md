@@ -4,6 +4,8 @@
 
 The state of the work, per upstream folder, is not here. It is in `port/ledger.md` and `port/ledger/`, with the decisions and measurements in `port/notes.md`. The words the port uses for its own parts are in [GLOSSARY.md](../GLOSSARY.md).
 
+[agent-workspace.md](agent-workspace.md) is different: a guide for people who use IsleCode, not for contributors. Update it when a change alters a command, a key, a limit or what leaves the computer in Agents, Databases, Agent Workspace or the tools around them.
+
 ## Change touches, read
 
 Find the row of the code you are about to change and read its file before the first edit. A change that crosses two rows reads both.
@@ -26,6 +28,7 @@ Find the row of the code you are about to change and read its file before the fi
 | `app/src/testing.rs`, `app/src/testing_coverage.rs`: test controllers, runs, results, coverage | [test-explorer.md](test-explorer.md) |
 | `app/src/scm.rs`, `app/src/scm_history.rs`: source control providers, the SCM view, quick diff | [scm.md](scm.md) |
 | `app/src/notebook.rs`, `app/src/notebook`: notebook models, kernels, cell editors, outputs | [notebooks.md](notebooks.md) |
+| `app/src/workbench/agent_*`, or a built-in extension the guide names, such as `port/extensions/databases` or `port/extensions/review-map` | `port/notes.md`, "IsleCode native agent chat" and "Built-in extensions of the port"; the guide for people is [agent-workspace.md](agent-workspace.md) |
 | A file named after an OS, a `cfg(target_os)`, `app/src/win32.rs`, `app/src/x11.rs` | [platform.md](platform.md) |
 | `unsafe` code, FFI, a raw pointer, a `Send` or `Sync` impl | [memory-safety.md](memory-safety.md) |
 | A `render`, `key_context`, a list row, tokenization, startup | [performance.md](performance.md) |
@@ -88,6 +91,8 @@ Before you write a helper, look for its home here. Each row is the one place the
 | Path label relative to the workspace | `app/src/quick_input.rs::path_label` |
 | Fuzzy match with highlight ranges | `app/src/filters.rs::matches_fuzzy`, `app/src/filters.rs::fuzzy_score` |
 | Diff of two texts | `diff/src/lib.rs::compute_diff` |
+| Built-in extension: run git, look a program up | `port/extensions/agent-workspace/lib/git.js::git`, `port/extensions/agent-workspace/lib/git.js::findProgram` |
+| Built-in extension: a notification or modal with text from a file, a log or an error | `port/extensions/agent-workspace/lib/notify.js::guarded` |
 
 No shared home yet: a generic button, a select box, a count badge, text measurement (`text_width`), the font constants, the UTF-16 helpers and `basename` each have a copy per feature. Use the copy nearest to your code and do not add one more. Joining the copies is a change of its own, not a side effect of a feature.
 

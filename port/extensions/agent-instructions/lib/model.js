@@ -6,6 +6,7 @@ const path = require('path');
 const { classify } = require('./kinds');
 const { parse } = require('./markdown');
 const { estimate, estimateBytes } = require('./tokens');
+const { remote } = require('../../agent-workspace/lib/paths');
 
 const SKIP = new Set(['node_modules', '.git', 'target', 'dist', 'build', 'out', 'vendor', '.venv', 'venv', '__pycache__', '.next', '.cache', 'coverage', 'DerivedData', 'Pods', '.build', 'worktrees', '.worktrees']);
 const AGENT_DIRS = /(^|\/)\.(claude|agents|cursor|github|codex)(\/|$)/;
@@ -168,6 +169,10 @@ async function buildModel(root, { home, env = process.env, openText = () => unde
 		for (const item of doc.imports) {
 			// Imports are relative to the file that is really read.
 			const target = path.resolve(path.dirname(abs), expandHome(item.spec, home));
+			if (remote(item.spec)) {
+				resolved.push({ ...item, missing: true });
+				continue;
+			}
 			const targetReal = await fs.promises.realpath(target).catch(() => undefined);
 			const stats = targetReal && await fs.promises.stat(target).catch(() => undefined);
 			if (!stats?.isFile()) {

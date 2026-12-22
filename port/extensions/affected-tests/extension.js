@@ -1,9 +1,11 @@
 'use strict';
 // Affected Tests: runs the tests the current change can break, and says whether they passed for this state of the code.
 const path = require('node:path');
-const { plan, LIMITS } = require('./lib/select');
-const repo = require('./lib/repo');
-const { commandLine, confirmation, duration, markdown } = require('./lib/evidence');
+const { guarded } = require('../agent-workspace/lib/notify');
+// Loaded on first use: activation at startup only registers.
+const select = () => require('./lib/select');
+const repo = () => require('./lib/repo');
+const evidence = () => require('./lib/evidence');
 
 const CMD = name => `rscode.affectedTests.${name}`;
 const LAST = 'last';
@@ -11,6 +13,7 @@ const APPROVED = 'approved';
 const LABEL = { running: ['sync~spin', 'running'], passed: ['pass', 'passed'], failed: ['error', 'failed'], outdated: ['history', 'outdated'] };
 
 exports.activate = (context, vscode = require('vscode')) => {
+	const say = guarded(vscode.window);
 	const folder = vscode.workspace.workspaceFolders?.[0];
 	const status = vscode.window.createStatusBarItem('rscode.affectedTests', vscode.StatusBarAlignment.Left, 39);
 	status.name = 'Affected Tests';
@@ -23,7 +26,7 @@ exports.activate = (context, vscode = require('vscode')) => {
 	let watcher;
 	let terminal;
 
-	const info = message => void vscode.window.showInformationMessage(message);
+	const info = message => void say.showInformationMessage(message);
 	const root = () => folder.uri.fsPath;
 
 	function show(state) {
@@ -36,7 +39,7 @@ exports.activate = (context, vscode = require('vscode')) => {
 		status.backgroundColor = state === 'failed' ? new vscode.ThemeColor('statusBarItem.errorBackground') : undefined;
 		const tip = new vscode.MarkdownString();
 		if (state !== 'running') {
-			tip.appendText(`${last.label}, ${new Date(last.at).toLocaleString()}, ${duration(last.ms)}`);
+			tip.appendText(`${last.label}, ${new Date(last.at).toLocaleString()}, ${evidence().duration(last.ms)}`);
 			tip.appendMarkdown('\n\n');
 			tip.appendText(state === 'outdated' ? 'The files changed since this run.' : `${last.uncovered.length} changes are not covered by the selection.`);
 		}
@@ -50,7 +53,7 @@ exports.activate = (context, vscode = require('vscode')) => {
 		if (!last || running) {
 			return;
 		}
-		const current = await repo.fingerprint(last.root, last.base).catch(() => '');
+		const current = await repo().fingerprint(last.root, last.base).catch(() => '');
 		outdated = current !== last.fingerprint;
 		show(settled());
 	}
@@ -132,8 +135,8 @@ exports.activate = (context, vscode = require('vscode')) => {
 		for (let at = 0; at < fresh.length; at += PAGE) {
 			const page = fresh.slice(at, at + PAGE);
 			const more = fresh.length - at - page.length;
-			const detail = `${page.map(step => confirmation(step, root)).join('\n\n')}\n\n${more ? `${more} more are shown next. ` : ''}${warning}`;
-			if ((await vscode.window.showWarningMessage(question, { modal: true, detail }, 'Run')) !== 'Run') {
+			const detail = `${page.map(step => evidence().confirmation(step, root)).join('\n\n')}\n\n${more ? `${more} more are shown next. ` : ''}${warning}`;
+			if ((await say.showWarningMessage(question, { modal: true, detail }, 'Run')) !== 'Run') {
 				return false;
 			}
 			page.forEach(step => approved.add(shape(step)));
@@ -145,12 +148,12 @@ exports.activate = (context, vscode = require('vscode')) => {
 	/** cargo and go read the project for the plan, and its own configuration can make them start other programs. */
 	function reader(signal) {
 		return async (command, args, options) => {
-			const top = await repo.repository(root(), signal);
+			const top = await repo().repository(root(), signal);
 			const step = { tool: command, cwd: path.relative(top, options.cwd).split(path.sep).join('/'), argv: [command, ...args] };
 			if (!(await approve('read', [step], top, 'Read the project to select tests?', "This folder's configuration can make the command run other programs. Later reads with the same tool start without asking."))) {
 				throw new Error('not allowed');
 			}
-			return repo.exec(command, args, options);
+			return repo().exec(command, args, options);
 		};
 	}
 
@@ -158,7 +161,7 @@ exports.activate = (context, vscode = require('vscode')) => {
 		const controller = new AbortController();
 		token.onCancellationRequested(() => controller.abort());
 		await vscode.workspace.saveAll(false);
-		const planned = await plan(root(), { branch, signal: controller.signal, exec: reader(controller.signal) });
+		const planned = await select().plan(root(), { branch, signal: controller.signal, exec: reader(controller.signal) });
 		if (!planned.changed) {
 			info(branch ? 'The branch has no changes.' : 'There are no uncommitted changes.');
 			return;
@@ -171,18 +174,18 @@ exports.activate = (context, vscode = require('vscode')) => {
 		if (!steps.length || !(await approve('run', steps, planned.root, 'Run the affected tests?', 'These commands run code from this folder. Later runs with the same tool, folder and program start without asking.'))) {
 			return;
 		}
-		const before = await repo.snapshot(planned.root, planned.base, controller.signal);
+		const before = await repo().snapshot(planned.root, planned.base, controller.signal);
 		const at = Date.now();
 		show('running');
 		const results = [];
 		for (const step of steps) {
 			const exit = token.isCancellationRequested ? undefined : await runTask(step, planned, token);
-			results.push({ tool: step.tool, whole: Boolean(step.whole), reasons: step.reasons, note: step.note, command: commandLine(step, planned.root), exit });
+			results.push({ tool: step.tool, whole: Boolean(step.whole), reasons: step.reasons, note: step.note, command: evidence().commandLine(step, planned.root), exit });
 		}
 		if (token.isCancellationRequested) {
 			return;
 		}
-		const after = await repo.snapshot(planned.root, planned.base);
+		const after = await repo().snapshot(planned.root, planned.base);
 		const moved = after.head !== before.head || after.fingerprint !== before.fingerprint;
 		last = {
 			root: planned.root,
@@ -217,7 +220,7 @@ exports.activate = (context, vscode = require('vscode')) => {
 			await vscode.window.withProgress({ location: vscode.ProgressLocation.Window, title: 'Affected Tests', cancellable: true }, (_, token) => execute(branch, token));
 		} catch (error) {
 			if (error.name !== 'AbortError') {
-				void vscode.window.showErrorMessage(`Affected Tests: ${String(error.stderr || error.message).trim().split('\n')[0].slice(0, 300)}`);
+				void say.showErrorMessage(`Affected Tests: ${String(error.stderr || error.message).trim().split('\n')[0].slice(0, 300)}`);
 			}
 		} finally {
 			running = false;
@@ -245,9 +248,9 @@ exports.activate = (context, vscode = require('vscode')) => {
 			{ label: '$(copy) Copy Test Evidence', run: copy },
 			...last.steps.map(step => ({ label: `$(${step.exit === 0 ? 'pass' : 'error'}) ${step.tool}`, description: step.whole ? 'Whole suite' : 'Selected', detail: step.reasons.join('; ') })),
 			...last.uncovered.slice(0, 20).map(line => ({ label: '$(warning) Not covered', detail: line })),
-			{ label: '$(info) Limits of the Selection', detail: LIMITS },
+			{ label: '$(info) Limits of the Selection', detail: select().LIMITS },
 		];
-		const pick = await vscode.window.showQuickPick(items, { title: `Affected Tests: ${LABEL[settled()][1]}`, placeHolder: `${last.label}, ${duration(last.ms)}` });
+		const pick = await vscode.window.showQuickPick(items, { title: `Affected Tests: ${LABEL[settled()][1]}`, placeHolder: `${last.label}, ${evidence().duration(last.ms)}` });
 		await pick?.run?.();
 	}
 
@@ -257,7 +260,7 @@ exports.activate = (context, vscode = require('vscode')) => {
 			return;
 		}
 		await check();
-		await vscode.env.clipboard.writeText(markdown(last, { outdated }));
+		await vscode.env.clipboard.writeText(evidence().markdown(last, { outdated }));
 		void vscode.window.setStatusBarMessage('Test evidence copied', 3000);
 	}
 
@@ -270,8 +273,11 @@ exports.activate = (context, vscode = require('vscode')) => {
 		vscode.workspace.onDidSaveTextDocument(document => changed(document.uri)),
 		{ dispose: () => clearTimeout(timer) },
 	);
+	// Read-only, for Pull Request Brief.
+	const api = { brief: options => require('./lib/brief').brief(last, options) };
 	if (last && folder && vscode.workspace.isTrusted) {
 		watch();
-		return check();
+		return check().then(() => api);
 	}
+	return api;
 };

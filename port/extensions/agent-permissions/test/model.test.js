@@ -226,3 +226,17 @@ test('helper commands of every documented key are listed, and rules of an untrus
 	const all = items => items.flatMap(item => [item, ...all(item.children ?? [])]);
 	assert.ok(all(rows).some(row => row.description === 'project shared · after you trust the folder'));
 });
+
+test('a secret of the repository is hidden in a tooltip, and in the report also where the text is cut', async t => {
+	const secret = `ghp_${'a1'.repeat(18)}`;
+	const found = await model(t, {
+		'.codex/config.toml': `[mcp_servers.x]\ncommand = "run"\n[mcp_servers.x.env]\nGITHUB_TOKEN = "${secret}"\n`,
+		'.claude/settings.json': { apiKeyHelper: `${'x'.repeat(480)} ${secret}` },
+	});
+	const all = items => items.flatMap(item => [item, ...all(item.children ?? [])]);
+	const shown = JSON.stringify(all(tree([found], {})).map(row => [row.label, row.description, row.tooltip]));
+	for (const text of [shown, report([found], {})]) {
+		assert.ok(text.includes('(secret hidden)'));
+		assert.ok(!text.includes('ghp_a1'), text.slice(Math.max(0, text.indexOf('ghp_a1') - 80), text.indexOf('ghp_a1') + 40));
+	}
+});

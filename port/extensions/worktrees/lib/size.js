@@ -1,7 +1,7 @@
 'use strict';
 const fs = require('fs');
 const path = require('path');
-const { run } = require('./git');
+const { run } = require('../../agent-workspace/lib/git');
 
 const BUILD_FOLDERS = new Set(['target', 'node_modules', '.build', 'build', 'dist', 'DerivedData']);
 const PARALLEL = 32;

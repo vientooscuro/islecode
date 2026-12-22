@@ -8,6 +8,7 @@ const { group } = require('./status');
 const { excluder } = require('./glob');
 const { locate, read, LIMIT } = require('./read');
 const git = require('./git');
+const paths = require('../../agent-workspace/lib/paths');
 
 const MAX_FILES = 2000;
 const MAX_PLANS = 500;
@@ -162,11 +163,8 @@ async function evidence(root, plans, options) {
 	}
 }
 
-/** UNC and device paths, and anything not absolute. */
-function remote(file) {
-	return !path.isAbsolute(file) || /^[\\/]{2}/.test(file) || /^\/(dev|proc)(\/|$)/.test(file)
-		|| (process.platform === 'win32' && file.split(/[\\/]/).some(part => /^(con|prn|aux|nul|com\d|lpt\d)(\.|$)/i.test(part)));
-}
+/** Anything that is not a path of this machine's file system. */
+const remote = file => !path.isAbsolute(file) || paths.remote(file);
 
 /** Whether the folder's `.git` leads back to this repository; the list alone can name any folder. */
 async function belongs(dir, common) {

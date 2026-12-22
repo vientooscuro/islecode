@@ -1,7 +1,7 @@
 'use strict';
 // Whether a commit's work is already in the default branch: by ancestry, by the patch ids of its commits (rebase,
 // cherry-pick), by a merge that would change nothing, or by one commit of the branch with the same patch (squash).
-const { git, run } = require('./git');
+const { git, run } = require('../../agent-workspace/lib/git');
 
 async function exists(root, ref, options) {
 	return (await run(root, ['rev-parse', '--verify', '--quiet', `${ref}^{commit}`], options)).code === 0;

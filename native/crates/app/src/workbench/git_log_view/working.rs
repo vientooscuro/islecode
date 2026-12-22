@@ -3,6 +3,7 @@
 use super::*;
 use crate::git_commit::{self, Change, ChangeSet, WorkingChanges, one_line};
 use crate::git_commit::Kind as FileKind;
+use crate::workbench::commit_check::Surface;
 
 mod draw;
 
@@ -447,8 +448,9 @@ impl Workbench {
         }
         let message = pane.message();
         let submitted = message.clone();
-        let work = move |repository: &Repository| git_commit::Repository::new(repository.git.clone()).commit_staged(&changes, &message, amend);
-        self.run_git(window, cx, "Commit", work, move |workbench, result, _, cx| {
+        self.run_git_task(window, cx, "Commit", move |workbench, repository, _, cx| {
+            workbench.commit_checked_tree(Surface::Log, git_commit::Repository::new(repository.git.clone()), move |repository| repository.prepare_staged(&changes, &message, amend), cx)
+        }, move |workbench, (result, note), _, cx| {
             let pane = &mut workbench.git.working;
             if pane.message() == submitted {
                 pane.set_message("");
@@ -456,9 +458,9 @@ impl Workbench {
             pane.amend = None;
             pane.pinned = true;
             if let Some(warning) = result.warning {
-                workbench.notify_warning(warning);
+                workbench.notify_warning(note.map_or(warning.clone(), |note| format!("{note} {warning}")));
             } else {
-                workbench.inform_git(format!("Committed {}.", &result.hash[..8]));
+                workbench.notify_sent(format!("Committed {}.", &result.hash[..8]), note);
             }
             workbench.commit_files_changed(cx);
         });

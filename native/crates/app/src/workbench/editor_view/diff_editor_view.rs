@@ -225,10 +225,7 @@ impl Workbench {
             let editor = self.editors.active_diff_modified_mut().expect("the diff editor's modified model");
             let line = Position::new(first.saturating_sub(1).min(editor.document().lines.len() - 1), 0);
             editor.move_to(line, false);
-            match viewport.height == 0. {
-                true => self.editors.reveal_after_layout = Some(line),
-                false => editor.reveal_range(line, line, VerticalReveal::CenterIfOutsideViewport, viewport),
-            }
+            editor.reveal_range(line, line, VerticalReveal::CenterIfOutsideViewport, viewport);
         }
         if options["preserveFocus"] != json!(true) {
             window.focus(&self.editor_focus, cx);

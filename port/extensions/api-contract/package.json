@@ -1,0 +1,69 @@
+{
+	"name": "api-contract",
+	"displayName": "API Contract",
+	"description": "Breaking changes of an OpenAPI file against the merge base, at the line that causes them, with requests and uses per operation.",
+	"version": "1.0.0",
+	"publisher": "rscode",
+	"license": "LicenseRef-IsleCode-1.1",
+	"engines": {
+		"vscode": "^1.151.0"
+	},
+	"categories": [
+		"Linters"
+	],
+	"main": "./extension.js",
+	"activationEvents": [
+		"onLanguage:yaml",
+		"onLanguage:json",
+		"onLanguage:jsonc"
+	],
+	"capabilities": {
+		"untrustedWorkspaces": {
+			"supported": "limited",
+			"description": "Lint, outline and references work. Comparing with the base runs git and needs a trusted workspace."
+		},
+		"virtualWorkspaces": false
+	},
+	"contributes": {
+		"commands": [
+			{
+				"command": "rscode.apiContract.compare",
+				"title": "Compare API with Base",
+				"category": "API Contract",
+				"icon": "$(git-compare)"
+			},
+			{
+				"command": "rscode.apiContract.copyReport",
+				"title": "Copy API Comparison",
+				"category": "API Contract",
+				"icon": "$(copy)"
+			}
+		],
+		"menus": {
+			"commandPalette": [
+				{
+					"command": "rscode.apiContract.copyReport",
+					"when": "resourceScheme == islecode-api-contract"
+				}
+			],
+			"editor/title": [
+				{
+					"command": "rscode.apiContract.copyReport",
+					"when": "resourceScheme == islecode-api-contract",
+					"group": "navigation"
+				}
+			]
+		},
+		"configuration": {
+			"title": "API Contract",
+			"properties": {
+				"rscode.apiContract.baseBranch": {
+					"type": "string",
+					"default": "",
+					"scope": "resource",
+					"description": "The branch the merge base is taken with. Empty uses the remote's default branch, else main or master."
+				}
+			}
+		}
+	}
+}

@@ -14,6 +14,7 @@ use serde_json::{Value, json};
 
 use super::Workbench;
 use super::auto_save::SaveReason;
+use super::commit_check::{Stop, Surface};
 use super::input_box_view::InputView;
 use super::search_view::SideBarView;
 use crate::commands::Outcome;
@@ -810,6 +811,17 @@ impl Workbench {
         work: impl FnOnce() -> T + Send + 'static,
         done: impl FnOnce(&mut Workbench, T, &mut Window, &mut Context<Workbench>) + 'static,
     ) {
+        self.run_commit_task(label, window, cx, |_, cx| cx.background_executor().spawn(async move { work() }), done);
+    }
+
+    fn run_commit_task<T: 'static>(
+        &mut self,
+        label: &'static str,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+        start: impl FnOnce(&mut Workbench, &mut Context<Workbench>) -> Task<T>,
+        done: impl FnOnce(&mut Workbench, T, &mut Window, &mut Context<Workbench>) + 'static,
+    ) {
         if self.commit.busy.is_some() || !self.workspace_trust.is_trusted() {
             return;
         }
@@ -817,7 +829,7 @@ impl Workbench {
         self.commit.error = None;
         // A status asked for before this work is old when it comes.
         self.commit.generation += 1;
-        let answer = cx.background_executor().spawn(async move { work() });
+        let answer = start(self, cx);
         self.await_in_window(answer, window, cx, move |workbench, answer, window, cx| {
             workbench.commit.busy = None;
             if workbench.workspace_trust.is_trusted() {
@@ -1662,21 +1674,32 @@ impl Workbench {
         let submitted = view.message.value.clone();
         let amend = view.amend.clone();
         let author = view.author.clone();
-        self.run_commit_work(
+        self.run_commit_task(
             "Committing...",
             window,
             cx,
-            move || {
-                let mut committed = Vec::new();
-                for (repository, request) in &requests {
-                    match repository.commit(request) {
-                        Ok(commit) => committed.push((repository.git.root.clone(), commit)),
-                        Err(error) => return (committed, Some((repository.git.root.clone(), error.message))),
+            |_, cx| {
+                cx.spawn(async move |workbench, cx| {
+                    let (mut committed, mut note) = (Vec::new(), None);
+                    for (repository, request) in requests {
+                        let root = repository.git.root.clone();
+                        let made = workbench.update(cx, |workbench, cx| workbench.commit_checked_tree(Surface::Commit, repository, move |repository| repository.prepare(&request), cx));
+                        let made = match made {
+                            Ok(made) => made.await,
+                            Err(_) => Err(Stop::Cancelled),
+                        };
+                        match made {
+                            Ok((commit, unchecked)) => {
+                                note = unchecked.or(note);
+                                committed.push((root, commit));
+                            }
+                            Err(stop) => return (committed, note, Some((root, stop))),
+                        }
                     }
-                }
-                (committed, None)
+                    (committed, note, None)
+                })
             },
-            move |workbench, (committed, failed), window, cx| {
+            move |workbench, (committed, note, failed), window, cx| {
                 let warnings = committed.iter().filter_map(|(_, commit)| commit.warning.clone());
                 for warning in warnings {
                     workbench.notify_warning(warning);
@@ -1685,13 +1708,20 @@ impl Workbench {
                 for key in files.iter().filter(|key| committed.iter().any(|(root, _)| **root == *key.root)) {
                     workbench.commit.checks.set(key.clone(), false);
                 }
-                if let Some((root, message)) = failed {
+                if let Some((root, stop)) = failed {
                     if amended.is_some_and(|amended| committed.iter().any(|(root, _)| **root == *amended)) {
                         workbench.commit.amend = Amend::Off;
                     }
                     let name = root.file_name().unwrap_or_default().to_string_lossy().into_owned();
-                    let message = if committed.is_empty() { message } else { format!("{name} was not committed: {message}") };
-                    return workbench.commit_error(message, cx);
+                    if let Some(note) = note {
+                        workbench.notify_warning(note);
+                    }
+                    return match stop {
+                        Stop::Cancelled if committed.is_empty() => {}
+                        Stop::Cancelled => workbench.commit_error(format!("{name} was not committed."), cx),
+                        Stop::Failed(error) if committed.is_empty() => workbench.commit_error(error.message, cx),
+                        Stop::Failed(error) => workbench.commit_error(format!("{name} was not committed: {}", error.message), cx),
+                    };
                 }
                 let unchanged = workbench.commit.message.value == submitted && workbench.commit.amend == amend;
                 let message = match &amend {
@@ -1720,7 +1750,7 @@ impl Workbench {
                 }
                 workbench.commit.answered = false;
                 let what = if count == 1 { "1 file".to_owned() } else { format!("{count} files") };
-                workbench.notify(Notification::new(Severity::Info, format!("Committed {what}: {subject}")));
+                workbench.notify_sent(format!("Committed {what}: {subject}"), note);
                 workbench.store_commit_state();
                 if push {
                     workbench.open_push(cx);

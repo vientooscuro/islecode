@@ -72,3 +72,9 @@ test('gh gets the host only for GitHub Enterprise', () => {
 	expect(repoArg({ host: 'github.com', owner: 'a', name: 'b' })).toBe('a/b');
 	expect(repoArg({ host: 'git.example.com', owner: 'a', name: 'b' })).toBe('git.example.com/a/b');
 });
+
+test('a workspace cannot name the hosts or the program that get the token of gh', () => {
+	// gh sends GH_ENTERPRISE_TOKEN to whatever Enterprise host it is given.
+	const { properties } = require('../package.json').contributes.configuration;
+	expect([properties['rscode.ciStatus.enterpriseHosts'].scope, properties['rscode.ciStatus.ghPath'].scope]).toEqual(['machine', 'machine']);
+});

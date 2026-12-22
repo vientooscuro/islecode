@@ -16,11 +16,11 @@ Two audiences, both confirmed by the owner. First, a VS Code user who finds VS C
 
 ## Product Purpose
 
-RSCode is VS Code 1.151.0 rebuilt as a native app in Rust on GPUI. The workbench, editor and services are Rust; extensions run unchanged in VS Code's own extension host, on Bun. It keeps VS Code's look, keyboard, mouse, settings and extension API, checked part by part against the upstream source. The download buttons and benchmarks describe upstream RSCode. This fork uses the Islands layout and IntelliJ IDEA shortcuts by default and builds as IsleCode on macOS. The site succeeds when a visitor downloads a release or opens the repository.
+RSCode is VS Code 1.151.0 rebuilt as a native app in Rust on GPUI. The workbench, editor and services are Rust; extensions run unchanged in VS Code's own extension host, on Bun. It keeps VS Code's look, keyboard, mouse, settings and extension API, checked part by part against the upstream source. The download buttons and benchmarks describe upstream RSCode. This fork uses the Islands layout and IntelliJ IDEA shortcuts by default and builds as IsleCode on macOS, Linux and Windows. IsleCode adds native agent chats, questions to databases and Agent Workspace, described in `docs/agent-workspace.md`. The site succeeds when a visitor downloads a release or opens the repository.
 
 ## Positioning
 
-RSCode reached the ready state before VS Code and Zed in the 1.151.0.4 benchmark. Its peak memory footprint was about one fifth of VS Code’s and higher than Zed’s. The repository holds the port and reads a separate checkout of the VS Code release tag.
+RSCode reached the ready state before VS Code and Zed in the 1.151.0.5 benchmark. Its peak memory footprint was about one fifth of VS Code’s and higher than Zed’s. The repository holds the port and reads a separate checkout of the VS Code release tag.
 
 ## Operating Context
 
@@ -28,7 +28,7 @@ Visitors arrive from GitHub, Hacker News or a shared link, on a desktop or lapto
 
 ## Capabilities and Constraints
 
-- RSCode 1.151.0.4 ships macOS and Linux for x64 and arm64, plus a Windows x64 per-user installer and portable zip. The architecture picker lists only matching files in the latest stable release. See `README.md` for packaging and system requirements.
+- RSCode 1.151.0.5 ships macOS and Linux for x64 and arm64, plus a Windows x64 per-user installer and portable zip. The architecture picker lists only matching files in the latest stable release. See `README.md` for packaging and system requirements.
 - Extensions come from Open VSX; more VS Code galleries can be added as stores.
 - Left out on purpose: AI features, Microsoft services, telemetry, remote and tunnels.
 - 7233 of 7739 detected UI sites check the display language pack.
@@ -42,8 +42,8 @@ Name: RSCode. Tagline in the README: "Visual Studio Code, rebuilt in Rust". App 
 
 ## Evidence on Hand
 
-- The page follows poo's landing page (the owner's choice): the icon, the tagline with a summary, the downloads, the screenshot on a Mac desktop with a benchmark panel (ready and peak memory), and three paragraphs from the README; the rest of the evidence below lives in the README.
-- The benchmark in the [RSCode 1.151.0.4 release notes](https://github.com/rokartur/rscode/releases/tag/v1.151.0.4) compares RSCode, VS Code 1.151.0 and Zed 1.33.0 opening the VS Code 1.151.0 source tree. It reports the median of five runs.
+- The page follows poo's landing page (the owner's choice): the icon, the tagline with a summary, the downloads, the screenshot on a Mac desktop with a benchmark panel (ready and peak memory), and a few paragraphs from the README; the rest of the evidence below lives in the README.
+- The benchmark in the [RSCode 1.151.0.5 release notes](https://github.com/rokartur/rscode/releases/tag/v1.151.0.5) compares RSCode, VS Code 1.151.1 and Zed 1.33.0 opening the VS Code 1.151.0 source tree. It reports the median of five runs.
 - Coverage: 417 of 442 covered parts match upstream 1:1, 156 left out on purpose, in `README.md` under "Coverage".
 - The cost estimate in `README.md` covers 2,027 sessions and totals $10,726.
 - Screenshot of the app: `port/assets/screenshot.png` (Dark 2026) and `port/assets/screenshot-light.png` (Light 2026), 1600 x 1200, taken together with `port/tools/ui/ui-pair` (`ONLY=port`, the VS Code 1.150.0 source open on `src/vs/editor/common/core/range.ts`).

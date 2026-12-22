@@ -10,11 +10,13 @@ use crate::host_sync::{HostMessage, HostSync};
 use crate::workbench::layout::Part;
 use crate::workspace_trust::{Startup, WorkspaceTrust};
 
+mod check;
+
 /// A window of the islands design on a repository of the test's own.
 struct Fixture<'a> {
     folder: PathBuf,
     workbench: Entity<Workbench>,
-    _host: Receiver<HostMessage>,
+    host: Receiver<HostMessage>,
     cx: &'a mut VisualTestContext,
 }
 
@@ -69,9 +71,11 @@ fn fixture<'a>(files: &[(&str, Option<&str>, Option<&str>)], cx: &'a mut TestApp
     workbench.update(cx, |workbench, _| {
         workbench.commit.use_trash = false;
         workbench.update_setting("window.dialogStyle", json!("custom"));
+        // `check.rs` turns it on, with a host that answers.
+        workbench.update_setting(crate::workbench::commit_check::SETTING, json!(false));
         workbench.load_keybindings(crate::keybindings::default_keybindings(&[]), folder.join("keybindings.json"));
     });
-    let mut fixture = Fixture { folder, workbench, _host: host, cx };
+    let mut fixture = Fixture { folder, workbench, host, cx };
     fixture.settle();
     fixture
 }

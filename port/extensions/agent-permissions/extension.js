@@ -9,6 +9,7 @@ const { removeRule, replaceRule } = require('./lib/edit');
 const { words, parseRule } = require('./lib/rules');
 const { inside } = require('./lib/files');
 const { codeBlock, escapeMarkdown, visible } = require('./lib/text');
+const { guarded } = require('../agent-workspace/lib/notify');
 
 const VIEW = 'rscode.agentPermissions.view';
 const SEEN = 'seen';
@@ -79,6 +80,7 @@ async function edit(files, change) {
 function activate(context, injected = {}) {
 	host = injected;
 	vscode = injected.vscode ?? require('vscode');
+	const say = guarded(vscode.window);
 	const changed = new vscode.EventEmitter();
 	let rows = [];
 	let models = [];
@@ -177,7 +179,7 @@ function activate(context, injected = {}) {
 		try {
 			await handler(row ?? view.selection[0]);
 		} catch (error) {
-			await vscode.window.showErrorMessage(visible(error.message));
+			await say.showErrorMessage(visible(error.message));
 		}
 	};
 	const commands = {
@@ -195,7 +197,7 @@ function activate(context, injected = {}) {
 				return;
 			}
 			const button = 'Remove Rule';
-			const answer = await vscode.window.showWarningMessage(`Remove the allow rule ${visible(target.text)}?`,
+			const answer = await say.showWarningMessage(`Remove the allow rule ${visible(target.text)}?`,
 				{ modal: true, detail: `The agent asks again before: ${words(parseRule(target.text))}.\n\nRemoved from:\n${target.files.join('\n')}` }, button);
 			if (answer === button) {
 				await edit(target.files, text => removeRule(text, target.text));
@@ -215,7 +217,7 @@ function activate(context, injected = {}) {
 			}
 			const rules = picked.map(item => item.label);
 			const button = 'Replace Rule';
-			const answer = await vscode.window.showWarningMessage(`Replace ${visible(target.text)} with ${rules.length} narrower ${rules.length === 1 ? 'rule' : 'rules'}?`,
+			const answer = await say.showWarningMessage(`Replace ${visible(target.text)} with ${rules.length} narrower ${rules.length === 1 ? 'rule' : 'rules'}?`,
 				{ modal: true, detail: `- ${visible(target.text)}\n${rules.map(rule => `+ ${rule}`).join('\n')}\n\nIn:\n${target.files.join('\n')}` }, button);
 			if (answer === button) {
 				await edit(target.files, text => replaceRule(text, target.text, rules));

@@ -82,6 +82,7 @@ mod exception_widget;
 mod floating_menu;
 mod diagnostics;
 mod dialog_view;
+mod commit_check;
 mod backup_tracker;
 mod banner;
 mod dialogs;
@@ -721,6 +722,7 @@ pub struct Workbench {
     recently_opened: crate::recently_opened::RecentlyOpened,
     /// Custom dialogs, the shown one first.
     dialogs: Vec<dialog_view::ShownDialog>,
+    commit_checks: Vec<commit_check::Running>,
     project_tabs: project_tabs::ProjectTabs,
     avatars: avatars::Avatars,
     lifecycle: lifecycle::Lifecycle,
@@ -1172,6 +1174,7 @@ impl Workbench {
             shared_storage: Arc::new(Mutex::new(Storage::in_memory())),
             recently_opened: Default::default(),
             dialogs: Vec::new(),
+            commit_checks: Vec::new(),
             project_tabs: Default::default(),
             avatars: Default::default(),
             lifecycle: Default::default(),

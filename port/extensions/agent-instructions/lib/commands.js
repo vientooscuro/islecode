@@ -21,8 +21,8 @@ async function manifests(root, names) {
 		if (!read || read.bytes > MAX_READ) {
 			continue;
 		}
-		// The patterns below are quadratic on a line made to be long.
-		const text = /(^|\/)package\.json$/.test(rel) ? read.text : read.text.split('\n').filter(line => line.length <= 2000).join('\n');
+		// The patterns below are quadratic on a line made to be long, and stay inside one line.
+		const text = /(^|\/)package\.json$/.test(rel) ? read.text : read.text.replace(/\\\r?\n/g, ' ').split('\n').map(line => line.slice(0, 500)).join('\n');
 		const name = posix.basename(rel);
 		if (name === 'package.json') {
 			found.has.npm = true;
@@ -34,13 +34,13 @@ async function manifests(root, names) {
 		} else if (/makefile$/i.test(name) || name.endsWith('.mk')) {
 			found.has.make ||= !name.endsWith('.mk');
 			// Includes, pattern rules and computed targets define names that cannot be read off.
-			found.open.make ||= /^\s*-?include\s|^[^\t#=\n]*[%$][^=\n]*:(?!=)/m.test(text);
-			for (const match of text.matchAll(/^([^\t#:=$%\s][^:=#$%]*):(?!=)/gm)) {
+			found.open.make ||= /^[ \t]*-?include\s|^[^\t#=\n]*[%$][^=\n]*:(?!=)/m.test(text);
+			for (const match of text.matchAll(/^([^\t#:=$%\s][^:=#$%\n]*):(?!=)/gm)) {
 				match[1].trim().split(/\s+/).forEach(target => found.make.add(target));
 			}
 		} else if (/justfile$/i.test(name)) {
 			found.has.just = true;
-			found.open.just ||= /^\s*(import|mod)\b/m.test(text);
+			found.open.just ||= /^[ \t]*(import|mod)\b/m.test(text);
 			for (const match of text.matchAll(/^@?([\w-]+)[^:=\n]*:(?!=)|^alias\s+([\w-]+)/gm)) {
 				found.just.add(match[1] ?? match[2]);
 			}
@@ -57,7 +57,7 @@ async function manifests(root, names) {
 		} else {
 			found.has.cargo = true;
 			const section = /^\[alias\]\s*\n((?:(?!\[).*\n?)*)/m.exec(text)?.[1] ?? '';
-			for (const match of section.matchAll(/^\s*["']?([\w-]+)["']?\s*=/gm)) {
+			for (const match of section.matchAll(/^[ \t]*["']?([\w-]+)["']?[ \t]*=/gm)) {
 				found.cargo.add(match[1]);
 			}
 		}

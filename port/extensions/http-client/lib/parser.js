@@ -168,9 +168,7 @@ function parseBlock(lines, start, end, title, document) {
 	while (request.body.length && !request.body[request.body.length - 1].text.trim()) {
 		request.body.pop();
 	}
-	while (request.body.length && !request.body[0].text.trim()) {
-		request.body.shift();
-	}
+	request.body.splice(0, Math.max(0, request.body.findIndex(item => item.text.trim())));
 	if (request.body.length) {
 		request.bodyStart = request.body[0].line;
 		request.bodyEnd = last - 1;

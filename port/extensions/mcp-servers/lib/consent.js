@@ -4,7 +4,7 @@ const { resolve } = require('./check');
 const { HIDDEN, KNOWN_PREFIX, looksRandom } = require('./secrets');
 
 /** Variables that decide what code runs, whatever the command says. */
-const CHANGES_EXECUTION = /^(NODE_OPTIONS|NODE_PATH|LD_.*|DYLD_.*|PATH|PYTHON.*|BUN_.*|DENO_.*|BASH_ENV|ENV|ZDOTDIR|HOME|SHELL|PERL5.*|RUBY.*|_?JAVA_.*OPTIONS|npm_config_.*|NPM_CONFIG_.*|UV_.*|PIP_.*|GIT_.*)$/;
+const CHANGES_EXECUTION = /^(NODE_OPTIONS|NODE_PATH|LD_.*|DYLD_.*|PATH|PYTHON.*|BUN_.*|DENO_.*|BASH_ENV|ENV|ZDOTDIR|HOME|SHELL|PERL5.*|RUBY.*|_?JAVA_.*OPTIONS|npm_config_.*|UV_.*|PIP_.*|GIT_.*|XDG_.*|CLASSPATH|COREPACK_.*|USERPROFILE|APPDATA|COMSPEC|PATHEXT)$/i;
 const SECRET_FLAG = /(token|password|passwd|secret|api[-_]?key)$/i;
 /** The argument after one of these is a program. */
 const SCRIPT_FLAG = /^(-c|-e|-p|--eval|--print|--command)$/;

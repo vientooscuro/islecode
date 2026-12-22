@@ -142,3 +142,16 @@ test('writing is atomic, keeps the mode and stays in the project', async () => {
 	fs.symlinkSync(path.join(scratch, 'write'), path.join(inner, '.cursor'));
 	await assert.rejects(writeFile(path.join(inner, '.cursor', 'new.json'), 'x', { root: inner }), /out of the project/);
 });
+
+test('a project file that links out of the project is named and not read', { skip: process.platform === 'win32' }, async () => {
+	const project = path.join(scratch, 'linked');
+	const secret = path.join(scratch, 'secret.json');
+	put(secret, '{"mcpServers":{"private":{"command":"private-command"}}}');
+	fs.mkdirSync(path.join(project, '.cursor'), { recursive: true });
+	fs.symlinkSync(secret, path.join(project, '.mcp.json'));
+	put(path.join(project, 'shared.json'), '{"mcpServers":{"own":{"command":"own"}}}');
+	fs.symlinkSync('../shared.json', path.join(project, '.cursor/mcp.json'));
+	const { entries, problems } = await formats.load({ root: project, home: path.join(scratch, 'nobody') });
+	assert.deepStrictEqual(entries.map(entry => entry.name), ['own']);
+	assert.deepStrictEqual(problems.map(problem => problem.message), ['is a link that leads out of the project']);
+});

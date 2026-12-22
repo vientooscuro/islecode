@@ -7,6 +7,9 @@ const { createLocator } = require('./locate');
 const { failureSummary } = require('./summary');
 const { latestPerWorkflow } = require('./model');
 const { causePlace, causeIcon } = require('./view');
+const { guarded, plain } = require('../../agent-workspace/lib/notify');
+
+const say = guarded(vscode.window);
 
 const AGENTS = 'islecode.agents.focus';
 const MAX_RUNS = 3;
@@ -82,12 +85,12 @@ function createExplain({ gh, git, folder, controller, settings, head, ready, ope
 			const column = Math.max(0, (location.column ?? 1) - 1);
 			await vscode.window.showTextDocument(vscode.Uri.file(location.path), { preview: true, selection: new vscode.Range(line, column, line, column) });
 			if (location.note) {
-				void vscode.window.showInformationMessage(location.note);
+				void say.showInformationMessage(location.note);
 			}
 			return;
 		}
 		const why = location.note ?? (node.cause.file ? `${node.cause.file} is not a file of this folder.` : 'The log names no file for this error.');
-		if ((await vscode.window.showInformationMessage(why, 'Open Full Log')) === 'Open Full Log') {
+		if ((await say.showInformationMessage(why, 'Open Full Log')) === 'Open Full Log') {
 			await openLog(node);
 		}
 	}
@@ -123,7 +126,7 @@ function createExplain({ gh, git, folder, controller, settings, head, ready, ope
 				if (token.isCancellationRequested) {
 					return undefined;
 				}
-				progress.report({ message: job.name });
+				progress.report({ message: plain(job.name) });
 				const listener = token.onCancellationRequested(() => failures.cancel({ jobId: job.id }));
 				try {
 					results.push({ run, job, analysis: await failures.analyze(controller.repo, run, job) });
@@ -152,7 +155,7 @@ function createExplain({ gh, git, folder, controller, settings, head, ready, ope
 			({ targets, stale } = await currentFailures());
 		}
 		if (!targets.length) {
-			await vscode.window.showInformationMessage(controller.problem?.message ?? `No failed run on ${controller.branch ?? 'the checked-out commit'}.`);
+			await say.showInformationMessage(controller.problem?.message ?? `No failed run on ${controller.branch ?? 'the checked-out commit'}.`);
 			return undefined;
 		}
 		const results = await read(targets.slice(0, MAX_JOBS));
@@ -163,7 +166,7 @@ function createExplain({ gh, git, folder, controller, settings, head, ready, ope
 		try {
 			return await task();
 		} catch (error) {
-			await vscode.window.showErrorMessage(error.message);
+			await say.showErrorMessage(error.message);
 		}
 	};
 

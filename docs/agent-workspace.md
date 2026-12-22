@@ -1,0 +1,265 @@
+# Work with coding agents
+
+This guide is for people who use IsleCode with Claude Code, Codex or the built-in Agents panel. For each tool it says what problem it solves, how to open it, one example, what leaves your computer and where it stops. How the parts are built is in `port/notes.md`.
+
+These tools are newer than IsleCode 1.151.0.7. With that version or an older one, update or [build from source](../README.md#build).
+
+Names in bold, such as **Agents: Open Agents**, are commands. Run them from the Command Palette. Keys are the defaults of the IntelliJ IDEA keymap that IsleCode starts with, unless the text says otherwise.
+
+| You want to | Use |
+|---|---|
+| Ask a question about a database | [Questions to databases](#questions-to-databases) |
+| Keep a result and refresh it later | [Tabs and boards](#tabs-and-boards) |
+| Browse tables and write your own queries | [Databases panel](#databases-panel) |
+| Read a large change in a useful order | [Review Map](#review-map) |
+| See what comes next in a plan | [Plans](#plans) |
+| Clean up worktrees, or see conflicts before a merge | [Worktrees](#worktrees) |
+| Find what holds a port | [Running Services](#running-services) |
+| Find out why a project does not run | [Project Setup](#project-setup) |
+| Check what an agent may do, has and reads | [Permissions, MCP Servers and Instructions](#permissions-mcp-servers-and-instructions) |
+| Check packages an agent added | [New Dependencies](#new-dependencies) |
+| See which agent waits for you | [Agent Activity](#agent-activity) |
+| Learn why a line exists | [Why This Line](#why-this-line) |
+| Test a change, a migration, a log or an API | [Tools in the editor](#tools-in-the-editor) |
+
+## What leaves your computer
+
+| Tool | What is sent, and to whom |
+|---|---|
+| Agents | Your messages and attachments, to the provider of the chat through its own CLI |
+| Questions to databases | Also the engine, table and column names, types, keys, queries and row counts. Rows only when you share them. See [below](#what-the-provider-sees) |
+| Databases panel | Your queries, to the database you connected |
+| New Dependencies | Nothing until you press Check Online and agree. Then package names and versions, to their public registries and `api.osv.dev` |
+| CI Status | Requests to GitHub, or to your GitHub Enterprise Server, through the GitHub CLI |
+| HTTP Requests | The request you send, to its address |
+| MCP Servers | Nothing until you check a server. A check starts its command or connects to its address |
+| Affected Tests, Project Setup | Nothing by themselves. The tests and the commands you run can use the network |
+| Review Map, Plans, Worktrees, Running Services, Permissions, Instructions, Agent Activity, Why This Line, Migration Safety, Readable Logs | Nothing. Check Table Size in Migration Safety asks a database you connected |
+
+A button named Copy puts text on the clipboard. It goes to an agent only when you paste and send it.
+
+## Questions to databases
+
+The problem: an answer needs data from a database, and you do not want to paste a password or a table into a chat.
+
+1. Open Agents with Cmd+8 on macOS or Alt+8 on Linux and Windows, or run **Agents: Open Agents**. The Codex or Claude Code CLI has to be installed and signed in.
+2. Run **Agents: Add Data Source...** and choose a connected or saved database. A saved one asks for its password in a native field. With no connection yet, choose Connect a Database... to open the Databases panel.
+3. Ask. Each source is a chip above the message field and stays in this chat until you remove it.
+
+The agent can list tables and describe columns without asking. Every query waits for you and shows its full text:
+
+- **Run and Show Me** runs the query. You see the rows, the agent does not.
+- **Run and Share Rows** also sends up to 100 rows, 32 KiB at most, to the provider.
+- **Share Rows This Turn** gives the same answer to the other queries of this turn on the same sources. It is not offered for a production connection.
+- **Deny** refuses the query.
+
+Example: attach a PostgreSQL database with orders and a SQLite file with customers, then ask "Which ten customers ordered the most this month?" The agent proposes one query for each database and a final query that joins their results. You approve all three at once under Join Databases. The rows meet in memory on your computer, and neither database learns about the other.
+
+The answer is a card with a table, a chart or a few large numbers. Switch between the table and the chart, copy the rows as CSV or Markdown, open the query, or press Run Again. The line under the title says Private or Shared.
+
+### What the provider sees
+
+- Always: your question, the engine of each source, the names, types and keys of the tables the agent asks about, the queries, and the column names and row count of each result. If a query fails, the provider gets an explanation that holds no row values.
+- Only after you share: up to 100 rows of that result.
+- Never from IsleCode: the password, the host, the user name or the file path of a connection. The agent works with short names, db1 and db2.
+- The name of a connection is sent when your message contains it. The suggestion "Ask <name>" on the first screen of Agents writes a draft without it.
+
+Rows are not saved with the chat. A chat you reopen has the answer without its card.
+
+### Limits
+
+- Queries only read. IsleCode checks the statement first, then runs it in a read-only transaction or connection.
+- A chat holds up to four sources, and a join takes two to six inputs. A card holds up to 1,000 rows.
+- The inputs of one join hold up to 50,000 rows and 32 MiB together. The card says when an input was cut, because a total over it would be wrong.
+- A query may take 60 seconds, a join 90.
+- Older cards release their rows to save memory. Run Again reads them back.
+- For MongoDB the agent can filter one collection. It cannot aggregate there.
+- A shared chat, whose history the provider's CLI keeps, cannot use a data source. Start one with New Chat instead.
+- The workspace has to be trusted.
+
+## Tabs and boards
+
+The problem: a useful result scrolls away with the chat, and tomorrow you need it with fresh numbers.
+
+**Open in Tab** on a card opens the rows, the chart and the query as an editor tab. The tab stays when you close the chat.
+
+**Pin to Board...** in the card's menu saves the query to a board. Open boards with **Agents: Open Board...**. Refresh All reads every card again, and Open as JSON shows the file.
+
+Example: pin "Orders per day" and "Open invoices" to a board named Sales and commit `.islecode/boards/sales.json`. A colleague opens the board, connects a database with the same name and engine, and sees their own fresh rows.
+
+The file holds the queries, titles, views and database names. It never holds rows, addresses, user names or passwords. Queries that did not run on your computer before are shown to you first, and nothing runs until you press Run Queries. A changed query asks again. Production databases wait for you to press Refresh.
+
+A board holds up to 24 cards. A connection whose name is an address has to be renamed before you can pin from it.
+
+## Databases panel
+
+The problem: you want to look at the data yourself, without another application.
+
+Run **Databases: Open Database Explorer**, or choose Open Database Explorer in the context menu of a folder in Project. It connects to PostgreSQL, MySQL, MariaDB, MongoDB, SQLite and Ozma, up to six at a time.
+
+Example: choose a table to preview it, open Structure for its columns and references, sort or filter the rows, then press Ask Agent. Agents opens with the source attached and a draft that you can edit. The draft contains the query and no rows, and it is not sent until you send it.
+
+- A saved connection keeps its address and user name in this project's local state. Passwords are never saved.
+- **Mark as Production** in a connection's menu adds a label and asks before a statement that writes. Without the mark, SQL you type here runs as it is and can change data.
+- The panel shows up to 250 rows of a result. Sorting and filtering cover only these rows.
+- A connection closes after 30 minutes without a request.
+
+## Agent Workspace
+
+Agent Workspace is one tool window with the views below. Choose its button on the left, look under More Tool Windows, or run **View: Show Agent Workspace**. Each view also has its own command, such as **Agent Workspace: Focus on Plans View**. New Dependencies and Project Setup show only when they have something to say.
+
+Most views need a trusted folder, because they run Git. Plans works without trust. Running Services, Project Setup, Permissions, MCP Servers and Instructions show a part of their list.
+
+### Review Map
+
+The problem: an agent changed forty files, and the three that matter are not at the top.
+
+The view sorts changed files into Read Closely, Changed Behavior, Tests, Documentation, Probably Formatting and Mechanical, with the reason beside each file: a new network call, a removed test, a change to authentication code. Mark a file as reviewed and it stays marked until its content changes. Then you can open only what is new since your review.
+
+Example: run **Review Map: Compare with Branch Base**, open the first file, choose Mark as Reviewed, and press Alt+Shift+N in the diff for the next one. **Review Map: Copy Review Summary** gives Markdown for a pull request.
+
+Limits: the first workspace folder only, and up to 1,500 files. The order comes from patterns in the text. It tells you where to start, not that the rest is safe.
+
+### Plans
+
+The problem: agents leave Markdown plans, and nobody remembers which one is active.
+
+The view lists Markdown files with `- [ ]` items as In Progress, Not Started, Done and Stale. A checkbox in the view changes the file.
+
+Example: run **Plans: Copy Next Step for an Agent** and paste the text into any agent. It names the file, the line and the section.
+
+Limits: files that Git ignores are not listed, nor are files over 1 MB. A plan nobody touched for 30 days is Stale.
+
+### Worktrees
+
+The problem: agents leave worktrees behind. Some hold gigabytes of build output, some hold the only copy of your work.
+
+The groups say what you can do: Has Unsaved Work, Ready to Clean, Pushed, Not Merged, In Use and Missing. **Worktrees: Clean Up...** offers only those that are ready, checks each again and lists the ignored files you would lose, such as `.env`. It never forces a removal. Branches stay unless you choose to remove them too.
+
+**Conflicts Ahead**, in the same view, shows which branches would conflict if you merged them now, uncommitted work included. It compares them in a separate temporary repository, so yours does not change.
+
+Example: three agents worked in three worktrees. Run **Worktrees: Suggest Merge Order** to get a list that starts with the branch that has the fewest conflicts.
+
+Limits: the forecast needs Git 2.38 and covers the 12 most recently active branches. It finds conflicts in text, not in meaning. On Windows, IsleCode cannot tell whether a process still works in a worktree.
+
+### Running Services
+
+The problem: "address already in use", and you do not know which agent started the server.
+
+The view lists what listens on a port: this project, other worktrees, other projects, then the system. It shows who started each process and marks the orphaned ones, whose starter is gone.
+
+Example: run **Running Services: Free a Port...** and enter 3000. IsleCode names the holder and asks before it stops it.
+
+Limits: macOS and Linux only. You can stop only your own processes. Commands are shown with secrets masked, and environment variables by name only.
+
+### Project Setup
+
+The problem: a new clone or worktree does not start, and the error does not say why.
+
+Run **Check Project Setup**. It compares what the project asks for with what is there: tool versions, dependencies, variables missing from `.env`, containers, taken ports, and ignored files that the main worktree has and this one lacks.
+
+Example: in a new worktree run **Project Setup: Copy Missing Files...** and choose `.env`. Nothing is overwritten. For a missing install, Run in Terminal types the command, and you press Enter.
+
+Limits: the first workspace folder only. In Restricted Mode only checks that read files run.
+
+### Permissions, MCP Servers and Instructions
+
+The problem: each agent keeps its settings in its own files, and a repository can bring some of its own.
+
+**Permissions** shows in plain words what Claude Code and Codex may do without asking, and the hooks, tasks and servers that come with the repository. Example: a rule allows every `git` command. Choose Tighten... to replace it with narrower ones, such as `git status` and `git diff`. Edits made here never add a permission. Limits: command line flags and policies that a company sets remotely are not read.
+
+**MCP Servers** lists the servers of Claude Code, Codex, Cursor and VS Code in one place. Example: choose Check Server to see whether it answers, its tools and about how many tokens they cost, then Copy to Another Agent... to share it. When a check would start a command, or the server comes from a project file, IsleCode shows what it will do and asks first. Limits: it does not read the agents' sign-in tokens, so a server behind a sign-in shows only that it needs one.
+
+**Instructions** shows what Claude Code, Codex, Cursor and Copilot load from `AGENTS.md`, `CLAUDE.md`, rules and skills for the open file, with an estimate in tokens. Example: a path that no longer exists gets a warning in the editor. **Agent Instructions: Share With Other Agents...** adds a link or an import after you confirm it. Limits: files outside the workspace are listed by size and never read.
+
+### New Dependencies
+
+The problem: an agent added a package, and its name is one letter away from the one you know.
+
+The view appears when the branch or your uncommitted work adds packages or changes a major version. It flags likely typos, install scripts and sources outside a public registry. It never runs a package manager.
+
+Example: run **Dependency Guard: Check Online** to learn whether the package exists, how old it is and whether OSV lists a vulnerability or malware. Packages from private scopes and registries are skipped, and the view says so.
+
+Limits: the first workspace folder only. Without the online check, typos are found against a bundled list of well-known names. `bun.lockb` is not read.
+
+## Agent Activity
+
+The problem: several agents run in several terminals, and one of them has been waiting for you for ten minutes.
+
+Run **Agents: Show Agent Activity**, or use the pulse button in the title of Agents. The tab lists Claude Code and Codex sessions of this project and its worktrees, wherever you started them, and the chats of the Agents panel. Sessions that wait for you come first. Today and Last 7 Days add up time, tokens and changed files.
+
+Example: a session says "Waiting for You". Open it in Agents, copy its resume command for a terminal, or open its worktree in a new window.
+
+It reads the logs that the two CLIs keep on your computer. Turn this off for a project with **Agents: Toggle Provider History Sync...**.
+
+Limits: the logs do not record requests for approval, so some states are guesses, and their tooltip says "Probably". Files changed by shell commands are not counted. A cost shows only after you enter prices in `rscode.agentActivity.prices`.
+
+## Why This Line
+
+The problem: Git blame names a commit, but not what was asked for.
+
+Put the cursor on a line, or select several, and run **Why This Line?** from the editor's context menu. A card shows the request that led to the line, the agent's explanation, the files changed in that turn and the commit. It says Exact match, Likely or No agent conversation found. **Show Agent Lines** tints the lines that agents wrote.
+
+Example: a check for an empty list looks odd. The card shows the request "Do not fail on an empty invoice", and Copy Resume Command lets you continue that conversation in a terminal.
+
+Limits: Claude Code and Codex only, as long as their logs are on this computer. Edits made through shell commands are not found. The file has to be in a Git repository.
+
+## Tools in the editor
+
+### Affected Tests
+
+The problem: the whole suite is slow, and "tests pass" may be about older code.
+
+Run **Affected Tests: Run Affected Tests**, or use its button in the title of Review Map. With the VS Code keymap the key is Cmd+; T, or Ctrl+; T on Linux and Windows. The IDEA keymap has no key for it. It selects the tests that the change can break. The status bar says passed, failed, or outdated once the files change.
+
+Example: after an agent finishes, run it and paste **Affected Tests: Copy Test Evidence** into the pull request.
+
+Limits: the selection follows imports and declared dependencies. It misses dynamic imports and tests that reach the code over HTTP or a database. IsleCode asks before it runs a test tool for the first time in a workspace.
+
+### Migration Safety
+
+The problem: a migration passes on an empty test database and locks a large table in production.
+
+Open an SQL migration. Warnings about locks, table rewrites and data loss appear in the text, and the hover explains the safe way. **Migration Safety: Check New Migrations** checks the files that differ from the default branch.
+
+Example: `CREATE INDEX` on an existing PostgreSQL table gets a warning, because writes wait until the index is built. If that is acceptable, put a comment above the statement: `-- islecode: allow <rule> <reason>`.
+
+Limits: `.sql` files for PostgreSQL, MySQL and MariaDB, with a few rules for any database. SQL inside code of another language is not read.
+
+### CI failures
+
+The problem: a check is red, and the reason is somewhere in a log of ten thousand lines.
+
+Run **CI Status: Show CI Failure**. It reads the log of the failed step, lists the errors and opens the file and line. The errors of the commit you have checked out also appear in Problems. CI Runs, in Source Control, lists the runs.
+
+Example: choose Send to Agents. It copies a summary and opens Agents, where you paste it.
+
+Limits: GitHub Actions only, with the GitHub CLI installed and signed in. The log is read when you ask for it.
+
+### Readable Logs
+
+The problem: a JSON log has one useful line in a thousand.
+
+Run **Readable Log: Open as Readable Log** on a file, or open the clipboard or a terminal selection the same way. Each event becomes one line. Filter with Cmd+Alt+L on macOS or Ctrl+Alt+F elsewhere, for example `level>=warn -path:/health`.
+
+Example: **Readable Log: Copy for an Agent** asks for a size, merges repeated events and masks values that look like secrets. Read the text before you send it, because a mask can miss a secret.
+
+Limits: the last 50,000 matching events, or 10,000 while the view follows a file. Compressed files are not read.
+
+### HTTP Requests
+
+The problem: requests for an API live in another application, where neither Git nor an agent sees them.
+
+Run **New HTTP Request**, or open an `.http` or `.rest` file. Press Cmd+Enter, or Ctrl+Enter on Linux and Windows, to send the request under the cursor:
+
+```http
+### Create an item
+POST http://localhost:8080/items
+Content-Type: application/json
+
+{"name": "Lamp"}
+```
+
+The response opens beside the file, and you can compare it with the previous one. Put shared values in `http-client.env.json` and secrets in `http-client.private.env.json`, which Git should ignore.
+
+Limits: scripts that handle responses are not run. WebSocket and gRPC are not supported. The workspace has to be trusted.

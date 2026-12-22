@@ -26,7 +26,9 @@ test('a 200 MB file shows its end fast and is filtered whole in bounded memory',
 		fs.writeSync(out, '{"level":"error","time":1800000000000,"msg":"needle"}\n');
 		fs.closeSync(out);
 		const spec = [{ name: 'large.jsonl', path: file }];
-		let peak = 0;
+		// The whole suite can share one process: only the growth is this file's.
+		const before = process.memoryUsage().rss;
+		let peak = before;
 		const sample = setInterval(() => (peak = Math.max(peak, process.memoryUsage().rss)), 20);
 		const timed = async view => {
 			const start = performance.now();
@@ -50,7 +52,7 @@ test('a 200 MB file shows its end fast and is filtered whole in bounded memory',
 		t.diagnostic(`first screen ${first.toFixed(0)} ms, text filter ${whole.toFixed(0)} ms, parsed filter ${parsed.toFixed(0)} ms, peak RSS ${(peak / 1048576).toFixed(0)} MB`);
 		// Loose: a busy runner is several times slower, a full read of the file is what this catches.
 		assert.ok(first < 15_000, `first screen took ${first} ms`);
-		assert.ok(peak < 900 * 1048576, `peak RSS ${peak}`);
+		assert.ok(peak - before < 900 * 1048576, `RSS grew by ${peak - before}`);
 	} finally {
 		fs.rmSync(dir, { recursive: true, force: true });
 	}

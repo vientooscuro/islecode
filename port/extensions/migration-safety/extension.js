@@ -6,12 +6,14 @@ const size = require('./lib/size');
 const { check, identify } = require('./lib/check');
 const { RULES } = require('./lib/explain');
 const { regular } = require('./lib/project');
+const { guarded } = require('../agent-workspace/lib/notify');
 
 const SOURCE = 'Migration Safety';
 const DATABASES = 'rscode.databases';
 const AGENT = '_isle.databases.agent';
 
 exports.activate = (context, vscode = require('vscode')) => {
+	const say = guarded(vscode.window);
 	const { workspace, window, languages, commands } = vscode;
 	const collection = languages.createDiagnosticCollection('migration-safety');
 	const results = new Map();
@@ -161,7 +163,7 @@ exports.activate = (context, vscode = require('vscode')) => {
 		};
 		try {
 			const sources = (await call({ type: 'sources' })).sources.filter(s => size.ENGINES[dialect].includes(s.engine));
-			if (!sources.length) return void window.showInformationMessage('Connect this project\'s database in Databases, then run the check again.');
+			if (!sources.length) return void say.showInformationMessage('Connect this project\'s database in Databases, then run the check again.');
 			const source = sources.length === 1 ? sources[0]
 				: (await window.showQuickPick(sources.map(s => ({ label: s.name, description: s.engine, source: s })), { title: `Check the Size of ${table}` }))?.source;
 			if (!source) return;
@@ -169,9 +171,9 @@ exports.activate = (context, vscode = require('vscode')) => {
 			if (!text) return void window.showWarningMessage('This table name cannot be looked up.');
 			const message = size.describe(table, source.name, await call({ type: 'query', source: source.id, text, limit: 1 }));
 			sizes.set(`${uri}\n${table}`, message);
-			window.showInformationMessage(message);
+			say.showInformationMessage(message);
 		} catch (error) {
-			window.showWarningMessage(`The size check failed: ${error.message}`);
+			say.showWarningMessage(`The size check failed: ${error.message}`);
 		}
 	};
 
@@ -204,7 +206,7 @@ exports.activate = (context, vscode = require('vscode')) => {
 		if (controller.signal.aborted) return;
 		if (!checked) return void window.showInformationMessage('No new or changed migrations in this workspace.');
 		const count = (n, word) => `${n} ${word}${n === 1 ? '' : 's'}`;
-		window.showInformationMessage(`Checked ${count(checked, 'migration')}: ${count(warnings, 'warning')}, ${count(notes, 'note')}.`);
+		say.showInformationMessage(`Checked ${count(checked, 'migration')}: ${count(warnings, 'warning')}, ${count(notes, 'note')}.`);
 		if (warnings + notes) await commands.executeCommand('workbench.actions.view.problems');
 	});
 
@@ -230,4 +232,8 @@ exports.activate = (context, vscode = require('vscode')) => {
 		{ dispose: () => pending.forEach(p => { clearTimeout(p.timer); p.controller.abort(); }) },
 	);
 	workspace.textDocuments.forEach(document => schedule(document, 0));
+	// Read-only, for Pull Request Brief.
+	return {
+		brief: (folder, options) => require('./lib/brief').brief(folder, { settings: file => settings(vscode.Uri.file(file)), ...options }),
+	};
 };

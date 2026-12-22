@@ -141,7 +141,21 @@ function sqlite(path) {
 	};
 }
 
+// The panel's side of a source of files.
+function files(profile) {
+	const source = require('./files').share(profile);
+	return {
+		catalog: () => source.catalog(),
+		async query(text, item, limit) {
+			const { columns, rows } = await source.query({ text, limit });
+			return { columns: columns.map(c => c.name), types: columns.map(c => c.type), rows };
+		},
+		close: () => source.close(),
+	};
+}
+
 async function connect(p, password, ozmaPath) {
+	if (p.engine === 'files') return files(p);
 	if (p.engine === 'ozma') return require(ozmaPath).connect(p, password);
 	if (p.engine === 'sqlite') return sqlite(p.path);
 	if (p.engine === 'mongodb') return mongo(p, password);

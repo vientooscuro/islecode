@@ -2,7 +2,7 @@
 
 use std::collections::HashSet;
 
-use super::{Change, CommitRequest, Committed, DiskVersion, GitCommand, GitError, Kind, Operation, Repository, Status, Temporary, copy_index, io_error, nul_separated, push_entry, refused, selection::Session};
+use super::{Change, CommitRequest, DiskVersion, GitCommand, GitError, Kind, Operation, Prepared, Repository, Status, Temporary, copy_index, io_error, nul_separated, push_entry, refused, selection::Session};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub enum ChangeSet {
@@ -198,7 +198,7 @@ impl Repository {
     }
 
     /// Record exactly the reviewed index. This is separate from Cmd+K, which commits selected worktree changes.
-    pub fn commit_staged(&self, shown: &WorkingChanges, message: &str, amend: bool) -> Result<Committed, GitError> {
+    pub fn prepare_staged(&self, shown: &WorkingChanges, message: &str, amend: bool) -> Result<Prepared, GitError> {
         if message.trim().is_empty() || !amend && shown.staged.is_empty() {
             return Err(refused("Stage changes and enter a commit message first."));
         }
@@ -206,6 +206,11 @@ impl Repository {
             return Err(refused("Finish the Git operation in the Commit window first."));
         }
         let request = CommitRequest { branch: shown.branch.clone(), head: shown.head.clone(), message: message.to_owned(), amend, ..CommitRequest::default() };
-        self.record(&request, Some(shown))
+        self.prepare_from(&request, Some(shown))
+    }
+
+    #[cfg(test)]
+    pub fn commit_staged(&self, shown: &WorkingChanges, message: &str, amend: bool) -> Result<super::Committed, GitError> {
+        self.finish(self.prepare_staged(shown, message, amend)?, None)
     }
 }

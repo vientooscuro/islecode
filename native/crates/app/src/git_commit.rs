@@ -16,6 +16,7 @@ use std::sync::Arc;
 use crate::git_command::{GitCommand, GitError, GitRunner};
 
 mod changelists;
+mod check;
 mod ignore;
 mod push;
 mod selection;
@@ -27,6 +28,7 @@ pub(crate) use selection::check_hook;
 mod tests;
 
 pub use changelists::Changelists;
+pub use check::CHECKED_COMMITS;
 pub use push::{Outgoing, PushRequest, PushTags, Target};
 
 /// git looks for a NUL in this many first bytes to call a file binary (xdiff-interface.c `buffer_is_binary`).
@@ -260,6 +262,23 @@ pub struct Committed {
     pub hash: String,
     /// The commit is made, and something after it failed.
     pub warning: Option<String>,
+}
+
+/// A commit ready to be made: git's locks are held until it is made or dropped.
+pub struct Prepared {
+    pub tree: String,
+    /// What the commit's lines are new against: its parents, or the empty tree.
+    pub bases: Vec<String>,
+    request: CommitRequest,
+    status: Status,
+    command: GitCommand,
+    index: PathBuf,
+    /// The staged tree, which leaves the real index as it is.
+    exact: bool,
+    // Dropped in this order: the lock goes last.
+    _staging: Temporary,
+    session: selection::Session,
+    _lock: Temporary,
 }
 
 /// The two sides of a file's diff.
@@ -631,11 +650,17 @@ impl Repository {
 
     /// Commits exactly `request.files`. When it fails, the index and the working tree are as before, but for what a
     /// hook itself wrote to the files.
+    #[cfg(test)]
     pub fn commit(&self, request: &CommitRequest) -> Result<Committed, GitError> {
-        self.record(request, None)
+        self.finish(self.prepare(request)?, None)
     }
 
-    fn record(&self, request: &CommitRequest, staged: Option<&WorkingChanges>) -> Result<Committed, GitError> {
+    /// Everything of a commit up to git's part, with the tree git gets.
+    pub fn prepare(&self, request: &CommitRequest) -> Result<Prepared, GitError> {
+        self.prepare_from(request, None)
+    }
+
+    fn prepare_from(&self, request: &CommitRequest, staged: Option<&WorkingChanges>) -> Result<Prepared, GitError> {
         let git_dir = self.git_dir()?;
         let index = git_dir.join("index");
         let lock = self.lock(&index)?;
@@ -668,8 +693,18 @@ impl Repository {
                 command.input = request.message.clone().into_bytes();
             }
         }
-        let command = self.guard_selection(command, request, &status, &session, &staging.env()?, staged.is_some())?;
-        let result = self.run(&command);
+        let (command, tree, base) = self.guard_selection(command, request, &status, &session, &staging.env()?, staged.is_some())?;
+        let bases = self.bases(request, &status, &git_dir, base)?;
+        Ok(Prepared { tree, bases, request: request.clone(), exact: staged.is_some(), status, command, index, _staging: staging, session, _lock: lock })
+    }
+
+    /// Makes the commit. `approve` gets the tree of a commit that a hook changed, while git waits for the answer.
+    pub fn finish(&self, prepared: Prepared, approve: Option<&(dyn Fn(&str) -> bool + Sync)>) -> Result<Committed, GitError> {
+        let Prepared { request, status, command, index, session, exact, .. } = &prepared;
+        let result = match approve {
+            Some(approve) => session.answering(approve, || self.run(&command.clone().env("RSCODE_CHECK_ASKS", "1"))),
+            None => self.run(command),
+        };
         let head = self.head();
         // The repository says whether the commit exists, not how the call ended: a hook's background program can hold
         // git's output open after git is done. Then the index must follow the commit all the same.
@@ -678,10 +713,9 @@ impl Repository {
         }
         let mut warning = result.err().and_then(|error| error.code.filter(|code| *code != 0).map(|_| error.message));
         let hash = head.ok_or_else(|| refused("git made no commit."))?;
-        if staged.is_none() && let Err(error) = self.follow_head(request, status.head.as_deref(), &hash, &index, &session.0) {
+        if !exact && let Err(error) = self.follow_head(request, status.head.as_deref(), &hash, index, &session.0) {
             warning = Some(format!("The commit was made, but the index could not follow it: {error}"));
         }
-        drop(lock);
         Ok(Committed { hash, warning })
     }
 

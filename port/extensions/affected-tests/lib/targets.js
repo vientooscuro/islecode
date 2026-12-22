@@ -41,7 +41,11 @@ function swiftTargets(manifest) {
 	let end = 0;
 	for (const match of text.matchAll(/\.(target|testTarget|executableTarget|macro)\s*\(/g)) {
 		const open = match.index + match[0].length - 1;
-		const body = open >= end && call(text, open);
+		const body = open >= end ? call(text, open) : '';
+		if (body === undefined) {
+			// Never closed: nothing after it can be read either.
+			break;
+		}
 		const name = body && /\bname:\s*"([\w-]+)"/.exec(body)?.[1];
 		if (!name) {
 			continue;

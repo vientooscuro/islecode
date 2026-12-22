@@ -785,7 +785,15 @@ pub(crate) fn open_window(request: WindowRequest, cx: &mut App) -> anyhow::Resul
                         }
                         // Captured once eager extensions are up, so the frame shows the workbench as the host left it.
                         cx.background_executor().timer(Duration::from_millis(500)).await;
+                        // A window that is not activated stops drawing: hit tests and reveals need a frame of the current
+                        // state, and one more at the sizes the first measured.
+                        let settle = |cx: &mut gpui::AsyncWindowContext| {
+                            for _ in 0..if in_background { 2 } else { 0 } {
+                                cx.update(|window, cx| window.draw(cx).clear(cx)).ok();
+                            }
+                        };
                         if !screenshot_keys.is_empty() {
+                            settle(cx);
                             cx.update(|window, cx| {
                                 for keystroke in &screenshot_keys {
                                     window.dispatch_keystroke(keystroke.clone(), cx);
@@ -796,11 +804,13 @@ pub(crate) fn open_window(request: WindowRequest, cx: &mut App) -> anyhow::Resul
                         for step in screenshot_input.split(';').filter(|step| !step.trim().is_empty()) {
                             if let Some(id) = step.trim().strip_prefix("command ") {
                                 let id = id.trim().to_owned();
+                                settle(cx);
                                 workbench.update_in(cx, |workbench, window, cx| drop(workbench.execute_command(&id, Vec::new(), window, cx))).ok();
                                 cx.background_executor().timer(Duration::from_millis(1000)).await;
                                 continue;
                             }
                             if let Some(text) = step.trim_start().strip_prefix("type ") {
+                                settle(cx);
                                 cx.update(|window, cx| {
                                     for c in text.chars() {
                                         let key = if c == ' ' { "space".into() } else { c.to_lowercase().to_string() };
@@ -814,10 +824,7 @@ pub(crate) fn open_window(request: WindowRequest, cx: &mut App) -> anyhow::Resul
                                 cx.background_executor().timer(Duration::from_millis(wait.trim().parse().unwrap_or(1000))).await;
                                 continue;
                             }
-                            // A window that is not activated stops drawing: hit tests need a frame of the current state.
-                            if in_background {
-                                cx.update(|window, cx| window.draw(cx).clear(cx)).ok();
-                            }
+                            settle(cx);
                             let inputs = screenshot_step(step).with_context(|| format!("--screenshot-input step {step:?}"));
                             let dispatched = inputs.and_then(|inputs| {
                                 cx.update(|window, cx| {
