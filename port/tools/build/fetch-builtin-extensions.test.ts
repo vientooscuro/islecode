@@ -18,7 +18,7 @@ function checkout(extensions: object[], files: Record<string, string>) {
 		mkdirSync(dirname(join(tmp, path)), { recursive: true });
 		writeFileSync(join(tmp, path), content);
 	};
-	for (const path of ['port/tools/build/fetch-builtin-extensions', 'port/tools/build/c-family-owner.js', 'port/tools/build/swift-restart.js', 'port/tools/build/swift-bsp.js', 'port/tools/build/sweetpad-cli.js', 'port/tools/build/sweetpad-index.js', 'port/tools/build/sweetpad-build.js', 'port/tools/build/sweetpad-setup.js', 'port/tools/build/sweetpad-tests.js', 'port/tools/build/sweetpad-destination.js', 'port/tools/build/sweetpad-reports.js', 'port/tools/build/sweetpad-progress.js', 'port/tools/lib/vscode-src.sh']) {
+	for (const path of ['port/tools/build/fetch-builtin-extensions', 'port/tools/build/c-family-owner.js', 'port/tools/build/swift-restart.js', 'port/tools/build/swift-bsp.js', 'port/tools/build/sweetpad-cli.js', 'port/tools/build/sweetpad-config.js', 'port/tools/build/sweetpad-index.js', 'port/tools/build/sweetpad-build.js', 'port/tools/build/sweetpad-setup.js', 'port/tools/build/sweetpad-tests.js', 'port/tools/build/sweetpad-destination.js', 'port/tools/build/sweetpad-reports.js', 'port/tools/build/sweetpad-progress.js', 'port/tools/lib/vscode-src.sh']) {
 		mkdirSync(dirname(join(tmp, path)), { recursive: true });
 		cpSync(join(root, path), join(tmp, path));
 	}
@@ -141,7 +141,7 @@ test('swift-vscode and vscode-clangd take their vscode from the shared owner of 
 			const vscode = `require("./c-family-owner.js").vscodeFor("${side}")`;
 			expect(bundle).toBe(`var a=${vscode},b=m(${vscode});${patched}`);
 			new Bun.Transpiler({ loader: 'js' }).transformSync(bundle);
-			for (const helper of ['c-family-owner.js', 'swift-restart.js', ...(side === 'sourcekit' ? ['swift-bsp.js'] : [])]) {
+			for (const helper of ['c-family-owner.js', 'swift-restart.js', ...(side === 'sourcekit' ? ['swift-bsp.js', 'sweetpad-config.js'] : [])]) {
 				expect(readFileSync(join(known.out, name, dirname(file), helper), 'utf8')).toBe(readFileSync(join(root, 'port/tools/build', helper), 'utf8'));
 			}
 		}
@@ -220,7 +220,7 @@ test("SweetPad's build server gets its own derived data folder and its test cont
 		expect(known.fetch('darwin-arm64').exitCode).toBe(0);
 	}
 	const out = join(known.out, 'sweetpad.sweetpad/out');
-	for (const helper of ['sweetpad-index.js', 'sweetpad-build.js', 'sweetpad-setup.js', 'c-family-owner.js', 'swift-restart.js', 'sweetpad-tests.js', 'sweetpad-destination.js', 'sweetpad-reports.js', 'sweetpad-progress.js']) {
+	for (const helper of ['sweetpad-config.js', 'sweetpad-index.js', 'sweetpad-build.js', 'sweetpad-setup.js', 'c-family-owner.js', 'swift-restart.js', 'sweetpad-tests.js', 'sweetpad-destination.js', 'sweetpad-reports.js', 'sweetpad-progress.js']) {
 		expect(readFileSync(join(out, helper), 'utf8')).toBe(readFileSync(join(root, 'port/tools/build', helper), 'utf8'));
 	}
 	const helpers: Record<string, unknown> = {

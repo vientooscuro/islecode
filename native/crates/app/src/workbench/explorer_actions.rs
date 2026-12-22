@@ -523,7 +523,7 @@ impl Workbench {
 
     /// `EditorResourceAccessor.getOriginalUri(activeEditor, { supportSideBySide: PRIMARY })`: a diff's modified side,
     /// whichever side has the focus; a multi diff editor has no resource.
-    fn active_editor_primary_path(&self) -> Option<(String, PathBuf)> {
+    pub(super) fn active_editor_primary_path(&self) -> Option<(String, PathBuf)> {
         if self.editors.active_multi_diff().is_some() {
             return None;
         }

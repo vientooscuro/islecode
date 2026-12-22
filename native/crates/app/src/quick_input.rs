@@ -21,6 +21,24 @@ pub enum XcodePicker {
     Target,
 }
 
+/// How the Islands design draws a quick input that is not the centered widget (workbench/popover.rs).
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub enum Look {
+    Branches,
+    Projects,
+    /// A short list of values, such as a filter of the Git log.
+    Choices,
+    /// Open Quickly: large rows in the middle of the window.
+    Quickly,
+}
+
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub struct Popover {
+    pub look: Look,
+    /// The action bar and the key of the button the popover hangs from; none centers it.
+    pub anchor: Option<(&'static str, &'static str)>,
+}
+
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub enum Kind {
     QuickPick,
@@ -208,6 +226,7 @@ pub struct QuickInput {
     pub id: i64,
     pub kind: Kind,
     pub xcode_picker: Option<XcodePicker>,
+    pub popover: Option<Popover>,
     pub visible: bool,
     pub title: Option<String>,
     pub description: Option<String>,
@@ -280,6 +299,7 @@ impl QuickInput {
             id,
             kind,
             xcode_picker: None,
+            popover: None,
             visible: false,
             title: None,
             description: None,

@@ -3,16 +3,10 @@
 const { randomUUID } = require('node:crypto');
 const { constants, promises: fs } = require('node:fs');
 const { basename, dirname, extname, isAbsolute, join, resolve } = require('node:path');
+const { serverConfig, text } = require('./sweetpad-config.js');
 const indexFolder = require('./sweetpad-index.js');
 
 const OWNER = '.rscode-project';
-
-async function text(path) {
-	const stat = await fs.lstat(path);
-	if (stat.isFile() && stat.size < 1024 * 1024) {
-		return fs.readFile(path, 'utf8');
-	}
-}
 
 async function owns(folder, project, allowMarker = false) {
 	const plist = await text(join(folder, 'info.plist')).catch(error => {
@@ -79,12 +73,10 @@ async function sync(build, derived) {
 	let project = resolve(root, xcworkspace);
 	if (basename(project) === 'project.xcworkspace') project = dirname(project);
 	if (!['.xcodeproj', '.xcworkspace'].includes(extname(project))) return;
-	const configPath = join(root, '.sweetpad', 'bsp.json');
-	const server = JSON.parse(await text(join(root, 'buildServer.json')));
-	if (server.name !== 'sweetpad' || !Array.isArray(server.argv) || server.argv.at(-2) !== '--config' || server.argv.at(-1) !== configPath) return;
-	const config = JSON.parse(await text(configPath));
+	const config = await serverConfig(root);
+	if (!config) return;
 	const index = indexFolder(derived, project);
-	if (config.workspacePath !== root || config.projectPath !== project || config.derivedDataPath !== index) return;
+	if (config.projectPath !== project || config.derivedDataPath !== index) return;
 	const base = dirname(dirname(index));
 	if (!isAbsolute(base) || !await directory(base) || !await owns(base, project)) return;
 	// Native Mac and Catalyst use the same SDK, with distinct module ABIs and product directories.

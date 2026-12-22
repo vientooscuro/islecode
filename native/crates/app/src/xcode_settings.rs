@@ -1,6 +1,7 @@
 //! The Xcode pages of the settings, apart from their drawing: what they read from Xcode's own tools and the exact calls
 //! their controls make. Blocking: run the loads and the calls on the background executor only.
 
+pub mod accounts;
 pub mod components;
 pub mod locations;
 #[cfg(test)]

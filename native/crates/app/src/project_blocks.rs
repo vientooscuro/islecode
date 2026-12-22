@@ -106,6 +106,22 @@ impl ProjectBlocks {
         })
     }
 
+    /// The folders from the library or the scratches down to the parent of `path`; none when no known block holds it.
+    pub fn trail(&self, path: &Path) -> Option<(Block, Vec<PathBuf>)> {
+        let library = self.libraries.iter().flatten().map(|library| library.root.as_path()).filter(|root| path.starts_with(root)).max_by_key(|root| root.components().count());
+        let (block, root) = match library {
+            Some(root) => (Block::Libraries, root),
+            None => (Block::Scratches, Some(self.scratches.as_path()).filter(|root| path.starts_with(root))?),
+        };
+        let mut trail: Vec<PathBuf> = path.parent()?.ancestors().take_while(|folder| folder.starts_with(root)).map(Path::to_path_buf).collect();
+        trail.reverse();
+        Some((block, trail))
+    }
+
+    pub fn has_libraries(&self) -> bool {
+        self.libraries.is_some()
+    }
+
     pub fn collapse_all(&mut self) {
         self.expanded.clear();
         if let Some(focused) = &mut self.focused {
@@ -234,6 +250,16 @@ mod tests {
         assert_eq!(blocks.focused_index(), Some(2));
         blocks.collapse_all();
         assert_eq!((blocks.rows().len(), blocks.focused_index()), (2, Some(0)));
+    }
+
+    #[test]
+    fn a_file_is_found_through_the_deepest_library_that_holds_it() {
+        let mut blocks = ProjectBlocks::new("/s".into());
+        assert_eq!(blocks.trail(Path::new("/lib/a.py")), None);
+        blocks.set_libraries(vec![Library { name: "Python".into(), root: "/lib".into() }, Library { name: "site-packages".into(), root: "/lib/site".into() }]);
+        assert_eq!(blocks.trail(Path::new("/lib/site/req/api.py")), Some((Block::Libraries, vec!["/lib/site".into(), "/lib/site/req".into()])));
+        assert_eq!(blocks.trail(Path::new("/s/scratch.txt")), Some((Block::Scratches, vec!["/s".into()])));
+        assert_eq!(blocks.trail(Path::new("/elsewhere/a.py")), None);
     }
 
     #[test]

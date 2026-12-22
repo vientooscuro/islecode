@@ -1615,7 +1615,7 @@ fn merge_order(options: &QueryOptions) -> Option<exthost::stores::SortBy> {
 }
 
 /// The image format by its magic bytes; gallery icons are PNG, JPEG or SVG.
-fn image_format(bytes: &[u8]) -> Option<ImageFormat> {
+pub(super) fn image_format(bytes: &[u8]) -> Option<ImageFormat> {
     match bytes {
         [0x89, b'P', b'N', b'G', ..] => Some(ImageFormat::Png),
         [0xFF, 0xD8, ..] => Some(ImageFormat::Jpeg),

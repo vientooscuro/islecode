@@ -1,6 +1,7 @@
 //! The Xcode pages of the Islands settings, after Xcode's own: cards over `xcode_settings`, which holds what the tools
 //! say and the calls the controls make. A page loads on the background executor when it opens, and again after a change.
 
+mod accounts;
 mod components;
 mod locations;
 #[cfg(test)]
@@ -13,6 +14,8 @@ use std::sync::Arc;
 use futures::StreamExt;
 use futures::future::AbortHandle;
 use gpui::{AnyElement, Context, Div, FontWeight, PromptLevel, Rgba, SharedString, Stateful, Task, Window, div, prelude::*, px};
+
+pub(in crate::workbench) use accounts::AccountField;
 
 use super::super::Workbench;
 use super::super::islands::CELL_RADIUS;
@@ -49,6 +52,7 @@ pub(super) enum Control {
     Cancel(String),
     Details(String),
     OpenXcode,
+    Account(accounts::Press),
 }
 
 impl Control {
@@ -67,6 +71,7 @@ impl Control {
             Control::Cancel(id) => format!("xcode-cancel-{id}"),
             Control::Details(id) => format!("xcode-details-{id}"),
             Control::OpenXcode => "xcode-open".into(),
+            Control::Account(press) => press.selector(),
         }
     }
 }
@@ -172,10 +177,11 @@ pub(super) struct XcodePages {
     failure: Option<String>,
     focused: Option<Control>,
     selected_path: Option<String>,
+    accounts: accounts::AccountPage,
 }
 
 impl XcodePages {
-    pub(super) fn new() -> Self {
+    pub(super) fn new(cx: &mut gpui::App) -> Self {
         #[cfg(not(test))]
         let (tools, home) = (Arc::new(crate::xcode_settings::SystemTools), crate::home_dir().unwrap_or_default());
         // A test never reaches the tools of the machine it runs on.
@@ -193,32 +199,41 @@ impl XcodePages {
             failure: None,
             focused: None,
             selected_path: None,
+            accounts: accounts::AccountPage::new(cx),
         }
     }
 
     /// The next opening loads again. Downloads go on.
-    pub(super) fn hide(&mut self) {
+    fn hide(&mut self) {
         self.shown = None;
         self.failure = None;
         self.locations.task = None;
         self.components.task = None;
     }
-
-    /// The controls of the page, top to bottom, each with its card.
-    fn controls(&self, page: XcodePage) -> Vec<(usize, Control)> {
-        let problem = match page {
-            XcodePage::Locations => matches!(self.locations.value, Some(Err(_))),
-            XcodePage::Components => matches!(self.components.value, Some(Err(_))),
-        };
-        match page {
-            _ if problem => vec![(0, Control::Retry)],
-            XcodePage::Locations => self.locations.ready().map_or_else(Vec::new, |locations| locations::controls(locations, self.selected_path.as_deref())),
-            XcodePage::Components => self.components.ready().map_or_else(Vec::new, |components| components::controls(components, &self.downloads, &self.deleting)),
-        }
-    }
 }
 
 impl Workbench {
+    pub(super) fn hide_xcode_page(&mut self) {
+        self.close_account_form();
+        self.settings_editor.xcode.hide();
+    }
+
+    /// The controls of the page, top to bottom, each with its card.
+    fn xcode_controls(&self, page: XcodePage) -> Vec<(usize, Control)> {
+        let xcode = &self.settings_editor.xcode;
+        let problem = match page {
+            XcodePage::Accounts => false,
+            XcodePage::Locations => matches!(xcode.locations.value, Some(Err(_))),
+            XcodePage::Components => matches!(xcode.components.value, Some(Err(_))),
+        };
+        match page {
+            _ if problem => vec![(0, Control::Retry)],
+            XcodePage::Accounts => self.account_controls(),
+            XcodePage::Locations => xcode.locations.ready().map_or_else(Vec::new, |locations| locations::controls(locations, xcode.selected_path.as_deref())),
+            XcodePage::Components => xcode.components.ready().map_or_else(Vec::new, |components| components::controls(components, &xcode.downloads, &xcode.deleting)),
+        }
+    }
+
     /// After every change of the shown category: a page that just opened loads.
     pub(super) fn xcode_page_shown(&mut self, cx: &mut Context<Self>) {
         let page = match self.settings_editor.page() {
@@ -227,7 +242,7 @@ impl Workbench {
         };
         if page.is_none() {
             if self.settings_editor.xcode.shown.is_some() {
-                self.settings_editor.xcode.hide();
+                self.hide_xcode_page();
             }
             return;
         }
@@ -244,12 +259,14 @@ impl Workbench {
         xcode.shown = page;
         xcode.failure = None;
         xcode.focused = None;
+        self.close_account_form();
         page.into_iter().for_each(|page| self.load_xcode_page(page, cx));
     }
 
     fn load_xcode_page(&mut self, page: XcodePage, cx: &mut Context<Self>) {
         let xcode = &self.settings_editor.xcode;
         match page {
+            XcodePage::Accounts => self.load_apple_account(cx),
             XcodePage::Locations => {
                 let (home, chosen) = (xcode.home.clone(), xcode.chosen.clone());
                 self.load_xcode(move |tools| Locations::load(tools, &home, chosen.as_deref()), |xcode| &mut xcode.locations, cx);
@@ -357,11 +374,11 @@ impl Workbench {
     }
 
     /// Asks before `then`.
-    fn confirm_xcode(&mut self, message: &str, detail: &str, button: &str, window: &mut Window, cx: &mut Context<Self>, then: impl FnOnce(&mut Workbench, &mut Context<Workbench>) + 'static) {
+    fn confirm_xcode(&mut self, message: &str, detail: &str, button: &str, window: &mut Window, cx: &mut Context<Self>, then: impl FnOnce(&mut Workbench, &mut Window, &mut Context<Workbench>) + 'static) {
         let answer = show_message_box(window, InTests::Refuse, PromptLevel::Warning, message, Some(detail), &[button, "Cancel"], None, cx);
-        cx.spawn(async move |workbench, cx| {
+        cx.spawn_in(window, async move |workbench, cx| {
             if matches!(answer.await, Ok((0, _))) {
-                let _ = workbench.update(cx, then);
+                let _ = workbench.update_in(cx, then);
             }
         })
         .detach();
@@ -379,8 +396,8 @@ impl Workbench {
     /// The list keys of a page: up and down go through its controls, Enter and Space press one.
     pub(super) fn xcode_page_key(&mut self, key: &str, window: &mut Window, cx: &mut Context<Self>) -> bool {
         let Page::Xcode(page) = self.settings_editor.page() else { return false };
+        let controls = self.xcode_controls(page);
         let xcode = &mut self.settings_editor.xcode;
-        let controls = xcode.controls(page);
         let Some(last) = controls.len().checked_sub(1) else { return true };
         let current = controls.iter().position(|(_, control)| Some(control) == xcode.focused.as_ref());
         let next = match key {
@@ -423,6 +440,7 @@ impl Workbench {
                     self.run_xcode_tool(reveal(&selected), cx);
                 }
             }
+            Control::Account(press) => self.press_account(press.clone(), window, cx),
             Control::OpenXcode => {
                 if let Some(components) = xcode.components.ready() {
                     let call = open_app(&components.xcode.app);
@@ -540,7 +558,7 @@ impl Workbench {
                 let message = format!("Use {} for the command line tools?", xcode.title());
                 let detail = "Every app on this Mac that runs xcodebuild and the other command line tools gets this version. macOS asks for an administrator, and RSCode never sees the password.";
                 let call = model::switch_tools(&xcode.developer_dir());
-                self.confirm_xcode(&message, detail, "Switch", window, cx, move |workbench, cx| workbench.change_xcode(vec![call], XcodePage::Locations, None, cx));
+                self.confirm_xcode(&message, detail, "Switch", window, cx, move |workbench, _, cx| workbench.change_xcode(vec![call], XcodePage::Locations, None, cx));
             }
             Choice::Reveal(path) => self.run_xcode_tool(reveal(&path), cx),
             Choice::Delete(id) => {
@@ -548,7 +566,7 @@ impl Workbench {
                 let Some(component) = components.all().find(|component| component.id() == id) else { return };
                 let Some(call) = component.delete(&components.xcode.developer_dir()) else { return };
                 let (message, detail) = components::delete_question(component);
-                self.confirm_xcode(&message, &detail, "Delete", window, cx, move |workbench, cx| workbench.change_xcode(vec![call], XcodePage::Components, Some(id), cx));
+                self.confirm_xcode(&message, &detail, "Delete", window, cx, move |workbench, _, cx| workbench.change_xcode(vec![call], XcodePage::Components, Some(id), cx));
             }
         }
     }
@@ -559,6 +577,7 @@ impl Workbench {
         // Only the keyboard shows the focused control, as in the lists of the other pages.
         let framed = xcode.focused.as_ref().filter(|_| editor.tree_focus.is_focused(window) && window.last_input_was_keyboard());
         let (problem, cards) = match page {
+            XcodePage::Accounts => (None, Some(self.account_cards(framed, window, cx))),
             XcodePage::Locations => (xcode.locations.value.as_ref().map(|value| value.as_ref().map(|locations| self.locations_cards(locations, framed, cx)))).map_or((None, None), split),
             XcodePage::Components => (xcode.components.value.as_ref().map(|value| value.as_ref().map(|components| self.components_cards(components, framed, cx)))).map_or((None, None), split),
         };
@@ -670,6 +689,42 @@ impl Workbench {
             .text_color(self.color("button.secondaryForeground"))
             .child(text);
         self.xcode_control(control, label, button, framed, cx).hover(move |button| button.bg(hover))
+    }
+
+    /// A control that is there and cannot be pressed now; `reason` says why.
+    fn xcode_disabled_button(&self, selector: &'static str, text: &'static str, reason: Option<String>) -> Stateful<Div> {
+        div()
+            .id(selector)
+            .debug_selector(move || selector.into())
+            .role(gpui::Role::Button)
+            .aria_label(text)
+            .aria_disabled(true)
+            .when_some(reason, |button, reason| button.aria_description(reason))
+            .flex_none()
+            .h(px(26.))
+            .px(px(12.))
+            .flex()
+            .items_center()
+            .rounded(px(self.ui_radius(4.)))
+            .border_1()
+            .border_color(self.settings_divider())
+            .text_color(self.color("disabledForeground"))
+            .child(text)
+    }
+
+    /// The button Enter presses.
+    fn xcode_primary_button(&self, control: Control, text: &'static str, framed: Option<&Control>, cx: &mut Context<Self>) -> Stateful<Div> {
+        let hover = self.color("button.hoverBackground");
+        let button = div()
+            .h(px(26.))
+            .px(px(12.))
+            .flex()
+            .items_center()
+            .border_color(self.theme.color("contrastBorder").unwrap_or(transparent()))
+            .bg(self.color("button.background"))
+            .text_color(self.color("button.foreground"))
+            .child(text);
+        self.xcode_control(control, text, button, framed, cx).hover(move |button| button.bg(hover))
     }
 
     fn xcode_popup(&self, popup: &XcodePopup, cx: &mut Context<Self>) -> AnyElement {

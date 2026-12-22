@@ -178,10 +178,21 @@ sourcekit-lsp registers clangd's semantic token legend for these languages and a
 
 - `port/tools/build/swift-restart.js`, which the same `vscode` brings along: `swift.restartLSPServer` runs one restart at a time. SweetPad calls it after a build and again when it has written `buildServer.json`. Calls during a restart share one more after it. When the old server does not stop in time, the restart is done once more after that process is gone, because swift-vscode's client takes the late exit of the old server for the new one's and then starts none. A second failure reaches the caller.
 - `own_index_folder`: SweetPad's build server prepares targets in `<derived data>/Index.noindex/SweetPad`, not in the folder Run, Debug and Test build in. Two builds cannot share a folder, the second one ends with `database is locked`. `port/tools/build/sweetpad-index.js` starts from the folder SweetPad's settings name, else from the one xcodebuild picks: the project's own setting, then Xcode's, then `~/Library/Developer/Xcode/DerivedData/<name>-<hash>`.
+- After a successful Build, `port/tools/build/sweetpad-build.js` copies the compiled Swift modules into that folder, and Clean deletes it. `port/tools/build/swift-bsp.js` passes on the changes on disk that the build server misses, below. Both read the build server's config through `port/tools/build/sweetpad-config.js::serverConfig`: the path after `--config` in `buildServer.json`, only when it is the one SweetPad gives this workspace, `~/.local/state/sweetpad/projects/<first 12 hex digits of the workspace path's SHA-1>/bsp.json` (or under `XDG_STATE_HOME`). Any other path is ignored, because `buildServer.json` comes with the repository.
 - `set_up_build_server`: SweetPad writes `buildServer.json` with a build, and without a marker swift-vscode starts no server, so no SDK symbol had a definition or a semantic token. `port/tools/build/sweetpad-setup.js` calls the build's function when the first Swift or Objective-C file of a trusted folder with an Xcode project opens. A folder that has a marker for the file is left alone, and `sweetpad.build.autoGenerateBuildServerConfig` turns it off. `Owners.refresh` in `c-family-owner.js` then gives the open Swift file's folder to swift-vscode.
 - `share_tests`: SweetPad's test controller exists only while `rscode.xcode` shows no tests (`port/tools/build/sweetpad-tests.js`): `rscode.xcode.tests` is false, the extension is disabled, or the window has no Xcode project. A change of the setting applies at once. Its buttons in `testing/item/context` are limited to its own tests.
 
-**Trap:** SweetPad's restart after a build is needed. Its build server does not prepare a target again when only a dependency changed, so a new symbol of the app reaches its test target with the next server.
+What the build server notices of a change on disk, from the editor or from outside (`swift-bsp.js`, the check is `bun test port/tools/build/swift-bsp.test.ts`):
+
+| Change | Who acts |
+|---|---|
+| a file of the same module, the project file, a local package | the server itself |
+| a Swift file of another module | a newer time on `bsp.json`, then the change is sent to sourcekit-lsp again: a prepare, no restart |
+| a new file in a synchronized folder, a header of another module, an `.xcconfig` | the client restarts, unless `sweetpad.build.autoRestartSwiftLSP` is off or it serves several folders |
+
+A change waits until a Swift file of another module is on screen. Text that is not saved in another module stays unknown: the modules are built from the files on disk.
+
+**Trap:** the order matters. sourcekit-lsp asks for a prepare as soon as it hears of a file and does not ask twice, so `bsp.json` comes first. A due target is prepared with the next request for it, so the files on screen are named in the same message.
 
 Deleting the project's derived data deletes the index folder, and so does deleting `Index.noindex`. SweetPad's Clean and Reset SweetPad Cache do not: Clean is `xcodebuild clean` of the scheme in the other folder, and the cache is SweetPad's workspace state.
 

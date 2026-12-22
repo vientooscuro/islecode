@@ -362,7 +362,7 @@ fn the_xcode_settings_are_beside_the_xcode_pages() {
     assert!(settings.peek().is_some());
     assert!(settings.all(|(index, _)| contains_setting(xcode, index)));
     let pages: Vec<&str> = xcode.categories().map(|page| page.label.as_str()).collect();
-    assert_eq!(pages, if cfg!(target_os = "macos") { &["Locations", "Components"][..] } else { &[] });
+    assert_eq!(pages, if cfg!(target_os = "macos") { &["Apple Accounts", "Locations", "Components"][..] } else { &[] });
 }
 
 /// A borrowed setting counts once in a search, and a language's page has only what its block can hold.

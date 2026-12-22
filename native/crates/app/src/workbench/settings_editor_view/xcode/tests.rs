@@ -4,6 +4,8 @@ use gpui::{Entity, TestAppContext, VisualTestContext};
 use serde_json::json;
 
 use super::*;
+
+mod accounts;
 use crate::workbench::islands::tests::{Folder, click, run, set, shown, window};
 use crate::xcode_settings::tests::{FakeTools, IMAGE, OLD_IMAGE, OLDER, XCODE, line};
 
@@ -81,7 +83,7 @@ fn the_keyboard_reaches_every_control(cx: &mut TestAppContext) {
     tools.answer("defaults read com.apple.dt.Xcode IDEApplicationwideBuildSettings", Ok(r#"{"VENDOR":"/vendor"}"#));
     let (workbench, cx) = open(&folder, tools.clone(), "build/xcode/locations", cx);
     cx.simulate_resize(gpui::size(px(1400.), px(1600.)));
-    for (page, count) in [("build/xcode/locations", 9), ("build/xcode/components", 6)] {
+    for (page, count) in [("build/xcode/accounts", 2), ("build/xcode/locations", 9), ("build/xcode/components", 6)] {
         workbench.update_in(cx, |workbench, window, cx| {
             workbench.open_settings_page(page, window, cx);
             workbench.focus_settings_tree(None, window, cx);

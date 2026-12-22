@@ -12,7 +12,7 @@ mod activity_bar_menu;
 mod breakpoint_widget;
 mod build_progress;
 mod inline_breakpoints;
-mod islands;
+pub(crate) mod islands;
 mod run_widget;
 mod tool_windows;
 mod coverage_decorations;
@@ -105,6 +105,10 @@ mod extension_locks;
 mod user_data_profile;
 mod profiles_editor_view;
 pub(crate) mod project_tabs;
+pub(crate) mod project_picker;
+pub(crate) mod open_quickly;
+mod avatars;
+mod popover;
 mod icon_label;
 mod icon_select_box;
 mod settings_import;
@@ -715,6 +719,7 @@ pub struct Workbench {
     /// Custom dialogs, the shown one first.
     dialogs: Vec<dialog_view::ShownDialog>,
     project_tabs: project_tabs::ProjectTabs,
+    avatars: avatars::Avatars,
     lifecycle: lifecycle::Lifecycle,
     text_file_editor_tracker: text_file_editor_tracker::TextFileEditorTracker,
     banner: banner::Banner,
@@ -1163,6 +1168,7 @@ impl Workbench {
             recently_opened: Default::default(),
             dialogs: Vec::new(),
             project_tabs: Default::default(),
+            avatars: Default::default(),
             lifecycle: Default::default(),
             text_file_editor_tracker: Default::default(),
             debug: Default::default(),
@@ -1326,6 +1332,8 @@ impl Workbench {
         workbench.register_activation_error_commands();
         workbench.register_extension_bisect_commands();
         workbench.register_project_tabs();
+        workbench.register_project_picker();
+        workbench.register_open_quickly();
         workbench.register_workspace_commands();
         workbench.register_workspace_editing_commands();
         workbench.register_dialog_commands();

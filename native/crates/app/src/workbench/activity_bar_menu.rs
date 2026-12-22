@@ -585,6 +585,8 @@ impl Workbench {
             let dragged = event.drag(cx).id;
             let target = workbench
                 .bar_end_insert(bar_key, part, event.bounds, event.event.position)
+                // The Islands stripe's panel buttons lie in the activity bar and take their own drops.
+                .filter(|_| bar_key != "activity" || !workbench.drawn_action_bar_extent(super::islands::PANEL_STRIPE).is_some_and(|items| items.contains(&event.event.position)))
                 .filter(|(target, _)| workbench.container_location(dragged) != part || dragged != composite_container(target));
             workbench.track_bar_end(bar_key, target, cx);
         }))

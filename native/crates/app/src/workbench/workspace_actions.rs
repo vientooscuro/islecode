@@ -285,12 +285,22 @@ impl Workbench {
                 // one would be reused.
                 super::host::open_window_request(Some(Openable::Workspace(path)), config.window_request(files.take().unwrap_or_default()), cx);
             } else {
-                self.relaunch_with(ShutdownReason::Load, Some(config::workspace::Workspace::unread(path)), files.take().unwrap_or_default(), &config, window, cx);
+                let files = files.take().unwrap_or_default();
+                if self.islands_design() && !self.lifecycle.shutting_down {
+                    self.lifecycle.replacement = Some(super::lifecycle::Replacement::new(path.clone(), files.clone()));
+                }
+                self.relaunch_with(ShutdownReason::Load, Some(config::workspace::Workspace::unread(path)), files, &config, window, cx);
             }
             folder_in_new_window = true;
         }
         cx.notify();
         opened
+    }
+
+    pub(super) fn open_in_new_tab(&mut self, path: PathBuf, files: FilesToOpen, window: &mut Window, cx: &mut Context<Self>) {
+        let mut request = OpenConfig::default().window_request(files);
+        request.project_tab = window.window_handle().downcast::<Workbench>().map(|handle| super::project_tabs::TabTarget { handle, index: None });
+        super::host::open_window_request(Some(Openable::Workspace(path)), request, cx);
     }
 
     /// windowsMainService.ts `onUNCHostNotAllowed` for `openables[refused]`: Allow opens the whole request with the

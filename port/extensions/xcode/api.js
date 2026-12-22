@@ -123,29 +123,40 @@ exports.create = env => ({
 	simulatorStop: session => require('./debug-provider').simulatorAttach(env, session)?.stop,
 	/** Source membership in the container selected by SweetPad. A target ID is local to one project. */
 	async targetsForFile(file, containerPath) {
+		return (await this.membership(file, containerPath)).targets;
+	},
+	/**
+	 * `targets` compile the file, `members` have it in any build phase (a framework's header, for one). `synced`: it is
+	 * in a synchronized folder, so the project file does not change with it. The file itself may be gone.
+	 */
+	async membership(file, containerPath) {
+		const found = { targets: [], members: [], synced: false };
 		const container = env.containers.find(item => item.path === containerPath);
-		if (!container || !require('vscode').workspace.isTrusted) return [];
+		if (!container || !require('vscode').workspace.isTrusted) return found;
 		const roots = require('./project-edit').folders().filter(root => containerPath.startsWith(root + '/'));
 		const { insideWorkspace } = require('./lib/safe');
-		if (!roots.length || !await insideWorkspace(file, roots)) return [];
+		if (!roots.length || !await insideWorkspace(file, roots)) return found;
 		let paths = [containerPath];
 		if (container.kind === 'workspace') {
 			const data = containerPath + '/contents.xcworkspacedata';
-			if (!await insideWorkspace(data, roots)) return [];
+			if (!await insideWorkspace(data, roots)) return found;
 			const text = await require('node:fs/promises').readFile(data, 'utf8');
 			paths = require('./lib/xcworkspace').projectsOf(text, containerPath);
 		}
 		const cache = require('./tree').projects(env);
-		const targets = [];
 		for (const path of paths) {
 			if (!await insideWorkspace(path + '/project.pbxproj', roots)) continue;
 			const { project } = await cache.get(path);
 			const item = project?.locate(file);
 			for (const target of item?.targets ?? []) {
-				if (item.kind === 'synced' ? target.member : target.phase === 'sources') targets.push(path + ':' + target.id);
+				const synced = item.kind === 'synced';
+				if (synced && !target.member) continue;
+				found.synced ||= synced;
+				found.members.push(path + ':' + target.id);
+				if (synced || target.phase === 'sources') found.targets.push(path + ':' + target.id);
 			}
 		}
-		return targets;
+		return found;
 	},
 	async isWorkspaceFile(file) {
 		try {

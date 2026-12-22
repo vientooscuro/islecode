@@ -53,6 +53,7 @@ function activeFile() {
 function followEditor(env, view, data) {
 	let current;
 	let pending = Promise.resolve();
+	/** False when the project does not have the active file; the workbench then looks for it in the folder tree. */
 	async function reveal(force) {
 		const file = force || view.visible ? activeFile() : undefined;
 		if (!file) {
@@ -78,13 +79,13 @@ function followEditor(env, view, data) {
 		try {
 			const element = await data.find(file, stale);
 			if (!element) {
-				return;
+				return false;
 			}
 			// The host can still be opening the previous file's parents. Let that finish
 			// before selecting the latest file. A reveal of a hidden view would reopen it.
 			pending = pending.then(() => {
 				if (!stale()) {
-					return view.reveal(element, { select: true, focus: false, expand: false });
+					return view.reveal(element, { select: true, focus: force, expand: false });
 				}
 			}).catch(failed);
 			return pending;

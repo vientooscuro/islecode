@@ -530,6 +530,7 @@ impl Workbench {
         if self.agent_chat.add(target) {
             let dest = self.agent_chat.active_mut();
             dest.attachments.push(ContextItem {
+                path: None,
                 label,
                 text: answer,
                 roots,
@@ -771,6 +772,7 @@ fn failed_image_request_restores_the_snapshot_without_regranting_tools(cx: &mut 
         let s = wb.agent_chat.active_mut();
         s.input.set_value("Explain this image".into());
         s.attachments.push(ContextItem {
+            path: None,
             image: Some(image.clone()),
             text: "[image]".into(),
             label: "Clipboard".into(),
