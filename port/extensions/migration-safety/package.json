@@ -1,0 +1,47 @@
+{
+	"name": "migration-safety",
+	"displayName": "Migration Safety",
+	"description": "Warns about locks, table rewrites and data loss in SQL migrations, with the safe way to write them.",
+	"version": "1.0.0",
+	"publisher": "rscode",
+	"license": "LicenseRef-IsleCode-1.1",
+	"engines": { "vscode": "^1.151.0" },
+	"categories": ["Linters"],
+	"main": "./extension.js",
+	"activationEvents": ["onLanguage:sql"],
+	"capabilities": {
+		"untrustedWorkspaces": {
+			"supported": "limited",
+			"description": "In an untrusted workspace git is not run: edited migrations, other branches and Check New Migrations are unavailable."
+		},
+		"virtualWorkspaces": false
+	},
+	"contributes": {
+		"commands": [
+			{ "command": "rscode.migrationSafety.checkNew", "title": "Check New Migrations", "category": "Migration Safety" },
+			{ "command": "rscode.migrationSafety.allow", "title": "Allow Rule", "category": "Migration Safety" },
+			{ "command": "rscode.migrationSafety.checkTableSize", "title": "Check Table Size", "category": "Migration Safety" }
+		],
+		"menus": {
+			"commandPalette": [
+				{ "command": "rscode.migrationSafety.allow", "when": "false" },
+				{ "command": "rscode.migrationSafety.checkTableSize", "when": "false" }
+			]
+		},
+		"configuration": {
+			"title": "Migration Safety",
+			"properties": {
+				"rscode.migrationSafety.enabled": { "type": "boolean", "default": true, "scope": "resource", "description": "Check SQL migration files." },
+				"rscode.migrationSafety.dialect": {
+					"type": "string", "enum": ["auto", "postgresql", "mysql", "mariadb", "sqlite"], "default": "auto", "scope": "resource",
+					"description": "The database the migrations run on. auto reads the tool's configuration, the folder name and the syntax; when none tells, only rules true for every database are shown."
+				},
+				"rscode.migrationSafety.postgresqlVersion": { "type": "string", "default": "15", "scope": "resource", "description": "The oldest PostgreSQL version the migrations run on." },
+				"rscode.migrationSafety.mariadbVersion": { "type": "string", "default": "10.11", "scope": "resource", "description": "The oldest MariaDB version the migrations run on." },
+				"rscode.migrationSafety.globs": { "type": "array", "items": { "type": "string" }, "default": [], "scope": "resource", "markdownDescription": "More migration files, as globs relative to the workspace folder, such as `db/changes/**/*.sql`." },
+				"rscode.migrationSafety.disabledRules": { "type": "array", "items": { "type": "string" }, "default": [], "scope": "resource", "description": "Rule codes never to show." },
+				"rscode.migrationSafety.maxFileSizeKB": { "type": "number", "default": 1024, "minimum": 16, "scope": "resource", "description": "Larger files, such as data dumps, are not checked." }
+			}
+		}
+	}
+}
