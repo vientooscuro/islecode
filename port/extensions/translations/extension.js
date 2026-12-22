@@ -225,6 +225,7 @@ exports.activate = (context, vscode = require('vscode')) => {
 			const here = at(document);
 			const kinds = extract.kindsOf(`/${here?.file}`);
 			const range = new vscode.Range(position.line, position.character - typed[1].length, position.line, position.character);
+			const quote = before[before.length - typed[1].length - 1];
 			const items = [];
 			for (const catalog of here?.project.catalogs ?? []) {
 				if (!kinds.includes(catalog.kind)) {
@@ -234,8 +235,7 @@ exports.activate = (context, vscode = require('vscode')) => {
 					if (items.length >= COMPLETIONS) {
 						return new vscode.CompletionList(items, true);
 					}
-					// A key that would end the string it completes is not offered.
-					if (/["'`\\\r\n\u0004]/.test(key)) {
+					if (!extract.completable(key, catalog.kind, quote)) {
 						continue;
 					}
 					const item = new vscode.CompletionItem(key, vscode.CompletionItemKind.Constant);

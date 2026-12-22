@@ -100,4 +100,12 @@ function replacement(file, found, key, catalog) {
 	return context === 'attribute' ? `{${value}}` : value;
 }
 
-module.exports = { stringAt, suggest, replacement, validKey, kindsOf };
+/** Whether a key can be written where it completes: `quote` is what opened the string, if any. */
+function completable(key, kind, quote) {
+	if (kind === 'android' || kind === 'arb') {
+		return /^[A-Za-z_]\w*$/.test(key);
+	}
+	return !/["'`\\\r\n\u0004]/.test(key) && !(quote === '`' && key.includes('${'));
+}
+
+module.exports = { completable, stringAt, suggest, replacement, validKey, kindsOf };
