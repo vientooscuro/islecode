@@ -973,9 +973,10 @@ impl Workbench {
         let viewport = window.viewport_size();
         let (window_width, window_height) = (f32::from(viewport.width), f32::from(viewport.height));
         let available_height = (window_height - TITLE_BAR_HEIGHT).max(0.);
-        let compact_header = self.modal_compact_header();
         let can_maximize = self.modal_can_maximize();
-        let header_height = if compact_header { 40. } else { MODAL_HEADER_HEIGHT + 1. };
+        let islands = self.islands_design();
+        let header_height = self.modal_header_height();
+        let shell = islands && self.modal_shows(super::modal_editor_group::SETTINGS_EDITOR_PATH);
         let (width, height) = match self.modal_fit_content_size() {
             Some((content_width, content_height)) => {
                 let maximized_height = (available_height - TITLE_BAR_HEIGHT.max(MODAL_MAXIMIZED_PADDING)).max(0.);
@@ -1018,16 +1019,22 @@ impl Workbench {
             .flex()
             .flex_col()
             .overflow_hidden()
-            .rounded(px(8.))
+            .rounded(px(if islands { super::islands::CARD_RADIUS } else { 8. }))
             .border_1()
             // editorBorder.css: `.floating-panels .part.editor`, the modal part too, takes editor.border over
             // modalEditorPart.css's editorWidget.border; compact density makes it transparent.
-            .border_color(if self.compact_density() { transparent() } else { self.color("editor.border") })
-            .bg(self.color("editor.background"))
+            .border_color(if islands {
+                self.theme.color("editorWidget.border").unwrap_or(transparent())
+            } else if self.compact_density() {
+                transparent()
+            } else {
+                self.color("editor.border")
+            })
+            .bg(if shell { self.shell_background(window.is_window_active()) } else { self.color("editor.background") })
             // --vscode-shadow-xl blurs 20px; GPUI's blur_radius is the sigma, half the CSS blur.
             .shadow(vec![BoxShadow { color: rgba(0x00000026).into(), offset: point(px(0.), px(0.)), blur_radius: px(10.), spread_radius: px(0.), inset: false }])
             .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
-            .child(self.modal_header(header, context, diff_actions, cx))
+            .child(self.modal_header(header, shell, context, diff_actions, cx))
             .child(editor);
         let block = div()
             .id("modal-editor-block")
@@ -1046,19 +1053,31 @@ impl Workbench {
         self.close_modal_group(window, cx);
     }
 
+    /// modalEditorPart.css: 32px plus 1px bottom border, or 40px without border in compact-header mode.
+    fn modal_header_height(&self) -> f32 {
+        if self.islands_design() {
+            super::islands::HEADER_HEIGHT
+        } else if self.modal_compact_header() {
+            40.
+        } else {
+            MODAL_HEADER_HEIGHT + 1.
+        }
+    }
+
     /// `.modal-editor-header`: the editor's icon and title, and the `ModalEditorTitle` actions.
-    fn modal_header(&self, header: ModalHeader, context: crate::contextkey::KeyContext, diff_actions: Vec<(f64, String, gpui::Stateful<gpui::Div>)>, cx: &mut Context<Self>) -> impl IntoElement + use<> {
+    fn modal_header(&self, header: ModalHeader, shell: bool, context: crate::contextkey::KeyContext, diff_actions: Vec<(f64, String, gpui::Stateful<gpui::Div>)>, cx: &mut Context<Self>) -> impl IntoElement + use<> {
         let foreground = self.foreground_or("titleBar.activeForeground");
         let compact_header = self.modal_compact_header();
         let can_maximize = self.modal_can_maximize();
         let can_move_to_editor_area = self.modal_can_move_to_editor_area();
         let (mut editor_actions, more) = self.modal_editor_menu_actions(&header.args, context, foreground, cx);
         editor_actions.extend(diff_actions);
+        let islands = self.islands_design();
         let action = |name: &'static str, title: &'static str, command: &'static str, args: Vec<Value>| {
-            self.icon(name, 22., 16., foreground)
+            self.icon(name, if islands { 26. } else { 22. }, 16., foreground)
                 .id(command)
                 .debug_selector(move || command.into())
-                .rounded(px(4.))
+                .rounded(px(self.ui_radius(4.)))
                 .cursor_pointer()
                 .hover(|item| item.bg(self.color("toolbar.hoverBackground")))
                 .child(self.action_hover(title, command, super::hover::HoverOptions::mouse()))
@@ -1070,16 +1089,16 @@ impl Workbench {
         let maximize_title = if self.keybindings_editor.maximized { "Restore Modal Editor" } else { "Maximize Modal Editor" };
         div()
             .id("modal-editor-header")
-            // modalEditorPart.css: 32px plus 1px bottom border, or 40px without border in compact-header mode.
-            .h(px(if compact_header { 40. } else { MODAL_HEADER_HEIGHT + 1. }))
+            .h(px(self.modal_header_height()))
             .flex_none()
             .flex()
             .items_center()
             .pl(px(10.))
             .pr(px(8.))
-            .bg(self.color(if compact_header { "editor.background" } else { "titleBar.activeBackground" }))
+            .when(islands, |row| row.pl(px(14.)).rounded_t(px(super::islands::CARD_RADIUS - 1.)))
+            .when(!shell, |row| row.bg(self.color(if compact_header { "editor.background" } else { "titleBar.activeBackground" })))
             .text_color(foreground)
-            .when(!compact_header, |row| row.border_b_1().border_color(self.theme.color("titleBar.border").unwrap_or(transparent())))
+            .when(!compact_header && !shell, |row| row.border_b_1().border_color(self.theme.color("titleBar.border").unwrap_or(transparent())))
             .on_click(cx.listener(|workbench, event: &gpui::ClickEvent, _, cx| {
                 // A double click on the header toggles maximized when allowed.
                 if event.click_count() == 2 && workbench.modal_can_maximize() {

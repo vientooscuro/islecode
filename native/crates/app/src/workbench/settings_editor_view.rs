@@ -2,6 +2,7 @@
 //! preferencesWidgets.ts and settingsSearchMenu.ts) in the modal editor part, styled as media/settingsEditor2.css,
 //! media/settingsWidgets.css and the modern UI overrides draw it.
 
+mod islands;
 mod list_widget;
 mod search_suggest;
 #[cfg(test)]
@@ -87,6 +88,8 @@ pub struct SettingsEditor {
     expanded: HashSet<String>,
     /// `viewState.categoryFilter`: the TOC entry whose settings the tree shows.
     pub(super) category: Option<String>,
+    /// The pages the Islands design showed, for Back, Forward and the way out of a search.
+    pages: islands::PageHistory,
     toc_focused: Option<usize>,
     focused: Option<usize>,
     hovered: Option<usize>,
@@ -133,6 +136,7 @@ impl SettingsEditor {
             toc: Vec::new(),
             expanded: HashSet::new(),
             category: None,
+            pages: islands::PageHistory::default(),
             toc_focused: None,
             focused: None,
             hovered: None,
@@ -400,6 +404,7 @@ impl Workbench {
             editor.search = InputBox::default();
             editor.search_view.reset();
             editor.category = None;
+            editor.pages = islands::PageHistory::default();
             editor.focused = None;
             editor.toc_focused = None;
             editor.expanded.clear();
@@ -512,6 +517,7 @@ impl Workbench {
 
     /// `triggerSearch` and `renderTree`: the results of the query, then the rows of the tree and the TOC.
     pub(super) fn render_settings(&mut self, cx: &mut Context<Self>) {
+        let islands = self.islands_design();
         let languages = &self.languages;
         let editor = &mut self.settings_editor;
         let raw_query = editor.search.value.trim().replace('\u{203A}', " ");
@@ -521,20 +527,39 @@ impl Workbench {
         let inspections = &editor.inspections;
         let value_of = |key: &str| editor.model.index_of(key).map(|index| inspections[index].value.clone());
         editor.results = model::search(&editor.model, &editor.groups, &filters, value_of, |language| languages.is_registered(language));
+        let pages = islands && editor.results.is_none();
+        if pages && editor.category.is_none() {
+            editor.return_to_page();
+        }
         editor.toc = model::toc_rows(&editor.model, editor.results.as_deref(), editor.target, &editor.expanded);
-        editor.rows = tree_rows(&editor.model, editor.results.as_deref(), editor.category.as_deref(), editor.target);
+        let rows = |category: Option<&str>| match category.filter(|_| pages) {
+            Some(category) => model::page_rows(&editor.model, category, editor.target),
+            None => tree_rows(&editor.model, editor.results.as_deref(), category, editor.target),
+        };
+        let shown = std::mem::replace(&mut editor.rows, rows(editor.category.as_deref()));
         // SettingsEditor2: a target can filter out the entire selected group,
         // e.g. Commonly Used has no settings that a layout can override.
         if editor.results.is_none() && editor.rows.is_empty() && let Some(first) = editor.toc.first() {
             editor.category = Some(first.id.clone());
             editor.toc_focused = Some(0);
             editor.focused = None;
-            editor.rows = tree_rows(&editor.model, None, editor.category.as_deref(), editor.target);
+            editor.rows = rows(editor.category.as_deref());
+        }
+        if pages {
+            editor.toc_focused = editor.toc.iter().position(|row| Some(&row.id) == editor.category.as_ref());
+            editor.pages.visit(editor.category.as_deref());
         }
         editor.focused = editor.focused.filter(|&index| index < editor.rows.len());
         editor.toc_focused = editor.toc_focused.filter(|&index| index < editor.toc.len());
-        editor.tree.reset(editor.rows.len());
+        // The same rows, as after a write, keep the scroll position; so do the TOC's when a group opens.
+        if editor.rows == shown {
+            editor.tree.remeasure();
+        } else {
+            editor.tree.reset(editor.rows.len());
+        }
+        let top = editor.toc_list.logical_scroll_top();
         editor.toc_list.reset(editor.toc.len());
+        editor.toc_list.scroll_to(top);
         cx.notify();
     }
 
@@ -934,6 +959,9 @@ impl Workbench {
 
     /// `.settings-editor`: the header with the search and the target tabs, then the TOC and the tree.
     pub(super) fn settings_editor_pane(&mut self, width: f32, height: f32, window: &mut Window, cx: &mut Context<Self>) -> AnyElement {
+        if self.islands_design() {
+            return self.islands_settings_pane(width, height, window, cx);
+        }
         let narrow = width < NARROW_TOTAL_WIDTH;
         let body_width = width.min(1400.);
         let no_results = self.settings_editor.results.as_ref().is_some_and(Vec::is_empty);
@@ -972,7 +1000,7 @@ impl Workbench {
     }
 
     fn settings_header(&self, window: &Window, cx: &mut Context<Self>) -> impl IntoElement + use<> {
-        div().w_full().max_w(px(1400.)).mx_auto().mt(px(11.)).pt(px(3.)).px(px(24.)).child(self.settings_search(window, cx)).child(self.settings_tabs(cx))
+        div().w_full().max_w(px(1400.)).mx_auto().mt(px(11.)).pt(px(3.)).px(px(24.)).child(self.settings_search(window, cx)).child(self.settings_tabs(cx).mt(px(10.)))
     }
 
     /// The `SuggestEnabledInputWithHistory` with the count badge, Clear Settings Search Input and Filter Settings.
@@ -1043,11 +1071,11 @@ impl Workbench {
                 cx,
             )))
             .child(widgets)
-            .children(self.settings_suggest_widget(7., window, cx))
+            .children(self.settings_suggest_widget(7., 22., window, cx))
     }
 
     /// `SettingsTargetsWidget` under modern UI: rounded tabs, the checked one on `modernTab.activeBackground`.
-    fn settings_tabs(&self, cx: &mut Context<Self>) -> impl IntoElement + use<> {
+    fn settings_tabs(&self, cx: &mut Context<Self>) -> Div {
         let editor = &self.settings_editor;
         let settings = self.settings.lock().unwrap();
         let workspace = settings.workspace.as_ref();
@@ -1079,7 +1107,6 @@ impl Workbench {
                 .child(title)
         };
         div()
-            .mt(px(10.))
             .flex()
             .child(tab("settings-tab-user", label(&crate::nls::localize_key(Some("vs/workbench/contrib/preferences/browser/preferencesWidgets#userSettings"), "User"), Target::UserLocal), editor.target == Target::UserLocal).on_click(cx.listener(|workbench, _, _, cx| {
                 workbench.set_settings_target(Target::UserLocal, None, cx)
@@ -1144,7 +1171,7 @@ impl Workbench {
             }
             None => {
                 let stored = self.profile_storage.lock().unwrap().get(SPLIT_VIEW_WIDTH_KEY).and_then(|raw| raw.parse::<f32>().ok());
-                let toc = stored.unwrap_or(TOC_RESET_WIDTH).clamp(TOC_MIN_WIDTH, width - EDITOR_MIN_WIDTH);
+                let toc = stored.unwrap_or(self.toc_reset_width()).clamp(TOC_MIN_WIDTH, width - EDITOR_MIN_WIDTH);
                 let toc_view = View::new(toc, TOC_MIN_WIDTH, f32::INFINITY);
                 let tree_view = View::new(width - toc, EDITOR_MIN_WIDTH, f32::INFINITY);
                 SplitView::new(width, vec![toc_view, tree_view])
@@ -1160,7 +1187,8 @@ impl Workbench {
     fn settings_sash(&self, toc_width: f32, cx: &mut Context<Self>) -> impl IntoElement + use<> {
         let editor = &self.settings_editor;
         let dragging = editor.split.as_ref().is_some_and(|split| split.dragged_sash().is_some());
-        let separator = self.theme.color("settings.sashBorder").unwrap_or(transparent());
+        // The Islands panes have their own edges.
+        let separator = self.theme.color("settings.sashBorder").filter(|_| !self.islands_rows()).unwrap_or(transparent());
         div()
             .id("settings-sash")
             .debug_selector(|| "settings-sash".into())
@@ -1191,11 +1219,12 @@ impl Workbench {
                 MouseButton::Left,
                 cx.listener(|workbench, event: &MouseDownEvent, _, cx| {
                     cx.stop_propagation();
+                    let reset = workbench.toc_reset_width();
                     let Some(split) = workbench.settings_editor.split.as_mut() else { return };
                     if event.click_count == 2 {
                         let total: f32 = split.sizes().iter().sum();
-                        split.resize_view(0, TOC_RESET_WIDTH);
-                        split.resize_view(1, total - TOC_RESET_WIDTH);
+                        split.resize_view(0, reset);
+                        split.resize_view(1, total - reset);
                         workbench.store_settings_split_width();
                     } else {
                         split.start_sash_drag(0, f32::from(event.position.x), event.modifiers.alt);
@@ -1234,6 +1263,10 @@ impl Workbench {
         .size_0()
     }
 
+    fn toc_reset_width(&self) -> f32 {
+        if self.islands_design() { islands::TOC_WIDTH } else { TOC_RESET_WIDTH }
+    }
+
     fn store_settings_split_width(&mut self) {
         let Some(split) = &self.settings_editor.split else { return };
         self.profile_storage.lock().unwrap().set(SPLIT_VIEW_WIDTH_KEY, split.sizes()[0].to_string());
@@ -1268,15 +1301,19 @@ impl Workbench {
             )
             .child(div().truncate().line_height(px(TOC_ROW_HEIGHT)).when(selected, |label| label.font_weight(FontWeight::BOLD)).child(row.label.clone()))
             .when(search_mode, |entry| entry.child(div().ml(px(3.)).opacity(0.8).child(format!("({})", row.count))))
-            .on_click(cx.listener(move |workbench, _, window, cx| {
-                if let Some(position) = workbench.settings_editor.toc.iter().position(|row| row.id == id) {
-                    if workbench.settings_editor.toc[position].has_children && !workbench.settings_editor.expanded.contains(&id) {
-                        workbench.settings_editor.expanded.insert(id.clone());
-                    }
-                    workbench.focus_toc_row(position, window, cx);
-                }
-            }))
+            .on_click(cx.listener(move |workbench, _, window, cx| workbench.open_toc_group(&id, window, cx)))
             .into_any_element()
+    }
+
+    /// A click on a TOC entry expands it and shows its settings.
+    fn open_toc_group(&mut self, id: &str, window: &mut Window, cx: &mut Context<Self>) {
+        let editor = &mut self.settings_editor;
+        if let Some(position) = editor.toc.iter().position(|row| row.id == id) {
+            if editor.toc[position].has_children {
+                editor.expanded.insert(id.to_string());
+            }
+            self.focus_toc_row(position, window, cx);
+        }
     }
 
     /// `.settings-tree-container`: the group titles and setting items, at most 1400px wide.
@@ -1543,7 +1580,7 @@ impl Workbench {
     /// link too, `a > code`) that open their target.
     fn setting_markdown_text(&self, id: &str, inline: &Inline, bold: bool, window: &Window, cx: &mut Context<Self>) -> AnyElement {
         let base = window.text_style().to_run(0);
-        let foreground = self.color("foreground");
+        let foreground = self.color(if self.islands_rows() { "descriptionForeground" } else { "foreground" });
         let link_color = self.color("textLink.foreground");
         let code_color = self.color("textPreformat.foreground");
         let code_background = self.color("textPreformat.background");
@@ -1618,7 +1655,14 @@ impl Workbench {
             .border_1()
             .border_color(border)
             .bg(self.color("settings.checkboxBackground"))
-            .when(checked, |checkbox| checkbox.child(self.icon("check", 16., 16., self.color("settings.checkboxForeground"))));
+            .map(|checkbox| match checked {
+                true if self.islands_rows() && !self.theme.kind.is_high_contrast() => {
+                    let accent = self.color("button.background");
+                    checkbox.bg(accent).border_color(accent).child(self.icon("check", 16., 14., self.color("button.foreground")))
+                }
+                true => checkbox.child(self.icon("check", 16., 16., self.color("settings.checkboxForeground"))),
+                false => checkbox,
+            });
         // settingsEditor2.css: `.setting-item-description` (margin-top -1px) holds the checkbox and the description.
         let row = div().id(("setting-bool", index)).mt(px(-1.)).flex();
         // `.monaco-custom-toggle.disabled` under a policy: dimmed, the row does not toggle it.
@@ -1649,7 +1693,7 @@ impl Workbench {
         let key = setting.key.clone();
         let link = div()
             .id(("edit-in-settings", index))
-            .mt(px(9.))
+            .mt(px(if self.islands_rows() { 4. } else { 9. }))
             .text_color(self.color("textLink.foreground"))
             .cursor_pointer()
             .hover(|link| link.underline().text_color(self.color("textLink.activeForeground")))

@@ -1220,6 +1220,19 @@ pub fn tree_rows(model: &Model, search: Option<&[usize]>, category: Option<&str>
     rows
 }
 
+/// The page of the group `category` in the Islands design: its settings, then its subgroups under their titles. The page's
+/// own title is the breadcrumb.
+pub fn page_rows(model: &Model, category: &str, target: Target) -> Vec<Row> {
+    let mut rows = Vec::new();
+    if let Some(group) = find_group(&model.root, category) {
+        push_group_rows(group, 1, &|index| matches_scope(&model.settings[index], target), &mut rows);
+    }
+    if !rows.is_empty() {
+        rows.remove(0);
+    }
+    rows
+}
+
 fn push_group_rows(group: &Group, level: usize, visible: &impl Fn(usize) -> bool, rows: &mut Vec<Row>) {
     let start = rows.len();
     rows.push(Row::Group { id: group.id.clone(), label: group.label.clone(), level });

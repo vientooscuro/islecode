@@ -567,3 +567,107 @@ fn editing_a_setting_of_an_inactive_layout_follows_the_language_pack(cx: &mut Te
     let messages: Vec<String> = workbench.read_with(cx, |workbench, _| workbench.notifications.model.items.iter().map(|item| item.message.raw.clone()).collect());
     assert!(messages.contains(&"Das Layout dieser Einstellungsdatei ist nicht aktiv. Wechsle zum Layout, um hier Einstellungen zu ändern.".to_owned()), "{messages:?}");
 }
+
+fn islands_settings<'a>(folder: &crate::workbench::islands::tests::Folder, cx: &'a mut TestAppContext) -> (gpui::Entity<Workbench>, &'a mut VisualTestContext) {
+    use crate::workbench::islands::tests::{run, window};
+    let (workbench, cx) = window(folder, "islands", cx);
+    run(&workbench, "workbench.action.openSettings2", cx);
+    (workbench, cx)
+}
+
+fn category(workbench: &gpui::Entity<Workbench>, cx: &mut VisualTestContext) -> String {
+    workbench.read_with(cx, |workbench, _| workbench.settings_editor.category.clone().unwrap_or_default())
+}
+
+/// The Islands design shows one category at a time, with Back and Forward through the visited ones.
+#[gpui::test]
+fn islands_settings_show_a_page_per_category_with_a_history(cx: &mut TestAppContext) {
+    use crate::workbench::islands::tests::{Folder, click};
+    let folder = Folder::new("settings-pages");
+    let (workbench, cx) = islands_settings(&folder, cx);
+    let first = category(&workbench, cx);
+    assert!(!first.is_empty(), "a page is open from the start");
+
+    click("settings-toc-editor", cx);
+    click("settings-toc-editor/cursor", cx);
+    assert_eq!(category(&workbench, cx), "editor/cursor");
+    workbench.read_with(cx, |workbench, _| {
+        let editor = &workbench.settings_editor;
+        assert!(!editor.rows.is_empty());
+        assert!(editor.rows.iter().all(|row| matches!(row, Row::Setting(_, group) if group == "editor/cursor")), "the page has its category's settings only");
+    });
+
+    click("settings-page-back", cx);
+    assert_eq!(category(&workbench, cx), "editor");
+    click("settings-page-back", cx);
+    assert_eq!(category(&workbench, cx), first);
+    click("settings-page-forward", cx);
+    assert_eq!(category(&workbench, cx), "editor");
+
+    click("settings-toc-editor/cursor", cx);
+    click("settings-crumb-0", cx);
+    assert_eq!(category(&workbench, cx), "editor", "the breadcrumb leads to the parent");
+}
+
+#[gpui::test]
+fn islands_settings_return_to_the_page_after_a_search(cx: &mut TestAppContext) {
+    use crate::workbench::islands::tests::{Folder, click};
+    let folder = Folder::new("settings-search-page");
+    let (workbench, cx) = islands_settings(&folder, cx);
+    click("settings-toc-editor", cx);
+    click("settings-toc-editor/cursor", cx);
+    for (query, results) in [("font size", true), ("", false)] {
+        workbench.update_in(cx, |workbench, window, cx| workbench.set_settings_search(query.to_string(), window, cx));
+        cx.executor().advance_clock(std::time::Duration::from_secs(1));
+        cx.run_until_parked();
+        assert_eq!(workbench.read_with(cx, |workbench, _| workbench.settings_editor.results.is_some()), results, "{query:?}");
+    }
+    assert_eq!(category(&workbench, cx), "editor/cursor");
+}
+
+/// The search and the categories are in the left card, the page in the right one, both inside the dialog.
+#[gpui::test]
+fn islands_settings_put_the_search_over_the_categories(cx: &mut TestAppContext) {
+    use crate::workbench::islands::tests::{Folder, shown};
+    let folder = Folder::new("settings-cards");
+    let (_workbench, cx) = islands_settings(&folder, cx);
+    let bounds = |selector: &str, cx: &mut VisualTestContext| shown(cx, selector).unwrap_or_else(|| panic!("{selector} shows"));
+    let modal = bounds("modal-editor", cx);
+    let search = bounds("settings-search", cx);
+    let category = bounds("settings-toc-editor", cx);
+    let sash = bounds("settings-sash", cx);
+    let title = bounds("settings-page-title", cx);
+    assert!(modal.left() < search.left() && search.right() < sash.center().x, "{search:?} {sash:?}");
+    assert!(search.bottom() < category.top());
+    assert!(category.right() < sash.center().x && sash.center().x < title.left());
+    assert!(bounds("setting-item-0", cx).right() < modal.right());
+}
+
+/// A write redraws the page where it was scrolled to.
+#[gpui::test]
+fn a_changed_setting_keeps_the_scroll_position(cx: &mut TestAppContext) {
+    let (workbench, cx) = settings_editor_window(cx);
+    let top = |workbench: &gpui::Entity<Workbench>, cx: &mut VisualTestContext| workbench.read_with(cx, |workbench, _| workbench.settings_editor.tree.logical_scroll_top().item_ix);
+    workbench.update(cx, |workbench, cx| {
+        workbench.settings_editor.tree.scroll_to(gpui::ListOffset { item_ix: 20, offset_in_item: gpui::px(0.) });
+        cx.notify();
+    });
+    cx.run_until_parked();
+    assert_eq!(top(&workbench, cx), 20);
+    workbench.update(cx, |workbench, cx| workbench.render_settings(cx));
+    cx.run_until_parked();
+    assert_eq!(top(&workbench, cx), 20);
+}
+
+/// The classic editor hides the categories below `NARROW_TOTAL_WIDTH` and shows every setting; a page would be a dead end.
+#[gpui::test]
+fn narrow_islands_settings_keep_the_categories(cx: &mut TestAppContext) {
+    use crate::workbench::islands::tests::{Folder, click, shown};
+    let folder = Folder::new("settings-narrow");
+    let (workbench, cx) = islands_settings(&folder, cx);
+    cx.simulate_resize(gpui::size(gpui::px(700.), gpui::px(600.)));
+    cx.run_until_parked();
+    assert!(shown(cx, "settings-sash").is_none());
+    click("settings-toc-editor", cx);
+    assert_eq!(category(&workbench, cx), "editor");
+}

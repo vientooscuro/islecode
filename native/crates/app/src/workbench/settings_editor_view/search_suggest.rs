@@ -123,7 +123,7 @@ impl Workbench {
     }
 
     /// The widget under the word it completes, inside the search box's positioned container.
-    pub(super) fn settings_suggest_widget(&self, text_left: f32, window: &Window, cx: &mut Context<Self>) -> Option<impl IntoElement + use<>> {
+    pub(super) fn settings_suggest_widget(&self, text_left: f32, top: f32, window: &Window, cx: &mut Context<Self>) -> Option<impl IntoElement + use<>> {
         let editor = &self.settings_editor;
         let suggest = editor.suggest.as_ref().filter(|_| editor.search_focus.is_focused(window))?;
         // suggestWidget.ts showSuggestions: the widget sits at the caret, not at the word start.
@@ -164,7 +164,7 @@ impl Workbench {
             div()
                 .id("settings-suggest-widget")
                 .absolute()
-                .top(px(22.))
+                .top(px(top))
                 .left(px(left))
                 .w(px(WIDTH))
                 .rounded(px(RADIUS))
