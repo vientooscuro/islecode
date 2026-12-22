@@ -241,7 +241,7 @@ impl Chord {
 
     pub(crate) fn menu_keystroke_in(&self, mapper: &KeyboardMapper) -> Option<String> {
         let chord = mapper.resolve_chord(self).into_iter().next()?;
-        if !mapper.is_layout_dependent(chord.scan_code) {
+        if !mapper.is_layout_dependent(chord.scan_code) || mapper.us_position(self) == Some(chord.scan_code) {
             return self.gpui_keystroke();
         }
         let key = match mapper.electron_key_label_of_unstable_scan_code(&chord)?.as_str() {
