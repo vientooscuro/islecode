@@ -102,7 +102,7 @@ impl Fixture<'_> {
     }
 
     /// Stands in for the extension's command: keeps its arguments and gives `answer`.
-    #[cfg_attr(not(target_os = "macos"), allow(dead_code))]
+    #[cfg_attr(not(target_os = "macos"), allow(dead_code, reason = "only macOS tests use it"))]
     fn stub(&mut self, id: &'static str, answer: Value) -> Rc<RefCell<Vec<Value>>> {
         let calls = Rc::new(RefCell::new(Vec::new()));
         let kept = calls.clone();
