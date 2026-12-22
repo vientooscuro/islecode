@@ -132,7 +132,7 @@
 					"id": "rscode.appState.view",
 					"name": "App State",
 					"type": "webview",
-					"when": "isMac"
+					"when": "isMac && (rscode.xcode.active || rscode.environment.active || rscode.appState.shown)"
 				}
 			]
 		},

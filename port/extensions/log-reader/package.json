@@ -1,0 +1,311 @@
+{
+	"name": "log-reader",
+	"displayName": "Readable Logs",
+	"description": "Log files, pasted text and terminal output as one short line per event, with a filter, grouping, follow and a trimmed copy for an agent.",
+	"version": "1.0.0",
+	"publisher": "rscode",
+	"license": "LicenseRef-IsleCode-1.1",
+	"homepage": "https://github.com/vientooscuro",
+	"engines": {
+		"vscode": "^1.151.0"
+	},
+	"categories": [
+		"Other"
+	],
+	"main": "./extension.js",
+	"activationEvents": [
+		"onLanguage:log",
+		"onLanguage:jsonl",
+		"onLanguage:rscode-readable-log"
+	],
+	"capabilities": {
+		"untrustedWorkspaces": {
+			"supported": true
+		},
+		"virtualWorkspaces": {
+			"supported": "limited",
+			"description": "Only files on disk, the clipboard and terminal text can be read."
+		}
+	},
+	"contributes": {
+		"languages": [
+			{
+				"id": "rscode-readable-log",
+				"aliases": [
+					"Readable Log"
+				],
+				"configuration": "./language-configuration.json"
+			}
+		],
+		"grammars": [
+			{
+				"language": "rscode-readable-log",
+				"scopeName": "text.log.readable",
+				"path": "./syntaxes/readable-log.tmLanguage.json"
+			}
+		],
+		"configurationDefaults": {
+			"[rscode-readable-log]": {
+				"editor.wordWrap": "off",
+				"editor.stickyScroll.enabled": false,
+				"editor.minimap.enabled": false,
+				"editor.renderWhitespace": "none",
+				"editor.guides.indentation": false,
+				"editor.occurrencesHighlight": "off",
+				"editor.unicodeHighlight.ambiguousCharacters": false
+			}
+		},
+		"commands": [
+			{
+				"command": "rscode.logReader.open",
+				"title": "Open as Readable Log",
+				"category": "Readable Log",
+				"icon": "$(open-preview)"
+			},
+			{
+				"command": "rscode.logReader.openClipboard",
+				"title": "Open Clipboard as Readable Log",
+				"category": "Readable Log"
+			},
+			{
+				"command": "rscode.logReader.openTerminalSelection",
+				"title": "Open Terminal Selection as Readable Log",
+				"category": "Readable Log"
+			},
+			{
+				"command": "rscode.logReader.filter",
+				"title": "Filter Log...",
+				"category": "Readable Log",
+				"icon": "$(filter)"
+			},
+			{
+				"command": "rscode.logReader.clearFilter",
+				"title": "Clear Log Filter",
+				"category": "Readable Log",
+				"icon": "$(clear-all)"
+			},
+			{
+				"command": "rscode.logReader.showTrace",
+				"title": "Show Only This Trace or Request",
+				"category": "Readable Log"
+			},
+			{
+				"command": "rscode.logReader.hideSimilar",
+				"title": "Hide Similar Messages",
+				"category": "Readable Log"
+			},
+			{
+				"command": "rscode.logReader.showEvent",
+				"title": "Show Event",
+				"category": "Readable Log",
+				"icon": "$(json)"
+			},
+			{
+				"command": "rscode.logReader.goToLine",
+				"title": "Go to Original Line",
+				"category": "Readable Log",
+				"icon": "$(go-to-file)"
+			},
+			{
+				"command": "rscode.logReader.groupSimilar",
+				"title": "Group Similar Messages",
+				"category": "Readable Log",
+				"icon": "$(group-by-ref-type)"
+			},
+			{
+				"command": "rscode.logReader.copyForAgent",
+				"title": "Copy for an Agent",
+				"category": "Readable Log",
+				"icon": "$(copy)"
+			},
+			{
+				"command": "rscode.logReader.follow",
+				"title": "Follow File",
+				"category": "Readable Log",
+				"icon": "$(sync)"
+			},
+			{
+				"command": "rscode.logReader.stopFollow",
+				"title": "Stop Following",
+				"category": "Readable Log",
+				"icon": "$(sync-ignored)"
+			},
+			{
+				"command": "rscode.logReader.relativeTime",
+				"title": "Show Relative Time",
+				"category": "Readable Log",
+				"icon": "$(history)"
+			},
+			{
+				"command": "rscode.logReader.localTime",
+				"title": "Show Local Time",
+				"category": "Readable Log",
+				"icon": "$(clock)"
+			}
+		],
+		"keybindings": [
+			{
+				"command": "rscode.logReader.filter",
+				"key": "ctrl+alt+f",
+				"mac": "cmd+alt+l",
+				"when": "editorTextFocus && resourceScheme == rscode-log"
+			}
+		],
+		"menus": {
+			"commandPalette": [
+				{
+					"command": "rscode.logReader.showTrace",
+					"when": "resourceScheme == rscode-log"
+				},
+				{
+					"command": "rscode.logReader.hideSimilar",
+					"when": "resourceScheme == rscode-log"
+				},
+				{
+					"command": "rscode.logReader.showEvent",
+					"when": "resourceScheme == rscode-log"
+				},
+				{
+					"command": "rscode.logReader.goToLine",
+					"when": "resourceScheme == rscode-log"
+				},
+				{
+					"command": "rscode.logReader.groupSimilar",
+					"when": "resourceScheme == rscode-log"
+				},
+				{
+					"command": "rscode.logReader.copyForAgent",
+					"when": "resourceScheme == rscode-log"
+				},
+				{
+					"command": "rscode.logReader.filter",
+					"when": "resourceScheme == rscode-log"
+				},
+				{
+					"command": "rscode.logReader.clearFilter",
+					"when": "resourceScheme == rscode-log && rscode.logReader.filtered"
+				},
+				{
+					"command": "rscode.logReader.follow",
+					"when": "resourceScheme == rscode-log && !rscode.logReader.following"
+				},
+				{
+					"command": "rscode.logReader.stopFollow",
+					"when": "resourceScheme == rscode-log && rscode.logReader.following"
+				},
+				{
+					"command": "rscode.logReader.relativeTime",
+					"when": "resourceScheme == rscode-log && !rscode.logReader.relative"
+				},
+				{
+					"command": "rscode.logReader.localTime",
+					"when": "resourceScheme == rscode-log && rscode.logReader.relative"
+				},
+				{
+					"command": "rscode.logReader.openTerminalSelection",
+					"when": "terminalTextSelected"
+				}
+			],
+			"editor/title": [
+				{
+					"command": "rscode.logReader.open",
+					"when": "resourceScheme == file && (resourceExtname =~ /^\\.(jsonl|ndjson)$/ || resourcePath in rscode.logReader.structured)",
+					"group": "navigation@1"
+				},
+				{
+					"command": "rscode.logReader.filter",
+					"when": "resourceScheme == rscode-log",
+					"group": "navigation@1"
+				},
+				{
+					"command": "rscode.logReader.clearFilter",
+					"when": "resourceScheme == rscode-log && rscode.logReader.filtered",
+					"group": "navigation@2"
+				},
+				{
+					"command": "rscode.logReader.groupSimilar",
+					"when": "resourceScheme == rscode-log",
+					"group": "navigation@3"
+				},
+				{
+					"command": "rscode.logReader.follow",
+					"when": "resourceScheme == rscode-log && !rscode.logReader.following",
+					"group": "navigation@4"
+				},
+				{
+					"command": "rscode.logReader.stopFollow",
+					"when": "resourceScheme == rscode-log && rscode.logReader.following",
+					"group": "navigation@4"
+				},
+				{
+					"command": "rscode.logReader.relativeTime",
+					"when": "resourceScheme == rscode-log && !rscode.logReader.relative",
+					"group": "navigation@5"
+				},
+				{
+					"command": "rscode.logReader.localTime",
+					"when": "resourceScheme == rscode-log && rscode.logReader.relative",
+					"group": "navigation@5"
+				},
+				{
+					"command": "rscode.logReader.copyForAgent",
+					"when": "resourceScheme == rscode-log",
+					"group": "navigation@6"
+				}
+			],
+			"editor/context": [
+				{
+					"command": "rscode.logReader.showEvent",
+					"when": "resourceScheme == rscode-log",
+					"group": "1_log@1"
+				},
+				{
+					"command": "rscode.logReader.goToLine",
+					"when": "resourceScheme == rscode-log",
+					"group": "1_log@2"
+				},
+				{
+					"command": "rscode.logReader.showTrace",
+					"when": "resourceScheme == rscode-log",
+					"group": "2_log@1"
+				},
+				{
+					"command": "rscode.logReader.hideSimilar",
+					"when": "resourceScheme == rscode-log",
+					"group": "2_log@2"
+				},
+				{
+					"command": "rscode.logReader.filter",
+					"when": "resourceScheme == rscode-log",
+					"group": "2_log@3"
+				},
+				{
+					"command": "rscode.logReader.copyForAgent",
+					"when": "resourceScheme == rscode-log",
+					"group": "3_log@1"
+				}
+			],
+			"explorer/context": [
+				{
+					"command": "rscode.logReader.open",
+					"when": "!explorerResourceIsFolder && (resourceExtname =~ /^\\.(log|jsonl|ndjson)$/i || resourceFilename =~ /\\.(log|out)\\.\\d+$/)",
+					"group": "navigation@9"
+				}
+			],
+			"editor/title/context": [
+				{
+					"command": "rscode.logReader.open",
+					"when": "resourceScheme == file && resourceExtname =~ /^\\.(log|jsonl|ndjson)$/i",
+					"group": "1_log"
+				}
+			],
+			"terminal/context": [
+				{
+					"command": "rscode.logReader.openTerminalSelection",
+					"when": "terminalTextSelected",
+					"group": "9_log@1"
+				}
+			]
+		}
+	}
+}

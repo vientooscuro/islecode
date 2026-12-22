@@ -4,6 +4,7 @@ use super::super::{
     agent_tree::{attachment_path_allowed, git_diff, private_path},
     host_requests::uri_parts,
 };
+use super::actions::Pick;
 use super::*;
 use crate::markers::{ERROR, ReadOptions, WARNING};
 
@@ -22,6 +23,30 @@ enum Source {
     Report,
     #[cfg(unix)]
     File,
+    Data(super::source::Choice),
+}
+
+impl Source {
+    fn decorate(&self, item: &mut crate::quick_input::Item) {
+        let icon = match self {
+            Self::Open(path) => {
+                item.file_icon = Some(path.clone());
+                return;
+            }
+            Self::Selection => "list-selection",
+            Self::Active => "file-code",
+            Self::Problems => "warning",
+            Self::Terminal(_) => "terminal",
+            Self::Output => "output",
+            Self::Diff(_, false) => "diff",
+            Self::Diff(_, true) => "diff-added",
+            Self::Report => "checklist",
+            #[cfg(unix)]
+            Self::File => "folder-opened",
+            Self::Data(_) => "database",
+        };
+        item.icon = Some(icon.into());
+    }
 }
 
 pub(super) fn tail(text: &str, limit: usize) -> String {
@@ -245,6 +270,16 @@ impl Workbench {
         self.collect_agent_attachment(vec![root.clone()], Some(label), move || read(&root), cx);
     }
 
+    /// Everything Git's diff can show, unstaged and staged.
+    pub(super) fn attach_agent_changes(&mut self, root: PathBuf, cx: &mut Context<Self>) {
+        let read = |folder: &Path| match (git_diff(folder, false), git_diff(folder, true)) {
+            (Ok(changes), Ok(staged)) => Ok(format!("{changes}\nStaged:\n{staged}")),
+            (Ok(text), Err(_)) | (Err(_), Ok(text)) => Ok(text),
+            (Err(error), Err(_)) => Err(error),
+        };
+        self.attach_agent_disk(root, "Git Changes".into(), read, cx);
+    }
+
     // None is inline editor text. Do not replace the user's latest selection
     // if the draft changed while the path was being checked.
     fn collect_agent_attachment(
@@ -289,6 +324,9 @@ impl Workbench {
                     }
                     Ok(_) => session.notice = Some("Workspace trust changed. Context was discarded.".into()),
                     Err(error) => session.notice = Some(error),
+                }
+                if session.notice.is_some() {
+                    session.forget_suggestion();
                 }
                 cx.notify();
             });
@@ -379,7 +417,21 @@ impl Workbench {
                 ));
             }
         }
-        self.agent_pick("Add Context", rows, window, cx, |wb, source, window, cx| {
+        let sources = self.agent_sources(cx);
+        let wb = cx.weak_entity();
+        let app = cx.to_async();
+        let sources = async move {
+            let sources = sources.await;
+            let rows = wb.read_with(&app, |wb, _| wb.agent_data_rows(sources)).unwrap_or_default();
+            rows.into_iter().map(|(name, detail, choice)| (name, detail, Source::Data(choice))).collect()
+        };
+        let pick = Pick {
+            title: "Add Context",
+            placeholder: "Search context to add",
+            loading: true,
+            decorate: Source::decorate,
+        };
+        self.agent_pick_with(pick, rows, sources, window, cx, |wb, source, window, cx| {
             if !wb.workspace_trust.is_trusted() {
                 return;
             }
@@ -420,6 +472,7 @@ impl Workbench {
                     let label = if staged { "Git Staged Changes" } else { "Git Changes" };
                     wb.attach_agent_disk(root, label.into(), move |folder| git_diff(folder, staged), cx);
                 }
+                Source::Data(choice) => wb.choose_agent_data(choice, window, cx),
                 Source::Report => {
                     let session = wb.agent_chat.active_mut();
                     if let Some(report) = &session.report {

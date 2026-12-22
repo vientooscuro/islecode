@@ -10,6 +10,7 @@ use gpui::{Bounds, Context, Div, FocusHandle, MouseButton, MouseDownEvent, Pixel
 use serde_json::{Value, json};
 
 use super::Workbench;
+use super::empty_state::EmptyState;
 use super::panel::PanelView;
 use super::bulk_text_edits::document_end;
 use super::input_box_view::{InputId, InputView};
@@ -129,12 +130,20 @@ impl Workbench {
         }
         let body = |workbench: &mut Self, window: &mut Window, cx: &mut Context<Self>| {
             let editor = workbench.editors.active().expect("the Output view's editor");
-            div().flex_1().min_h_0().flex().flex_col().child(workbench.text_area(editor, window, cx))
+            let empty = (workbench.islands_design() && editor.document().lines.iter().all(String::is_empty)).then(|| workbench.output_empty(cx));
+            div().relative().flex_1().min_h_0().flex().flex_col().child(workbench.text_area(editor, window, cx)).children(empty)
         };
         match self.editors.id == PANEL_GROUP {
             true => body(self, window, cx),
             false => self.swapped_group_body(PANEL_GROUP, body, window, cx),
         }
+    }
+
+    /// Lies over the editor of a channel without text, which keeps the focus and takes the clicks.
+    fn output_empty(&self, cx: &mut Context<Self>) -> Div {
+        let channel = self.output.active.as_deref().and_then(|id| self.output.channel(id)).map(|channel| channel.label.as_str()).unwrap_or_default();
+        let state = EmptyState::new("output-empty", "output", "No Output Yet", format!("Messages from {channel} will appear here."));
+        div().absolute().inset_0().flex().flex_col().bg(self.color("panel.background")).child(self.empty_state(state, cx))
     }
 
     /// `viewsService.openView(OUTPUT_VIEW_ID, focus)`: shows the active channel (`OutputViewPane.showChannel`).

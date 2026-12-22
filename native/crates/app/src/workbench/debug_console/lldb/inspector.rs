@@ -362,6 +362,12 @@ impl Workbench {
         cx.notify();
     }
 
+    /// The copy command's key and menu item reach the workbench before the tree's own keys.
+    pub(in crate::workbench) fn copy_focused_lldb_value(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let copy = gpui::Keystroke { key: "c".into(), modifiers: gpui::Modifiers::command(), ..Default::default() };
+        self.lldb_tree_key(&copy, window, cx);
+    }
+
     pub(in crate::workbench::debug_console) fn lldb_tree_key(&mut self, key: &gpui::Keystroke, window: &mut Window, cx: &mut Context<Self>) -> bool {
         let console = &self.debug_console;
         if console.find.open || console.trees.entries.is_empty() || !self.text_selection.is_collapsed() {

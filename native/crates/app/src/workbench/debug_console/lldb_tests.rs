@@ -113,7 +113,7 @@ fn lldb_object_keyboard_navigation_preserves_the_command_draft(cx: &mut TestAppC
     wb.update_in(cx, |wb, window, _| assert!(wb.debug_console.focus.is_focused(window)));
     cx.simulate_keystrokes("right right");
     assert!(cx.debug_bounds("lldb-node-0-2").is_some());
-    cx.simulate_keystrokes("down ctrl-c");
+    cx.simulate_keystrokes(&crate::keybindings::primary_keys("down secondary-c"));
     wb.update(cx, |_, cx| assert_eq!(cx.read_from_clipboard().unwrap().text().unwrap(), "\"Havn\""));
     cx.simulate_keystrokes("left left");
     assert!(cx.debug_bounds("lldb-node-0-2").is_none());
@@ -322,7 +322,16 @@ fn lldb_editing_keys_never_modify_the_source_behind_the_console(cx: &mut TestApp
     let before = wb.read_with(cx, |wb, _| wb.debug_console.input.selection);
     cx.simulate_keystrokes(if cfg!(target_os = "macos") { "cmd-l" } else { "ctrl-l" });
     wb.read_with(cx, |wb, _| assert_eq!(wb.debug_console.input.selected_text(), "let a = 1\n"));
-    cx.simulate_keystrokes(if cfg!(target_os = "macos") { "cmd-shift-k" } else { "ctrl-shift-k" });
+    // Clean Build Folder has the chord on macOS and leaves the line alone.
+    if cfg!(target_os = "macos") {
+        cx.simulate_keystrokes("cmd-shift-k");
+        wb.update_in(cx, |wb, window, cx| {
+            assert_eq!(wb.debug_console.input.value, "po\nlet a = 1\nprint(a)");
+            assert!(wb.repl_edit_key("editor.action.deleteLines", window, cx));
+        });
+    } else {
+        cx.simulate_keystrokes("ctrl-shift-k");
+    }
     wb.update_in(cx, |wb, window, cx| {
         assert_eq!(wb.debug_console.input.value, "po\nprint(a)");
         wb.input_text_command("undo", window, cx).unwrap();

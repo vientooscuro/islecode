@@ -38,6 +38,8 @@ function parseRun(raw) {
 		number: raw.run_number,
 		attempt: raw.run_attempt ?? 1,
 		event: raw.event ?? '',
+		// The workflow file; GitHub appends `@<ref>` for a reusable one.
+		path: (raw.path ?? '').split('@')[0],
 		status: raw.status,
 		conclusion: raw.conclusion ?? null,
 		state: stateOf(raw),
@@ -68,6 +70,7 @@ function parseJobs(json) {
 	return list.map(raw => ({
 		id: raw.id,
 		runId: raw.run_id,
+		attempt: raw.run_attempt ?? 1,
 		name: raw.name ?? '',
 		status: raw.status,
 		conclusion: raw.conclusion ?? null,

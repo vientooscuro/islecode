@@ -17,6 +17,50 @@
 					"icon": "$(hubot)"
 				}
 			]
+		},
+		"views": {
+			"islecode-agent-workspace": [
+				{
+					"id": "rscode.newDependencies.view",
+					"name": "New Dependencies",
+					"when": "rscode.dependencyGuard.hasNew"
+				},
+				{
+					"id": "rscode.reviewMap.view",
+					"name": "Review Map",
+					"icon": "$(checklist)"
+				},
+				{
+					"id": "rscode.worktrees.view",
+					"name": "Worktrees",
+					"visibility": "collapsed"
+				},
+				{
+					"id": "rscode.services.view",
+					"name": "Running Services",
+					"icon": "$(server-process)",
+					"visibility": "collapsed"
+				},
+				{
+					"id": "rscode.agentPermissions.view",
+					"name": "Permissions",
+					"icon": "$(shield)",
+					"contextualTitle": "Agent Permissions",
+					"visibility": "collapsed"
+				},
+				{
+					"id": "rscode.mcpServers.view",
+					"name": "MCP Servers",
+					"visibility": "collapsed"
+				},
+				{
+					"id": "rscode.agentInstructions.view",
+					"name": "Instructions",
+					"icon": "$(book)",
+					"contextualTitle": "Agent Instructions",
+					"visibility": "collapsed"
+				}
+			]
 		}
 	}
 }

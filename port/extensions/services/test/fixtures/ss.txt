@@ -1,0 +1,4 @@
+LISTEN 0      511          0.0.0.0:3000       0.0.0.0:*    users:(("node",pid=812,fd=20))
+LISTEN 0      511             [::]:3000          [::]:*    users:(("node",pid=812,fd=21))
+LISTEN 0      4096   127.0.0.53%lo:53         0.0.0.0:*
+LISTEN 0      244        127.0.0.1:5432       0.0.0.0:*    users:(("postgres",pid=900,fd=7),("postgres",pid=901,fd=7))

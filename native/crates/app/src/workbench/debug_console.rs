@@ -11,6 +11,7 @@ use serde_json::{Value, json};
 use super::Workbench;
 use super::debug_commands::REPL_VIEW_ID;
 use super::debug_console_find::{FIND_PADDING, repl_output_label};
+use super::empty_state::{EmptyAction, EmptyState};
 use super::input_box_view::{InputId, InputLook, InputView};
 use crate::commands::Outcome;
 use crate::debug::ansi::AnsiColor;
@@ -654,7 +655,8 @@ impl Workbench {
                     window.focus(&workbench.debug_console.input_focus, cx);
                 }
             }));
-        let tree = div().relative().flex_1().min_h_0().child(list).children(self.repl_find_widget(&shown_elements, window, cx));
+        let empty = (row == 0 && lldb.is_none() && !self.debug_console.find.open && self.islands_design()).then(|| self.debug_console_empty(shown.as_deref(), cx));
+        let tree = div().relative().flex_1().min_h_0().child(list).children(empty).children(self.repl_find_widget(&shown_elements, window, cx));
         let console = div().flex_1().min_w_0().min_h_0().flex().flex_col().track_focus(&self.debug_console.focus);
         let console = if let Some(lldb) = &lldb {
             let code = div().flex_1().min_w_0().min_h_0().flex().flex_col()
@@ -684,6 +686,19 @@ impl Workbench {
             .children((!self.view_filter_in_header(REPL_VIEW_ID)).then(|| self.debug_console_filter_box(window, cx)))
             .child(console);
         if self.visual_debug_session() && shown == self.debug.focus.session { self.xcode_console_body(body, window, cx) } else { body }
+    }
+
+    /// Lies over the empty tree, which keeps the clicks; the input below stays.
+    fn debug_console_empty(&self, session: Option<&str>, cx: &mut Context<Self>) -> Div {
+        let filtered = self.debug.repl.iter().any(|element| Some(self.repl_owner(repl_element_session(element))) == session);
+        let state = if filtered {
+            EmptyState::new("debug-console-empty", "filter", "No Matching Output", "The filter hides everything in the console.")
+        } else if self.debug.state() == crate::debug::session::State::Inactive {
+            EmptyState::new("debug-console-empty", "debug-alt", "No Debug Session", "Start debugging to see the program's output and evaluate expressions.").action(EmptyAction::command("Start Debugging", "workbench.action.debug.start"))
+        } else {
+            EmptyState::new("debug-console-empty", "debug-console", "No Output Yet", "The program's output will appear here. Type below to evaluate an expression.")
+        };
+        div().absolute().inset_0().flex().flex_col().child(self.empty_state(state, cx))
     }
 
     /// debugANSIHandling.ts `handleANSIOutput` with repl.css's `code-*` rules; the theme's ANSI colors keep a

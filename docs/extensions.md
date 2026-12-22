@@ -71,6 +71,7 @@ The editor downloads compatible stable releases from the product Open VSX store.
 Two application settings control this behavior. A project cannot select a package or its source.
 
 - Set `rscode.languageServers.autoInstall` to `false` to disable automatic installation.
+- SQL files install no server on their own: the catalog's SQL server checks T-SQL only and marks valid PostgreSQL, MySQL and SQLite as errors. For a T-SQL project add `"sql": "ms-mssql.mssql"` to `rscode.languageServers.associations`.
 - In `rscode.languageServers.associations`, map a language ID to a compatible catalog extension ID or `false`. For example, `{ "rust": false, "kotlin": "fwcd.kotlin" }` skips Rust and selects the Kotlin client. This selects a package without changing its document selectors. For a new filename extension using an existing language, use `"files.associations": { "*.myrs": "rust" }`.
 
 Some clients include the server binary. Others use the project's SDK, installed tools or the extension's own setup. Where a plugin contributes only syntax and no approved server exists, Go to Definition can still use document symbols and a bounded declaration search. If neither finds a target, Search Extensions opens the relevant catalog search.
@@ -194,7 +195,7 @@ A change waits until a Swift file of another module is on screen. Text that is n
 
 **Trap:** the order matters. sourcekit-lsp asks for a prepare as soon as it hears of a file and does not ask twice, so `bsp.json` comes first. A due target is prepared with the next request for it, so the files on screen are named in the same message.
 
-Deleting the project's derived data deletes the index folder, and so does deleting `Index.noindex`. SweetPad's Clean and Reset SweetPad Cache do not: Clean is `xcodebuild clean` of the scheme in the other folder, and the cache is SweetPad's workspace state.
+Deleting the project's derived data, as Clean Build Folder does ([xcode.md](xcode.md)), deletes the index folder, and so does deleting `Index.noindex`. SweetPad's Clean and Reset SweetPad Cache do not: Clean is `xcodebuild clean` of the scheme in the other folder, and the cache is SweetPad's workspace state.
 
 SweetPad's `download` is the `sweetpad` CLI, in `cli/`: its build server (`sweetpad bsp serve`, started by sourcekit-lsp from `buildServer.json`) and its debugger (`sweetpad dap`, in front of Xcode's `lldb-dap`) run through it. `port/tools/build/fetch-builtin-extensions::patch_cli_lookup` changes the one function of SweetPad's bundle both paths share, and fails when a new version no longer matches. The order is the setting `sweetpad.debugger.cliPath`, then the bundled CLI, then `sweetpad` on `PATH`. The setting counts for the build server too.
 

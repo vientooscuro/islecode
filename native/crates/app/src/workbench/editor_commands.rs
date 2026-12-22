@@ -500,6 +500,8 @@ impl Workbench {
             let selected = self.text_selection.to_text();
             if !cut && !selected.is_empty() {
                 cx.write_to_clipboard(gpui::ClipboardItem::new_string(selected));
+            } else if !cut {
+                self.copy_focused_lldb_value(window, cx);
             }
             return Outcome::done();
         };

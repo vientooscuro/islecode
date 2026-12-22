@@ -36,6 +36,9 @@ impl Workbench {
         if team {
             text.push_str("Both providers will receive the current message and attached text. The selected agent drafts a plan, the other reviews it, then the selected agent responds. Images and earlier turns go only to the selected agent. This uses three requests.\n\n");
         }
+        if team && session.source.is_some() {
+            text.push_str("Only the selected agent can use the data source, in its final response.\n\n");
+        }
         if auto {
             text.push_str("For this request the selected agent may read and edit files and run arbitrary shell commands without further approval. Commands start in the worktree, run with your user permissions and can affect files outside it. Command output is sent to the selected provider.\n\n");
         }
@@ -133,6 +136,7 @@ impl Team {
                 images: Vec::new(),
                 session_key: new_key(),
                 replay: None,
+                source: None,
             };
             let mut answer = String::new();
             agent_runtime::run(advisory, cancel.clone(), |ev| match ev {

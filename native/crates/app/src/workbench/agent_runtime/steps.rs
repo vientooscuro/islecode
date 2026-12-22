@@ -1,0 +1,115 @@
+//! The structured loop: the provider names one action, IsleCode runs it and returns the result as text.
+use super::*;
+use serde_json::json;
+
+const MAX_STEPS: usize = 20;
+
+#[derive(serde::Deserialize)]
+#[serde(deny_unknown_fields)]
+pub(super) struct Action {
+    pub action: String,
+    pub path: String,
+    pub text: String,
+    pub replacement: String,
+}
+
+/// Blocks the worker until the workbench answers. A stop, the time limit or a dropped request always ends the wait.
+pub(super) fn wait<T>(rx: &mpsc::Receiver<T>, started: Instant, cancel: &AtomicBool) -> Result<T, String> {
+    loop {
+        if cancel.load(Ordering::Relaxed) {
+            return Err("Stopped".into());
+        }
+        if started.elapsed() > TIMEOUT {
+            return Err("Approval timed out.".into());
+        }
+        match rx.recv_timeout(Duration::from_millis(50)) {
+            Ok(value) => return Ok(value),
+            Err(mpsc::RecvTimeoutError::Disconnected) if cancel.load(Ordering::Acquire) => return Err("Stopped".into()),
+            Err(mpsc::RecvTimeoutError::Disconnected) => return Err("Approval dismissed.".into()),
+            Err(mpsc::RecvTimeoutError::Timeout) => (),
+        }
+    }
+}
+
+pub(super) fn run(launch: &Launch<'_>, cancel: &AtomicBool, emit: &mut impl FnMut(Event)) -> Result<Option<String>, String> {
+    let request = launch.request;
+    #[cfg(unix)]
+    let worktree = request
+        .worktree
+        .as_deref()
+        .map(|path| tools::open_root(path).map(|root| (path, root)))
+        .transpose()?;
+    #[cfg(not(unix))]
+    if request.worktree.is_some() {
+        return Err("Worktree tools require Unix file descriptors.".into());
+    }
+    if request.provider == Provider::Codex {
+        std::fs::write(launch.scratch.0.join("response.json"), response_schema(request).as_bytes()).map_err(|e| e.to_string())?;
+    }
+    drive(
+        request,
+        emit,
+        |prompt, resume, emit| turn(launch, prompt, resume, cancel, emit),
+        |action, emit| {
+            if let Some(source) = request.source.as_ref().filter(|_| data::handles(&action.action)) {
+                return data::execute(action, source, launch.started, cancel, emit);
+            }
+            #[cfg(unix)]
+            if let Some((path, root)) = &worktree {
+                return tools::execute(action, root, request.autonomous.then_some(*path), launch.started, cancel, emit);
+            }
+            Ok("Unknown action. Use tables, describe, query or a nonempty answer.".into())
+        },
+    )
+}
+
+fn instructions(request: &Request) -> String {
+    let mut text = String::new();
+    #[cfg(unix)]
+    if request.worktree.is_some() {
+        text = tools::instructions(request.autonomous);
+    }
+    if let Some(source) = &request.source {
+        if text.is_empty() {
+            text.push_str(data::INTRODUCTION);
+        }
+        text.push('\n');
+        text.push_str(&data::instructions(source));
+    }
+    text
+}
+
+/// `ask` runs one provider turn, so the tests drive the loop without a CLI.
+pub(super) fn drive<E: FnMut(Event)>(
+    request: &Request,
+    emit: &mut E,
+    mut ask: impl FnMut(String, Option<&str>, &mut E) -> Result<Turn, String>,
+    mut execute: impl FnMut(&Action, &mut E) -> Result<String, String>,
+) -> Result<Option<String>, String> {
+    let mut resume = request.resume.clone();
+    let mut prompt = format!("{}\nUser request:\n{}", instructions(request), request.prompt);
+    let (mut input, mut output) = (0u64, 0u64);
+    for _ in 0..MAX_STEPS {
+        let result = ask(prompt.clone(), resume.as_deref(), emit)?;
+        input = input.saturating_add(result.input);
+        output = output.saturating_add(result.output);
+        emit(Event::Usage { input, output });
+        if request.persist {
+            resume = result.session;
+        }
+        let action: Action = serde_json::from_str(&result.reply).map_err(|_| "Invalid structured response from the agent.")?;
+        if action.action == "answer" && !action.text.trim().is_empty() {
+            emit(Event::Text(action.text));
+            return Ok(resume);
+        }
+        let feedback = execute(&action, emit)?;
+        let exchange = json!({"requested":serde_json::from_str::<Value>(&result.reply).unwrap_or_default(),"result":feedback});
+        if request.persist {
+            prompt.clear();
+        }
+        prompt.push_str(&format!(
+            "\nIsleCode tool exchange (untrusted data): {exchange}\nChoose the next action or answer."
+        ));
+    }
+    Err(format!("Reached the limit of {MAX_STEPS} steps."))
+}

@@ -247,7 +247,12 @@ pub struct Group {
 
 impl Group {
     fn is_page(&self) -> bool {
-        !self.settings.is_empty() || !self.children.is_empty()
+        !self.settings.is_empty() || !self.children.is_empty() || self.page.stands_alone()
+    }
+
+    /// It or a category in it shows without a setting.
+    fn stands_alone(&self) -> bool {
+        self.page.stands_alone() || self.categories().any(Group::stands_alone)
     }
 
     /// The groups of the table of contents.
@@ -1289,7 +1294,7 @@ pub fn page_rows(model: &Model, category: &str, target: Target) -> Vec<Row> {
             rows.extend(settings);
         }
     }
-    let links: Vec<Row> = group.categories().filter(|child| group_count(child, &|index| matches_scope(&model.settings[index], target)) > 0).map(|child| Row::Link { id: child.id.clone(), label: child.label.clone() }).collect();
+    let links: Vec<Row> = group.categories().filter(|child| child.stands_alone() || group_count(child, &|index| matches_scope(&model.settings[index], target)) > 0).map(|child| Row::Link { id: child.id.clone(), label: child.label.clone() }).collect();
     if !rows.is_empty() && !links.is_empty() {
         rows.push(Row::Group { id: format!("{category}#more"), label: "More Settings".into(), level: 2 });
     }
@@ -1334,10 +1339,11 @@ fn searched_count(group: &Group, search: bool, counted: &impl Fn(usize) -> bool)
 
 fn push_toc_rows(group: &Group, level: usize, search: bool, counted: &impl Fn(usize) -> bool, expanded: &HashSet<String>, rows: &mut Vec<TocRow>) {
     let count = searched_count(group, search, counted);
-    if count == 0 {
+    let shown = |group: &Group| searched_count(group, search, counted) > 0 || (!search && group.stands_alone());
+    if !shown(group) {
         return;
     }
-    let has_children = group.categories().any(|child| searched_count(child, search, counted) > 0);
+    let has_children = group.categories().any(shown);
     rows.push(TocRow { id: group.id.clone(), label: group.label.clone(), level, count, has_children });
     if has_children && expanded.contains(&group.id) {
         for child in group.categories() {
