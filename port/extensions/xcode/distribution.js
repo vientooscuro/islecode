@@ -133,23 +133,27 @@ async function archiveCommand(env) {
 	if (!chosen || chosen.missing.length > 0) {
 		return;
 	}
-	const auth = authOrExplain();
-	if (!auth) return;
 	const archivePath = archive.archivePathFor({ home: os.homedir(), scheme: chosen.scheme, date: new Date() });
 	await fs.promises.mkdir(path.dirname(archivePath), { recursive: true });
 	const configuration = settings().get('configuration') || undefined;
-	const args = archive.archiveArgs({
+	const plain = archive.archiveArgs({
 		container: env.container,
 		scheme: chosen.scheme,
 		configuration,
 		destination: chosen.destination,
 		archivePath,
 		derivedDataPath: ui.derivedDataPath(env),
-		extra: allowsProvisioning() ? auth.args : [],
+		extra: allowsProvisioning() ? ['-allowProvisioningUpdates'] : [],
 	});
 	const destination = archive.genericDestination(chosen.destination).replace('generic/platform=', '').replace(',variant=', ' · ');
 	const report = { action: 'archive', container: env.container, scheme: chosen.scheme, configuration, destination };
-	if (allowsProvisioning()) env.output.appendLine(`Signing with the ${auth.source}.`);
+	let args;
+	try {
+		args = await ui.withProgress(env, `Preparing to archive ${chosen.scheme}`, signal => require('./signing-source').signBuild(env, plain, { signal }));
+	} catch (error) {
+		if (error.name !== 'AbortError') vscode.window.showErrorMessage(error.message);
+		return;
+	}
 	const result = await stream(env, `Archiving ${chosen.scheme}`, args, { report });
 	if (result.aborted) {
 		return;

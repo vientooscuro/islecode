@@ -6,8 +6,11 @@ const observers = new WeakMap();
 module.exports = async function execute(manager, terminal, command) {
 	const index = command.args.indexOf('-scheme');
 	const job = index < 0 ? undefined : observers.get(manager)?.(command.args[index + 1]);
-	// The API key of a run on a device. An incomplete one is refused with its own message.
-	if (job?.trace?.buildArguments) command = { ...command, args: job.trace.buildArguments(command.args) };
+	// How a run on a device is signed. The questions of it can outlast the job.
+	if (job?.trace?.buildArguments) {
+		command = { ...command, args: await job.trace.buildArguments(command.args) };
+		if (!job.current()) throw Object.assign(new Error('Build cancelled'), { name: 'AbortError' });
+	}
 	if (!job?.trace?.withBuildProgress) return terminal.execute(command);
 	// v3 resolves the login environment once and caches it. v2 inherits the host.
 	const shell = await terminal.buildExecuteEnv?.(command);

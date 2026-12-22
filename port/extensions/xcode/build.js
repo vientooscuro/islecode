@@ -5,7 +5,6 @@ const path = require('node:path');
 const ui = require('./ui');
 const derivedData = require('./lib/derived-data');
 const diagnostics = require('./lib/diagnostics');
-const archive = require('./lib/archive');
 const { absolutePath, containsPath, insideWorkspace } = require('./lib/safe');
 const { selectionArgs, report, destinationLabel, destinationSDK } = require('./lib/xcodebuild');
 const { isMac } = require('./lib/selection');
@@ -51,6 +50,11 @@ function configuredOptions(env, selection) {
 	};
 }
 
+/** The device a profile has to hold; a generic destination takes any. */
+function deviceOf(destination) {
+	return /^(?:iOS|watchOS|tvOS|visionOS)Device$/.test(destination?.type) ? { name: destination.name, udid: destination.id.replace(/^[a-z]+device-/i, '') } : undefined;
+}
+
 async function perform(env, action) {
 	if (!(await ui.requireTrust())) return;
 	const { root, container } = env;
@@ -71,12 +75,10 @@ async function perform(env, action) {
 		if (signal.aborted || !current()) return;
 		const target = { ...selection, container };
 		if (action === 'build' && !extra.includes('-showBuildTimingSummary')) extra.push('-showBuildTimingSummary');
-		const signed = archive.withKey([...selectionArgs(target, extra), ...extra, ...flags, action], archive.keySettings(vscode.workspace.getConfiguration('rscode.xcode.distribution')));
-		if (signed.error) throw new Error(signed.error);
-		const { args } = signed;
 		const log = line => env.output.appendLine(line);
 		log(`${title} ${scheme} (${configuration}) · ${destinationLabel(destination)}`);
-		if (signed.source) log(`Signing with the ${signed.source}.`);
+		const args = await require('./signing-source').signBuild(env, [...selectionArgs(target, extra), ...extra, ...flags, action], { device: deviceOf(destination), signal });
+		if (signal.aborted || !current()) return;
 		const result = await ui.waitForBuilds(env, options => ui.runBuild(env, args, options, current), {
 			cwd: root, signal, env: environment, onStdout: log, onStderr: log, report: report(action, target),
 		});
@@ -168,4 +170,4 @@ async function cleanFolder(env, paths) {
 	});
 }
 
-module.exports = { perform, cleanFolder };
+module.exports = { deviceOf, perform, cleanFolder };

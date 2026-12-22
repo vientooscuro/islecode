@@ -29,13 +29,7 @@ exports.create = env => ({
 		const container = env.container;
 		const session = env.reports.start({ action, scheme, configuration, destination: label, container, cancel });
 		if (!session) return session;
-		const buildArguments = args => {
-			const { keySettings, withKey } = require('./lib/archive');
-			const signed = withKey(args, keySettings(require('vscode').workspace.getConfiguration('rscode.xcode.distribution')));
-			if (signed.error) throw new Error(signed.error);
-			if (signed.source) env.output.appendLine(`Signing with the ${signed.source}.`);
-			return signed.args;
-		};
+		const buildArguments = args => require('./signing-source').signBuild(env, args, { device: require('./build').deviceOf(destination) });
 		if (!session.progress) return { ...session, buildArguments };
 		return {
 			...session,

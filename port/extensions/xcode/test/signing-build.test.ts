@@ -8,7 +8,7 @@ beforeAll(async () => {
 	await Promise.race([new Promise(resolve => child.on('close', resolve)), Bun.sleep(500)]);
 });
 
-const { signedTargets, withDependencies, takeXcconfig, xcconfig } = require('../lib/signing-build');
+const { signedTargets, withDependencies, settingsArgs, takeXcconfig, xcconfig } = require('../lib/signing-build');
 const { load } = require('../lib/pbxproj');
 const { addTarget } = require('../lib/target-new');
 const exec = require('../lib/exec');
@@ -40,6 +40,10 @@ test('values that would break out of a line, and bundle ids Xcode cannot tell ap
 test('the user\'s own xcconfig is taken out of the arguments', () => {
 	expect(takeXcconfig(['-quiet', '-xcconfig', '/w/a.xcconfig', 'build'])).toEqual({ args: ['-quiet', 'build'], file: '/w/a.xcconfig' });
 	expect(takeXcconfig(['-quiet', 'build'])).toEqual({ args: ['-quiet', 'build'] });
+});
+
+test('a build is asked for its settings without its action, also when a value is named like one', () => {
+	expect(settingsArgs(['-scheme', 'build', '-configuration', 'test', '-quiet', '-allowProvisioningUpdates', '-archivePath', '/a', 'A=b', 'clean', 'archive'])).toEqual(['-scheme', 'build', '-configuration', 'test', 'A=b', '-showBuildSettings', '-json']);
 });
 
 test('only products that carry a profile count, a UI test by its runner', () => {

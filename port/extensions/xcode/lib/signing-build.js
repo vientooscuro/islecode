@@ -51,6 +51,24 @@ function withDependencies(project, names) {
 	return queue.map(target => target.name);
 }
 
+// The options of xcodebuild with a value, after which a word like `build` is no action.
+const VALUED = new Set(['-project', '-workspace', '-scheme', '-target', '-configuration', '-destination', '-sdk', '-arch', '-derivedDataPath', '-xcconfig', '-toolchain', '-jobs',
+	'-destination-timeout', '-resultBundlePath', '-resultBundleVersion', '-archivePath', '-clonedSourcePackagesDirPath', '-packageCachePath', '-testPlan', '-only-testing', '-skip-testing',
+	'-authenticationKeyPath', '-authenticationKeyID', '-authenticationKeyIssuerID', '-maximum-concurrent-test-simulator-destinations', '-parallel-testing-enabled', '-enableCodeCoverage']);
+const DROPPED = new Set(['-resultBundlePath', '-archivePath', '-allowProvisioningUpdates', '-showBuildTimingSummary', '-quiet', '-verbose', '-hideShellScriptEnvironment']);
+
+/** The same build, asked to print its settings instead. */
+function settingsArgs(args) {
+	const kept = [];
+	for (let index = 0; index < args.length; index++) {
+		const option = args[index];
+		const words = VALUED.has(option) ? [option, args[++index]] : [option];
+		// Any other bare word is an action; NAME=value is a setting.
+		if (!DROPPED.has(option) && (option.startsWith('-') || option.includes('='))) kept.push(...words);
+	}
+	return [...kept, '-showBuildSettings', '-json'];
+}
+
 /** xcodebuild takes one -xcconfig: the user's own is taken out, to be included in ours. */
 function takeXcconfig(args) {
 	const at = args.indexOf('-xcconfig');
@@ -85,4 +103,4 @@ function xcconfig({ team, certificate, targets, includes = [] }) {
 	].join('\n');
 }
 
-module.exports = { signedTargets, withDependencies, takeXcconfig, xcconfig };
+module.exports = { signedTargets, withDependencies, settingsArgs, takeXcconfig, xcconfig };

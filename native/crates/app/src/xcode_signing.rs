@@ -126,8 +126,11 @@ pub(crate) fn is_bundle_id(text: &str) -> bool {
     (1..=155).contains(&text.len()) && text.bytes().all(|byte| byte.is_ascii_alphanumeric() || matches!(byte, b'.' | b'-'))
 }
 
+/// 40 digits, or 8 and 16 since the A12. The UUID that CoreDevice gives a device is something else, and Apple would
+/// register it as a device of its own.
 fn is_udid(text: &str) -> bool {
-    (16..=64).contains(&text.len()) && text.bytes().all(|byte| byte.is_ascii_hexdigit() || byte == b'-')
+    let digits = |text: &str, length| text.len() == length && text.bytes().all(|byte| byte.is_ascii_hexdigit());
+    digits(text, 40) || text.split_once('-').is_some_and(|(chip, id)| digits(chip, 8) && digits(id, 16))
 }
 
 /// The real path of `path`, only below one of `folders`.

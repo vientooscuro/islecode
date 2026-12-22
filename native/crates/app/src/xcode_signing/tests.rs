@@ -253,7 +253,8 @@ fn a_request_takes_only_plain_values_and_files_of_the_workspace() {
     let request = parse(&|value| value["targets"][0]["entitlements"] = json!(folder.0.join("ws/App.entitlements"))).unwrap();
     assert_eq!(request.targets[0].entitlements, Entitlements::File(Some(folder.0.join("ws/App.entitlements"))));
     assert_eq!(parse(&|value| value["team"] = json!("")).unwrap().team, None);
-    let refused: [&dyn Fn(&mut Value); 10] = [
+    let refused: [&dyn Fn(&mut Value); 11] = [
+        &|value| value["device"]["udid"] = json!("A1B2C3D4-1111-2222-3333-444455556666"),
         &|value| value["team"] = json!("TEAM\n123456"),
         &|value| value["platform"] = json!("macosx"),
         &|value| value["device"]["udid"] = json!("x&register=1"),
