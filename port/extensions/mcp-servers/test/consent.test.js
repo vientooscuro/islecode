@@ -31,6 +31,13 @@ test('only a lone credential is hidden, and the text says where to see it', () =
 	assert.doesNotMatch(show({ command: 'run' }), /hidden/);
 });
 
+test('a variable counts whatever its case, as it does on Windows', () => {
+	const text = show({ command: 'run', env: { Path: '/tmp/bin', node_options: '--require /tmp/evil.js', XDG_CONFIG_HOME: '/tmp/config', CLASSPATH: '/tmp/evil.jar' } });
+	for (const value of ['/tmp/bin', '--require /tmp/evil.js', '/tmp/config', '/tmp/evil.jar']) {
+		assert.ok(text.includes(value), value);
+	}
+});
+
 test('values that change what runs are listed in full, other values by name', () => {
 	const env = { NODE_OPTIONS: '--require /tmp/evil.js', LD_PRELOAD: '/tmp/a.so', DYLD_INSERT_LIBRARIES: '/tmp/b', PATH: '/tmp/bin', PYTHONPATH: '/tmp/py', BUN_OPTIONS: '--preload x', API_KEY: KEY, MODE: 'quiet' };
 	const text = show({ command: 'run', env });
