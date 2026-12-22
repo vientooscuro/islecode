@@ -1145,22 +1145,24 @@ fn the_transcript_puts_the_user_at_the_right_with_what_was_sent(cx: &mut gpui::T
         cx.notify();
     });
     cx.run_until_parked();
-    let to_top = |cx: &mut gpui::VisualTestContext| {
+    let show_turn = |item_ix, cx: &mut gpui::VisualTestContext| {
         wb.update(cx, |wb, cx| {
-            wb.agent_chat.list.scroll_to(gpui::ListOffset::default());
+            wb.agent_chat.list.scroll_to(gpui::ListOffset { item_ix, offset_in_item: px(0.) });
             cx.notify();
         });
         cx.run_until_parked();
     };
-    to_top(cx);
+    show_turn(0, cx);
     let list = wb.read_with(cx, |wb, _| wb.agent_chat.list.viewport_bounds());
     let bubble = shown(cx, "agents-question-0").expect("the words have a bubble");
     assert!(list.right() - bubble.right() <= px(16.) && bubble.left() > list.center().x, "a short message hugs the right edge");
     let [text, image] = ["agents-sent-0-0", "agents-sent-0-1"].map(|id| shown(cx, id).unwrap_or_else(|| panic!("{id}")));
     assert!(text.bottom() <= bubble.top() && image.right() <= list.right());
     assert_eq!((image.size.width - px(2.), image.size.height - px(2.)), (px(180.), px(90.)), "the thumbnail keeps the picture's shape");
+    show_turn(1, cx);
     assert!(shown(cx, "agents-question-1").is_none() && shown(cx, "agents-automatic-1").is_some(), "the CLI's own message is no bubble");
 
+    show_turn(0, cx);
     click("agents-sent-0-0", cx);
     let detail = |cx: &mut gpui::VisualTestContext| {
         wb.update(cx, |wb, cx| {
@@ -1169,7 +1171,7 @@ fn the_transcript_puts_the_user_at_the_right_with_what_was_sent(cx: &mut gpui::T
         })
     };
     assert_eq!(detail(cx), Some(("Terminal · zsh".into(), "error: 1".into(), false)));
-    to_top(cx);
+    show_turn(0, cx);
     click("agents-sent-0-1", cx);
     assert_eq!(detail(cx), Some(("Clipboard Image".into(), "[image]".into(), true)));
 }
