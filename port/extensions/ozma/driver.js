@@ -444,6 +444,9 @@ function rowMutation(op) {
 	return op.type === 'update' && hasKeys(op, 'type', 'entity', 'id', 'fields') && Number.isSafeInteger(op.id);
 }
 
+// Marks a text that holds no stored values, so it may be shown to an AI provider.
+const own = error => Object.assign(error, { safe: true });
+
 class InconclusiveResponse extends Error {}
 class AccessDenied extends Error {}
 
@@ -521,7 +524,7 @@ async function connect({ host, user, database }, password = '') {
 		const response = await fetch(url, {
 			method, body, headers, redirect: 'error',
 			signal: AbortSignal.any([controller.signal, AbortSignal.timeout(30000)]),
-		}).catch(() => { throw new InconclusiveResponse('Ozma request failed. Check the endpoint, TLS and connection.'); });
+		}).catch(() => { throw own(new InconclusiveResponse('Ozma request failed. Check the endpoint, TLS and connection.')); });
 		if (!response.ok) {
 			await response.body?.cancel().catch(() => {});
 			const target = url === tokenUrl ? 'OAuth' : 'Ozma';
@@ -530,7 +533,7 @@ async function connect({ host, user, database }, password = '') {
 				response.status === 404 ? ' Check server support for this API.' : '';
 			const Failure = response.status === 401 || response.status === 403 ? AccessDenied :
 				response.status === 408 || response.status >= 500 || (method === 'GET' && response.status === 429) ? InconclusiveResponse : Error;
-			throw new Failure(`${target} HTTP ${response.status}.${hint}`);
+			throw own(new Failure(`${target} HTTP ${response.status}.${hint}`));
 		}
 		if (read) return read(response);
 		try { return await response.json(); } catch { throw new InconclusiveResponse('Expected an Ozma JSON response.'); }
@@ -694,7 +697,8 @@ async function connect({ host, user, database }, password = '') {
 			if (!error.message.startsWith('Ozma HTTP 400.')) throw error;
 			const check = await request('/introspection/funql/validate', { query: text }).catch(() => {});
 			const issue = check?.errors?.[0]?.message;
-			throw issue ? Error('FunQL: ' + issue) : error;
+			// Validation reads no rows.
+			throw issue ? own(Error('FunQL: ' + issue)) : error;
 		}
 		const { info, result } = response;
 		const rows = result.rows.slice(0, limit);

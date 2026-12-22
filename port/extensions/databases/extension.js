@@ -268,7 +268,7 @@ function activate(context, standalone = false) {
 		}
 		if (data.error) {
 			if (task.connecting) stop();
-			send({ type: 'error', error: data.error });
+			send({ type: 'error', error: data.error, hint: data.hint });
 		} else if (data.items) {
 			showCatalog(task.connecting);
 		} else if (data.published) {

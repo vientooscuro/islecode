@@ -99,6 +99,18 @@ test('an agent lists, describes and queries the connected SQLite database', asyn
 	assert.match((await agent({ type: 'query', source: id, text: 'with a as (select 1) delete from orders', limit: 5 })).error, /Data-modifying/);
 	assert.match((await agent({ type: 'query', source: id, text: 'select * from absent', limit: 5 })).error, /no such table/);
 
+	// A message from preparing the statement may be shown to a provider; one from reading rows may not.
+	const missing = await agent({ type: 'query', source: id, text: 'select nope from orders', limit: 5 });
+	assert.equal(missing.hint, missing.error);
+	assert.match(missing.hint, /no such column: nope/);
+	const read = await agent({ type: 'query', source: id, text: "select json_extract('{}', name) from customers", limit: 5 });
+	assert.match(read.error, /Alice/);
+	assert.equal(read.hint, 'The database refused the query.');
+	const own = await agent({ type: 'query', source: id, text: 'delete from orders', limit: 5 });
+	assert.equal(own.hint, own.error);
+	const gone = await agent({ type: 'query', source: 'gone', text: 'select 1', limit: 5 });
+	assert.equal(gone.hint, gone.error);
+
 	// The panel's own requests are unaffected by agent traffic.
 	const running = agent({ type: 'query', source: id, text: 'select count(*) as n from orders', limit: 5 });
 	await panel({ type: 'query', text: 'select 1' });
@@ -131,12 +143,12 @@ test('cancel and disconnect end a running query, and a new login has a new id', 
 	const queued = agent({ type: 'query', source: id, id: 'two', text: 'select 2 as n', limit: 1 });
 	await new Promise(resolve => setTimeout(resolve, 100));
 	assert.deepEqual(await agent({ type: 'cancel', source: id, id: 'one' }), {});
-	assert.deepEqual(await running, { error: 'Cancelled.' });
+	assert.deepEqual(await running, { error: 'Cancelled.', hint: 'Cancelled.' });
 	assert.deepEqual((await queued).rows, [['2']]);
 	const last = agent({ type: 'query', source: id, text: endless, limit: 1 });
 	await new Promise(resolve => setTimeout(resolve, 100));
 	await panel({ type: 'disconnect' });
-	assert.deepEqual(await last, { error: 'The database was disconnected.' });
+	assert.deepEqual(await last, { error: 'The database was disconnected.', hint: 'The database was disconnected.' });
 	await assertNoQueryProcesses(file);
 });
 
@@ -148,7 +160,7 @@ test('losing workspace trust ends pending requests', async t => {
 	await new Promise(resolve => setTimeout(resolve, 100));
 	options.trusted = false;
 	await registrations.get('_isle.databases.checkTrust')();
-	assert.deepEqual(await running, { error: 'Workspace trust was removed.' });
+	assert.deepEqual(await running, { error: 'Workspace trust was removed.', hint: 'Workspace trust was removed.' });
 	assert.deepEqual(await agent({ type: 'sources' }), { sources: [] });
 });
 
@@ -191,6 +203,37 @@ test('PostgreSQL queries run in a read-only transaction that is rolled back', as
 	const failed = await ask({ engine: 'postgres' }, load, { text: 'select broken' });
 	assert.equal(failed.error, 'permission denied for [hidden] at [hidden], password [hidden]');
 	assert.equal(log.at(-1), 'ROLLBACK');
+});
+
+test('a PostgreSQL message is hinted only when preparing the statement reports it too', async () => {
+	// What the server says when the statement runs, and when it is only prepared.
+	const run = async (text, atRun, atPrepare) => {
+		class Client {
+			on() {}
+			async connect() {}
+			async end() {}
+			query(query) {
+				if (typeof query === 'string') return Promise.resolve({ rows: [] });
+				if (query.text?.startsWith('PREPARE')) return atPrepare ? Promise.reject(Object.assign(Error(atPrepare[1]), { code: atPrepare[0] })) : Promise.resolve({});
+				return query;
+			}
+		}
+		class Cursor {
+			read(limit, done) { done(Object.assign(Error(atRun[1]), { code: atRun[0] })); }
+		}
+		return ask({ engine: 'postgres' }, id => id === 'pg' ? { Client } : Cursor, { text });
+	};
+	const unknown = ['42703', 'column "nope" does not exist'];
+	assert.equal((await run('select nope from t', unknown, unknown)).hint, unknown[1]);
+	// The same code over a row: preparing succeeds.
+	const leaked = await run('select name::regclass from t', ['42P01', 'relation "alice" does not exist']);
+	assert.equal(leaked.hint, 'The database refused the query (SQLSTATE 42P01).');
+	assert.match(leaked.error, /alice/);
+	const raised = await run('select f(name) from t', ['42601', 'secret'], ['42601', 'another message']);
+	assert.equal(raised.hint, 'The database refused the query (SQLSTATE 42601).');
+	const invalid = ['22P02', 'invalid input syntax for type integer: "alice"'];
+	assert.equal((await run('select name::int from t', invalid, invalid)).hint, 'The database refused the query (SQLSTATE 22P02).');
+	assert.equal((await run('select 1', ['57014', 'secret'])).hint, 'The query took too long or was cancelled.');
 });
 
 test('a failed connection never names the server or the account', async () => {

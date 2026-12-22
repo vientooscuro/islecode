@@ -501,6 +501,7 @@ test('UserView source keeps the publish baseline tied to its object, editor and 
 		require(id) {
 			if (id === 'node:worker_threads') return { parentPort: port, workerData: { profile: { engine: 'ozma' } } };
 			if (id === './drivers') return { connect: async () => db };
+			if (id === './shared') return require('../shared');
 			return require(id);
 		},
 	});
@@ -796,6 +797,16 @@ test('a write on a production connection asks first, a read does not', async t =
 	assert.equal(messages.at(-1).type, 'cancelled');
 	assert.match(asked[0][0], /Shop/);
 	assert.match(asked[0][1], /delete from orders/);
+	// Reads run at once, whatever words they contain. A statement the check doubts asks.
+	const reads = ['select 1;', '-- pg_read_file\nselect \'delete\' as "update" from orders', 'with a as (select 1) select * from a',
+		'explain query plan select replace(note, \'a\', \'b\') from orders', 'select o.id, o.total from orders o where o.id in (1.5, .5)'];
+	const count = asked.length;
+	for (const text of reads) assert.equal(await reply({ type: 'query', text }), true, text);
+	assert.equal(asked.length, count);
+	for (const text of ['select 1.0into outfile', 'select readfile(\'x\') from orders', 'select :id', 'select 1; select 2']) {
+		assert.equal(await reply({ type: 'query', text }), false, text);
+		assert.match(asked.at(-1)[1], /select/);
+	}
 	answer = 'Run on Production';
 	assert.equal(await reply({ type: 'query', text: 'delete from orders' }), true);
 

@@ -5,7 +5,7 @@
 
 const { randomUUID } = require('node:crypto');
 const { refusal } = require('./readonly');
-const { sourceName } = require('./shared');
+const { sourceName, own } = require('./shared');
 
 const timeout = 45000;
 
@@ -22,7 +22,7 @@ function create({ current, canDispatch }) {
 	}
 
 	function abandon(agentId, error, worker) {
-		settle(agentId, { error });
+		settle(agentId, { error, hint: error });
 		worker.postMessage({ type: 'agentCancel', agentId });
 	}
 
@@ -41,7 +41,7 @@ function create({ current, canDispatch }) {
 		const schema = wanted?.schema || undefined;
 		const found = items.filter(i => i.name === name && (!schema || i.schema === schema));
 		const item = found.find(i => i.schema === 'public') ?? found[0];
-		if (!item) throw Error('Unknown object ' + (schema ? schema + '.' : '') + name + '. List the objects first.');
+		if (!item) throw own('Unknown object ' + (schema ? schema + '.' : '') + name + '. List the objects first.');
 		return item.schema ? { schema: item.schema, name: item.name } : { name: item.name };
 	}
 
@@ -96,9 +96,13 @@ function create({ current, canDispatch }) {
 		return { error: 'Unknown request.' };
 	}
 
+	// The host's own texts are safe to hint with. The worker's replies already decided.
+	const hinted = reply => reply.error && reply.hint === undefined ? { ...reply, hint: reply.error } : reply;
+
 	return {
-		handle: request => handle(request).catch(error => ({ error: error.message })),
-		reply: ({ agentId, ...reply }) => settle(agentId, reply),
+		handle: request => handle(request).then(hinted,
+			error => ({ error: error.message, hint: error.safe ? error.message : 'The request failed.' })),
+		reply: ({ agentId, ...reply }) => settle(agentId, reply.error && !reply.hint ? { ...reply, hint: 'The request failed.' } : reply),
 		// Returns whether the worker still has queries to stop.
 		reset(error) {
 			const busy = pending.size > 0;

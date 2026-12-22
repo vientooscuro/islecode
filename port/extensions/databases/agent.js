@@ -7,7 +7,7 @@
 const { execFile } = require('node:child_process');
 const { Worker } = require('node:worker_threads');
 const { checkStatement, checkFilter } = require('./readonly');
-const { pgTypes, mysqlType, mongoType, scrub } = require('./shared');
+const { pgTypes, mysqlType, mongoType, scrub, own, verify, hintOf } = require('./shared');
 
 const timeout = 30000;
 
@@ -20,7 +20,7 @@ function column(name, type, nullable, key, references) {
 // Connection errors name the host and the user, so none of their text is passed on.
 async function reach(connect) {
 	try { return await connect(); } catch (error) {
-		throw Error('Could not connect to the database.' + (/^\w+$/.test(error.code) ? ' (' + error.code + ')' : ''));
+		throw own('Could not connect to the database.' + (/^\w+$/.test(error.code) ? ' (' + error.code + ')' : ''));
 	}
 }
 
@@ -44,6 +44,7 @@ async function postgres(options, load) {
 		},
 		async query({ text, limit }) {
 			await client.query('BEGIN READ ONLY');
+			let failure;
 			try {
 				// Values stay as the server prints them: exact numbers, and dates without a time zone shift.
 				const cursor = client.query(new Cursor(text, [], { rowMode: 'array', types: { getTypeParser: () => value => value } }));
@@ -57,8 +58,11 @@ async function postgres(options, load) {
 					}
 				});
 				return { columns: fields.map(f => named(f.name, pgTypes[f.dataTypeID])), rows };
+			} catch (error) {
+				throw failure = error;
 			} finally {
 				await client.query('ROLLBACK').catch(() => { driver.dead = true; });
+				if (failure && !driver.dead) await verify('postgres', (...query) => client.query(...query), text, failure);
 			}
 		},
 		async cancel() {
@@ -105,6 +109,7 @@ async function mysql(options, load) {
 			// Stops the server from sending a whole table when the query has no limit of its own.
 			await run('SET SESSION sql_select_limit = ' + limit);
 			await run('START TRANSACTION READ ONLY');
+			let failure;
 			try {
 				return await new Promise((resolve, reject) => {
 					const result = { columns: [], rows: [] };
@@ -113,8 +118,11 @@ async function mysql(options, load) {
 						.on('result', row => { if (Array.isArray(row) && result.rows.length < limit) result.rows.push(row); })
 						.on('error', reject).on('end', () => resolve(result));
 				});
+			} catch (error) {
+				throw failure = error;
 			} finally {
 				await run('ROLLBACK').catch(() => { driver.dead = true; });
+				if (failure && !driver.dead) await verify('mysql', run, text, failure);
 			}
 		},
 		async cancel() {
@@ -169,9 +177,10 @@ async function mongo(p, password, load) {
 			});
 		},
 		async query({ text, item, limit }) {
-			if (!item) throw Error('Choose a collection first.');
-			const filter = BSON.EJSON.parse(text, { relaxed: false });
-			if (!filter || typeof filter !== 'object' || Array.isArray(filter)) throw Error('Expected a JSON object.');
+			if (!item) throw own('Choose a collection first.');
+			let filter;
+			try { filter = BSON.EJSON.parse(text, { relaxed: false }); } catch {}
+			if (!filter || typeof filter !== 'object' || Array.isArray(filter)) throw own('Expected a JSON object.');
 			checkFilter(filter);
 			const docs = await db.collection(item.name).find(filter, { maxTimeMS: timeout }).limit(limit).toArray();
 			const columns = [...new Set(docs.flatMap(Object.keys))];
@@ -206,11 +215,13 @@ function sqliteReader(db) {
 			return info(name).map(c => column(c.name, c.type, !Number(c.required) && !Number(c.pk), !!Number(c.pk), references.get(c.name)));
 		},
 		query({ text, limit }) {
-			const statement = db.prepare(text);
+			let statement;
+			// Preparing reads the schema and no rows, so its message is safe to pass on.
+			try { statement = db.prepare(text); } catch (error) { throw Object.assign(error, { safe: true }); }
 			let columns, types;
 			if (bun) {
 				columns = statement.columnNames;
-				if (new Set(columns).size !== columns.length) throw Error('Use distinct column aliases for SQLite results.');
+				if (new Set(columns).size !== columns.length) throw own('Use distinct column aliases for SQLite results.');
 			} else {
 				statement.setReadBigInts(true);
 				statement.setReturnArrays(true);
@@ -243,10 +254,10 @@ function sqlite({ path }) {
 			if (child === current) child = undefined;
 			try {
 				const reply = JSON.parse(stdout);
-				if (reply.error) reject(Error(reply.error));
+				if (reply.error) reject(Object.assign(Error(reply.error), { safe: reply.safe }));
 				else resolve(reply.result);
 			} catch {
-				reject(Error(error?.signal === 'SIGKILL' && !current.killed ? 'Time limit exceeded.' : 'The database could not be read.'));
+				reject(own(error?.signal === 'SIGKILL' && !current.killed ? 'Time limit exceeded.' : 'The database could not be read.'));
 			}
 		});
 		current.stdin.on('error', () => {});
@@ -268,7 +279,7 @@ function runSqlite() {
 				: new (require('node:sqlite').DatabaseSync)(path, { readOnly: true });
 			reply = { result: sqliteReader(db)[method](argument) };
 		} catch (error) {
-			reply = { error: String(error.message).replaceAll(path, '[hidden]') };
+			reply = { error: String(error.message).replaceAll(path, '[hidden]'), safe: error.safe };
 		}
 		process.stdout.write(JSON.stringify(reply), () => process.exit(0));
 	});
@@ -306,6 +317,8 @@ function create({ profile, password, ozmaPath, display, load = require }) {
 	let driver, running, queue = Promise.resolve();
 	const tasks = new Map();
 
+	const failed = message => ({ error: message, hint: message });
+
 	async function connection() {
 		if (driver?.dead) driver = undefined;
 		return driver ??= await open(profile, password, ozmaPath, load);
@@ -319,7 +332,7 @@ function create({ profile, password, ozmaPath, display, load = require }) {
 			return { items: described };
 		}
 		if (profile.engine !== 'mongodb') checkStatement(text, profile.engine);
-		if (profile.engine !== 'ozma' && args && Object.keys(args).length) throw Error('Arguments are supported for Ozma only.');
+		if (profile.engine !== 'ozma' && args && Object.keys(args).length) throw own('Arguments are supported for Ozma only.');
 		const db = await connection();
 		const start = Date.now();
 		// One row more than asked for tells whether the result was cut.
@@ -337,13 +350,15 @@ function create({ profile, password, ozmaPath, display, load = require }) {
 			// One connection, so one request at a time.
 			const reply = queue.then(async () => {
 				try {
-					if (task.cancelled) return { error: 'Cancelled.' };
+					if (task.cancelled) return failed('Cancelled.');
 					running = task;
 					const result = await run(request);
 					// MySQL can finish a killed query without an error.
-					return task.cancelled ? { error: 'Cancelled.' } : result;
+					return task.cancelled ? failed('Cancelled.') : result;
 				} catch (error) {
-					return { error: task.cancelled ? 'Cancelled.' : scrub(error, profile, password) };
+					if (task.cancelled) return failed('Cancelled.');
+					const message = scrub(error, profile, password);
+					return { error: message, hint: hintOf(error, message) };
 				} finally {
 					running = undefined;
 					tasks.delete(agentId);

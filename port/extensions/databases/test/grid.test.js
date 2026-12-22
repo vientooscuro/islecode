@@ -45,44 +45,18 @@ test('the layout windows columns and rows', () => {
 	assert.equal(logic.fitWidth([['1']], 0, 'a', undefined, 7), 64);
 });
 
-test('a reference finds its table, and a draft quotes no row value', () => {
+test('a reference finds its table, and a draft carries the hint of an error, not its text', () => {
 	const items = [{ kind: 'Action', schema: 'base', name: 'people' }, { kind: 'Entity', schema: 'base', name: 'people' }, { kind: 'Table', name: 'customers' }];
 	assert.equal(logic.findReference(items, 'base.people.id'), 1);
 	assert.equal(logic.findReference(items, 'customers.id'), 2);
 	assert.equal(logic.findReference(items, 'other.people.id'), -1);
 	const draft = logic.askDraft({ kind: 'error', object: 'public.users', query: 'insert into users(email) select "email" from staged',
-		error: 'Duplicate entry \'ann@example.test\' for column "email"' });
+		error: 'Duplicate entry \'ann@example.test\' for column "email"', hint: 'The database refused the query (error 1062).' });
 	assert.match(draft, /on public\.users failed/);
-	assert.match(draft, /Error: Duplicate entry …\n/);
+	assert.match(draft, /Error: The database refused the query \(error 1062\)\.\n/);
+	assert.match(logic.askDraft({ kind: 'error', query: 'select 1' }), /Error: The request failed\./);
 	assert.doesNotMatch(draft, /ann@example/);
 	assert.match(logic.askDraft({ kind: 'structure', object: 'public.users' }), /structure of public\.users/);
-});
-
-test('an error keeps its fixed part and loses row values, however they are quoted', () => {
-	const shown = (error, query = 'insert into t select * from staged') =>
-		logic.askDraft({ kind: 'error', query, error }).split('Error: ')[1].split('\n\nExplain')[0];
-	for (const [error, kept] of [
-		["Duplicate entry 'a'secret' for key 'PRIMARY'", 'Duplicate entry …'],
-		["Duplicate entry 'secret\nsecret' for key 'k'", 'Duplicate entry …'],
-		['duplicate key value violates unique constraint "users_email_key"\nDETAIL: Key (email)=(secret@y) already exists.',
-			'duplicate key value violates unique constraint … already exists.'],
-		['Key (email)=(secret@y) already exists.', 'Key (email)… already exists.'],
-		['Failing row contains (1, secret).', 'Failing row ….'],
-		['invalid input syntax for type integer: "se"cret"', 'invalid input syntax for type integer: …'],
-		['unterminated quoted string at or near "\'secret', 'unterminated quoted string at or near …'],
-		["Incorrect integer value: 'it's secret", 'Incorrect integer value: …'],
-		["Truncated value: 'secret' at row 1", 'Truncated value: … at row 1'],
-		["Truncated value: 'x' " + 'secret '.repeat(150), 'Truncated value: …'],
-	]) {
-		assert.equal(shown(error), kept);
-		assert.doesNotMatch(shown(error), /secret/);
-	}
-	// Pieces that pair up and come from the query stay, and so does a message without any.
-	assert.equal(shown('column "nope" does not exist', 'select "nope" from t'), 'column "nope" does not exist');
-	assert.equal(shown("Can't DROP 'idx'; check that it exists", 'alter table t drop index idx'), "Can't DROP 'idx'; check that it exists");
-	assert.equal(shown('division by zero'), 'division by zero');
-	// A value quoting a word of the query does not carry the rest of it through.
-	assert.equal(shown("Duplicate entry 'staged'secret'staged' for key", 'select * from staged'), 'Duplicate entry … for key');
 });
 
 test('the read-only refusal covers every engine', () => {

@@ -131,32 +131,12 @@
 		return items.findIndex(item => queryable(item) && (item.schema ? item.schema + '.' + item.name : item.name) === target);
 	}
 
-	// Drivers put row values into their messages: quoted, or as PostgreSQL's (column)=(value). A value
-	// can hold quotes and line breaks, so pairs cannot be trusted: everything from the first such mark
-	// to the last goes, unless each quote pairs up and repeats what the query itself says.
-	function redactError(error, query) {
-		// The apostrophe of "Can't" is not a quote. The replacement keeps every position.
-		const text = error.replace(/n't\b/g, 'n\u2019t');
-		const from = text.search(/["']|=\(|contains \(/);
-		if (from < 0) return error;
-		const count = mark => text.split(mark).length - 1;
-		const single = count('\''), double = count('"');
-		const pieces = [...text.matchAll(/(?<![\p{L}\p{N}_])(?:'([^'\n]*)'|"([^"\n]*)")(?![\p{L}\p{N}_])/gu)];
-		if (!/=\(|contains \(/.test(text) && pieces.length * 2 === single + double && pieces.every(m => query.includes(m[1] ?? m[2]))) return error;
-		const last = Math.max(text.lastIndexOf('\''), text.lastIndexOf('"'), text.lastIndexOf(')'));
-		// The value may run past the last mark: a quote without a partner, one inside a word, or a
-		// message the worker cut at its length limit.
-		const open = single % 2 || double % 2 || last <= from || /^[\p{L}\p{N}_]/u.test(text.slice(last + 1)) || error.length >= 1000;
-		const rest = open ? '' : error.slice(last + 1);
-		return error.slice(0, from) + '…' + rest;
-	}
-
-	// A draft never carries row values.
-	function askDraft({ kind, object, query = '', error = '' }) {
+	// A draft never carries row values: an error reaches it only as the hint the worker made.
+	function askDraft({ kind, object, query = '', hint = 'The request failed.' }) {
 		const subject = object ? ' on ' + object : '';
 		const code = query ? '\n\n```\n' + (query.length > 4000 ? query.slice(0, 4000) + '\n…' : query) + '\n```' : '';
 		if (kind === 'structure') return 'Explain the structure of ' + object + ' and how it relates to other tables.';
-		if (kind === 'error') return 'This query' + subject + ' failed:' + code + '\n\nError: ' + redactError(error, query) + '\n\nExplain why and suggest a fix.';
+		if (kind === 'error') return 'This query' + subject + ' failed:' + code + '\n\nError: ' + hint + '\n\nExplain why and suggest a fix.';
 		return 'Help me analyze the results of this query' + subject + ':' + code;
 	}
 

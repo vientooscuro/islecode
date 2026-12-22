@@ -408,12 +408,13 @@ function results(data) {
 }
 
 function ask(kind) {
-	api.postMessage({ type: 'ask', text: logic.askDraft({ kind, object: objectName(), query: lastQuery, error: failure }) });
+	api.postMessage({ type: 'ask', text: logic.askDraft({ kind, object: objectName(), query: lastQuery, hint: failure }) });
 }
 
-function showError(error) {
+function showError(error, hint) {
 	clearResults('');
-	failure = error;
+	// Only the hint may reach an AI provider; the full text stays on screen.
+	failure = hint || 'The request failed.';
 	message('The request failed. Check the query and run it again.', error, () => ask('error'));
 }
 
@@ -501,7 +502,7 @@ window.addEventListener('message', ({ data }) => {
 	notice(inWork ? '' : data.error);
 	if (inWork) {
 		objectView = 'data';
-		showError(data.error);
+		showError(data.error, data.hint);
 	}
 	if (data.type === 'cancelled' && !$('work').hidden) clearResults('Cancelled. Nothing was run.');
 	if (data.type === 'home') showHome(data);

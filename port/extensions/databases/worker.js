@@ -157,6 +157,8 @@ parentPort.on('message', async message => {
 		parentPort.postMessage(await handle(message));
 	} catch (error) {
 		const detail = String(error.message || 'Request failed');
-		parentPort.postMessage({ error: (password ? detail.replaceAll(password, '[hidden]') : detail).slice(0, 1000) });
+		const { scrub, hintOf } = require('./shared');
+		parentPort.postMessage({ error: (password ? detail.replaceAll(password, '[hidden]') : detail).slice(0, 1000),
+			hint: hintOf(error, scrub(error, profile, password)) });
 	}
 });
