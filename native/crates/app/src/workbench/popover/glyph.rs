@@ -108,8 +108,6 @@ fn command_area(id: &str) -> Option<&'static str> {
         ("editor.action.comment", "comment"),
         ("editor.action.insertSnippet", "symbol-snippet"),
         ("workbench.action.openSnippets", "symbol-snippet"),
-        ("editor.", "edit"),
-        ("cursor", "edit"),
         ("markdown.", "markdown"),
         ("emmet.", "code"),
         ("typescript.", "code"),
@@ -195,24 +193,31 @@ fn command_area(id: &str) -> Option<&'static str> {
         ("rscode.memoryGraph", "dashboard"),
         ("rscode.provenance", "sparkle"),
         ("rscode.simCamera", "device-mobile"),
-        ("workbench.action.", "layout"),
-        ("workbench.", "layout"),
     ];
     AREAS.iter().find(|(prefix, _)| id.starts_with(prefix)).map(|(_, icon)| *icon)
 }
 
-/// The icon of a command: its area, then what its id or its category names, and only then that it is an extension's.
+fn named(text: &str, table: &[(&str, &'static str)]) -> Option<&'static str> {
+    table.iter().find(|(word, _)| text.contains(word)).map(|(_, icon)| *icon)
+}
+
+/// The icon of a command: its area, then what its id names, the part of the app, what its id or its category hints at,
+/// and only then that it is an extension's.
 pub(super) fn command_icon(id: &str, label: &str) -> &'static str {
     const TOPICS: &[(&str, &str)] = &[
         ("debug", "debug-alt"),
         ("breakpoint", "debug-alt"),
-        ("test", "beaker"),
         ("terminal", "terminal"),
         ("notebook", "notebook"),
         ("agent", "sparkle"),
         ("copilot", "sparkle"),
         ("chat", "sparkle"),
         ("theme", "symbol-color"),
+    ];
+    const PARTS: &[(&str, &str)] = &[("editor.", "edit"), ("cursor", "edit"), ("workbench.", "layout")];
+    // Short words are parts of others in the ids of the app itself.
+    const HINTS: &[(&str, &str)] = &[
+        ("test", "beaker"),
         ("setting", "settings-gear"),
         ("format", "wand"),
         ("docker", "package"),
@@ -224,11 +229,16 @@ pub(super) fn command_icon(id: &str, label: &str) -> &'static str {
         ("run", "play"),
         ("log", "output"),
     ];
-    command_area(id).unwrap_or_else(|| {
-        let category = label.split_once(':').map_or("", |(category, _)| category);
-        let words = [id.to_ascii_lowercase(), category.to_ascii_lowercase()];
-        words.iter().find_map(|text| TOPICS.iter().find(|(topic, _)| text.contains(topic)).map(|(_, icon)| *icon)).unwrap_or("extensions")
-    })
+    if let Some(icon) = command_area(id) {
+        return icon;
+    }
+    let id = id.to_ascii_lowercase();
+    let part = || PARTS.iter().find(|(prefix, _)| id.starts_with(prefix)).map(|(_, icon)| *icon);
+    if let Some(icon) = named(&id, TOPICS).or_else(part).or_else(|| named(&id, HINTS)) {
+        return icon;
+    }
+    let category = label.split_once(':').map_or("", |(category, _)| category).to_ascii_lowercase();
+    named(&category, TOPICS).or_else(|| named(&category, HINTS)).unwrap_or("extensions")
 }
 
 /// Xcode's letters and color for a kind of symbol, by its codicon.
@@ -402,7 +412,7 @@ mod tests {
     fn a_command_has_the_icon_of_its_area() {
         let icon = |id| command_icon(id, "");
         assert_eq!(["git.checkout", "workbench.action.terminal.new", "editor.action.formatDocument", "editor.action.rename", "workbench.action.toggleSidebarVisibility"].map(icon), ["git-branch", "terminal", "wand", "edit", "layout"]);
-        assert_eq!(["extension.js-debug.addXHRBreakpoints", "rscode.affectedTests.run"].map(icon), ["debug-alt", "beaker"], "what it does before where it is from");
+        assert_eq!(["extension.js-debug.addXHRBreakpoints", "rscode.affectedTests.run", "workbench.action.createTerminalEditor"].map(icon), ["debug-alt", "beaker", "terminal"], "what it does before where it is from");
         assert_eq!((command_icon("vendor.start", "Docker: Start"), command_icon("vendor.start", "Vendor: Start")), ("package", "extensions"));
     }
 
