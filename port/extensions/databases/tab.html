@@ -1,0 +1,39 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<meta http-equiv="Content-Security-Policy" content="default-src 'none'; style-src 'nonce-$nonce'; script-src 'nonce-$nonce'">
+<style nonce="$nonce">$css
+#work { height:100vh }
+</style>
+</head>
+<body data-isle-design="$design">
+<div id="work">
+<section class="results" aria-label="Data">
+<header>
+<strong id="title"></strong>
+<span id="production" class="badge" hidden>Production</span>
+<div id="tabs" role="tablist" aria-label="Object details" hidden><button type="button" role="tab" id="tabData" aria-controls="dataPane">Data</button><button type="button" role="tab" id="tabStructure" aria-controls="structurePane">Structure</button></div>
+<small id="stats" role="status"></small>
+<span class="spacer"></span>
+<input type="search" id="filter" placeholder="Filter rows…" aria-label="Filter loaded rows" hidden>
+<button type="button" id="ask" hidden>Ask Agent</button>
+<button type="button" id="query" hidden>New Query</button>
+<button type="button" id="inspect" aria-pressed="false" aria-controls="inspector" hidden>Inspector</button>
+<button type="button" id="copy" title="Copy the rows shown as CSV" hidden>Copy CSV</button>
+<button type="button" id="refresh">Refresh</button>
+</header>
+<div id="dataPane">
+<div id="grid"></div>
+<div id="message"></div>
+<section id="inspector" aria-label="Cell inspector" hidden>
+<header><strong id="column"></strong><small id="columnType"></small><span class="spacer"></span><button type="button" id="copyValue">Copy</button><button type="button" id="closeInspector">Close</button></header>
+<pre id="value" tabindex="0"></pre>
+</section>
+</div>
+<div id="structurePane" role="tabpanel" aria-labelledby="tabStructure" tabindex="0" hidden></div>
+</section>
+</div>
+<script nonce="$nonce">$script</script>
+</body></html>
