@@ -67,7 +67,7 @@ impl fmt::Display for Error {
             Error::TooManyWrongCodes => "Too many incorrect verification codes. Sign in again later.",
             Error::TooManyCodesSent => "Apple sent too many verification codes. Enter the last one you received, or try again later.",
             Error::CodeNotSent => "Apple cannot send a verification code to this phone number now. Try another number, or try again later.",
-            Error::SecurityKeyRequired => "This Apple Account signs in with a security key, which RSCode does not support. Add an API key instead.",
+            Error::SecurityKeyRequired => "This Apple Account signs in with a security key, which this app does not support. Add an API key instead.",
             Error::UnsupportedVerification => "This Apple Account verifies sign-ins in a way this app does not support. Turn on two-factor authentication, or add an API key instead.",
             Error::NoAppStoreConnectAccess => "This Apple Account has no access to App Store Connect. It needs a team of the Apple Developer Program.",
             Error::SessionExpired => "The session expired. Sign in again.",
