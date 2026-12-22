@@ -1,7 +1,7 @@
 {
   "name": "databases",
   "displayName": "Databases",
-  "description": "Browse and query PostgreSQL, MySQL, MariaDB, MongoDB and SQLite.",
+  "description": "Browse and query PostgreSQL, MySQL, MariaDB, MongoDB, SQLite and OzmaDB.",
   "version": "1.5.0",
   "publisher": "rscode",
   "license": "LicenseRef-IsleCode-1.1",

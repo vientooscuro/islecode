@@ -62,7 +62,7 @@ The answer is a card with a table, a chart or a few large numbers. Switch betwee
 - Always: your question, the engine of each source, the names, types and keys of the tables the agent asks about, the queries, and the column names and row count of each result. If a query fails, the provider gets an explanation that holds no row values.
 - Only after you share: up to 100 rows of that result.
 - Never from IsleCode: the password, the host, the user name or the file path of a connection. The agent works with short names, db1 and db2.
-- The name of a connection is sent when your message contains it. The suggestion "Ask <name>" on the first screen of Agents writes that name into the draft, so edit the draft if the name is confidential.
+- The name of a connection is sent when your message contains it. The suggestion "Ask <name>" on the first screen of Agents writes a draft without it.
 
 Rows are not saved with the chat. A chat you reopen has the answer without its card.
 
