@@ -103,10 +103,10 @@ function Page() {
             className={`${rise} mt-2 max-w-[460px] text-lg/[1.4] tracking-[-0.014em] text-muted [animation-delay:120ms]`}
           >
             Keep your VS Code extensions, settings and shortcuts. In the{" "}
-            <a href={`${repo}/releases/tag/v1.151.0.4`} className="underline underline-offset-3">
-              RSCode 1.151.0.4 benchmark
+            <a href={`${repo}/releases/tag/v1.151.0.5`} className="underline underline-offset-3">
+              RSCode 1.151.0.5 benchmark
             </a>
-            , the editor was ready in <b className="font-medium text-fg">1.79 seconds</b> and used{" "}
+            , the editor was ready in <b className="font-medium text-fg">2.46 seconds</b> and used{" "}
             <b className="font-medium text-fg">about a fifth of VS Code's peak memory</b>.
           </p>
           <p className={`${rise} mt-8 flex flex-wrap gap-2.5 [animation-delay:180ms]`}>
@@ -169,9 +169,8 @@ function Page() {
             AI features, Microsoft services, telemetry and remote connections.
           </p>
           <p>
-            The downloads and benchmarks above are for upstream RSCode. IsleCode adds native agent
-            chats and database tools. It opens with the Glass theme, Islands layout and IntelliJ IDEA
-            shortcuts.{" "}
+            The downloads and benchmarks above are for upstream RSCode. IsleCode opens with the
+            Glass theme, Islands layout and IntelliJ IDEA shortcuts.{" "}
             <a href="https://islecode.dev/#download" className="underline underline-offset-3">
               Download IsleCode
             </a>{" "}
@@ -181,6 +180,19 @@ function Page() {
               className="underline underline-offset-3"
             >
               release notes
+            </a>
+            .
+          </p>
+          <p>
+            IsleCode adds native chats with Codex and Claude Code. In releases after 1.151.0.7 they
+            can query your databases: you approve each query and decide whether the rows are shared.
+            Agent Workspace, new in the same releases, helps you review changes, clean up worktrees
+            and check what agents may do.{" "}
+            <a
+              href="https://github.com/vientooscuro/islecode/blob/main/docs/agent-workspace.md"
+              className="underline underline-offset-3"
+            >
+              Read the guide
             </a>
             .
           </p>
