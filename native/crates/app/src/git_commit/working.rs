@@ -2,7 +2,7 @@
 
 use std::collections::HashSet;
 
-use super::{Change, CommitRequest, Committed, DiskVersion, GitCommand, GitError, Kind, Operation, Repository, Status, Temporary, io_error, nul_separated, push_entry, refused, selection::Session};
+use super::{Change, CommitRequest, Committed, DiskVersion, GitCommand, GitError, Kind, Operation, Repository, Status, Temporary, copy_index, io_error, nul_separated, push_entry, refused, selection::Session};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub enum ChangeSet {
@@ -135,7 +135,7 @@ impl Repository {
         let env = temporary.env()?;
         let run = |command: GitCommand| self.run(&command.env("GIT_INDEX_FILE", &env).env("GIT_OPTIONAL_LOCKS", "1"));
         if index.exists() {
-            std::fs::copy(&index, &temporary.0).map_err(io_error("Cannot copy the index"))?;
+            copy_index(&index, &temporary.0).map_err(io_error("Cannot copy the index"))?;
         } else {
             run(GitCommand::new(["read-tree", "--empty"]))?;
         }
