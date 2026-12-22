@@ -9,6 +9,7 @@ use serde_json::{Value, json};
 use super::Workbench;
 use crate::commands::Outcome;
 use super::panel::PanelView;
+use super::empty_state::{EmptyAction, EmptyState};
 use super::testing_filter::TestingFilter;
 use crate::editor::OpenEditor;
 use crate::menus::{MenuAction, MenuId, menu_group_actions};
@@ -446,6 +447,9 @@ impl Workbench {
             }
             actions = actions.child(self.testing_more_actions(cx));
         }
+        if !has_tests && self.islands_design() {
+            return super::view_panes::ViewPane { id: TESTING_VIEW, title: "Test Explorer".into(), description: None, actions: None, draws_more: false, show_actions: false, body: self.testing_empty(window, cx).into_any_element() };
+        }
         let mut body = div().id("testing-tree").debug_selector(|| "testing-tree".into()).track_focus(&self.testing_view.tree_focus).flex().flex_col();
         if !has_tests {
             // testing.contribution.ts `registerViewWelcomeContent` of the Test Explorer.
@@ -464,6 +468,25 @@ impl Workbench {
         let summary = has_tests.then(|| self.result_summary()).flatten();
         let body = div().flex_1().min_h_0().flex().flex_col().children(filter).children(summary).child(self.scrollable("testing-tree", Some(&self.testing_view.scroll), body, cx).flex_1()).into_any_element();
         super::view_panes::ViewPane { id: TESTING_VIEW, title: "Test Explorer".into(), description: None, actions: has_tests.then(|| actions.into_any_element()), draws_more: has_tests, show_actions: false, body }
+    }
+
+    /// The islands design's Testing without a test: the extensions' welcome, else what is missing.
+    pub(super) fn testing_empty(&self, window: &Window, cx: &mut Context<Self>) -> Div {
+        let body = div().track_focus(&self.testing_view.tree_focus).flex_1().min_h_0().flex().flex_col();
+        if let Some(welcome) = self.view_welcome("workbench.view.testing", window, cx) {
+            return body.child(self.scrollable("testing-tree", None, div().id("testing-tree").child(welcome), cx).flex_1());
+        }
+        let state = if self.testing.controllers.is_empty() {
+            EmptyState::new("testing-empty", "beaker", "No Test Extension", "Install one for your language to find and run tests here.").action(EmptyAction::command("Find Test Extensions", "testing.searchForTestExtension"))
+        } else {
+            let text = crate::nls::localize_key(Some("vs/workbench/contrib/testing/browser/testing.contribution#noTestProvidersRegistered"), "No tests have been found in this workspace yet.");
+            let state = EmptyState::new("testing-empty", "beaker", "No Tests", text);
+            match self.testing.controllers.values().any(|controller| controller.capabilities & super::testing_service::CAPABILITY_REFRESH != 0) {
+                true => state.action(EmptyAction::command("Refresh Tests", "testing.refreshTests")),
+                false => state,
+            }
+        };
+        body.child(self.empty_state(state, cx))
     }
 
     /// testingExplorerView.ts `ResultSummaryView` while no result exists: "No test results yet." in its 27px

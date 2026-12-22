@@ -129,7 +129,8 @@
 				{
 					"id": "rscode.appLog.view",
 					"name": "App Log",
-					"type": "webview"
+					"type": "webview",
+					"when": "rscode.xcode.active || rscode.environment.active || rscode.appLog.shown"
 				}
 			]
 		},

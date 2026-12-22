@@ -1,6 +1,6 @@
 # Frame Budget
 
-A panel next to Output that shows the stage times of each frame of a running app against a per-frame budget (33.3 ms at 30 fps by default), with a baseline to compare a change against and a Markdown report of a run.
+A panel next to Output that shows the stage times of each frame of a running app against a per-frame budget (33.3 ms at 30 fps by default), with a baseline to compare a change against and a Markdown report of a run. It shows in a workspace with an Xcode project or workspace, a Podfile or a Package.swift, and in any other once one of its commands runs or an app's output has a frame time.
 
 ## Sources
 

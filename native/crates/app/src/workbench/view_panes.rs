@@ -26,6 +26,8 @@ const XCODE_PROCESS: &str = "rscode.xcode.process";
 
 /// `--vscode-workbench-paneHeaderHeight` of the modern layout.
 pub const HEADER_SIZE: f32 = 28.;
+/// paneviewlet.css `h3.title` `min-width: 3ch`.
+const TITLE_MIN_WIDTH: f32 = 20.;
 /// paneview.ts: a vertical pane's default `minimumBodySize`.
 pub(super) const MINIMUM_BODY_SIZE: f32 = 120.;
 /// viewPaneContainer.ts `layout`: the modern layout's gap below the last pane of a panel, `FLOATING_PANEL_MARGIN`
@@ -914,13 +916,14 @@ impl Workbench {
                 .when(column, |header| header.child(self.icon(self.view_container_icon(id), 16., 16., foreground).flex_none().mt(px(4.)).debug_selector(move || format!("pane-icon-{id}"))))
                 .when(id == FILE_VIEW && !column, |header| header.children(self.islands_root_icon(expanded, foreground)))
                 // paneviewlet.css: the title ellipsizes to make room for the actions ("Gr..." beside Graph's).
-                .when(!column, |header| header.child(div().debug_selector(move || format!("pane-title-{id}")).map(|title| if island_root { title.flex_none().max_w(gpui::relative(0.7)) } else { title.min_w_0() }).overflow_hidden().text_ellipsis().whitespace_nowrap().text_size(px(12.)).font_weight(FontWeight::SEMIBOLD).child(self.view_header_text(&title, id == FILE_VIEW))))
-                // paneviewlet.css `.pane-header .description`: 10px after the title, normal weight, only while expanded.
+                .when(!column, |header| header.child(div().debug_selector(move || format!("pane-title-{id}")).map(|title| if island_root { title.flex_none().max_w(gpui::relative(0.7)) } else { title.min_w(px(TITLE_MIN_WIDTH)) }).overflow_hidden().text_ellipsis().whitespace_nowrap().text_size(px(12.)).font_weight(FontWeight::SEMIBOLD).child(self.view_header_text(&title, id == FILE_VIEW))))
+                // paneviewlet.css `.pane-header .description`: 10px after the title, normal weight, only while expanded; it
+                // gives way before the title (`flex-shrink: 100000`).
                 .when(id == OPEN_EDITORS_VIEW, |header| header.children(self.open_editors_dirty_badge(cx)))
                 .when(id == BREAKPOINTS_VIEW, |header| header.children(self.breakpoints_hint()))
                 .children(description.filter(|_| expanded).map(|description| {
                     let gap = if island_root { 6. } else { 10. };
-                    div().ml(px(gap)).when(island_root, |path| path.flex_1().min_w_0().text_ellipsis()).text_size(px(12.)).text_color(self.color("panelTitle.inactiveForeground")).overflow_hidden().whitespace_nowrap().child(description)
+                    div().debug_selector(move || format!("pane-description-{id}")).ml(px(gap)).min_w_0().text_ellipsis().map(|text| if island_root { text.flex_1() } else { text.flex_shrink(100000.) }).text_size(px(12.)).text_color(self.color("panelTitle.inactiveForeground")).overflow_hidden().whitespace_nowrap().child(description)
                 }))
                 .when(id == SCM_HISTORY_VIEW, |header| header.children(self.scm_graph_outdated_badge()))
                 .children(actions.map(|actions| {

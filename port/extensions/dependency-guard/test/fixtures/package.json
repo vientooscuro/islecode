@@ -1,0 +1,12 @@
+{
+	"name": "sample",
+	"dependencies": {
+		"react": "18.2.0",
+		"tiny-helper": "github:acme/tiny-helper",
+		"alias": "npm:lodash@^4.17.0"
+	},
+	"devDependencies": {
+		"local": "file:../outside",
+		"sibling": "workspace:*"
+	}
+}

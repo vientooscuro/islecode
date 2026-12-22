@@ -63,6 +63,7 @@ Before you write a helper, look for its home here. Each row is the one place the
 | Quick pick under a button, in the Islands design | `app/src/quick_input.rs::Popover`, drawn by `app/src/workbench/popover.rs::popover` |
 | Picture or initials of a commit's author | `app/src/workbench/avatars.rs::avatar_circle` |
 | Notification | `app/src/workbench/notifications_view.rs::notify`, `app/src/workbench/notifications_view.rs::notify_error`; Don't Show Again: `app/src/workbench/notifications_view.rs::NEVER_SHOW_AGAIN_COMMAND` |
+| What a view of the Islands design shows while it is empty | `app/src/workbench/empty_state.rs::empty_state` with `app/src/workbench/empty_state.rs::EmptyState` |
 | Message dialog | `app/src/dialog.rs::show_message_box` |
 | File open or save dialog | `app/src/workbench/file_dialogs.rs::show_open_dialog`, `app/src/workbench/file_dialogs.rs::show_save_dialog` |
 | Open an editor | `app/src/workbench.rs::open_file` |

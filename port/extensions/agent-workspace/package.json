@@ -1,0 +1,22 @@
+{
+	"name": "agent-workspace",
+	"displayName": "Agent Workspace",
+	"description": "One tool window for the setup and the leftovers of coding agents.",
+	"version": "1.0.0",
+	"publisher": "rscode",
+	"license": "LicenseRef-IsleCode-1.1",
+	"engines": {
+		"vscode": "^1.151.0"
+	},
+	"contributes": {
+		"viewsContainers": {
+			"activitybar": [
+				{
+					"id": "islecode-agent-workspace",
+					"title": "Agent Workspace",
+					"icon": "$(hubot)"
+				}
+			]
+		}
+	}
+}
