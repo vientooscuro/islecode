@@ -9,7 +9,7 @@ use crate::host_sync::{HostMessage, HostSync};
 use crate::menus::MenuAction;
 use DatabaseField as Field;
 
-const PANEL: &str = "rscode.databases";
+pub(super) const PANEL: &str = "rscode.databases";
 
 fn workspace(page: &Page) -> &Workspace {
     match &page.content {
@@ -24,13 +24,13 @@ impl Page {
     }
 }
 
-struct Fixture<'a> {
-    workbench: Entity<Workbench>,
-    cx: &'a mut VisualTestContext,
+pub(super) struct Fixture<'a> {
+    pub workbench: Entity<Workbench>,
+    pub cx: &'a mut VisualTestContext,
     host: Receiver<HostMessage>,
 }
 
-fn fixture(cx: &mut TestAppContext) -> Fixture<'_> {
+pub(super) fn fixture(cx: &mut TestAppContext) -> Fixture<'_> {
     let app_root = Path::new(env!("VSCODE_SRC")).to_path_buf();
     let themes = exthost::scan::scan_extension(&app_root.join("extensions/theme-defaults"), true).unwrap();
     let theme = crate::theme::load_theme(&[themes], "Dark Modern").unwrap();
@@ -44,18 +44,18 @@ fn fixture(cx: &mut TestAppContext) -> Fixture<'_> {
 }
 
 impl Fixture<'_> {
-    fn request(&mut self, method: &str, args: Vec<Value>) -> Outcome {
+    pub fn request(&mut self, method: &str, args: Vec<Value>) -> Outcome {
         self.workbench.update_in(self.cx, |workbench, window, cx| workbench.handle_webview_request(method, &args, window, cx))
     }
 
-    fn create(&mut self, extension: &str, handle: &str, view_type: &str) {
+    pub fn create(&mut self, extension: &str, handle: &str, view_type: &str) {
         let init = json!({ "title": "Databases", "panelOptions": { "retainContextWhenHidden": true }, "webviewOptions": {} });
         let args = vec![json!({ "id": { "value": extension, "_lower": extension } }), json!(handle), json!(view_type), init, json!({ "viewColumn": -1 })];
         drop(self.request("$createWebviewPanel", args));
         self.cx.run_until_parked();
     }
 
-    fn receive(&mut self, handle: &str, message: Value) -> bool {
+    pub fn receive(&mut self, handle: &str, message: Value) -> bool {
         let answer = self.request("$postMessage", vec![json!(handle), json!(message.to_string())]);
         self.cx.run_until_parked();
         matches!(answer, Outcome::Ready(Ok(Value::Bool(true))))
@@ -71,7 +71,7 @@ impl Fixture<'_> {
     }
 
     /// What the pages sent since the last call.
-    fn posted(&mut self) -> Vec<Value> {
+    pub fn posted(&mut self) -> Vec<Value> {
         self.cx.run_until_parked();
         let messages = self.host.try_iter().filter(|message| message.method == "$onMessage");
         messages.map(|message| {
@@ -80,24 +80,24 @@ impl Fixture<'_> {
         }).collect()
     }
 
-    fn page<R>(&mut self, read: impl FnOnce(&Page) -> R) -> R {
+    pub fn page<R>(&mut self, read: impl FnOnce(&Page) -> R) -> R {
         self.workbench.read_with(self.cx, |workbench, _| read(&workbench.database_pages.pages[0]))
     }
 
-    fn click(&mut self, selector: &'static str) {
+    pub fn click(&mut self, selector: &'static str) {
         self.cx.run_until_parked();
         let bounds = self.cx.debug_bounds(selector).unwrap_or_else(|| panic!("missing {selector}"));
         self.cx.simulate_click(bounds.center(), Modifiers::none());
         self.cx.run_until_parked();
     }
 
-    fn enter(&mut self, field: Field, text: &str) {
+    pub fn enter(&mut self, field: Field, text: &str) {
         self.click(field.selector());
         assert_eq!(self.focused(), Some(field));
         self.cx.simulate_input(text);
     }
 
-    fn focused(&mut self) -> Option<Field> {
+    pub fn focused(&mut self) -> Option<Field> {
         self.cx.run_until_parked();
         self.workbench.update_in(self.cx, |workbench, window, _| match workbench.focused_input(window) {
             Some(InputId::Database(_, field)) => Some(field),
@@ -105,13 +105,13 @@ impl Fixture<'_> {
         })
     }
 
-    fn shown(&mut self, selector: &'static str) -> bool {
+    pub fn shown(&mut self, selector: &'static str) -> bool {
         self.cx.run_until_parked();
         self.cx.debug_bounds(selector).is_some()
     }
 }
 
-fn connection(id: &str, engine: &str) -> Value {
+pub(super) fn connection(id: &str, engine: &str) -> Value {
     json!({ "id": id, "engine": engine, "name": id, "location": "db.example:5432", "production": false, "remember": false })
 }
 

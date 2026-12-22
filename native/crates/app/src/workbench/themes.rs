@@ -393,6 +393,7 @@ impl Workbench {
         self.settings_editor.theme_changed();
         self.agent_chat.theme_changed();
         self.recolor_ozma_input();
+        self.recolor_database_editors();
         self.restyle_webviews();
     }
 

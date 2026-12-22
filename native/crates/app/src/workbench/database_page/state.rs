@@ -21,6 +21,7 @@ pub(super) const STRUCTURE_HEADERS: [&str; 5] = ["Column", "Type", "Nullable", "
 const CARD_PAGE: usize = 20;
 const REQUEST_FAILED: &str = "The request failed.";
 const NO_MATCHING_ROW: &str = "No loaded row matches the filter. Change or clear it.";
+const LOST_OBJECTS: &str = "Some drafts belong to objects that are no longer in the catalog. Their text is under Restore Draft while no object is selected.";
 const LOADED_ROWS_ONLY: &str = "Sorting and filtering cover the loaded rows only.";
 
 #[derive(Clone, PartialEq)]
@@ -354,6 +355,8 @@ impl MenuEntry {
 /// What `Workspace::pick` does for a menu entry.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub(super) enum MenuAction {
+    /// The query editor's language.
+    Mode(Mode),
     Switch(String),
     Connect { id: String, name: String },
     Home { form: bool },
@@ -589,6 +592,23 @@ struct ObjectKey {
     name: String,
 }
 
+impl ObjectKey {
+    fn of(value: &Value) -> Self {
+        let Item { kind, schema, name } = Item::of(value);
+        Self { kind: kind.to_owned(), id: value["id"].to_string(), schema: schema.to_owned(), name: name.to_owned() }
+    }
+
+    /// The same object in a later catalog, else one of its kind and name: a server can give it a new id.
+    fn find(&self, items: &[Value]) -> Option<usize> {
+        let named = |value: &&Value| {
+            let Item { kind, schema, name } = Item::of(value);
+            (kind, schema, name) == (self.kind.as_str(), self.schema.as_str(), self.name.as_str())
+        };
+        let exact = items.iter().position(|value| named(&value) && value["id"].to_string() == self.id);
+        exact.or_else(|| items.iter().position(|value| named(&value)))
+    }
+}
+
 /// What a draft belongs to: a mode, and the object where the text is the object's own.
 #[derive(Clone, Debug, PartialEq, Eq, Hash)]
 struct DraftKey {
@@ -621,6 +641,38 @@ impl<'a> Item<'a> {
     fn is_code(self) -> bool {
         matches!(self.kind, "Action" | "Trigger" | "Module")
     }
+}
+
+/// The texts of one session that outlive its extension host, for the next session of the same connection. A result, a
+/// secret and the revision of a source are never kept: the source may have changed, so publishing needs a fresh one.
+pub(super) struct Kept {
+    engine: Engine,
+    name: String,
+    location: String,
+    mode: Mode,
+    object: Option<ObjectKey>,
+    drafts: Vec<(DraftKey, String)>,
+    replaced: Vec<(DraftKey, String)>,
+    last_preview: Option<String>,
+}
+
+impl Kept {
+    /// Takes the first one of the connection whose session `message` brings to the screen.
+    pub(super) fn claim(all: &mut Vec<Self>, message: &Value) -> Option<Self> {
+        if all.is_empty() || message["type"] != "catalog" || message["show"] != true {
+            return None;
+        }
+        let id = message["session"].as_str()?;
+        let connection = Profile::list(&message["sessions"])?.into_iter().find(|profile| profile.id == id)?;
+        let at = all.iter().position(|kept| (kept.engine, &kept.name, &kept.location) == (connection.engine, &connection.name, &connection.location))?;
+        Some(all.remove(at))
+    }
+}
+
+/// Nobody misses it: an empty text, or the empty object the editor starts with.
+fn is_blank(mode: Mode, text: &str) -> bool {
+    let text = text.trim();
+    text.is_empty() || text == "{}" && matches!(mode, Mode::Filter | Mode::View)
 }
 
 /// Objects of one schema and kind. `items` are positions in `Session::items`.
@@ -816,6 +868,8 @@ pub(super) struct Session {
     pub(super) id: String,
     pub(super) engine: Engine,
     pub(super) name: String,
+    /// As the roster had it when the session came.
+    location: String,
     pub(super) production: bool,
     pub(super) index: Option<usize>,
     pub(super) mode: Mode,
@@ -857,6 +911,7 @@ impl Session {
             id: id.to_owned(),
             engine,
             name: String::new(),
+            location: String::new(),
             production: false,
             index: None,
             mode: engine.modes()[0],
@@ -982,6 +1037,12 @@ impl Session {
             validate: self.mode == Mode::FunQl,
             run: if self.mode == Mode::JavaScript { "Check" } else { "▶ Run" },
         }
+    }
+
+    /// The languages of the query editor.
+    pub(super) fn mode_menu(&self) -> Vec<MenuEntry> {
+        let entry = |&mode: &Mode| MenuEntry::Item { title: mode.label(self.engine).into(), action: MenuAction::Mode(mode), checked: Some(mode == self.mode), detail: None, production: false };
+        self.engine.modes().iter().map(entry).collect()
     }
 
     pub(super) fn results_bar(&self, askable: bool) -> ResultsBar {
@@ -1119,10 +1180,7 @@ impl Session {
             Mode::FunQl => self.selected().is_some_and(|item| item.kind == "View"),
             Mode::Sql => false,
         };
-        let object = self.index.filter(|_| scoped).and_then(|index| self.items.get(index)).map(|value| {
-            let Item { kind, schema, name } = Item::of(value);
-            ObjectKey { kind: kind.to_owned(), id: value["id"].to_string(), schema: schema.to_owned(), name: name.to_owned() }
-        });
+        let object = self.index.filter(|_| scoped).and_then(|index| self.items.get(index)).map(ObjectKey::of);
         DraftKey { mode, object }
     }
 
@@ -1365,6 +1423,66 @@ impl Session {
         out.effects.push(Effect::Ask { session: Some(self.id.clone()), kind, object: self.object_name(), query: self.last_query.clone(), hint: self.failure.clone() });
     }
 
+    /// What a restart of the extension host must not lose; `connection` is the session's entry in the roster.
+    fn keep(mut self, connection: Option<&Profile>) -> Option<Kept> {
+        let key = self.draft_key.take().unwrap_or_else(|| self.key(self.mode));
+        if !self.text.is_empty() || self.drafts.contains_key(&key) {
+            self.drafts.insert(key, mem::take(&mut self.text));
+        }
+        let object = self.index.and_then(|index| self.items.get(index)).map(ObjectKey::of);
+        let (name, location) = connection.map_or((self.name, self.location), |profile| (profile.name.clone(), profile.location.clone()));
+        let kept = Kept {
+            engine: self.engine,
+            name,
+            location,
+            mode: self.mode,
+            object,
+            drafts: self.drafts.into_iter().collect(),
+            replaced: self.replaced.into_iter().map(|(key, (text, _))| (key, text)).collect(),
+            last_preview: self.last_preview,
+        };
+        let filled = kept.drafts.iter().chain(&kept.replaced).any(|(key, text)| !is_blank(key.mode, text));
+        filled.then_some(kept)
+    }
+
+    /// Takes the texts back before the first catalog, whose `items` these are. Answers the object that was selected,
+    /// and whether a text lost its object: those wait under Restore Draft of their mode without an object.
+    fn resume(&mut self, kept: Kept, items: &[Value]) -> (Option<usize>, bool) {
+        self.mode = kept.mode;
+        self.last_preview = kept.last_preview;
+        let place = |key: &DraftKey| match &key.object {
+            None => Some(key.clone()),
+            Some(object) => object.find(items).map(|index| DraftKey { mode: key.mode, object: Some(ObjectKey::of(&items[index])) }),
+        };
+        let mut lost = Vec::new();
+        for (key, text) in kept.drafts {
+            match place(&key).filter(|key| !self.drafts.contains_key(key)) {
+                Some(key) => drop(self.drafts.insert(key, text)),
+                None => lost.push((key, text)),
+            }
+        }
+        for (key, text) in kept.replaced {
+            match place(&key).filter(|key| !self.replaced.contains_key(key)) {
+                Some(key) => drop(self.replaced.insert(key, (text, None))),
+                None => lost.push((key, text)),
+            }
+        }
+        lost.retain(|(key, text)| !is_blank(key.mode, text));
+        lost.sort_by(|(a, _), (b, _)| {
+            let name = |key: &DraftKey| key.object.as_ref().map(|object| (object.schema.clone(), object.name.clone()));
+            name(a).cmp(&name(b))
+        });
+        let any_lost = !lost.is_empty();
+        for (key, text) in lost {
+            let (waiting, _) = self.replaced.entry(DraftKey { mode: key.mode, object: None }).or_default();
+            if !waiting.is_empty() {
+                waiting.push_str("\n\n");
+            }
+            waiting.push_str(&text);
+        }
+        (kept.object.and_then(|object| object.find(items)), any_lost)
+    }
+
     /// The session leaves the screen: what only the screen had goes.
     fn hide(&mut self) {
         self.note = None;
@@ -1397,6 +1515,8 @@ pub(super) struct Workspace {
     sessions: HashMap<String, Session>,
     /// Messages for a session whose catalog did not come yet.
     inbox: HashMap<String, Vec<Value>>,
+    /// For the session of the next catalog.
+    resumed: Option<Kept>,
 }
 
 impl Workspace {
@@ -1547,9 +1667,21 @@ impl Workspace {
         self.connecting = None;
         let mut out = Out::default();
         let mut session = Session::new(id, engine);
+        let connection = message["sessions"].as_array().and_then(|sessions| sessions.iter().find(|profile| profile["id"] == id));
+        session.location = connection.map(|profile| string(&profile["location"])).unwrap_or_default();
+        let items = message["items"].as_array().map(Vec::as_slice).unwrap_or_default();
+        let resumed = self.resumed.take().map(|kept| session.resume(kept, items));
         session.receive(message, &mut out);
+        // A draft that came with the catalog has chosen its own object and mode.
+        if let Some((Some(index), _)) = resumed.filter(|_| !message["draft"].is_object()) {
+            session.index = Some(index);
+            session.change_mode(session.mode, None, &mut out);
+        }
         for queued in self.inbox.remove(id).unwrap_or_default() {
             session.receive(&queued, &mut out);
+        }
+        if resumed.is_some_and(|(_, lost)| lost) {
+            out.notice = Some(LOST_OBJECTS);
         }
         self.sessions.insert(id.to_owned(), session);
         self.shown = Some(id.to_owned());
@@ -1625,6 +1757,25 @@ impl Workspace {
         effects
     }
 
+    /// Takes the texts of the sessions out as their extension host stops, in the order of the roster. `text` is that of
+    /// the query editor.
+    pub(super) fn keep(&mut self, text: &str) -> Vec<Kept> {
+        self.hide_session(text);
+        let mut kept = Vec::new();
+        for profile in &self.roster.sessions {
+            kept.extend(self.sessions.remove(&profile.id).and_then(|session| session.keep(Some(profile))));
+        }
+        let mut ended: Vec<Session> = mem::take(&mut self.sessions).into_values().collect();
+        ended.sort_by(|a, b| a.id.cmp(&b.id));
+        kept.extend(ended.into_iter().filter_map(|session| session.keep(None)));
+        kept
+    }
+
+    /// The session of the catalog that comes next continues with these texts.
+    pub(super) fn resume(&mut self, kept: Kept) {
+        self.resumed = Some(kept);
+    }
+
     // The home screen's actions.
 
     pub(super) fn choose(&mut self, engine: Engine) -> Vec<Effect> {
@@ -1681,6 +1832,7 @@ impl Workspace {
 
     pub(super) fn pick(&mut self, action: MenuAction, text: &str) -> Vec<Effect> {
         match action {
+            MenuAction::Mode(mode) => self.change_mode(mode, text),
             MenuAction::Switch(id) => self.switch_to(&id, text),
             MenuAction::Connect { id, name } => {
                 self.notice = None;

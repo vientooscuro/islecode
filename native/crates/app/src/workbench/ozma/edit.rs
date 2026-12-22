@@ -4,7 +4,7 @@ pub(super) mod input;
 mod note;
 mod picker;
 mod select;
-mod source;
+pub(super) mod source;
 pub(super) use select::Selection;
 
 pub(super) use calendar::Calendar;

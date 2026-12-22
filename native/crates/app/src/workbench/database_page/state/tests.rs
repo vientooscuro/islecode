@@ -690,3 +690,124 @@ fn a_tab_reads_its_structure_when_it_is_first_shown() {
     assert_eq!(tab.query(), [Effect::Post(json!({ "type": "query" }))]);
     assert_eq!(tab.copy_value(None), [Effect::Post(json!({ "type": "copy", "text": "" }))]);
 }
+
+/// The connection logs in again on a new page: its session has a new id.
+fn reconnect(kept: &mut Vec<Kept>, message: Value) -> Page {
+    let mut page = Page::default();
+    if let Some(kept) = Kept::claim(kept, &message) {
+        page.state.resume(kept);
+    }
+    page.get(message);
+    page
+}
+
+fn renamed(mut message: Value, id: &str) -> Value {
+    message["session"] = json!(id);
+    message["sessions"][0]["id"] = json!(id);
+    message
+}
+
+#[test]
+fn a_restart_keeps_the_drafts_of_a_connection() {
+    let mut page = ozma();
+    page.mode(Mode::Sql);
+    page.editor = "select typed".into();
+    page.open(VIEW).get(result(1, json!({})));
+    page.editor = "{\"id\": 4}".into();
+    let mut kept = page.state.keep(&page.editor);
+    assert_eq!(kept.len(), 1);
+    assert!(page.state.session().is_none());
+
+    // The catalog moved, and the view has a new id.
+    let items = json!([{ "kind": "View", "schema": "usr", "name": "board", "id": 70 }, { "kind": "Entity", "schema": "usr", "name": "orders" }]);
+    let mut page = reconnect(&mut kept, renamed(catalog("a", "ozma", items.clone(), &["a"]), "new"));
+    assert!(kept.is_empty(), "the copy is given once");
+    assert_eq!((page.work().mode, page.work().index, page.editor.as_str()), (Mode::View, Some(0), "{\"id\": 4}"));
+    assert!(page.posted().is_empty() && page.state.notice.is_none());
+    page.get(result(1, json!({ "session": "new", "preview": true, "text": "select preview" })));
+    assert_eq!(page.editor, "{\"id\": 4}", "a preview does not take its place");
+    page.mode(Mode::Sql);
+    assert_eq!(page.editor, "select typed");
+    let page = reconnect(&mut kept, catalog("a", "ozma", items, &["a"]));
+    assert_eq!(page.editor, "");
+}
+
+#[test]
+fn only_the_same_connection_gets_the_drafts_and_twins_get_theirs_in_order() {
+    let mut page = sql();
+    page.editor = "first".into();
+    page.get(catalog("b", "postgres", tables(), &["a", "b"]));
+    page.editor = "second".into();
+    let mut kept = page.state.keep(&page.editor);
+    kept[1].name = "a".into();
+    let mut other = catalog("a", "postgres", tables(), &["a"]);
+    other["sessions"][0]["location"] = json!("elsewhere");
+    assert_eq!(reconnect(&mut kept, other).editor, "");
+    assert_eq!(reconnect(&mut kept, catalog("a", "mysql", tables(), &["a"])).editor, "");
+    let mut hidden = catalog("a", "postgres", tables(), &["a"]);
+    hidden["show"] = json!(false);
+    assert!(Kept::claim(&mut kept, &hidden).is_none());
+    assert_eq!(kept.len(), 2);
+    let back = |kept: &mut Vec<Kept>, id| reconnect(kept, renamed(catalog("a", "postgres", tables(), &["a"]), id)).editor;
+    assert_eq!([back(&mut kept, "x"), back(&mut kept, "y")], ["first", "second"]);
+}
+
+#[test]
+fn an_edited_source_comes_back_without_its_revision() {
+    let mut page = ozma();
+    page.get(json!({ "type": "source", "session": "a", "index": 1, "text": "select theirs", "revision": "r1" }));
+    page.editor = "select mine".into();
+    assert!(page.work().editor_bar().publish);
+    let mut kept = page.state.keep(&page.editor);
+    let items = json!([{ "kind": "View", "schema": "usr", "name": "board", "id": 7 }]);
+    let mut page = reconnect(&mut kept, catalog("a", "ozma", items, &["a"]));
+    assert_eq!((page.work().mode, page.editor.as_str()), (Mode::FunQl, "select mine"));
+    assert_eq!((page.work().editor_bar().publish, page.work().editor_bar().source), (false, Some("Edit Source")));
+    page.act(|state, text| state.source(text)).get(json!({ "type": "source", "session": "a", "index": 0, "text": "select newer", "revision": "r2" }));
+    assert_eq!(page.editor, "select newer");
+    assert!(page.work().editor_bar().publish && page.work().editor_bar().restore);
+    page.act(|state, text| state.restore_draft(text));
+    assert_eq!(page.editor, "select mine");
+}
+
+#[test]
+fn the_text_of_an_object_that_is_gone_waits_under_restore_draft() {
+    let mut page = ozma();
+    page.get(json!({ "type": "source", "session": "a", "index": 2, "text": "code", "revision": "r1" }));
+    page.editor = "my code".into();
+    let mut kept = page.state.keep(&page.editor);
+    let mut page = reconnect(&mut kept, catalog("a", "ozma", json!([{ "kind": "Entity", "schema": "usr", "name": "orders" }]), &["a"]));
+    assert_eq!((page.work().mode, page.work().index, page.editor.as_str()), (Mode::JavaScript, None, ""));
+    assert_eq!(page.state.notice.as_deref(), Some(LOST_OBJECTS));
+    assert!(page.work().editor_bar().restore);
+    page.act(|state, text| state.restore_draft(text));
+    assert_eq!(page.editor, "my code");
+}
+
+#[test]
+fn a_restart_keeps_no_result_and_nothing_of_an_untouched_session() {
+    let mut page = ozma();
+    page.open(VIEW).get(result(3, json!({})));
+    assert!(page.state.keep(&page.editor).is_empty(), "the editor's own empty object is nobody's text");
+    let mut page = sql();
+    page.open(0).get(result(3, json!({ "preview": true, "text": "select preview" })));
+    let mut kept = page.state.keep(&page.editor);
+    let mut page = reconnect(&mut kept, catalog("a", "postgres", tables(), &["a"]));
+    assert!(page.work().result.is_none() && page.work().index == Some(0));
+    // An untouched preview still gives way to the next one.
+    page.open(1).get(result(1, json!({ "preview": true, "text": "select other" })));
+    assert_eq!(page.editor, "select other");
+}
+
+#[test]
+fn a_draft_that_comes_with_the_catalog_leaves_the_kept_text_under_restore() {
+    let mut page = sql();
+    page.editor = "typed".into();
+    let mut kept = page.state.keep(&page.editor);
+    let mut message = catalog("a", "postgres", tables(), &["a"]);
+    message["draft"] = json!({ "index": 1, "mode": "sql", "text": "from a file" });
+    let mut page = reconnect(&mut kept, message);
+    assert_eq!((page.work().index, page.editor.as_str()), (Some(1), "from a file"));
+    page.act(|state, text| state.restore_draft(text));
+    assert_eq!(page.editor, "typed");
+}

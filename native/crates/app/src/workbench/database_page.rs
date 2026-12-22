@@ -1,17 +1,21 @@
 //! The pages of the Databases extension, drawn by GPUI. The extension's webview panel owns the tab (`webview_panels.rs`)
 //! and talks to the page in the JSON messages the HTML page had. No webview is made for it.
 
+mod editor;
 #[allow(dead_code, reason = "the results section is not drawn yet")]
 mod grid;
 mod home;
 #[allow(dead_code, reason = "the results section is not drawn yet")]
 mod logic;
 mod object_tab;
-#[allow(dead_code, reason = "the workspace and the object tabs that draw most of it are placeholders")]
+mod results;
+#[allow(dead_code, reason = "the results section and the object tabs are placeholders")]
 mod state;
 #[cfg(test)]
 mod tests;
 mod work;
+#[cfg(test)]
+mod work_tests;
 
 use std::cell::Cell;
 use std::collections::HashMap;
@@ -28,7 +32,9 @@ use crate::editor::OpenEditor;
 use crate::input_box::InputBox;
 use crate::menus::MenuAction;
 use crate::theme::color_mix;
-use state::{Effect, Field, FormValues, MenuEntry, ObjectTab, Screen, Workspace};
+use results::Results;
+use state::{Effect, Field, FormValues, Kept, MenuEntry, ObjectTab, Screen, Workspace};
+use work::Work;
 
 const EXTENSIONS: [&str; 2] = ["rscode.databases", "rscode.ozma"];
 /// The width below which the page takes its narrow layout.
@@ -71,11 +77,14 @@ pub enum DatabaseField {
     Password,
     TreeFilter,
     RowFilter,
+    /// The query editor.
+    Query,
 }
 
 impl DatabaseField {
-    const ALL: [Self; 11] = [Self::Name, Self::Host, Self::Port, Self::Database, Self::User, Self::AuthSource, Self::Secret, Self::UserName, Self::Password, Self::TreeFilter, Self::RowFilter];
-    const FILTERS: [Self; 2] = [Self::TreeFilter, Self::RowFilter];
+    const ALL: [Self; 12] = [Self::Name, Self::Host, Self::Port, Self::Database, Self::User, Self::AuthSource, Self::Secret, Self::UserName, Self::Password, Self::TreeFilter, Self::RowFilter, Self::Query];
+    /// Outside of the connection form.
+    const WORK: [Self; 3] = [Self::TreeFilter, Self::RowFilter, Self::Query];
 
     fn is_secret(self) -> bool {
         matches!(self, Self::Secret | Self::Password)
@@ -94,6 +103,7 @@ impl DatabaseField {
             Self::Password => "database-password",
             Self::TreeFilter => "database-tree-filter",
             Self::RowFilter => "database-row-filter",
+            Self::Query => "database-query",
         }
     }
 }
@@ -159,6 +169,8 @@ pub(super) struct Page {
     new_focus: FocusHandle,
     /// The home screen's.
     scroll: ScrollHandle,
+    work: Work,
+    results: Results,
     /// Measured by the last frame.
     width: Rc<Cell<f32>>,
 }
@@ -181,6 +193,8 @@ impl Page {
             }),
             new_focus: cx.focus_handle().tab_stop(true),
             scroll: ScrollHandle::new(),
+            work: Work::new(cx),
+            results: Results::default(),
             width: Rc::new(Cell::new(f32::MAX)),
         }
     }
@@ -205,7 +219,12 @@ impl Page {
                 Content::Panel(workspace) => match workspace.screen() {
                     Screen::Starting => false,
                     Screen::Home => !workspace.home_busy && workspace.form.open && workspace.form.fields().iter().any(|spec| DatabaseField::from(spec.field) == field),
-                    Screen::Work(_) => DatabaseField::FILTERS.contains(&field),
+                    // A narrow page shows the explorer or the query.
+                    Screen::Work(session) => match field {
+                        DatabaseField::TreeFilter => !session.folded,
+                        DatabaseField::RowFilter | DatabaseField::Query => session.folded || !self.narrow(),
+                        _ => false,
+                    },
                 },
             }
     }
@@ -214,7 +233,7 @@ impl Page {
     fn reset_form(&mut self, all: bool) {
         self.wipe_secrets();
         let Page { content: Content::Panel(workspace), inputs, .. } = self else { return };
-        for field in DatabaseField::ALL.into_iter().filter(|field| !field.is_secret() && !DatabaseField::FILTERS.contains(field)) {
+        for field in DatabaseField::ALL.into_iter().filter(|field| !field.is_secret() && !DatabaseField::WORK.contains(field)) {
             if all || !matches!(field, DatabaseField::Name | DatabaseField::AuthSource) {
                 let value = workspace.form.fields().iter().find(|spec| DatabaseField::from(spec.field) == field).map_or("", |spec| spec.value);
                 inputs[field as usize].input = InputBox::default();
@@ -274,6 +293,8 @@ impl Drop for Page {
 pub struct Pages {
     pages: Vec<Page>,
     next: u32,
+    /// The texts of the sessions of a stopped extension host, until their connections are back. In memory only.
+    kept: Vec<Kept>,
 }
 
 impl Pages {
@@ -370,8 +391,14 @@ impl Workbench {
         let Some(page) = self.database_pages.get(id) else { return false };
         let Ok(message) = serde_json::from_str::<Value>(text) else { return false };
         let text = self.database_editor_text(page);
+        let kept = Kept::claim(&mut self.database_pages.kept, &message);
         self.act_in_database_page(id, window, cx, |page| match &mut page.content {
-            Content::Panel(workspace) => workspace.receive(&message, &text),
+            Content::Panel(workspace) => {
+                if let Some(kept) = kept {
+                    workspace.resume(kept);
+                }
+                workspace.receive(&message, &text)
+            }
             Content::Tab(tab) => tab.receive(&message),
         });
         true
@@ -387,7 +414,7 @@ impl Workbench {
             self.apply_database_effect(id, effect, window, cx);
         }
         // What had the focus went with its screen.
-        if moved && focused && self.database_pages.get(id).is_some_and(|page| !page.inputs.iter().any(|input| input.focus.is_focused(window))) {
+        if moved && focused && self.database_pages.get(id).is_some_and(|page| !DatabaseField::ALL.into_iter().any(|field| page.accepts(field) && page.input(field).focus.is_focused(window))) {
             self.focus_database_page(id, window, cx);
         }
         cx.notify();
@@ -426,6 +453,11 @@ impl Workbench {
 
     /// The menu of `entries`, its right edge at that of `anchor`.
     fn show_database_menu(&mut self, id: PageId, entries: Vec<MenuEntry>, anchor: Bounds<Pixels>, window: &mut Window, cx: &mut Context<Self>) {
+        self.show_database_menu_at(id, entries, anchor, false, window, cx);
+    }
+
+    /// `start` puts the menu's left edge at that of `anchor`.
+    fn show_database_menu_at(&mut self, id: PageId, entries: Vec<MenuEntry>, anchor: Bounds<Pixels>, start: bool, window: &mut Window, cx: &mut Context<Self>) {
         let mut runs: HashMap<String, ItemRun> = HashMap::new();
         let mut actions = Vec::with_capacity(entries.len());
         for entry in entries {
@@ -444,7 +476,10 @@ impl Workbench {
                 }
             });
         }
-        self.show_dropdown_menu_actions(actions, &Default::default(), anchor, Vec::new(), window, cx);
+        match start {
+            true => self.show_context_menu_actions(actions, &Default::default(), anchor, Vec::new(), window, cx),
+            false => self.show_dropdown_menu_actions(actions, &Default::default(), anchor, Vec::new(), window, cx),
+        }
         if let Some(menu) = &mut self.context_menu {
             menu.item_runs = runs;
         }
@@ -489,6 +524,7 @@ impl Workbench {
 
     /// Trust is gone: the pages forget what they showed, and ask again if it comes back.
     pub(super) fn revoke_database_trust(&mut self) {
+        self.database_pages.kept.clear();
         for page in &mut self.database_pages.pages {
             page.wipe_secrets();
             page.content = Content::new(page.kind);
@@ -496,10 +532,18 @@ impl Workbench {
         }
     }
 
-    /// The host that answers the pages is gone, and a new one does not know their panels.
+    /// The host that answers the pages is gone, and a new one does not know their panels. What was typed waits for the
+    /// connections to come back.
     pub(super) fn close_database_pages(&mut self, cx: &mut Context<Self>) {
         if self.database_pages.pages.is_empty() {
             return;
+        }
+        for index in 0..self.database_pages.pages.len() {
+            let text = self.database_editor_text(&self.database_pages.pages[index]);
+            if let Content::Panel(workspace) = &mut self.database_pages.pages[index].content {
+                let kept = workspace.keep(&text);
+                self.database_pages.kept.extend(kept);
+            }
         }
         let handles: Vec<String> = self.database_pages.pages.iter().map(|page| page.handle.clone()).collect();
         for handle in handles {
@@ -516,9 +560,20 @@ impl Workbench {
     }
 
     pub(super) fn edit_database_input(&mut self, id: PageId, field: DatabaseField, edit: impl FnOnce(&mut InputBox), cx: &mut Context<Self>) {
+        if field == DatabaseField::Query {
+            return self.edit_database_query(id, edit, cx);
+        }
         let Some(page) = self.database_pages.get_mut(id) else { return };
         let input = &mut page.input_mut(field).input;
+        let before = DatabaseField::WORK.contains(&field).then(|| input.value.clone());
         edit(input);
+        if before.is_some_and(|before| before != input.value) {
+            match field {
+                DatabaseField::TreeFilter => self.filter_database_objects(id),
+                _ => self.filter_database_rows(id, cx),
+            }
+            return cx.notify();
+        }
         if field == DatabaseField::Port && !input.value.bytes().all(|byte| byte.is_ascii_digit()) {
             input.set_value(input.value.chars().filter(char::is_ascii_digit).collect());
         }
@@ -532,8 +587,12 @@ impl Workbench {
             return false;
         }
         match keystroke.key.as_str() {
+            "down" if field == DatabaseField::TreeFilter => {
+                self.focus_database_explorer(id, window, cx);
+                true
+            }
             "tab" => self.move_tab_focus(modifiers.shift, window, cx),
-            "enter" if !modifiers.shift && !DatabaseField::FILTERS.contains(&field) => {
+            "enter" if !modifiers.shift && !DatabaseField::WORK.contains(&field) => {
                 self.act_in_database_page(id, window, cx, Page::connect);
                 true
             }
@@ -627,23 +686,29 @@ impl Workbench {
             .child(label)
     }
 
+    /// Tab, a press and a window of its own all give the focus, so the caret's blink follows the frame.
+    fn follow_database_caret(&self, page: &Page, field: DatabaseField, focused: bool, window: &mut Window, cx: &mut Context<Self>) {
+        let (id, page_id) = (InputId::Database(page.id, field), page.id);
+        if focused == page.input(field).view.blinks() {
+            return;
+        }
+        cx.defer_in(window, move |workbench, window, cx| {
+            let Some(page) = workbench.database_pages.get(page_id) else { return };
+            match page.input(field).focus.is_focused(window) {
+                true if !page.input(field).view.blinks() => workbench.blink_caret(id, window, cx),
+                true => {}
+                false => workbench.input_view_mut(id).stop_blink(),
+            }
+        });
+    }
+
     /// The box of a text input. A password has the role of one and no value for a screen reader.
     pub(super) fn database_input(&self, page: &Page, field: DatabaseField, label: &'static str, placeholder: &'static str, colors: Colors, window: &mut Window, cx: &mut Context<Self>) -> Stateful<Div> {
-        let (id, page_id) = (InputId::Database(page.id, field), page.id);
+        let id = InputId::Database(page.id, field);
         let shown = page.input(field);
         let enabled = page.accepts(field);
         let focused = enabled && shown.focus.is_focused(window);
-        // Tab, a press and a window of its own all give the focus, so the caret's blink follows the frame.
-        if focused != shown.view.blinks() {
-            cx.defer_in(window, move |workbench, window, cx| {
-                let Some(page) = workbench.database_pages.get(page_id) else { return };
-                match page.input(field).focus.is_focused(window) {
-                    true if !page.input(field).view.blinks() => workbench.blink_caret(id, window, cx),
-                    true => {}
-                    false => workbench.input_view_mut(id).stop_blink(),
-                }
-            });
-        }
+        self.follow_database_caret(page, field, focused, window, cx);
         let border = self.theme.color("input.border").filter(|color| color.a > 0.).unwrap_or(colors.line);
         let look = InputLook { password: field.is_secret(), placeholder: (!placeholder.is_empty()).then(|| placeholder.to_owned()), focused };
         div()
