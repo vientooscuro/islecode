@@ -144,3 +144,72 @@ test('Show Archives lists the archives folder and the one picked is read for its
 	expect(await readArchive(environment(), archivePath)).toMatchObject({ name: 'App', scheme: 'ProbePlan', version: '1.2.3', build: '45', team: 'TEAM123', platform: 'iphoneos' });
 	(vscode.window as any).showQuickPick = async (items: any[]) => items[0];
 });
+
+// The app's commands. It runs xcodebuild itself, so the stub must stay quiet.
+const asked: any[] = [];
+async function withAccount(answer: any, run: (output: string[]) => Promise<void>) {
+	const { executeCommand } = vscode.commands;
+	const output: string[] = [];
+	asked.length = 0;
+	(vscode.commands as any).executeCommand = async (id: string, argument: any) => {
+		if (id === '_rscode.xcode.signingSource') return 'account';
+		if (id === '_rscode.xcode.distributionProgress') return { sent: 5, total: 10, lines: ['one', 'two'].slice(argument.from) };
+		if (id !== '_rscode.xcode.distribute') return;
+		asked.push(argument);
+		if (answer instanceof Error) throw answer;
+		return answer;
+	};
+	try {
+		await run(output);
+	} finally {
+		(vscode.commands as any).executeCommand = executeCommand;
+	}
+}
+const accountEnvironment = (output: string[]) => ({ ...environment(), output: { appendLine: (line: string) => output.push(line), show() {} } });
+
+test('with the signed-in account the app does it all, and the extension only shows its output', async () => {
+	for (const [run, action] of [['uploadCommand', 'upload'], ['validateCommand', 'validate']]) {
+		await withAccount({ done: true, path: null }, async output => {
+			await distribution()[run](accountEnvironment(output), archivePath);
+			expect(output).toEqual(['Signing with the signed-in Apple Account.', 'one', 'two']);
+		});
+		expect(asked).toEqual([{ archive: archivePath, action, method: undefined }]);
+	}
+	expect([calls().filter(line => line.includes('-exportArchive')), warnings, state.messages]).toEqual([[], [], ['App passed validation.']]);
+});
+
+test('Cancel and a failure in the app end the upload, and Xcode\'s account keeps its own modal', async () => {
+	await withAccount({ canceled: true }, output => distribution().uploadCommand(accountEnvironment(output), archivePath));
+	expect([calls(), warnings, state.messages]).toEqual([[], [], []]);
+	// The app shows the reason, and the extension only learns that it ended.
+	await withAccount({ failed: true }, output => distribution().uploadCommand(accountEnvironment(output), archivePath));
+	expect([warnings, state.messages]).toEqual([[], []]);
+	await withAccount({ source: 'xcode' }, output => distribution().uploadCommand(accountEnvironment(output), archivePath));
+	expect(warnings[0].options.detail).toContain('Xcode account');
+	expect(calls()).toEqual([]);
+});
+
+test('a complete API key goes before the account', async () => {
+	answer = 'Upload';
+	for (const [name, value] of [['apiKeyPath', '/k.p8'], ['apiKeyId', 'K1'], ['apiKeyIssuerId', 'I1']]) state.config[`rscode.xcode.distribution.${name}`] = value;
+	await withAccount(new Error('unexpected'), output => distribution().uploadCommand(accountEnvironment(output), archivePath));
+	expect(asked).toEqual([]);
+	expect(calls().find(line => line.includes('-exportArchive'))).toContain('-authenticationKeyID K1');
+});
+
+test('an archive is signed as a device build of its own configuration, and one for the Mac as before', async () => {
+	state.config['sweetpad.build.scheme'] = 'Probe';
+	const source = require('../signing-source');
+	const { signBuild } = source;
+	const seen: any[] = [];
+	source.signBuild = async (_env: any, args: string[], options: any) => (seen.push([options.destination.type, args.at(-1)]), { args, env: { XCODE_XCCONFIG_FILE: '/x' } });
+	try {
+		for (const type of ['iOSSimulator', 'iOSDevice', 'macOS', 'macCatalyst']) {
+			state.config['sweetpad.build.destination'] = { id: type === 'macOS' || type === 'macCatalyst' ? 'local' : 'U', type };
+			await distribution().archiveCommand(environment());
+		}
+	} finally {
+		source.signBuild = signBuild;
+	}
+	expect(seen).toEqual([['iOSDevice', 'archive'], ['iOSDevice', 'archive'], ['macOS', 'archive'], ['macCatalyst', 'archive']]);
+});

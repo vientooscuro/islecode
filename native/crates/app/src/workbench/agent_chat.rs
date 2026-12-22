@@ -26,6 +26,9 @@ pub(super) use activity::{ChatRow, ChatState};
 pub(super) use activity::{log_directories, log_files, log_title, open_log, provider_label, resume_command};
 pub(crate) use actions::COMMANDS;
 mod attachments;
+mod card;
+mod card_view;
+mod data;
 mod drop;
 mod history;
 mod import;
@@ -34,6 +37,8 @@ mod provider_log;
 mod teamwork;
 pub(super) use history::private_storage_key;
 mod selection;
+mod source;
+mod start;
 mod tasks;
 #[cfg(test)]
 mod tests;
@@ -63,6 +68,8 @@ struct Turn {
     model: Option<String>,
     usage: Option<(u64, u64)>,
     actions: Vec<String>,
+    /// In memory only: `history.rs` stores the question and the answer.
+    cards: Vec<card::Card>,
 }
 
 impl Turn {
@@ -79,8 +86,19 @@ struct Approval {
     title: String,
     detail: SharedString,
     read_only: bool,
-    reply: std::sync::mpsc::Sender<bool>,
+    reply: Answer,
     id: u64,
+}
+
+/// Who waits for the decision. A dropped query sender dismisses the request.
+enum Answer {
+    File(std::sync::mpsc::Sender<bool>),
+    Query(data::Pending),
+}
+
+fn next_permission() -> u64 {
+    static NEXT: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(1);
+    NEXT.fetch_add(1, Ordering::Relaxed)
 }
 
 #[derive(Clone)]
@@ -107,6 +125,10 @@ struct Job {
     check_abort: Option<AbortHandle>,
     permission: Option<Approval>,
     allow_reads: bool,
+    /// The id of the source this turn asks.
+    source: Option<String>,
+    /// The id of the source whose rows the user shares until the turn ends.
+    share_rows: Option<String>,
     extension: Option<ExtensionLaunch>,
     peer: Option<ExtensionLaunch>,
 }
@@ -118,17 +140,22 @@ impl Job {
             check_abort: None,
             permission: None,
             allow_reads: false,
+            source: None,
+            share_rows: None,
             extension: None,
             peer: None,
         }
+    }
+    fn shares(&self, source: &agent_runtime::Source) -> bool {
+        self.share_rows.as_ref() == Some(&source.id)
     }
     fn stop(&mut self) {
         self.cancel.store(true, Ordering::Release);
         if let Some(abort) = self.check_abort.take() {
             abort.abort();
         }
-        if let Some(approval) = self.permission.take() {
-            let _ = approval.reply.send(false);
+        if let Some(Answer::File(reply)) = self.permission.take().map(|approval| approval.reply) {
+            let _ = reply.send(false);
         }
     }
 }
@@ -180,6 +207,11 @@ struct Session {
     turns: Vec<Turn>,
     input: InputBox,
     attachments: Vec<ContextItem>,
+    /// Stays for the following turns and is never stored.
+    source: Option<agent_runtime::Source>,
+    connecting: Option<source::Connecting>,
+    reconnect: Option<source::Reconnect>,
+    suggested: Option<start::Suggested>,
     retry: Option<(String, Vec<ContextItem>)>,
     draft_roots: std::collections::BTreeMap<usize, Vec<PathBuf>>,
     job: Option<Job>,
@@ -216,6 +248,10 @@ impl Session {
             turns: Vec::new(),
             input: Default::default(),
             attachments: Vec::new(),
+            source: None,
+            connecting: None,
+            reconnect: None,
+            suggested: None,
             retry: None,
             draft_roots: Default::default(),
             job: None,
@@ -363,8 +399,15 @@ pub(super) struct AgentChat {
     imports: import::Imports,
     detail_page: Option<(String, u64)>,
     models: [Option<(Cli, Vec<String>)>; 2],
+    /// The databases as last asked, for the first screen.
+    sources: source::Sources,
+    pub(super) start: start::Start,
+    /// The newest card, whose header stays in view until the user scrolls.
+    reveal: std::rc::Rc<std::cell::Cell<Option<u64>>>,
     #[cfg(test)]
     drawn: std::cell::Cell<usize>,
+    #[cfg(test)]
+    rows_drawn: std::cell::Cell<usize>,
 }
 impl AgentChat {
     pub(super) fn new(cx: &mut gpui::App) -> Self {
@@ -378,8 +421,13 @@ impl AgentChat {
             imports: Default::default(),
             detail_page: None,
             models: Default::default(),
+            sources: Default::default(),
+            start: start::Start::new(cx),
+            reveal: Default::default(),
             #[cfg(test)]
             drawn: Default::default(),
+            #[cfg(test)]
+            rows_drawn: Default::default(),
         }
     }
     fn active(&self) -> &Session {
@@ -387,6 +435,14 @@ impl AgentChat {
     }
     fn active_mut(&mut self) -> &mut Session {
         &mut self.chats[0]
+    }
+    /// The scroll state of a card's table, for its scrollbars.
+    pub(super) fn card_scroll(&self, id: u64) -> gpui::ScrollHandle {
+        let mut cards = self.chats.iter().flat_map(|s| &s.turns).flat_map(|turn| &turn.cards);
+        cards
+            .find(|card| card.id == id)
+            .map(|card| card.scroll.0.borrow().base_handle.clone())
+            .unwrap_or_default()
     }
     pub(super) fn input(&self) -> &InputBox {
         &self.active().input
@@ -428,6 +484,8 @@ impl AgentChat {
     fn reset_view(&mut self) {
         self.input_view = InputView::default();
         self.active_mut().unread = false;
+        self.reveal.take();
+        self.start.row = 0;
         self.list.reset(self.active().turns.len());
         self.list.scroll_to_end();
     }
@@ -536,6 +594,7 @@ impl Workbench {
         self.watch_shared_chat(cx);
         self.agent_chat.active_mut().unread = false;
         self.focus_agent_chat(window, cx);
+        self.refresh_agent_sources(cx);
     }
 
     pub(super) fn dismiss_agent_overlay(&mut self, window: &mut Window, cx: &mut Context<Self>) -> bool {
@@ -553,6 +612,11 @@ impl Workbench {
         true
     }
 
+    fn agent_part(&self) -> super::layout::Part {
+        let container = self.movable_view("islecode.agents").map(|view| self.view_container(&view)).unwrap_or(PANEL);
+        self.container_location(container)
+    }
+
     fn focus_agent_chat(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         window.focus(&self.agent_chat.input_focus, cx);
         self.blink_caret(InputId::AgentChat, window, cx);
@@ -565,6 +629,7 @@ impl Workbench {
                 job.stop();
             }
             session.detail = None;
+            session.connecting = None;
             session.review = Default::default();
         }
         if !self.agent_session_visible(self.agent_chat.active()) {
@@ -611,13 +676,14 @@ impl Workbench {
     }
 
     fn agent_can_run(&self, session: &Session) -> bool {
-        session
-            .root
-            .iter()
-            .chain(&session.context_roots)
-            .chain(session.inline_roots())
-            .chain(session.attachments.iter().flat_map(|item| &item.roots))
-            .all(|root| self.agent_root_trusted(root))
+        (session.source.is_none() || self.workspace_trust.is_trusted())
+            && session
+                .root
+                .iter()
+                .chain(&session.context_roots)
+                .chain(session.inline_roots())
+                .chain(session.attachments.iter().flat_map(|item| &item.roots))
+                .all(|root| self.agent_root_trusted(root))
     }
 
     pub(super) fn send_agent_message(&mut self, cx: &mut Context<Self>) {
@@ -625,6 +691,18 @@ impl Workbench {
     }
 
     fn submit_agent_request(&mut self, collaborate: bool, autonomous: bool, cx: &mut Context<Self>) {
+        let session = self.agent_chat.active_mut();
+        if session.connecting.is_some() {
+            session.notice = Some("Wait until the data source is connected or remove it.".into());
+            cx.notify();
+            return;
+        }
+        if !self.verify_agent_source(collaborate, autonomous, cx) {
+            self.start_agent_request(collaborate, autonomous, cx);
+        }
+    }
+
+    fn start_agent_request(&mut self, collaborate: bool, autonomous: bool, cx: &mut Context<Self>) {
         self.load_agent_history();
         let chat = &self.agent_chat;
         let session = chat.active();
@@ -635,6 +713,8 @@ impl Workbench {
             Some("Enable Provider History Sync to continue this shared chat.")
         } else if let Some(reason) = session.history_status() {
             Some(reason)
+        } else if session.shared.is_some() && session.source.is_some() {
+            Some("Remove the data source to continue this shared chat.")
         } else if autonomous && (!cfg!(unix) || session.root.is_none() || !self.workspace_trust.is_trusted()) {
             Some("Choose a trusted worktree task first.")
         } else if chat.running() >= MAX_RUNNING {
@@ -673,6 +753,8 @@ impl Workbench {
             teamwork::Team::new(question.clone(), job.peer.clone(), other_cli)
         });
         let shared = session.shared.clone();
+        let source = session.source.clone();
+        job.source = source.as_ref().map(|source| source.id.clone());
         let mut request = Request {
             shared_root: shared.as_ref().map(|link| link.root.clone()),
             cli,
@@ -680,13 +762,20 @@ impl Workbench {
             images: session.attachments.iter().filter_map(|a| a.image.clone()).collect(),
             resume_origin: session.origin.clone(),
             provider: session.provider,
-            prompt: session.prompt(&question),
-            resume: session.remote.clone(),
+            prompt: source
+                .as_ref()
+                .map_or_else(|| session.prompt(&question), |source| session.data_prompt(&question, source)),
+            resume: session.remote.clone().filter(|_| source.is_none()),
             model: session.model.clone(),
             worktree: None,
-            persist: chat.save || shared.is_some(),
+            persist: (chat.save && source.is_none()) || shared.is_some(),
             session_key: session.scratch.clone().unwrap_or_else(|| key.clone()),
-            replay: session.remote.as_ref().filter(|_| shared.is_none()).map(|_| session.replay(&question)),
+            replay: session
+                .remote
+                .as_ref()
+                .filter(|_| shared.is_none() && source.is_none())
+                .map(|_| session.replay(&question)),
+            source,
         };
         let root = session.root.clone();
         let tree_key = key.clone();
@@ -739,6 +828,7 @@ impl Workbench {
         session.notice = None;
         session.detail = None;
         session.input = InputBox::default();
+        session.suggested = None;
         let mut bytes = session
             .turns
             .iter()
@@ -802,6 +892,10 @@ impl Workbench {
                     return;
                 }
                 match event {
+                    Event::Data { request, reply } => {
+                        self.agent_data_request(key, worker, request, reply, cx);
+                        return;
+                    }
                     Event::SharedId(id) => session.remote = Some(id),
                     Event::Text(text) => turn.answer.push_str(&text),
                     Event::CliOrigin(origin) => {
@@ -839,13 +933,12 @@ impl Workbench {
                             let _ = reply.send(true);
                             return;
                         }
-                        static NEXT: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(1);
                         job.permission = Some(Approval {
                             title,
                             detail: detail.into(),
                             read_only,
-                            reply,
-                            id: NEXT.fetch_add(1, Ordering::Relaxed),
+                            reply: Answer::File(reply),
+                            id: next_permission(),
                         });
                         session.detail = None;
                         cx.notify();
@@ -857,8 +950,7 @@ impl Workbench {
                 }
                 let count = session.turns.len();
                 self.agent_chat.list.remeasure_items(count - 1..count);
-                let container = self.movable_view("islecode.agents").map(|view| self.view_container(&view)).unwrap_or(PANEL);
-                self.notify_parts(&[CachedPart::Grid(self.container_location(container))], cx);
+                self.notify_parts(&[CachedPart::Grid(self.agent_part())], cx);
                 return;
             }
         }
@@ -884,6 +976,15 @@ impl Workbench {
             return;
         }
         let request = job.permission.take().unwrap();
+        let reply = match request.reply {
+            Answer::File(reply) => reply,
+            // Escape is the only key here, and it denies.
+            Answer::Query(_) => {
+                job.permission = Some(request);
+                self.answer_agent_query(key, id, data::Consent::Deny, cx);
+                return;
+            }
+        };
         let granted = valid && allow && (!remember || request.read_only);
         if granted && remember {
             job.allow_reads = true;
@@ -891,7 +992,7 @@ impl Workbench {
         if let Some(turn) = session.turns.last_mut() {
             turn.actions.push(if granted { request.title } else { format!("Denied · {}", request.title) });
         }
-        let _ = request.reply.send(granted);
+        let _ = reply.send(granted);
         cx.notify();
     }
 }

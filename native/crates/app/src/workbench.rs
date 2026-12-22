@@ -55,6 +55,8 @@ mod debug_view;
 mod debug_variables;
 mod xcode_breakpoints;
 mod xcode_navigation;
+#[cfg(target_os = "macos")]
+mod xcode_signing;
 mod disassembly_view;
 mod ozma;
 mod testing_continuous;
@@ -157,6 +159,7 @@ pub(crate) mod project_blocks_view;
 mod markdown_document;
 mod markdown_view;
 mod text_selection;
+mod empty_state;
 mod empty_view;
 mod layout;
 mod list_scroll;
@@ -198,6 +201,7 @@ mod zen_mode;
 mod activity;
 mod editor_progress;
 mod centered_layout;
+mod clean_build;
 pub mod output_actions;
 mod output_view;
 mod view_filter;
@@ -423,6 +427,11 @@ pub struct Workbench {
     /// Snapshot for terminals, kept in sync with this window's running extension host.
     #[cfg(target_os = "macos")]
     pub xcode_developer_dir: Option<String>,
+    /// The same one in every window.
+    #[cfg(target_os = "macos")]
+    pub(crate) apple_account: crate::apple_account::AppleAccount,
+    #[cfg(target_os = "macos")]
+    pub(crate) xcode_signing: crate::xcode_signing::Kit,
     /// The window's `--inspect[-brk]-extensions`, `--debugId` and `--extensionEnvironment`.
     pub extension_host_debug: exthost::extension_development::ExtensionHostDebug,
     /// Extension hosts started in this window: the exit of one that a restart replaced is not the window's.
@@ -946,6 +955,10 @@ impl Workbench {
             development: None,
             #[cfg(target_os = "macos")]
             xcode_developer_dir: None,
+            #[cfg(target_os = "macos")]
+            apple_account: crate::apple_account::AppleAccount::of_app(),
+            #[cfg(target_os = "macos")]
+            xcode_signing: crate::xcode_signing::Kit::of_app(),
             extension_host_debug: Default::default(),
             extension_host_starts: 0,
             extension_locks: Default::default(),
@@ -1341,6 +1354,8 @@ impl Workbench {
         workbench.register_islands_commands();
         workbench.register_project_block_commands();
         workbench.register_xcode_navigation();
+        #[cfg(target_os = "macos")]
+        workbench.register_xcode_signing(cx);
         workbench.register_tool_window_commands();
         workbench.register_keymap_commands();
         workbench.register_move_view_actions();
@@ -1358,6 +1373,7 @@ impl Workbench {
         workbench.register_testing_commands();
         workbench.register_pull_requests_commands();
         workbench.register_commit_commands();
+        workbench.register_clean_build_command();
         workbench.register_git_window();
         workbench.register_selection_history();
         workbench.register_testing_peek_commands();
@@ -2197,6 +2213,11 @@ impl Workbench {
             return self.debug_side_bar(window, cx);
         }
         if self.side_bar_view == SideBarView::Testing {
+            // Opened by its command: the container has no view until a test extension brings one.
+            if self.islands_design() && self.panes(view_panes::PaneContainer::Contributed(view_locations::TESTING_CONTAINER)).view.as_ref().is_some_and(|view| view.ids().is_empty()) {
+                let title = self.side_bar_title_text(crate::nls::localize_in(view_locations::TESTING_CONTAINER, "Testing").into_owned());
+                return self.side_bar_frame().text_color(self.foreground_or("sideBar.foreground")).child(title).child(self.testing_empty(window, cx));
+            }
             let testing = vec![self.testing_view_pane(window, cx), self.test_coverage_view_pane(cx)];
             return self.view_pane_container(view_panes::PaneContainer::Contributed(view_locations::TESTING_CONTAINER), "Testing", testing, window, cx).child(div().h(px(5.)).flex_none());
         }
@@ -2585,8 +2606,12 @@ impl Workbench {
     }
 
     /// modernUI fontRamp.css: view, part and panel tab headers capitalize their words, all caps with
-    /// `workbench.experimental.modernUIUppercaseViewHeaders`; a workspace name the user chose keeps its case.
+    /// `workbench.experimental.modernUIUppercaseViewHeaders`; a workspace name the user chose keeps its case. The islands
+    /// design leaves the short words of a title small, as its labels are written: "Run and Debug".
     fn view_header_text(&self, text: &str, preserve_case: bool) -> String {
+        if !preserve_case && self.islands_design() && self.setting("workbench.experimental.modernUIUppercaseViewHeaders") != true {
+            return title_case(text);
+        }
         header_case(text, self.setting("workbench.experimental.modernUIUppercaseViewHeaders") == true, preserve_case)
     }
 
@@ -2807,6 +2832,18 @@ fn letterpress_path() -> String {
 /// session states' `uppercase`.
 fn capitalize_words(text: &str) -> String {
     text.split(' ').map(|word| word.chars().next().map_or_else(String::new, |first| first.to_uppercase().chain(word.chars().skip(1)).collect())).collect::<Vec<_>>().join(" ")
+}
+/// `capitalize_words` but for the short words inside a title.
+fn title_case(text: &str) -> String {
+    let words = capitalize_words(text);
+    let mut words: Vec<String> = words.split(' ').map(str::to_owned).collect();
+    let last = words.len() - 1;
+    for word in words.iter_mut().take(last).skip(1) {
+        if matches!(word.as_str(), "A" | "An" | "And" | "At" | "By" | "For" | "From" | "In" | "Of" | "On" | "Or" | "The" | "To" | "With") {
+            *word = word.to_lowercase();
+        }
+    }
+    words.join(" ")
 }
 fn header_case(text: &str, uppercase: bool, preserve_case: bool) -> String {
     if uppercase {
@@ -3377,7 +3414,11 @@ mod tests {
             false => workbench.update_in(cx, |workbench, window, cx| drop(workbench.execute_command("editor.action.joinLines", Vec::new(), window, cx))),
         }
         assert_eq!(lines(cx), ["two", "one", "one three"], "editor.action.joinLines");
-        cx.simulate_keystrokes(&crate::keybindings::primary_keys("shift-secondary-k"));
+        // Clean Build Folder has the key on macOS (workbench/clean_build.rs).
+        match matches!(crate::keybindings::OS, crate::keybindings::Os::Macintosh) {
+            true => workbench.update_in(cx, |workbench, window, cx| drop(workbench.execute_command("editor.action.deleteLines", Vec::new(), window, cx))),
+            false => cx.simulate_keystrokes("ctrl-shift-k"),
+        }
         assert_eq!(lines(cx), ["two", "one"], "editor.action.deleteLines");
         cx.simulate_keystrokes(&crate::keybindings::primary_keys("secondary-]"));
         assert_eq!(lines(cx), ["two", "    one"], "editor.action.indentLines");

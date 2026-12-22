@@ -239,7 +239,7 @@ impl Chord {
         }
     }
 
-    fn menu_keystroke_in(&self, mapper: &KeyboardMapper) -> Option<String> {
+    pub(crate) fn menu_keystroke_in(&self, mapper: &KeyboardMapper) -> Option<String> {
         let chord = mapper.resolve_chord(self).into_iter().next()?;
         if !mapper.is_layout_dependent(chord.scan_code) {
             return self.gpui_keystroke();

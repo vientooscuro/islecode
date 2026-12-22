@@ -405,7 +405,8 @@ fn lldb_changing_stack_frames_cannot_follow_the_previous_frames_child_handle(cx:
         (52, json!([{ "name": "island", "variablesReference": 53 }])),
         (53, json!([{ "name": "name", "type": "String" }])),
     ] {
-        let calls = requests(&host);
+        // The Variables view reads the new frame's first scope too, whole. The suggestions ask for one page.
+        let calls: Vec<_> = requests(&host).into_iter().filter(|call| !call["arguments"]["count"].is_null()).collect();
         assert_eq!(calls.len(), 1, "{calls:?}");
         assert_eq!(calls[0]["command"], "variables");
         assert_eq!(calls[0]["arguments"]["variablesReference"], reference);

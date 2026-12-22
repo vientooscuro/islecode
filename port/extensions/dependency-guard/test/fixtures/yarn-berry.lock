@@ -1,0 +1,10 @@
+__metadata:
+  version: 8
+
+"@scope/pkg@npm:^1.0.0":
+  version: 1.2.3
+  resolution: "@scope/pkg@npm:1.2.3"
+
+"sample@workspace:.":
+  version: 0.0.0-use.local
+  resolution: "sample@workspace:."

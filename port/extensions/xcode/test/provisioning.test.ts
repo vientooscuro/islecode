@@ -66,7 +66,7 @@ const REAL: Array<[string, string, RegExp]> = [
 ];
 
 const RECORDED: Array<[string, string, RegExp]> = [
-	['error: No Accounts: Add a new account in Accounts settings. (in target \'App\' from project \'App\')', 'No Apple account', /Sign in/],
+	['error: No Accounts: Add a new account in Accounts settings. (in target \'App\' from project \'App\')', 'No Apple account', /sign in/],
 	['error: Your team has no devices from which to generate a provisioning profile. Connect a device to use for development, or manually add device IDs in the developer portal. (in target \'App\')', 'no registered device', /Register/],
 	['error: Provisioning profile "iOS Team Provisioning Profile: com.example.app" doesn\'t include the currently selected device "Phone" (identifier 0000). (in target \'App\')', 'does not include this device', /device registration/],
 	['error: Provisioning profile "X" doesn\'t include the Push Notifications capability. (in target \'App\')', 'lacks a capability', /request to Apple/],
@@ -90,4 +90,12 @@ test('the account confirmation names the scheme, other targets and possible depe
 	expect(detail).toContain('Scheme All');
 	expect(detail).toContain('dependencies');
 	expect(detail).toContain('Watch, Widget');
+});
+
+test('a message about an account names the page of RSCode before the one of Xcode', () => {
+	for (const line of ['error: No Accounts: Add a new account in Accounts settings.', 'error: Unable to authenticate']) {
+		const { next } = provisioning.explain(line);
+		expect(next.indexOf(provisioning.ACCOUNTS)).toBeGreaterThan(-1);
+		expect(next.indexOf(provisioning.ACCOUNTS)).toBeLessThan(next.indexOf('Xcode > Settings > Accounts'));
+	}
 });

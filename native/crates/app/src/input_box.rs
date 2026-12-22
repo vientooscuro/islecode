@@ -2,6 +2,10 @@
 //! as the browser keeps it, and the element's own undo. The quick input and the Explorer's inline editor
 //! each own one; workbench/input_box_view.rs draws it and maps keys to these edits.
 
+use std::fmt;
+
+use zeroize::Zeroize;
+
 /// Caret moves of a text input (macOS: Option+arrow by word, Cmd+Left and Right to the line's ends, Cmd+Up and
 /// Down to the value's).
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
@@ -45,7 +49,7 @@ impl Default for History {
     }
 }
 
-#[derive(Clone, Default, Debug)]
+#[derive(Clone, Default)]
 pub struct InputBox {
     pub value: String,
     /// Anchor and caret, char offsets into `value`.
@@ -53,11 +57,56 @@ pub struct InputBox {
     /// Values and selections before each edit, a run of typing as one step.
     history: History,
     typing: bool,
+    secret: bool,
+}
+
+/// A secret shows that it is one, not its value.
+impl fmt::Debug for InputBox {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        if self.secret {
+            return f.write_str("InputBox(secret)");
+        }
+        f.debug_struct("InputBox").field("value", &self.value).field("selection", &self.selection).field("history", &self.history).field("typing", &self.typing).finish()
+    }
 }
 
 impl InputBox {
     pub fn new(value: String) -> InputBox {
         InputBox { value, ..InputBox::default() }
+    }
+
+    /// The input of a password: no undo, and each value is wiped when an edit replaces it. Its owner calls
+    /// [`Self::take`] or [`Self::wipe`] when it is done.
+    #[cfg_attr(not(target_os = "macos"), allow(dead_code, reason = "only the Apple Accounts page has a password of its own"))]
+    pub fn secret() -> InputBox {
+        InputBox { secret: true, ..InputBox::default() }
+    }
+
+    pub fn is_secret(&self) -> bool {
+        self.secret
+    }
+
+    /// The value itself, not a copy. The input is empty after it.
+    #[cfg_attr(not(target_os = "macos"), allow(dead_code, reason = "only the Apple Accounts page has a password of its own"))]
+    pub fn take(&mut self) -> String {
+        self.selection = (0, 0);
+        std::mem::take(&mut self.value)
+    }
+
+    #[cfg_attr(not(target_os = "macos"), allow(dead_code, reason = "only the Apple Accounts page has a password of its own"))]
+    pub fn wipe(&mut self) {
+        self.take().zeroize();
+    }
+
+    /// `insert` in one buffer of the final size: a growing one leaves copies behind.
+    fn insert_secret(&mut self, range: std::ops::Range<usize>, text: &str) {
+        let (end, end_byte) = self.char_offset_to_byte(range.end);
+        let (start, start_byte) = self.char_offset_to_byte(range.start.min(end));
+        let mut value = String::with_capacity(self.value.len() + text.len());
+        [&self.value[..start_byte], text, &self.value[end_byte..]].into_iter().for_each(|part| value.push_str(part));
+        std::mem::replace(&mut self.value, value).zeroize();
+        let caret = start + text.chars().count();
+        self.selection = (caret, caret);
     }
 
     /// Use the same selection, IME and keyboard machinery for a projection of a richer
@@ -89,6 +138,9 @@ impl InputBox {
             });
             self.typing = false;
         }
+        if self.secret {
+            self.value.zeroize();
+        }
         self.value = value;
         let end = self.len();
         self.selection = (end, end);
@@ -111,6 +163,9 @@ impl InputBox {
     /// Typing or pasting: the text replaces the selection (or `range`, char offsets) and the caret goes after it.
     pub fn insert(&mut self, range: Option<std::ops::Range<usize>>, text: &str) {
         let range = range.unwrap_or_else(|| self.selected_range());
+        if self.secret {
+            return self.insert_secret(range, text);
+        }
         let typing = range.is_empty() && !text.is_empty();
         let chars: Vec<char> = self.value.chars().collect();
         let end = range.end.min(chars.len());
@@ -246,6 +301,12 @@ impl InputBox {
             _ => {}
         }
         let (caret, caret_byte) = self.char_offset_to_byte(self.selection.1);
+        // Where its words end would tell about a secret.
+        let motion = match motion {
+            Motion::WordLeft if self.secret => return 0,
+            Motion::WordRight if self.secret => return self.len(),
+            motion => motion,
+        };
         let is_word = |c: char| c.is_alphanumeric() || c == '_';
         match motion {
             Motion::Left => caret.saturating_sub(1),
@@ -295,6 +356,27 @@ impl InputBox {
 #[cfg(test)]
 mod tests {
     use super::{InputBox, Motion};
+
+    #[test]
+    fn a_secret_has_no_undo_no_words_and_no_debug() {
+        let mut input = InputBox::secret();
+        for text in ["corr", "é", "ct horse"] {
+            input.insert(None, text);
+        }
+        input.insert(Some(4..5), "e");
+        assert_eq!((input.value.as_str(), input.selection), ("correct horse", (5, 5)));
+        assert_eq!(format!("{input:?}"), "InputBox(secret)");
+        input.undo(false);
+        assert_eq!((input.value.as_str(), input.undo_depth(), input.redo_value()), ("correct horse", 0, None));
+        input.select_word_at(2);
+        assert_eq!(input.selected_range(), 0..13, "a double click shows no word");
+        input.select(13, 13);
+        input.delete(Motion::WordLeft);
+        assert_eq!(input.value, "");
+        input.insert(None, "taken");
+        assert_eq!((input.take().as_str(), input.value.as_str(), input.selection), ("taken", "", (0, 0)));
+        assert!(format!("{:?}", InputBox::new("shown".into())).contains("shown"));
+    }
 
     fn reference_motion_target(value: &str, caret: usize, motion: Motion) -> usize {
         let chars: Vec<char> = value.chars().collect();

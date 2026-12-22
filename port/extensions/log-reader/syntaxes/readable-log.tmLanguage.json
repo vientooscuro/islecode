@@ -1,0 +1,44 @@
+{
+	"name": "Readable Log",
+	"scopeName": "text.log.readable",
+	"patterns": [
+		{ "match": "^#.*$", "name": "comment.line.readable-log" },
+		{ "include": "#event" },
+		{ "include": "#continuation" }
+	],
+	"repository": {
+		"event": {
+			"begin": "^(?! {4}|#)((?:\\d\\d-\\d\\d )?\\d\\d:\\d\\d:\\d\\d\\.\\d{3}|[+-]\\d[\\dhms.]*|-(?=\\s))?\\s*(\\[[^\\]]*\\] )?(?:(FATAL|ERROR)|(WARN)|(INFO)|(DEBUG)|(TRACE)|(-)(?=     ))?",
+			"beginCaptures": {
+				"1": { "name": "comment log.date" },
+				"2": { "name": "entity.name.tag.file" },
+				"3": { "name": "invalid.error log.error token.error-token" },
+				"4": { "name": "markup.changed log.warning token.warn-token" },
+				"5": { "name": "markup.inserted log.info" },
+				"6": { "name": "comment log.debug" },
+				"7": { "name": "comment log.verbose" },
+				"8": { "name": "comment" }
+			},
+			"end": "$",
+			"patterns": [
+				{ "match": "\\G *[^ :│]{1,40}(?=: )", "name": "entity.name.type.logger" },
+				{ "begin": " │ ", "beginCaptures": { "0": { "name": "comment" } }, "end": "$", "patterns": [{ "include": "#fields" }] }
+			]
+		},
+		"fields": {
+			"patterns": [
+				{ "match": "([^\\s=\"]+)(=)", "captures": { "1": { "name": "variable.parameter.field" }, "2": { "name": "comment" } } },
+				{ "match": "\"(?:\\\\.|[^\"\\\\])*\"", "name": "string.quoted.double" },
+				{ "match": "(?<==)(?:-?\\d+(?:\\.\\d+)?|true|false|null)(?=\\s|$)", "name": "constant.numeric" },
+				{ "match": "… \\d+ more$", "name": "comment" }
+			]
+		},
+		"continuation": {
+			"patterns": [
+				{ "match": "^ {4}\\s*(?:at |File \").*$", "name": "comment.stack" },
+				{ "match": "^ {4}\\s*(?:Caused by: )?[\\w.$]*(?:Error|Exception)\\b.*$", "name": "log.exception token.error-token" },
+				{ "match": "^ {4}.*$", "name": "comment.continuation" }
+			]
+		}
+	}
+}

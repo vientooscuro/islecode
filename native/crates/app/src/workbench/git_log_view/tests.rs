@@ -812,7 +812,8 @@ fn a_narrow_window_keeps_the_subjects(cx: &mut TestAppContext) {
         let mut chips = ["git-filter-Branch", "git-filter-User", "git-filter-Date", "git-filter-Paths"].map(|chip| cx.debug_bounds(chip).unwrap()).into_iter();
         let first = chips.next().unwrap();
         chips.fold(first, |before, chip| {
-            assert!(before.right() <= chip.left(), "{width}");
+            // A chip without room is whole on the line below, which does not show.
+            assert!(before.right() <= chip.left() || before.bottom() <= chip.top(), "{width}");
             chip
         });
     }

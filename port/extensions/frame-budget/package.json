@@ -161,7 +161,8 @@
 				{
 					"id": "rscode.frameBudget.view",
 					"name": "Frame Budget",
-					"type": "webview"
+					"type": "webview",
+					"when": "rscode.xcode.active || rscode.environment.active || rscode.frameBudget.shown"
 				}
 			]
 		},

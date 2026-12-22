@@ -1,0 +1,22 @@
+[project]
+name = "sample"
+dependencies = [
+  "requests>=2.31",
+  "Flask_Cors==4.0.0",
+  "tool @ git+https://example.test/tool.git",
+  "extra[speed] ~= 1.0 ; python_version > '3.9'",
+]
+
+[project.optional-dependencies]
+docs = ["sphinx"]
+
+[dependency-groups]
+dev = ["pytest==8.0.0", {include-group = "docs"}]
+
+[tool.poetry.dependencies]
+python = "^3.11"
+httpx = "^0.27"
+mine = { path = "../mine" }
+
+[tool.uv.sources]
+requests = { index = "internal" }

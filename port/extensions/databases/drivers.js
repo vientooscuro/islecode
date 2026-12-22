@@ -1,5 +1,7 @@
 'use strict';
 
+const { pgTypes, mysqlType, mongoType, own, verify } = require('./shared');
+
 function preview(item, engine) {
 	if (engine === 'mongodb') return '{}';
 	const delimiter = ['mysql', 'mariadb'].includes(engine) ? '`' : '"';
@@ -24,9 +26,10 @@ async function postgres(options) {
 		async query(text, item, limit) {
 			const cursor = client.query(new Cursor(text, [], { rowMode: 'array' }));
 			return new Promise((resolve, reject) => cursor.read(limit, (error, rows, result) => {
-				if (error) return reject(error);
+				// Inside the user's failed transaction the check fails too, so the message stays private.
+				if (error) return void verify('postgres', (...query) => client.query(...query), text, error).finally(() => reject(error));
 				cursor.close().then(() => resolve({
-					columns: result.fields.map(f => f.name), rows, affected: result.rowCount
+					columns: result.fields.map(f => f.name), types: result.fields.map(f => pgTypes[f.dataTypeID]), rows, affected: result.rowCount
 				}), reject);
 			}));
 		},
@@ -50,13 +53,23 @@ async function mysql(options) {
 		query(text, item, limit) {
 			return new Promise((resolve, reject) => {
 				const result = { columns: [], rows: [] };
+				let failed;
 				client.query({ sql: text, rowsAsArray: true, timeout: 30000 })
-					.on('fields', fields => { if (fields) result.columns = fields.map(f => f.name); })
+					.on('fields', fields => {
+							if (!fields) return;
+							result.columns = fields.map(f => f.name);
+							result.types = fields.map(mysqlType);
+						})
 					.on('result', row => {
 						if (!Array.isArray(row)) result.affected = row.affectedRows;
 						else if (result.rows.length < limit) result.rows.push(row);
 					})
-					.on('error', reject).on('end', () => resolve(result));
+					.on('error', error => {
+						failed = true;
+						void verify('mysql', (...query) => client.promise().query(...query), text, error).finally(() => reject(error));
+					})
+					// The stream ends right after its error, before the check above has finished.
+					.on('end', () => { if (!failed) resolve(result); });
 			});
 		},
 		close: () => client.end()
@@ -77,13 +90,17 @@ async function mongo(p, password) {
 				.map(({ name }) => ({ name, kind: 'Collection' })).sort((a, b) => a.name.localeCompare(b.name));
 		},
 		async query(text, item, limit) {
-			if (!item) throw Error('Choose a collection first.');
-			const filter = BSON.EJSON.parse(text, { relaxed: false });
-			if (!filter || typeof filter !== 'object' || Array.isArray(filter)) throw Error('Expected a JSON object.');
+			if (!item) throw own('Choose a collection first.');
+			let filter;
+			try { filter = BSON.EJSON.parse(text, { relaxed: false }); } catch {}
+			if (!filter || typeof filter !== 'object' || Array.isArray(filter)) throw own('Expected a JSON object.');
 			const docs = await db.collection(item.name).find(filter, { maxTimeMS: 30000 }).limit(limit).toArray();
 			const columns = [...new Set(docs.flatMap(Object.keys))];
-			return { columns, rows: docs.map(doc => columns.map(key =>
-				Object.hasOwn(doc, key) ? doc[key] : undefined)) };
+			return {
+				columns,
+				types: columns.map(key => mongoType(docs.find(doc => doc[key] !== null && doc[key] !== undefined)?.[key])),
+				rows: docs.map(doc => columns.map(key => Object.hasOwn(doc, key) ? doc[key] : undefined)),
+			};
 		},
 		close: () => client.close()
 	};
@@ -97,21 +114,25 @@ function sqlite(path) {
 		catalog: () => db.prepare(`select name, case type when 'view' then 'View' else 'Table' end as kind
 			from sqlite_master where type in ('table','view') and name not like 'sqlite_%' order by name`).all(),
 		query(text, item, limit) {
-			const s = db.prepare(text);
+			let s;
+			// Preparing reads the schema and no rows, so its message is safe to pass on.
+			try { s = db.prepare(text); } catch (error) { throw Object.assign(error, { safe: true }); }
 			if (!bun) {
 				s.setReadBigInts(true);
 				s.setReturnArrays(true);
 			}
 			try {
-				const columns = bun ? s.columnNames : s.columns().map(c => c.name);
-				if (bun && new Set(columns).size !== columns.length) throw Error('Use distinct column aliases for SQLite results.');
+				const described = bun ? undefined : s.columns();
+				const columns = bun ? s.columnNames : described.map(c => c.name);
+				if (bun && new Set(columns).size !== columns.length) throw own('Use distinct column aliases for SQLite results.');
 				if (!columns.length) return { columns, rows: [], affected: Number(s.run().changes) };
 				const rows = [];
 				for (const row of s.iterate()) {
 					rows.push(bun ? columns.map(key => row[key]) : row);
 					if (rows.length === limit) break;
 				}
-				return { columns, rows };
+				const types = bun ? s.declaredTypes : described.map(c => c.type);
+				return { columns, types: types.map(type => type?.toLowerCase() || undefined), rows };
 			} finally {
 				if (bun) s.finalize();
 			}

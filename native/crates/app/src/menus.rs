@@ -324,6 +324,8 @@ const WORKBENCH_MENUS: &[Row] = &[
     (MenuId::MenubarTerminalMenu, None, "workbench.action.terminal.runSelectedText", "Run &&Selected Text", "3_run", 4., Some("terminalProcessSupported"), None),
     (MenuId::MenubarTerminalMenu, None, "workbench.action.tasks.runTask", "&&Run Task...", "3_run", 1., Some(TASK_EXECUTION_SUPPORTED), None),
     (MenuId::MenubarTerminalMenu, None, "workbench.action.tasks.build", "Run &&Build Task...", "3_run", 2., Some(TASK_EXECUTION_SUPPORTED), None),
+    // RSCode's own, beside the build.
+    (MenuId::MenubarTerminalMenu, None, "rscode.cleanBuildFolder", "Clean Build &&Folder", "3_run", 2.5, Some(TASK_EXECUTION_SUPPORTED), None),
     (MenuId::MenubarTerminalMenu, None, "workbench.action.tasks.showTasks", "Show Runnin&&g Tasks...", "5_manage", 1., Some(TASK_EXECUTION_SUPPORTED), Some("taskRunning")),
     (MenuId::MenubarTerminalMenu, None, "workbench.action.tasks.restartTask", "R&&estart Running Task...", "5_manage", 2., Some(TASK_EXECUTION_SUPPORTED), Some("taskRunning")),
     (MenuId::MenubarTerminalMenu, None, "workbench.action.tasks.terminate", "&&Terminate Task...", "5_manage", 3., Some(TASK_EXECUTION_SUPPORTED), Some("taskRunning")),

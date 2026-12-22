@@ -5,15 +5,15 @@ const { randomUUID } = require('node:crypto');
 const { connect, preview } = require('./drivers');
 const { profile, password, ozmaPath } = workerData;
 const limit = 250;
-let db, items, generation = 0;
+let db, items, agent, generation = 0;
 const originals = new Map();
 
-function display(result) {
+function display(result, max = limit) {
 	let remaining = 2_000_000;
 	const columns = result.columns.slice(0, 200);
 	const rows = [];
 	let clipped = columns.length !== result.columns.length;
-	for (const row of result.rows.slice(0, limit)) {
+	for (const row of result.rows.slice(0, max)) {
 		if (remaining <= 0) break;
 		rows.push(row.slice(0, columns.length).map(value => {
 			if (value === null) return null;
@@ -28,7 +28,7 @@ function display(result) {
 			return text.slice(0, size) + '…';
 		}));
 	}
-	return { columns, rows, form: result.form, affected: result.affected, clipped: clipped || result.truncated || result.rows.length > rows.length };
+	return { columns, types: result.types?.slice(0, columns.length), rows, form: result.form, affected: result.affected, clipped: clipped || result.truncated || result.rows.length > rows.length };
 }
 
 // A catalog reload or another tab reading a newer revision must not silently
@@ -95,6 +95,12 @@ function exportError(error) {
 }
 
 parentPort.on('message', async message => {
+	if (message.type === 'agent') {
+		agent ??= require('./agent').create({ profile, password, ozmaPath, display });
+		parentPort.postMessage(await agent.handle(message));
+		return;
+	}
+	if (message.type === 'agentCancel') return agent?.cancel(message.agentId);
 	if (message.type === 'watch') {
 		const { session, tokens } = message;
 		db?.watch?.(session, tokens, realtime => parentPort.postMessage({ session, realtime }));
@@ -151,6 +157,10 @@ parentPort.on('message', async message => {
 		parentPort.postMessage(await handle(message));
 	} catch (error) {
 		const detail = String(error.message || 'Request failed');
-		parentPort.postMessage({ error: (password ? detail.replaceAll(password, '[hidden]') : detail).slice(0, 1000) });
+		const { scrub, hintOf } = require('./shared');
+		parentPort.postMessage({ error: (password ? detail.replaceAll(password, '[hidden]') : detail).slice(0, 1000),
+			hint: hintOf(error, scrub(error, profile, password)),
+			// What an agent may be told about a failed connection.
+			...(/^\w+$/.test(error.code) && { code: String(error.code) }) });
 	}
 });

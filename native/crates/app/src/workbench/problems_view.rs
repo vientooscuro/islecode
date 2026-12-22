@@ -13,6 +13,7 @@ use gpui::{Bounds, Context, Div, FocusHandle, KeyDownEvent, Pixels, Task, Window
 use serde_json::{Value, json};
 
 use super::Workbench;
+use super::empty_state::{EmptyAction, EmptyState};
 use super::input_box_view::{InputId, InputView};
 use super::panel::PanelView;
 use super::problems_table::{ProblemsTable, TableItem, table_items};
@@ -771,6 +772,9 @@ impl Workbench {
             Some(items) => items.len(),
             None => shown.iter().map(|resource| resource.markers.len()).sum(),
         };
+        if filtered == 0 && self.islands_design() {
+            return div().flex_1().min_h_0().flex().flex_col().child(list.flex_1().min_h_0().child(self.problems_empty(self.problems_filtered_out(total, &resources), cx)));
+        }
         if filtered == 0 {
             let list = list.child(self.problems_message(total, &resources, cx));
             return div().flex_1().min_h_0().flex().flex_col().child(self.scrollable("problems-tree", None, list, cx).flex_1());
@@ -839,15 +843,29 @@ impl Workbench {
         div().flex_1().min_h_0().flex().flex_col().child(self.scrollable("problems-tree", None, list.group(group).children(children), cx).flex_1())
     }
 
+    fn problems_filtered_out(&self, total: usize, resources: &[ResourceMarkers]) -> bool {
+        match self.problems.active_file {
+            true => !resources.is_empty(),
+            false => total > 0,
+        }
+    }
+
+    /// `problems_message` of the islands design.
+    fn problems_empty(&self, filtered_out: bool, cx: &mut Context<Self>) -> gpui::Stateful<Div> {
+        if !filtered_out {
+            return self.empty_state(EmptyState::new("problems-empty", "pass", "No Problems", empty_problems_message(self.problems.active_file)), cx);
+        }
+        let text = crate::nls::localize_key(Some("vs/workbench/contrib/markers/browser/messages#markers.panel.no.problems.filters"), "No results found with provided filter criteria.");
+        let clear = crate::nls::localize_key(Some("vs/workbench/contrib/markers/browser/markersView#clearFilter"), "Clear Filters");
+        let clear = EmptyAction::new("problems-clear-filters", clear, |workbench, window, cx| workbench.clear_problems_filters(window, cx));
+        self.empty_state(EmptyState::new("problems-empty", "filter", "No Matching Problems", text).action(clear), cx)
+    }
+
     /// `renderMessage`: no problems at all, none in the active file, or none the filters let through with a Clear
     /// Filters link.
     fn problems_message(&self, total: usize, resources: &[ResourceMarkers], cx: &mut Context<Self>) -> Div {
         let message = div().pl(px(20.)).line_height(px(22.));
-        let filtered_out = match self.problems.active_file {
-            true => !resources.is_empty(),
-            false => total > 0,
-        };
-        if !filtered_out {
+        if !self.problems_filtered_out(total, resources) {
             // A block, so the text wraps in a narrow view as the reference's does.
             let text = empty_problems_message(self.problems.active_file).into_owned();
             return message.child(text);

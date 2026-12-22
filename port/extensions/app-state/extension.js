@@ -14,6 +14,7 @@ const { SqliteReader } = require('./lib/sqlite');
 const { Controller } = require('./lib/controller');
 const { AppStateView, VIEW } = require('./lib/view');
 
+const SHOWN = 'rscode.appState.shown';
 const REALM_STUDIO = ['/Applications/Realm Studio.app', join(homedir(), 'Applications', 'Realm Studio.app')];
 
 function settings() {
@@ -118,7 +119,11 @@ exports.activate = context => {
 		settings,
 	});
 	view = new AppStateView({ vscode, context, controller });
-	const focus = () => vscode.commands.executeCommand(`${VIEW}.focus`);
+	const focus = async () => {
+		// Outside an Apple project the view shows once a command asks for it.
+		await vscode.commands.executeCommand('setContext', SHOWN, true);
+		await vscode.commands.executeCommand(`${VIEW}.focus`);
+	};
 	const withApp = action => async () => {
 		await focus();
 		if (!controller.app) await controller.loadApps();

@@ -69,10 +69,11 @@ class Sources {
 		return false;
 	}
 
-	/** Lines of app output from any source: the samples the patterns find in them. */
+	/** Lines of app output from any source: the samples the patterns find in them. Returns whether there were any. */
 	line(text, t) {
 		const samples = parseLine(this.settings().patterns, text);
 		if (samples.length) this.model.add(samples, t);
+		return samples.length > 0;
 	}
 
 	async attachSimulator() {

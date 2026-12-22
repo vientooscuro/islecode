@@ -1,0 +1,128 @@
+{
+	"name": "agent-instructions",
+	"displayName": "Agent Instructions",
+	"description": "What each coding agent loads from AGENTS.md, CLAUDE.md, rules and skills, what it costs, and what in it is broken.",
+	"version": "1.0.0",
+	"publisher": "rscode",
+	"license": "LicenseRef-IsleCode-1.1",
+	"homepage": "https://github.com/vientooscuro",
+	"engines": {
+		"vscode": "^1.151.0"
+	},
+	"categories": [
+		"Other"
+	],
+	"main": "./extension.js",
+	"activationEvents": [
+		"onLanguage:markdown",
+		"onView:rscode.agentInstructions.view"
+	],
+	"capabilities": {
+		"untrustedWorkspaces": {
+			"supported": "limited",
+			"description": "In an untrusted folder git is not run: renamed files are not suggested and ignored build output may be reported as missing."
+		},
+		"virtualWorkspaces": false
+	},
+	"contributes": {
+		"languages": [
+			{
+				"id": "markdown",
+				"extensions": [
+					".mdc"
+				],
+				"filenames": [
+					".cursorrules"
+				]
+			}
+		],
+		"viewsWelcome": [
+			{
+				"view": "rscode.agentInstructions.view",
+				"contents": "No instructions for coding agents in this folder. Agents read AGENTS.md, CLAUDE.md, .cursor/rules, .github/copilot-instructions.md and SKILL.md files.\n[Refresh](command:rscode.agentInstructions.refresh)"
+			}
+		],
+		"commands": [
+			{
+				"command": "rscode.agentInstructions.refresh",
+				"title": "Refresh",
+				"category": "Agent Instructions",
+				"icon": "$(refresh)"
+			},
+			{
+				"command": "rscode.agentInstructions.copy",
+				"title": "Copy What the Agent Sees",
+				"category": "Agent Instructions",
+				"icon": "$(copy)"
+			},
+			{
+				"command": "rscode.agentInstructions.share",
+				"title": "Share With Other Agents...",
+				"category": "Agent Instructions",
+				"icon": "$(link)"
+			}
+		],
+		"menus": {
+			"view/title": [
+				{
+					"command": "rscode.agentInstructions.copy",
+					"when": "view == rscode.agentInstructions.view",
+					"group": "navigation@1"
+				},
+				{
+					"command": "rscode.agentInstructions.refresh",
+					"when": "view == rscode.agentInstructions.view",
+					"group": "navigation@2"
+				}
+			],
+			"view/item/context": [
+				{
+					"command": "rscode.agentInstructions.copy",
+					"when": "view == rscode.agentInstructions.view && viewItem == agent",
+					"group": "inline@1"
+				},
+				{
+					"command": "rscode.agentInstructions.share",
+					"when": "view == rscode.agentInstructions.view && viewItem =~ /\\bshareable\\b/",
+					"group": "inline@1"
+				},
+				{
+					"command": "rscode.agentInstructions.share",
+					"when": "view == rscode.agentInstructions.view && viewItem =~ /\\bshareable\\b/",
+					"group": "1_share@1"
+				}
+			]
+		},
+		"configuration": {
+			"title": "Agent Instructions",
+			"properties": {
+				"rscode.agentInstructions.diagnostics": {
+					"type": "boolean",
+					"default": true,
+					"description": "Report broken paths, missing scripts, imports, frontmatter, duplicates, size and likely secrets in instruction files."
+				},
+				"rscode.agentInstructions.largeFileTokens": {
+					"type": "number",
+					"default": 6000,
+					"minimum": 500,
+					"description": "Estimated tokens above which an always-loaded instruction file gets a hint."
+				},
+				"rscode.agentInstructions.claudeReadsAgentsMd": {
+					"type": "string",
+					"enum": [
+						"whenNoClaudeMd",
+						"always",
+						"never"
+					],
+					"default": "whenNoClaudeMd",
+					"enumDescriptions": [
+						"Claude Code's default: AGENTS.md when the project has no CLAUDE.md.",
+						"AGENTS.md beside CLAUDE.md.",
+						"AGENTS.md is left out."
+					],
+					"description": "How Claude Code is set to read AGENTS.md (its instructionFiles option), so that the view matches it."
+				}
+			}
+		}
+	}
+}

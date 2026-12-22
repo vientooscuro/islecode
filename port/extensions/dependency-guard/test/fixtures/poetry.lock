@@ -1,0 +1,17 @@
+[[package]]
+name = "Requests"
+version = "2.31.0"
+description = """
+Several lines, with "quotes".
+"""
+files = [
+    {file = "a.whl", hash = "sha256:x"},
+]
+
+[[package]]
+name = "inner"
+version = "1.0.0"
+
+[package.source]
+type = "legacy"
+url = "https://pypi.example.test/simple"

@@ -11,6 +11,8 @@ use crate::host_sync::{HostMessage, HostSync};
 use crate::languages::Languages;
 use crate::theme::load_theme;
 use crate::workbench::Workbench;
+use crate::workbench::layout::Part;
+use crate::workbench::part_view::CachedPart;
 
 const VIEW: &str = "test.tree";
 
@@ -568,4 +570,68 @@ fn xcode_navigation_issues_reveal_offscreen_rows_and_collapse_from_keyboard(cx: 
     cx.simulate_keystrokes("right");
     cx.run_until_parked();
     assert!(shown(cx, "tree-row-issue-0").is_some());
+}
+
+/// A full refresh drops what the expanded items hold: the new roots ask for the children of those among them, level by
+/// level, without another event, and the rows draw.
+#[gpui::test]
+fn expanded_items_get_their_children_again_after_a_full_refresh(cx: &mut TestAppContext) {
+    let roots = json!([[0, item("a", None, 2), item("b", None, 0)]]);
+    let level = |parent: &str, state: u64| json!([[0, item(&format!("{parent}/1"), Some(parent), state)]]);
+    let children = [(Value::Null, roots), (json!(["a"]), level("a", 2)), (json!(["a/1"]), level("a/1", 0))];
+    let (workbench, cx, receiver) = shown_tree("full-refresh", json!({}), &children, false, cx);
+    for _ in 0..3 {
+        sent(&receiver, cx, &children);
+    }
+    let all = vec![("a".to_owned(), 0), ("a/1".to_owned(), 1), ("a/1/1".to_owned(), 2), ("b".to_owned(), 0)];
+    assert_eq!(rows(&workbench, cx), all);
+
+    // A window that does not draw, as one behind the others, asks too: `sync_tree_views` runs only in a draw. The
+    // observer sees each change before the draw it leads to.
+    let unasked = std::rc::Rc::new(std::cell::Cell::new(0));
+    let seen = unasked.clone();
+    let _observer = cx.update(|_, cx| {
+        cx.observe(&workbench, move |workbench, cx| {
+            let trees = &workbench.read(cx).tree_views;
+            let pending = trees.fetches.get(VIEW);
+            let missing = trees.trees[VIEW].missing_children();
+            seen.set(seen.get() + missing.into_iter().filter(|handle| !pending.is_some_and(|fetches| fetches.contains_key(&Some(handle.clone())))).count());
+        })
+    });
+    request(&workbench, cx, "$refresh", json!([VIEW]));
+    let renders = |cx: &mut VisualTestContext| workbench.read_with(cx, |workbench, cx| workbench.part_view_entity(CachedPart::Grid(Part::SideBar)).expect("the side bar draws").read(cx).renders);
+    let before = renders(cx);
+    let mut asked = Vec::new();
+    while let Ok(message) = receiver.try_recv() {
+        if message.method != "$getChildren" {
+            continue;
+        }
+        asked.push(message.args[1].clone());
+        let answer = children.iter().find(|(parents, _)| *parents == message.args[1]).unwrap().1.clone();
+        let _ = message.reply.unwrap().send(Ok(answer));
+        cx.run_until_parked();
+    }
+    assert_eq!(asked, vec![Value::Null, json!(["a"]), json!(["a/1"])]);
+    assert_eq!(rows(&workbench, cx), all);
+    assert_eq!(unasked.get(), 0, "children no request is under way for");
+    assert!(renders(cx) >= before + 3, "each reply draws the side bar");
+}
+
+/// paneviewlet.css `.description { flex-shrink: 100000 }`: the title keeps its width and the description ellipsizes in
+/// what is left of the header.
+#[gpui::test]
+fn a_long_description_leaves_the_panes_title_whole(cx: &mut TestAppContext) {
+    let (workbench, cx, _receiver) = shown_tree("description", json!({}), &[(Value::Null, json!([[0, item("a", None, 0)]]))], false, cx);
+    let mut describe = |description: &str| {
+        workbench.update(cx, |workbench, cx| {
+            workbench.tree_views.trees.get_mut(VIEW).unwrap().description = Some(description.to_owned());
+            cx.notify();
+        });
+        draw(cx);
+        ["pane-title-test.tree", "pane-description-test.tree", "pane-header-test.tree"].map(|selector| cx.debug_bounds(selector).unwrap_or_else(|| panic!("{selector} draws")))
+    };
+    let [title, short, _] = describe("1");
+    let [cut_title, long, header] = describe(&"0 of 10 files reviewed ".repeat(20));
+    assert_eq!(cut_title, title);
+    assert!(short.size.width < long.size.width && long.right() <= header.right(), "{long:?} in {header:?}");
 }
