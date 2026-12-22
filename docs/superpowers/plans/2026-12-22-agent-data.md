@@ -35,6 +35,16 @@ The hidden command `_isle.databases.agent` takes one object and resolves to one 
 | `{ type: 'query', source, text, item?, args?, limit }` | `{ columns: [{ name, type? }], rows: (string or null)[][], truncated, elapsed }`, `limit` 1000 at most |
 | `{ type: 'cancel', source, id }` | `{}`; `query` accepts an optional `id` for it |
 
+Added after the first review:
+
+| Request | Answer |
+|---|---|
+| `{ type: 'check', source, text, item? }` | `{}` or an error, without reaching the database |
+| `{ type: 'sources' }` | also `saved: [{ id, name, engine, production? }]`, the project's saved connections that are not connected now, recent first |
+| `{ type: 'connect', saved }` | `{ source: { id, name, engine, production? } }`, or `{ cancelled: true }`. The extension asks for the password in a native input |
+
+Every error also has `hint`, the only text a provider may see when the rows are private: the message for errors that can only echo the query, else a fixed sentence with the engine's code.
+
 Queries: SQL for the SQL engines, FunQL for Ozma, an EJSON filter with `item` for MongoDB. An agent query uses its own connection, so it cannot join a transaction the user opened in the panel, and it runs beside the panel's requests.
 
 ### Actions for the agent
