@@ -1,5 +1,7 @@
 'use strict';
 // Pull Request Brief: an untitled Markdown description of the branch, made only of facts. Nothing is posted.
+const { configure } = require('../agent-workspace/lib/git');
+const { guarded } = require('../agent-workspace/lib/notify');
 const { repository } = require('./lib/git');
 const { gather } = require('./lib/facts');
 const { templates } = require('./lib/template');
@@ -8,6 +10,7 @@ const { compose, SUMMARY } = require('./lib/brief');
 const CMD = name => `rscode.pullRequestBrief.${name}`;
 
 exports.activate = (context, vscode = require('vscode')) => {
+	const say = guarded(vscode.window);
 	const written = new Set();
 	let running;
 
@@ -57,8 +60,8 @@ exports.activate = (context, vscode = require('vscode')) => {
 			void vscode.window.showInformationMessage('Open a folder with a Git repository to compose a brief.');
 			return;
 		}
+		configure(vscode.workspace.getConfiguration('git').inspect?.('path')?.globalValue);
 		const repo = await repository(where, {
-			gitPath: vscode.workspace.getConfiguration('git').inspect?.('path')?.globalValue,
 			baseBranch: vscode.workspace.getConfiguration('rscode.reviewMap').get('baseBranch', ''),
 			signal,
 		});
@@ -97,7 +100,7 @@ exports.activate = (context, vscode = require('vscode')) => {
 				return document;
 			} catch (error) {
 				if (error.name !== 'AbortError') {
-					void vscode.window.showErrorMessage(`Pull Request Brief: ${String(error.message).trim().split('\n')[0].slice(0, 200)}`);
+					void say.showErrorMessage(`Pull Request Brief: ${String(error.message).trim().split('\n')[0].slice(0, 200)}`);
 				}
 			} finally {
 				running = undefined;

@@ -19,8 +19,12 @@ try {
 		if (name === 'ozma') {
 			delete manifest.extensionDependencies;
 			for (const file of common) cpSync(join(src, '../databases', file), join(cwd, 'standalone', file));
+			cpSync(join(src, '../agent-workspace/lib/notify.js'), join(cwd, 'standalone/notify.js'));
 		}
-		if (name === 'databases') cpSync(join(src, '../ozma/tokens.js'), join(cwd, 'tokens.js'));
+		if (name === 'databases') {
+			cpSync(join(src, '../ozma/tokens.js'), join(cwd, 'tokens.js'));
+			cpSync(join(src, '../agent-workspace/lib/notify.js'), join(cwd, 'notify.js'));
+		}
 		for (const file of ['LICENSE.txt', 'NOTICE.txt']) cpSync(join(root, file), join(cwd, file));
 		writeFileSync(join(cwd, 'package.json'), JSON.stringify(manifest, null, 2));
 		execFileSync('vsce', ['package', '--allow-missing-repository', '--out',

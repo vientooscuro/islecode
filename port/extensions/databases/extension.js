@@ -10,8 +10,13 @@ const { scrub, sourceName, dialectOf } = require(path.join(__dirname, 'shared.js
 const { refusal } = require(path.join(__dirname, 'readonly.js'));
 const sessionsOf = require(path.join(__dirname, 'session.js'));
 const combines = require(path.join(__dirname, 'combine.js'));
+// A package of its own carries a copy (port/tools/package/database-extensions.js).
+const copied = path.join(__dirname, 'notify.js');
+const { guarded, plain } = require(existsSync(copied) ? copied : path.join(__dirname, '../agent-workspace/lib/notify.js'));
 
 const sessionLimit = 6;
+// What a confirmation shows of a statement.
+const rowWidth = 60, shownRows = 12;
 // Engines whose editor can send a statement that writes.
 const writable = ['postgres', 'mysql', 'mariadb', 'sqlite'];
 const { sameItem } = sessionsOf;
@@ -77,14 +82,21 @@ async function profileFor(input, engines) {
 const failure = message => ({ error: message, hint: message });
 const marked = production => production ? { production: true } : {};
 
-// A modal does not scroll: blank lines go, and what is left out is the middle, counted, never the end.
+// A modal does not scroll: blank lines go, and what is left out is the middle, counted, never the start or the end.
 function excerpt(text) {
-	const shown = text.split('\n').filter(line => line.trim()).join('\n');
-	if (shown.length <= 600) return shown;
-	return shown.slice(0, 300) + '\n… ' + (shown.length - 600) + ' characters are not shown, read them in the query tab …\n' + shown.slice(-300);
+	const lines = text.split(/\r?\n/).filter(line => line.trim()).map(line => plain(line.replaceAll('\t', '    ')));
+	const rows = lines.flatMap(line => {
+		const points = [...line], out = [];
+		for (let at = 0; at < points.length; at += rowWidth) out.push(points.slice(at, at + rowWidth).join(''));
+		return out;
+	});
+	if (rows.length <= shownRows) return lines.join('\n');
+	const half = shownRows / 2;
+	return [...rows.slice(0, half), '… ' + (rows.length - shownRows) + ' more rows are not shown, read them in the query tab …', ...rows.slice(-half)].join('\n');
 }
 
 function activate(context, standalone = false) {
+	const say = guarded(vscode.window);
 	const ozma = standalone ? context.extensionPath : vscode.extensions.getExtension('rscode.ozma')?.extensionPath;
 	const engines = standalone ? ['ozma'] : ['postgres', 'mysql', 'mariadb', 'mongodb', 'sqlite', 'files'];
 	if (ozma && !standalone) engines.push('ozma');
@@ -357,7 +369,7 @@ function activate(context, standalone = false) {
 		const saved = () => profiles().some(p => p.id === profile.id || sameFiles(p, profile.paths));
 		if (offered.includes(key) || saved()) return;
 		await state.update('offeredFiles', [...offered.slice(-49), key]);
-		const answer = await vscode.window.showInformationMessage(
+		const answer = await say.showInformationMessage(
 			'Save ' + profile.name + ' in this project so that boards can reconnect to it?', 'Save in This Project');
 		if (answer !== 'Save in This Project' || !allowed() || saved()) return;
 		await keep([...profiles(), { ...profile, used: Date.now() }]);
@@ -529,7 +541,7 @@ function activate(context, standalone = false) {
 			const item = catalog[index];
 			const question = session.asking = {};
 			try {
-				const answer = await vscode.window.showWarningMessage(
+				const answer = await say.showWarningMessage(
 					'Publish ' + (item.kind === 'View' ? 'UserView' : item.kind) + ' ' + (item.kind === 'Trigger' ? '' : item.schema + '.') + item.name + ' on ' + profile.host + '?',
 					{ modal: true, detail: item.kind === 'View' ? 'This replaces the shared FunQL source.' : 'This replaces server-side JavaScript for everyone on this instance.' }, 'Publish');
 				if (!await canDispatch() || session.stopped || owner !== panelId) return;
@@ -549,7 +561,7 @@ function activate(context, standalone = false) {
 		const question = session.asking = {};
 		try {
 			const { text } = message;
-			const answer = await vscode.window.showWarningMessage('Run a write statement on ' + session.profile.name + '?',
+			const answer = await say.showWarningMessage('Run a write statement on ' + session.profile.name + '?',
 				{ modal: true, detail: 'This connection is marked as production.\n\n' + excerpt(text) }, 'Run on Production');
 			if (!await canDispatch() || session.stopped || owner !== panelId) return;
 			if (answer === 'Run on Production') session.request(message, owner);
@@ -564,7 +576,7 @@ function activate(context, standalone = false) {
 		if (!profile) return;
 		const question = asking = {};
 		try {
-			const answer = await vscode.window.showWarningMessage('Forget the connection ' + profile.name + '?',
+			const answer = await say.showWarningMessage('Forget the connection ' + profile.name + '?',
 				{ modal: true, detail: 'It is removed from this project. The database is not changed.' }, 'Forget');
 			if (answer === 'Forget') await keep(profiles().filter(p => p.id !== id));
 			if (panelId === owner) home();
@@ -608,7 +620,7 @@ function activate(context, standalone = false) {
 		if (!allowed()) return vscode.window.showErrorMessage('Trust this workspace to open databases.');
 		if (!chosen.length) return reveal();
 		let profile;
-		try { profile = filesProfile(chosen); } catch (error) { return vscode.window.showErrorMessage(error.message); }
+		try { profile = filesProfile(chosen); } catch (error) { return say.showErrorMessage(error.message); }
 		if (panel) {
 			panel.reveal();
 			return openData(profile, panelId);

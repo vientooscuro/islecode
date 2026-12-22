@@ -809,7 +809,13 @@ test('a write on a production connection asks first, a read does not', async t =
 	}
 	// What does not fit is counted, and neither blank lines nor a long comment push the end out of sight.
 	await reply({ type: 'query', text: `-- ${'a'.repeat(2000)}\ndelete from orders` });
-	assert.match(asked.at(-1)[1], /[\d]+ characters are not shown[^]*delete from orders$/);
+	assert.match(asked.at(-1)[1], /-- a+\n[^]*\d+ more rows are not shown[^]*delete from orders$/);
+	// Many short lines take as much room as a long one.
+	await reply({ type: 'query', text: `select 1;\n${'--\n'.repeat(100)}delete from orders` });
+	assert.match(asked.at(-1)[1], /select 1;\n[^]*90 more rows are not shown[^]*delete from orders$/);
+	assert.ok(asked.at(-1)[1].split('\n').length < 20);
+	await reply({ type: 'query', text: 'delete from orders -- \u202e1=di erehw\u200b' });
+	assert.match(asked.at(-1)[1], /\\u\{202e\}1=di erehw\\u\{200b\}$/);
 	await reply({ type: 'query', text: `select 1;${'\n'.repeat(300)}delete from orders` });
 	assert.match(asked.at(-1)[1], /select 1;\ndelete from orders$/);
 	answer = 'Run on Production';
