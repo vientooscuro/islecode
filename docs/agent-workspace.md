@@ -11,6 +11,7 @@ Names in bold, such as **Agents: Open Agents**, are commands. Run them from the 
 | Ask a question about a database | [Questions to databases](#questions-to-databases) |
 | Keep a result and refresh it later | [Tabs and boards](#tabs-and-boards) |
 | Work in a database or a CRM without a code project | [Database projects](#database-projects) |
+| Ask a CSV or JSON file | [Files as data](#files-as-data) |
 | Browse tables and write your own queries | [Databases panel](#databases-panel) |
 | Read a large change in a useful order | [Review Map](#review-map) |
 | See what comes next in a plan | [Plans](#plans) |
@@ -20,7 +21,9 @@ Names in bold, such as **Agents: Open Agents**, are commands. Run them from the 
 | Check what an agent may do, has and reads | [Permissions, MCP Servers and Instructions](#permissions-mcp-servers-and-instructions) |
 | Check packages an agent added | [New Dependencies](#new-dependencies) |
 | See which agent waits for you | [Agent Activity](#agent-activity) |
+| Undo what an agent did in one turn | [Turn Checkpoints](#turn-checkpoints) |
 | Learn why a line exists | [Why This Line](#why-this-line) |
+| Write a pull request from facts | [Pull Request Brief](#pull-request-brief) |
 | Test a change, a migration, a log or an API | [Tools in the editor](#tools-in-the-editor) |
 
 ## What leaves your computer
@@ -35,7 +38,7 @@ Names in bold, such as **Agents: Open Agents**, are commands. Run them from the 
 | HTTP Requests | The request you send, to its address |
 | MCP Servers | Nothing until you check a server. A check starts its command or connects to its address |
 | Affected Tests, Project Setup | Nothing by themselves. The tests and the commands you run can use the network |
-| Review Map, Plans, Worktrees, Running Services, Permissions, Instructions, Agent Activity, Why This Line, Migration Safety, Readable Logs | Nothing. Check Table Size in Migration Safety asks a database you connected |
+| Review Map, Plans, Worktrees, Running Services, Permissions, Instructions, Agent Activity, Turn Checkpoints, Why This Line, Pull Request Brief, Migration Safety, Secret Guard, Already Exists, API Contract, Translations, Readable Logs | Nothing. Check Table Size in Migration Safety asks a database you connected |
 
 A button named Copy puts text on the clipboard. It goes to an agent only when you paste and send it.
 
@@ -133,6 +136,16 @@ Example: choose a table to preview it, open Structure for its columns and refere
 - The panel shows up to 250 rows of a result. Sorting and filtering cover only these rows.
 - A connection closes after 30 minutes without a request.
 
+### Files as data
+
+The problem: the numbers came as a CSV file, and pasting it into a chat sends all of it away.
+
+Choose **Open as Data** in the context menu of CSV, TSV, JSON or NDJSON files, or of a folder that holds them. Each file becomes a table. You can query it in the panel, ask an agent about it with the same approvals, and join it with a database.
+
+Example: open `payments.csv`, attach it and a PostgreSQL database to a chat, and ask which paid invoices are missing from the file.
+
+Limits: 200 MB, 2 million rows and 100 files for one source. The files are only read. A file that changed is loaded again with the next query.
+
 ## Agent Workspace
 
 Agent Workspace is one tool window with the views below. Choose its button on the left, look under More Tool Windows, or run **View: Show Agent Workspace**. Each view also has its own command, such as **Agent Workspace: Focus on Plans View**. New Dependencies and Project Setup show only when they have something to say.
@@ -223,6 +236,16 @@ It reads the logs that the two CLIs keep on your computer. Turn this off for a p
 
 Limits: the logs do not record requests for approval, so some states are guesses, and their tooltip says "Probably". Files changed by shell commands are not counted. A cost shows only after you enter prices in `rscode.agentActivity.prices`.
 
+## Turn Checkpoints
+
+The problem: the third turn of an agent made things worse, and Git has no commit from before it.
+
+A worktree task records the files before and after each turn. Use **Show Changes of This Turn** or **Restore...** on a finished turn in the chat, on a session in Agent Activity, or run **Agents: Undo Last Turn...**. You choose the files and see the result before anything changes. Lines you edited later are kept: a file whose same lines changed is left alone. **Undo Restore...** takes a restore back.
+
+For Claude Code and Codex in a terminal, turn on `rscode.agentCheckpoints.enabled` first.
+
+Limits: a Git repository is needed. Files over 5 MB, Git LFS files and files that look like secrets are left out and named. Two agents that work in one folder cannot be told apart. The checkpoints are Git references that a normal push does not send, but `git push --mirror` does.
+
 ## Why This Line
 
 The problem: Git blame names a commit, but not what was asked for.
@@ -232,6 +255,14 @@ Put the cursor on a line, or select several, and run **Why This Line?** from the
 Example: a check for an empty list looks odd. The card shows the request "Do not fail on an empty invoice", and Copy Resume Command lets you continue that conversation in a terminal.
 
 Limits: Claude Code and Codex only, as long as their logs are on this computer. Edits made through shell commands are not found. The file has to be in a Git repository.
+
+## Pull Request Brief
+
+The problem: an agent wrote a polished description, and nobody can check it.
+
+Run **Compose Pull Request Brief**, or press its button in the title of Review Map. It opens a Markdown document made of facts: what changed, what to read closely, which tests ran on exactly this code or "Not tested on this state of the code.", new packages, migrations, API changes, conflicts and finished plan steps. A pull request template of the repository is filled in. The summary is left for you.
+
+Limits: nothing is posted. Copy the text into the pull request yourself.
 
 ## Tools in the editor
 
@@ -292,3 +323,31 @@ Content-Type: application/json
 The response opens beside the file, and you can compare it with the previous one. Put shared values in `http-client.env.json` and secrets in `http-client.private.env.json`, which Git should ignore.
 
 Limits: scripts that handle responses are not run. WebSocket and gRPC are not supported. The workspace has to be trusted.
+
+### Secret Guard
+
+The problem: a key gets into a commit, and deleting it later does not remove it from the history.
+
+Added lines that hold a key, a token or a password get a warning. Its quick fixes move the value to `.env`, replace it with a placeholder, or mark it as not a secret. The Commit window, the Git window and the Push dialog ask Secret Guard about exactly what leaves, and show the file and line before they go on. **Secret Guard: Scan Commits Not Pushed** checks earlier commits.
+
+Limits: commits made in a terminal or by an agent are not stopped. Commit messages and binary files are not read. When a check fails, the window says so and the commit goes on.
+
+### Already Exists
+
+The problem: an agent writes a helper that the project already has.
+
+A new function, constant or type that repeats existing code gets a note, for example "Similar to formatPrice in src/lib/money.ts (same code)", also when every name differs. Its quick fixes open both side by side or copy a request to use the existing one. **Check for Existing Code** checks the whole change. It reads TypeScript, JavaScript, Python, Rust, Go, Swift, Kotlin and Java.
+
+### API Contract
+
+The problem: a small edit of an OpenAPI file breaks every client.
+
+Changes that break clients are marked at their line, for example "Clients that send no "currency" now fail". **API Contract: Compare API with Base** lists all changes and also finds changed descriptions that are not open. A request of the description opens as an `.http` document.
+
+Limits: OpenAPI 3.0 and 3.1 and Swagger 2. GraphQL is not read.
+
+### Translations
+
+The problem: people see `checkout.title` instead of a text.
+
+Keys that no language has, languages that lack a key, and placeholders that differ are marked. Point at a key to see every translation. **Translations: Copy Missing for an Agent** copies what is missing, and **Translations: Paste Translations** checks the answer before it adds anything. It reads JSON, ARB, `.xcstrings`, `.strings`, Android `strings.xml`, `.po` and simple YAML.

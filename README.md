@@ -48,7 +48,8 @@ The [guide to agents and data](docs/agent-workspace.md) covers each tool with an
 - **Agents** (Cmd+8) answers questions about PostgreSQL, MySQL, MariaDB, MongoDB, SQLite and Ozma. You approve each query and choose whether the provider gets the rows. A question can join several databases on your computer. Open a result in a tab or pin it to a board that you can keep in Git.
 - **Agent Workspace** orders a change for review, tracks Markdown plans, and shows which worktrees are safe to remove and which would conflict. It also lists running services, setup problems, new dependencies and each agent's permissions, MCP servers and instructions.
 - **Agents: Show Agent Activity** lists the Claude Code and Codex sessions of the project, those that wait for you first. **Why This Line?** finds the request behind a line.
-- Run the tests a change affects, check SQL migrations for locks and data loss, open a GitHub Actions failure at its line, read JSON logs and send `.http` requests from the editor.
+- Run the tests a change affects, check SQL migrations for locks and data loss, open a GitHub Actions failure at its line, read JSON logs and send `.http` requests from the editor. Secret Guard warns before a key is committed or pushed, API Contract marks changes that break clients, and Already Exists finds code that an agent wrote twice.
+- Open CSV and JSON files as data, undo one turn of an agent, and compose a pull request description from facts.
 
 ### Swift and Objective-C on macOS
 
