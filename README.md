@@ -41,6 +41,15 @@ Use the buttons on the left or the default macOS shortcuts. **Project** (Cmd+1) 
 - **Commit** (Cmd+K or Cmd+0) opens a separate view where checkboxes select files and hunks. Dock it in the side bar to review the diff in an editor. **Push** (Ctrl+Shift+K) opens a preview. Source Control remains available from the Command Palette.
 - In Islands, Cmd+K outside the terminal opens Commit even with the VS Code keymap. Use the Command Palette for commands that share this chord prefix, or bind them in `keybindings.json`. With the IDEA keymap, Escape in the Source Control message box returns to the editor and keeps the draft.
 
+### Work with agents and data
+
+The [guide to agents and data](docs/agent-workspace.md) covers each tool with an example, its limits and what leaves your computer. These tools arrive in the first release after 1.151.0.7. Until then, [build from source](#build).
+
+- **Agents** (Cmd+8) answers questions about PostgreSQL, MySQL, MariaDB, MongoDB, SQLite and Ozma. You approve each query and choose whether the provider gets the rows. A question can join several databases on your computer. Open a result in a tab or pin it to a board that you can keep in Git.
+- **Agent Workspace** orders a change for review, tracks Markdown plans, and shows which worktrees are safe to remove and which would conflict. It also lists running services, setup problems, new dependencies and each agent's permissions, MCP servers and instructions.
+- **Agents: Show Agent Activity** lists the Claude Code and Codex sessions of the project, those that wait for you first. **Why This Line?** finds the request behind a line.
+- Run the tests a change affects, check SQL migrations for locks and data loss, open a GitHub Actions failure at its line, read JSON logs and send `.http` requests from the editor.
+
 ### Swift and Objective-C on macOS
 
 Install Xcode and an iOS Simulator runtime. The macOS bundle includes the Swift, clangd, lldb-dap and SweetPad extensions and the SweetPad CLI. Open a Swift package or the folder containing an Xcode project or workspace.
