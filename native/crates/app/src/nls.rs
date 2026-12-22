@@ -19,9 +19,11 @@ const INDEX: &str = include_str!(concat!(env!("OUT_DIR"), "/nls_index.tsv"));
 
 static TRANSLATIONS: OnceLock<HashMap<String, String>> = OnceLock::new();
 static CONTENTS: OnceLock<Value> = OnceLock::new();
+static DISPLAY_LANGUAGE: OnceLock<String> = OnceLock::new();
 
 /// The window's translations: the language pack's main translation file read through the index.
 pub fn init(nls: &Nls) {
+    let _ = DISPLAY_LANGUAGE.set(nls.language.clone());
     let main = nls.translations.get("vscode").and_then(Value::as_str);
     let Some(text) = main.and_then(|path| std::fs::read_to_string(path).ok()) else { return };
     let Ok(pack) = serde_json::from_str::<Value>(&text) else { return };
@@ -201,6 +203,18 @@ fn localize(english: &str) -> Cow<'_, str> {
     }
 }
 
+/// platform.ts `language`: the display language's id.
+pub fn display_language() -> &'static str {
+    DISPLAY_LANGUAGE.get().map_or("en", String::as_str)
+}
+
+/// The languages the person reads, as the OS lists them, best first.
+pub fn os_languages() -> &'static [String] {
+    // A test must not depend on the machine's languages.
+    static LANGUAGES: LazyLock<Vec<String>> = LazyLock::new(|| if cfg!(test) { vec!["en-US".to_owned()] } else { preferred_languages() });
+    &LANGUAGES
+}
+
 /// `getUserDefinedLocale` then `app.getLocale()`: `--locale`, argv.json `locale`, else the OS's first preferred
 /// language, lowercased; Chinese becomes zh-cn or zh-tw (`processZhLocale`).
 pub fn user_locale(locale_flag: Option<&str>, argv_file: &Path) -> String {
@@ -217,8 +231,12 @@ pub fn user_locale(locale_flag: Option<&str>, argv_file: &Path) -> String {
 
 #[cfg(target_os = "macos")]
 fn os_locale() -> String {
-    let languages = objc2_foundation::NSLocale::preferredLanguages();
-    languages.firstObject().map_or_else(|| "en".to_owned(), |language| language.to_string())
+    preferred_languages().into_iter().next().unwrap_or_else(|| "en".to_owned())
+}
+
+#[cfg(target_os = "macos")]
+fn preferred_languages() -> Vec<String> {
+    objc2_foundation::NSLocale::preferredLanguages().iter().map(|language| language.to_string()).collect()
 }
 
 /// Chromium's locale on Linux: the first of `LC_ALL`, `LC_MESSAGES` and `LANG` that is set, `C` and `POSIX` as en-US.
@@ -232,22 +250,33 @@ fn os_locale() -> String {
     }
 }
 
+/// `os_locale`, then the fallbacks gettext reads from `LANGUAGE`.
+#[cfg(target_os = "linux")]
+fn preferred_languages() -> Vec<String> {
+    let fallbacks = std::env::var("LANGUAGE").unwrap_or_default();
+    std::iter::once(os_locale()).chain(fallbacks.split(':').filter(|language| !language.is_empty()).map(|language| language.replace('_', "-"))).collect()
+}
+
 /// Chromium's locale on Windows: the first of the user's preferred UI languages (`GetUserPreferredUILanguages`).
 #[cfg(target_os = "windows")]
 fn os_locale() -> String {
+    preferred_languages().into_iter().next().unwrap_or_else(|| "en-US".to_owned())
+}
+
+#[cfg(target_os = "windows")]
+fn preferred_languages() -> Vec<String> {
     use windows_sys::Win32::Globalization::{GetUserPreferredUILanguages, MUI_LANGUAGE_NAME};
     let (mut count, mut length) = (0, 0);
     // SAFETY: a null buffer asks for the length, written to `length`.
     if unsafe { GetUserPreferredUILanguages(MUI_LANGUAGE_NAME, &mut count, std::ptr::null_mut(), &mut length) } == 0 {
-        return "en-US".to_owned();
+        return Vec::new();
     }
     let mut buffer = vec![0u16; length as usize];
     // SAFETY: `buffer` holds the `length` units the first call asked for.
     if unsafe { GetUserPreferredUILanguages(MUI_LANGUAGE_NAME, &mut count, buffer.as_mut_ptr(), &mut length) } == 0 {
-        return "en-US".to_owned();
+        return Vec::new();
     }
-    let first = buffer.split(|&unit| unit == 0).next().unwrap_or_default();
-    if first.is_empty() { "en-US".to_owned() } else { String::from_utf16_lossy(first) }
+    buffer.split(|&unit| unit == 0).filter(|language| !language.is_empty()).map(String::from_utf16_lossy).collect()
 }
 
 pub fn process_zh_locale(locale: &str) -> String {
