@@ -246,19 +246,25 @@ async function mongo(p, password, load) {
 				const keys = new Set();
 				let size = 0;
 				for await (const doc of found) {
-					let own = 0, added = 0;
+					// Only the accepted keys are kept, so a skipped value takes no memory either.
+					const kept = [];
+					let added = 0, skipped = false;
 					for (const [key, value] of Object.entries(doc)) {
 						if (!keys.has(key)) {
-							if (keys.size === maxColumns) continue;
+							if (keys.size === maxColumns) {
+								skipped = true;
+								continue;
+							}
 							keys.add(key);
 							added++;
 						}
-						own++;
+						kept.push([key, value]);
 						size += key.length + (cell(plain(value))?.length ?? 8);
 					}
-					size += 8 * (keys.size - own + added * docs.length);
+					size += 8 * (keys.size - kept.length + added * docs.length);
 					if (size > budget) { cut = true; break; }
-					docs.push(doc);
+					docs.push(skipped ? Object.fromEntries(kept) : doc);
+					cut ||= skipped;
 				}
 			} else docs = await found.toArray();
 			const seen = new Set(), types = new Map();

@@ -386,6 +386,10 @@ test('a MongoDB input counts key names and the cells that new keys widen, and ca
 	assert.deepEqual([long.rows.length, long.truncated], [31, true]);
 	const wide = await read([Object.fromEntries(Array.from({ length: 2500 }, (_, i) => ['k' + i, i]))]);
 	assert.deepEqual([wide.columns.length, wide.rows.length, wide.truncated], [2000, 1, true]);
+	// A key past the cap is dropped with its value, which then costs nothing.
+	const first = Object.fromEntries(Array.from({ length: 2000 }, (_, i) => ['k' + i, i]));
+	const extra = await read([first, ...Array.from({ length: 40 }, () => ({ k0: 1, more: 'x'.repeat(1 << 20) }))]);
+	assert.deepEqual([extra.columns.length, extra.rows.length, extra.truncated], [2000, 41, true]);
 });
 
 test('PostgreSQL money becomes a number when the server\'s own format can be read', async () => {
