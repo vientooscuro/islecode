@@ -665,7 +665,7 @@ fn only_the_user_can_remove_a_key_from_the_selected_keymap() {
 /// without the settings' context keys.
 #[test]
 fn labels_show_the_selected_keymap() {
-    let label = |resolver: &Resolver, context: &HashMap<String, Value>, command: &str| resolver.lookup_primary_keybinding(command, context).map(|item| user_settings_label(&item.keybinding)).unwrap_or_default();
+    let label = |resolver: &Resolver, context: &HashMap<String, Value>, command: &str| resolver.lookup_primary_keybinding(command, context).map(|item| item.keybinding.iter().map(|chord| chord.user_settings_label_in(Os::Macintosh)).collect::<Vec<_>>().join(" ")).unwrap_or_default();
     let expected = [
         ("workbench.action.quickOpen", "shift+cmd+o", "cmd+p"),
         ("workbench.action.showCommands", "shift+cmd+a", "shift+cmd+p"),

@@ -527,8 +527,9 @@ mod tests {
         assert_eq!(shell(&dir).run(&GitCommand::new(script)), Err(GitError { code: None, message: format!("git {finished}") }), "without a timeout too");
         let tool = |args, timeout| System.run(&Tool { program: "sh", args, directory: None, env: &[], input: "", timeout });
         assert_eq!(tool(&script, None), Err(format!("sh {finished}")));
-        // A failure keeps its own message.
-        assert_eq!(shell(&dir).run(&GitCommand::new(["-mc", "sleep 30 & echo no >&2; exit 3"])), Err(GitError { code: Some(3), message: "no".into() }));
+        // A failure keeps its own message, after dash's own warning that `-m` has no terminal.
+        let error = shell(&dir).run(&GitCommand::new(["-mc", "sleep 30 & echo no >&2; exit 3"])).unwrap_err();
+        assert_eq!((error.code, error.message.lines().last()), (Some(3), Some("no")), "{error:?}");
 
         let script = ["-mc", "sleep 30 & wait"];
         let short = Some(Duration::from_millis(100));

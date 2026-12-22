@@ -266,9 +266,9 @@ fn the_debug_console_and_test_results_are_panel_views(cx: &mut TestAppContext) {
     let tabs = |workbench: &gpui::Entity<Workbench>, cx: &mut VisualTestContext| {
         workbench.read_with(cx, |workbench, _| workbench.part_tabs(super::super::layout::Part::Panel).iter().map(|view| view.title).collect::<Vec<_>>())
     };
-    assert_eq!(tabs(&workbench, cx), ["Problems", "Output", "Debug Console", "Terminal"]);
+    assert_eq!(tabs(&workbench, cx), ["Problems", "Output", "Debug Console", "Agents", "Terminal"]);
     workbench.update(cx, |workbench, _| workbench.testing.results.push(crate::testing::TestResult::new("r1".into(), json!({}))));
-    assert_eq!(tabs(&workbench, cx), ["Problems", "Output", "Debug Console", "Test Results", "Terminal"]);
+    assert_eq!(tabs(&workbench, cx), ["Problems", "Output", "Debug Console", "Agents", "Test Results", "Terminal"]);
     run(&workbench, cx, "workbench.actions.view.toggleProblems");
     assert!(workbench.read_with(cx, |workbench, _| workbench.panel_view_visible(super::super::problems_view::MARKERS_CONTAINER_ID)));
     run(&workbench, cx, "workbench.actions.view.toggleProblems");
