@@ -94,7 +94,7 @@ impl Workbench {
                     "islecode.agents.auto" => wb.confirm_agent_request(false, true, window, cx),
                     "islecode.agents.sync" => wb.toggle_agent_sync(window, cx),
                     "islecode.agents.new" => wb.new_agent_chat(window, cx),
-                    "islecode.agents.history" => wb.pick_agent_session(window, cx),
+                    "islecode.agents.history" => wb.show_agent_history(window, cx),
                     "islecode.agents.context" => wb.pick_agent_context(window, cx),
                     "islecode.agents.source" => wb.pick_agent_source(window, cx),
                     "islecode.agents.selection" => wb.attach_agent_selection(window, cx),

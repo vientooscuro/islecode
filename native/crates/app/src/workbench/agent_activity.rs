@@ -29,6 +29,7 @@ mod tests;
 mod view;
 
 use model::{Board, Prices};
+pub(super) use view::agent_color;
 use scan::Scanner;
 
 pub(crate) const SCHEME: &str = "islecode-agent-activity";

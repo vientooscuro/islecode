@@ -76,7 +76,7 @@ struct RowLook {
     height: f32,
 }
 
-fn agent_color(provider: Provider) -> &'static str {
+pub(in crate::workbench) fn agent_color(provider: Provider) -> &'static str {
     match provider {
         Provider::Claude => "charts.orange",
         Provider::Codex => "charts.blue",
