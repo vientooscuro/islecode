@@ -1136,6 +1136,11 @@ impl EditorGroup {
         self.zone_editor.filter(|(tab, _)| self.recent.first() == Some(tab)).map(|(_, id)| id)
     }
 
+    /// The code editors the groups other than the active one show, without those of the panel's views.
+    pub fn other_shown_editors(&self) -> impl Iterator<Item = &OpenEditor> {
+        self.other_groups.iter().filter(|group| !is_panel_group(group.id)).filter_map(|group| self.code_editor_of(&group.editors[group.active_index()?]))
+    }
+
     /// The code editor a tab shows: a diff's focused side editor, a merge editor's result model, else the tab itself.
     fn code_editor_of<'a>(&'a self, tab: &'a OpenEditor) -> Option<&'a OpenEditor> {
         if let Some(editor) = self.multi_diffs.get(&tab.model_id).and_then(MultiDiffInput::focused_editor) {
@@ -1741,9 +1746,10 @@ impl EditorGroup {
         stale
     }
 
-    /// The update Delayer of the editors `sync_editors` left stale: their indentation regions are computed again.
-    pub fn refresh_stale_folding(&mut self) {
-        for editor in self.synced_editors_mut().filter(|editor| editor.folding_stale) {
+    /// The update Delayer of the editors `sync_editors` left stale: their indentation regions are computed again,
+    /// except those `skip` names.
+    pub fn refresh_stale_folding(&mut self, skip: impl Fn(u32) -> bool) {
+        for editor in self.synced_editors_mut().filter(|editor| editor.folding_stale && !skip(editor.model_id)) {
             editor.refresh_folding_ranges();
         }
     }
@@ -1757,6 +1763,11 @@ impl EditorGroup {
         let input_editors = self.merges.values_mut().flat_map(|merge| &mut merge.input_editors).flatten();
         let peek_editors = self.peek_editors.iter_mut().map(|peek| &mut peek.editor);
         self.editors.iter_mut().chain(&mut self.models).chain(others).chain(diff_editors).chain(file_editors).chain(input_editors).chain(peek_editors)
+    }
+
+    /// The code editor `model_id` of any group.
+    pub fn any_code_editor_mut(&mut self, model_id: u32) -> Option<&mut OpenEditor> {
+        self.synced_editors_mut().find(|editor| editor.model_id == model_id)
     }
 
     /// Shows the model at `index` of `models` in a new editor.
