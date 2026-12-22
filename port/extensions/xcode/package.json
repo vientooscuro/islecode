@@ -19,6 +19,7 @@
 		"onCustomEditor:rscode.crashReport",
 		"onCommand:rscode.xcode.newProject",
 		"onCommand:rscode.xcode.monitorApp",
+		"onCommand:rscode.xcode.cleanBuildFolder",
 		"onDebugResolve:lldb-dap",
 		"onDebugResolve:sweetpad-lldb",
 		"onCommand:rscode.xcode.selectVersion"
