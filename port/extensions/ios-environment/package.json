@@ -14,11 +14,9 @@
 	],
 	"main": "./extension.js",
 	"activationEvents": [
-		"workspaceContains:**/project.pbxproj",
-		"workspaceContains:**/contents.xcworkspacedata",
 		"workspaceContains:Package.swift",
-		"workspaceContains:**/Podfile",
-		"workspaceContains:Gemfile"
+		"workspaceContains:Podfile",
+		"workspaceContains:ios/Podfile"
 	],
 	"capabilities": {
 		"untrustedWorkspaces": {
