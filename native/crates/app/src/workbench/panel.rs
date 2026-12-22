@@ -4,6 +4,7 @@
 //! (viewDescriptorService.ts `moveViewContainerToLocation`, stored in `views.customizations`).
 
 use std::cell::{Cell, RefCell};
+use std::collections::HashMap;
 use std::rc::Rc;
 
 use gpui::{
@@ -39,6 +40,8 @@ const MIN_COMPOSITE_BAR_WIDTH: f32 = 50.;
 /// editorPart.ts `setupDragAndDropSupport`: how near the editor part's edge a drag opens the hidden part there, and
 /// after how long.
 const EDGE_OPEN_PROXIMITY: f32 = 100.;
+/// The room for the title actions of a view that was not active yet: a filter box, three actions and the close button.
+const UNPAINTED_ACTIONS_ROOM: f32 = FILTER_MAX_WIDTH + 120.;
 const EDGE_OPEN_DELAY: std::time::Duration = std::time::Duration::from_millis(200);
 
 /// A view container in the panel: its tab title, its content and its title actions (`MenuId.ViewTitle`).
@@ -78,6 +81,9 @@ struct CompositeBar {
     filter_bounds: Rc<Cell<Bounds<Pixels>>>,
     /// The width the tabs leave free beside a 200px filter box.
     filter_room: Cell<f32>,
+    /// The room each view's title actions took when it was last active, with its filter box at rest: what the tabs are
+    /// laid out by until the view's own actions are painted.
+    actions_room: RefCell<HashMap<&'static str, f32>>,
     /// The shown tabs, what they were laid out for and the title actions' width then.
     tab_layout: RefCell<Option<(TabLayoutKey, f32, Vec<&'static str>)>>,
     /// The view's area under the title, the pane body size `FilterViewPane` places its filter by.
@@ -494,6 +500,10 @@ impl Workbench {
     fn pane_composite_part(&mut self, part: Part, actions: Vec<GlobalAction>, window: &mut Window, cx: &mut Context<Self>) -> Div {
         let active = self.active_container_in(part);
         let shown = self.tabs_that_fit(part, active, window);
+        if self.composite_bar(part).title_bounds.get().size.width > px(0.) && self.composite_bar(part).actions_view.get() != active {
+            // Laid out by a guess: a view whose actions are as wide as the last one's asks for no other frame.
+            super::part_view::redraw_after_frame(window, cx);
+        }
         self.composite_bar(part).actions_view.set(active);
         let background = if part == Part::AuxiliaryBar { "sideBar.background" } else { "panel.background" };
         let tabs_bar = title_bars(part)[0];
@@ -787,7 +797,8 @@ impl Workbench {
         let grows = part == Part::AuxiliaryBar;
         let (view_actions, global_actions) = self.pane_composite_actions(part, view_actions, actions, cx);
         let view_actions = if grows { div().flex().flex_1().justify_end().child(view_actions) } else { view_actions.ml_auto() };
-        let tab_bar = self.action_bar(tabs_bar, false, div().h_full().flex().when(grows, |bar| bar.flex_1()).children(tabs), cx);
+        // Tabs laid out by a guess give way to the actions. The classic design's active tab draws outside the bar.
+        let tab_bar = self.action_bar(tabs_bar, false, div().h_full().flex().when(grows, |bar| bar.flex_1()).when(islands, |bar| bar.min_w_0().overflow_hidden()).children(tabs), cx);
         div()
             .relative()
             .h(px(self.title_height()))
@@ -992,7 +1003,9 @@ impl Workbench {
     }
 
     /// compositeBar.ts `updateCompositeSwitcher`: the tabs that fit before the title actions (the active one kept,
-    /// room made for the overflow action), on the sizes painted last frame; every tab before the first paint. The tabs
+    /// room made for the overflow action), on the sizes painted last frame. The first frame of the part takes the
+    /// title's width from the grid, the first frame of a view the room its actions took before: with every tab in them
+    /// these frames pushed the actions out of the part. The tabs
     /// are laid out again when the title's width, the tabs or the active view change, and when the title actions grow
     /// (a started terminal's actions); not when they shrink, as the reference (View as Table drops Collapse All without
     /// bringing Terminal back).
@@ -1000,9 +1013,13 @@ impl Workbench {
         let icon_bar = self.icon_composite_bar(part).is_some();
         let tabs: Vec<(&'static str, f32)> = self.part_tabs(part).into_iter().map(|view| (view.id, if icon_bar { ICON_TAB_WIDTH } else { panel_tab_width(&view, self, window) })).collect();
         let bar = self.composite_bar(part);
-        let title = bar.title_bounds.get().size.width;
+        let mut title = bar.title_bounds.get().size.width;
         if title <= px(0.) {
-            return tabs.into_iter().map(|(id, _)| id).collect();
+            // The card's 1px border at each side.
+            let Some([_, _, width, _]) = self.part_grid.grid.as_ref().and_then(|grid| grid.part_bounds(part)) else {
+                return tabs.into_iter().map(|(id, _)| id).collect();
+            };
+            title = px(width - 2.);
         }
         // paneCompositePart.ts `layoutCompositeBar` outside the title: 8px padding and the part's 1px border, no
         // toolbars; auxiliaryBarPart.ts `overflowActionSize` 30.
@@ -1021,8 +1038,14 @@ impl Workbench {
             None => {
                 let limit = f32::from(title) - 16. - (other_actions + filter_basis) - 8.;
                 let shown = fitting_tabs(&tabs, active, limit.max(MIN_COMPOSITE_BAR_WIDTH), overflow_action_size(part));
-                // The first frames paint the actions before they are measured, and a newly active view's actions a frame later.
-                if other_actions > 0. && bar.actions_view.get() == active {
+        if bar.actions_view.get() != active {
+            let room = active.and_then(|view| bar.actions_room.borrow().get(view).copied()).unwrap_or(UNPAINTED_ACTIONS_ROOM);
+            return fitting_tabs(&tabs, active, (f32::from(title) - 16. - room - 8.).max(MIN_COMPOSITE_BAR_WIDTH), overflow_action_size(part));
+        }
+        if let Some(view) = active {
+            bar.actions_room.borrow_mut().insert(view, other_actions + filter_basis);
+        }
+                if other_actions > 0. {
                     *bar.tab_layout.borrow_mut() = Some((key, other_actions, shown.clone()));
                 }
                 shown
@@ -1336,3 +1359,57 @@ mod tests {
         });
     }
 }
+    /// Before the title and the actions of a view were painted, the tabs leave room for them: a panel that opens does
+    /// not draw a frame with its actions pushed out.
+    #[gpui::test]
+    fn the_first_frame_leaves_room_for_the_actions(cx: &mut gpui::TestAppContext) {
+        let folder = crate::workbench::islands::tests::Folder::new("panel-first-frame");
+        let (workbench, cx) = crate::workbench::islands::tests::window(&folder, "islands", cx);
+        cx.simulate_resize(gpui::size(px(1024.), px(768.)));
+        workbench.update_in(cx, |workbench, window, cx| {
+            workbench.set_tree_views(&["One Extension View", "Another Extension View", "A Third Extension View", "The Last Extension View"].map(|name| panel_extension(name, None)), cx);
+            workbench.set_part_hidden(Part::Panel, false, cx);
+            workbench.panel.panel_bar = CompositeBar::default();
+            let problems = Some(super::super::problems_view::MARKERS_CONTAINER_ID);
+            let width = workbench.part_grid.grid.as_ref().unwrap().part_bounds(Part::Panel).unwrap()[2];
+            let tabs = workbench.part_tabs(Part::Panel);
+            let shown = workbench.tabs_that_fit(Part::Panel, problems, window);
+            let shown_width: f32 = tabs.iter().filter(|tab| shown.contains(&tab.id)).map(|tab| panel_tab_width(tab, workbench, window)).sum();
+            assert!(shown.len() < tabs.len() && shown.iter().any(|id| Some(*id) == problems), "{shown:?}");
+            assert!(shown_width + UNPAINTED_ACTIONS_ROOM <= width, "{shown_width} of {width}");
+        });
+    }
+
+    /// An extension with the webview `name` alone in a panel container.
+    fn panel_extension(name: &str, when: Option<&str>) -> exthost::scan::ScannedExtension {
+        let key = name.replace(' ', "");
+        let mut view = json!({ "id": format!("{key}.view"), "name": name, "type": "webview" });
+        if let Some(when) = when {
+            view["when"] = json!(when);
+        }
+        let description = json!({ "name": key, "publisher": "test", "contributes": {
+            "viewsContainers": { "panel": [{ "id": key, "title": name, "icon": "$(pulse)" }] },
+            "views": { (key.as_str()): [view] },
+        } });
+        exthost::scan::ScannedExtension { id: format!("test.{key}"), location: "/x".into(), description: description.into() }
+    }
+
+    /// App Log, App State and Frame Budget: a panel container whose only view's `when` is false has no tab; once the
+    /// key is set, the view's command opens it.
+    #[gpui::test]
+    fn a_container_without_a_shown_view_has_no_tab_until_its_key_is_set(cx: &mut gpui::TestAppContext) {
+        let folder = crate::workbench::islands::tests::Folder::new("panel-hidden-container");
+        let (workbench, cx) = crate::workbench::islands::tests::window(&folder, "islands", cx);
+        let id = "workbench.view.extension.FrameBudget";
+        workbench.update(cx, |workbench, cx| workbench.set_tree_views(&[panel_extension("Frame Budget", Some("project.apple || frameBudget.shown"))], cx));
+        let has_tab = |workbench: &Workbench| workbench.part_tabs(Part::Panel).iter().any(|tab| tab.id == id);
+        workbench.update_in(cx, |workbench, window, cx| {
+            assert!(!has_tab(workbench));
+            workbench.context_keys.insert("frameBudget.shown".into(), json!(true));
+            assert!(has_tab(workbench));
+            workbench.open_tree_view("FrameBudget.view", false, window, cx);
+            assert_eq!(workbench.active_panel_id(), Some(id));
+            workbench.context_keys.insert("frameBudget.shown".into(), json!(false));
+            assert!(!has_tab(workbench) && workbench.active_panel_id() != Some(id), "another view takes its place");
+        });
+    }
