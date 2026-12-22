@@ -40,7 +40,7 @@ function executable() {
 	return resolved;
 }
 
-function environment(locks) {
+function environment(locks, extra) {
 	const env = { ...process.env, LC_ALL: 'C', GIT_TERMINAL_PROMPT: '0', GIT_NO_LAZY_FETCH: '1' };
 	// Optional locks off: reading a status must not rewrite the index, whose time is read as activity.
 	if (locks) {
@@ -54,13 +54,13 @@ function environment(locks) {
 	for (const name of ['GIT_DIR', 'GIT_WORK_TREE', 'GIT_INDEX_FILE', 'GIT_COMMON_DIR', 'GIT_OBJECT_DIRECTORY', 'GIT_NAMESPACE']) {
 		delete env[name];
 	}
-	return env;
+	return Object.assign(env, extra);
 }
 
 /** The exit code and output of git; rejects only when git did not run to an end. */
-function run(cwd, args, { signal, input, locks, timeout = 30_000, maxBuffer = 8 * 1024 * 1024 } = {}) {
+function run(cwd, args, { signal, input, locks, env, timeout = 30_000, maxBuffer = 8 * 1024 * 1024 } = {}) {
 	return new Promise((resolve, reject) => {
-		const child = childProcess.execFile(executable(), [...HARDENED, ...args], { cwd, signal, timeout, maxBuffer, env: environment(locks), windowsHide: true }, (error, stdout, stderr) => {
+		const child = childProcess.execFile(executable(), [...HARDENED, ...args], { cwd, signal, timeout, maxBuffer, env: environment(locks, env), windowsHide: true }, (error, stdout, stderr) => {
 			if (!error) {
 				resolve({ code: 0, stdout, stderr });
 			} else if (typeof error.code === 'number') {

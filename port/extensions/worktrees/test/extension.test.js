@@ -11,7 +11,7 @@ function fake(root) {
 	const commands = new Map();
 	const calls = [];
 	const event = () => ({ dispose() {} });
-	const view = { visible: true, onDidChangeVisibility: event, dispose() {} };
+	const view = { visible: true, onDidChangeVisibility: event, dispose() {}, shown: [] };
 	class Markdown {
 		value = '';
 		appendText(text) { this.value += text.replace(/[\\`*_{}[\]()#+\-.!<>]/g, '\\$&'); return this; }
@@ -24,15 +24,19 @@ function fake(root) {
 		ThemeIcon: class { constructor(id, color) { Object.assign(this, { id, color }); } },
 		ThemeColor: class { constructor(id) { this.id = id; } },
 		MarkdownString: Markdown,
-		Uri: { file: fsPath => ({ fsPath }) },
+		Uri: {
+			file: fsPath => ({ fsPath }),
+			from: parts => ({ ...parts, toString: () => `${parts.scheme}:${parts.path}?${parts.query}` }),
+		},
 		window: {
+			showTextDocument: async document => void view.shown.push(document),
 			createTreeView: (id, options) => ((view.id = id), (view.data = options.treeDataProvider), view),
 			onDidChangeWindowState: event,
 			showWarningMessage: async (message, options) => void calls.push([message, options?.detail]),
 			showInformationMessage: async message => void calls.push([message]),
 			showErrorMessage: async message => void calls.push([message]),
 		},
-		workspace: { getConfiguration: () => ({ inspect: () => undefined }), workspaceFolders: [{ uri: { scheme: 'file', fsPath: root } }], onDidChangeWorkspaceFolders: event },
+		workspace: { registerTextDocumentContentProvider: (scheme, provider) => ((view.provider = provider), { dispose() {} }), openTextDocument: async value => value, getConfiguration: () => ({ inspect: () => undefined }), workspaceFolders: [{ uri: { scheme: 'file', fsPath: root } }], onDidChangeWorkspaceFolders: event },
 		commands: { registerCommand: (id, run) => (commands.set(id, run), { dispose() {} }), executeCommand: async (...args) => void calls.push(args) },
 	};
 	return { vscode, view, commands, calls };
@@ -110,4 +114,30 @@ test('a worktree whose build output holds a repository moves to Has Unsaved Work
 	}
 	assert.match(row().contextValue, /^worktree unsaved/);
 	assert.equal(calls.length, 0);
+});
+
+test('conflicting branches get a section, a warning on both rows, merged text and a merge order', { timeout: 60_000 }, async t => {
+	const repo = repository();
+	t.after(repo.remove);
+	commit(repo.root, 'shared.txt', 'base\n');
+	commit(repo.add('one'), 'shared.txt', 'one\n');
+	commit(repo.add('two'), 'shared.txt', 'two\n');
+	const { vscode, view, commands } = fake(repo.root);
+	const context = { subscriptions: [] };
+	const api = activate(context, vscode);
+	t.after(() => context.subscriptions.forEach(item => item.dispose()));
+	await api.settled();
+	await api.compared();
+	const [section, ...groups] = view.data.getChildren();
+	assert.equal(view.data.getTreeItem(section).label, 'Conflicts Ahead');
+	const [conflict] = view.data.getChildren(section);
+	assert.match(view.data.getTreeItem(conflict).label, /^(one ↔ two|two ↔ one)$/);
+	const rows = groups.flatMap(group => view.data.getChildren(group)).map(node => view.data.getTreeItem(node));
+	assert.match(rows.find(row => row.label === 'one').description, /^conflicts with two in 1 file/);
+	assert.match(rows.find(row => row.label === 'two').contextValue, /\bconflicted\b/);
+	await commands.get('rscode.worktrees.showConflicts')(conflict);
+	const text = await view.provider.provideTextDocumentContent(view.shown[0]);
+	assert.match(text, /^<{7} (one|two)$[^]*^>{7} (one|two)$/m);
+	await commands.get('rscode.worktrees.suggestMergeOrder')();
+	assert.match(view.shown.at(-1).content, /1\. one: merges cleanly; conflicts with 1 branch still to come\.\n2\. two: conflicts in 1 file/);
 });

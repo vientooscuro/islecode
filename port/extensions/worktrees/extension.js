@@ -6,11 +6,15 @@ const { git, configure } = require('./lib/git');
 const { scan } = require('./lib/worktrees');
 const { measure, sizeOf } = require('./lib/size');
 const cleanup = require('./lib/cleanup');
+const { createConflicts } = require('./lib/conflicts');
+const { byPath, conflictsText, orderText, shown } = require('./lib/conflict-text');
 const { GROUPS, formatSize, formatAge, mergedText, description, name } = require('./lib/model');
 
 const VIEW = 'rscode.worktrees.view';
 const CMD = command => `rscode.worktrees.${command}`;
 const LISTED = 12;
+const SCHEME = 'rscode-conflict';
+const OPENED = 10;
 
 const list = lines => [...lines.slice(0, LISTED), ...(lines.length > LISTED ? [`and ${lines.length - LISTED} more`] : [])].join('\n');
 const count = (n, one) => `${n} ${one}${n === 1 ? '' : 's'}`;
@@ -29,6 +33,11 @@ exports.activate = (context, vscode = require('vscode')) => {
 	let timer;
 	let redraw;
 	let disposed = false;
+	const comparer = createConflicts();
+	let analyses = [];
+	let found = new Map();
+	let comparing;
+	const documents = new Map();
 
 	const folders = () => (vscode.workspace.workspaceFolders ?? []).filter(folder => folder.uri.scheme === 'file').map(folder => folder.uri.fsPath);
 	const multiple = () => repos.length > 1;
@@ -37,7 +46,11 @@ exports.activate = (context, vscode = require('vscode')) => {
 		onDidChangeTreeData: changed.event,
 		getChildren(node) {
 			if (!node) {
-				return GROUPS.filter(group => items.some(item => item.group === group.id)).map(group => ({ type: 'group', group }));
+				const groups = GROUPS.filter(group => items.some(item => item.group === group.id)).map(group => ({ type: 'group', group }));
+				return analyses.some(analysis => analysis.conflicts.length) ? [{ type: 'conflicts' }, ...groups] : groups;
+			}
+			if (node.type === 'conflicts') {
+				return analyses.flatMap(analysis => analysis.conflicts.map(conflict => ({ type: 'conflict', conflict })));
 			}
 			return node.type === 'group'
 				? items.filter(item => item.group === node.group.id)
@@ -46,6 +59,24 @@ exports.activate = (context, vscode = require('vscode')) => {
 				: [];
 		},
 		getTreeItem(node) {
+			if (node.type === 'conflicts') {
+				const row = new vscode.TreeItem('Conflicts Ahead', vscode.TreeItemCollapsibleState.Expanded);
+				row.id = 'conflicts';
+				row.description = `${analyses.reduce((sum, analysis) => sum + analysis.conflicts.length, 0)}`;
+				row.iconPath = new vscode.ThemeIcon('git-merge', new vscode.ThemeColor('list.warningForeground'));
+				row.contextValue = 'group';
+				return row;
+			}
+			if (node.type === 'conflict') {
+				const { a, b, files } = node.conflict;
+				const row = new vscode.TreeItem(`${shown(a)} ↔ ${shown(b)}`, vscode.TreeItemCollapsibleState.None);
+				row.id = `conflict ${a.path} ${b.path ?? b.label}`;
+				row.description = count(files.length, 'file');
+				row.contextValue = 'conflict';
+				row.tooltip = new vscode.MarkdownString().appendText(list(files));
+				row.command = { command: CMD('showConflicts'), title: 'Show Conflicts', arguments: [node] };
+				return row;
+			}
 			if (node.type === 'group') {
 				const { group } = node;
 				const row = new vscode.TreeItem(group.label, group.open ? vscode.TreeItemCollapsibleState.Expanded : vscode.TreeItemCollapsibleState.Collapsed);
@@ -60,10 +91,13 @@ exports.activate = (context, vscode = require('vscode')) => {
 			const { item } = node;
 			const row = new vscode.TreeItem(name(item), vscode.TreeItemCollapsibleState.None);
 			row.id = item.path;
-			const own = description(item, sizes.get(item.path));
+			const clashes = found.get(item.path)?.conflicts ?? [];
+			const own = [clashes.length ? conflictsText(clashes) : '', description(item, sizes.get(item.path))].filter(Boolean).join(' · ');
 			row.description = multiple() ? `${path.basename(item.repo.root)} · ${own}` : own;
-			row.iconPath = new vscode.ThemeIcon(item.main ? 'home' : item.locked ? 'lock' : item.detached ? 'git-commit' : 'git-branch');
-			row.contextValue = ['worktree', item.group === 'missing' && item.locked ? 'locked' : item.group, item.missing ? '' : 'present', item.base && item.ahead ? 'comparable' : ''].filter(Boolean).join(' ');
+			row.iconPath = clashes.length
+				? new vscode.ThemeIcon('warning', new vscode.ThemeColor('list.warningForeground'))
+				: new vscode.ThemeIcon(item.main ? 'home' : item.locked ? 'lock' : item.detached ? 'git-commit' : 'git-branch');
+			row.contextValue = ['worktree', item.group === 'missing' && item.locked ? 'locked' : item.group, item.missing ? '' : 'present', item.base && item.ahead ? 'comparable' : '', clashes.length ? 'conflicted' : ''].filter(Boolean).join(' ');
 			row.tooltip = tooltip(item);
 			return row;
 		},
@@ -87,11 +121,83 @@ exports.activate = (context, vscode = require('vscode')) => {
 		line('Processes', item.processes.length ? list(item.processes.map(entry => `${entry.command} (${entry.pid})`)) : undefined);
 		const size = sizes.get(item.path);
 		line('Size', size && `${formatSize(size.total)}, of it ${formatSize(size.build)} ignored build output`);
+		const { conflicts = [], same = [] } = found.get(item.path) ?? {};
+		line('Conflicts', conflicts.length ? conflictsText(conflicts) : undefined);
+		line('Same files', same.length ? same.map(one => `${count(one.entry.files.length, 'file')} with ${one.other}, no textual conflict`).join('; ') : undefined);
+		const analysis = analyses.find(one => one.repo.commonDir === item.repo.commonDir);
+		const side = analysis?.sides.find(one => one.path === item.path);
+		line('Compared', side && (side.commitsOnly ? 'commits only for some or all uncommitted changes' : side.uncommitted ? 'with uncommitted changes' : 'commits'));
+		line('Not compared', analysis?.skipped ? `${count(analysis.skipped, 'older worktree')} of this repository` : undefined);
 		line('Error', item.error);
 		return text;
 	}
 
 	const treeView = vscode.window.createTreeView(VIEW, { treeDataProvider: treeData });
+
+	/** Compares the branches in the background; what was found before stays until the new answer is in. */
+	function compareBranches() {
+		comparing?.controller.abort();
+		const controller = new AbortController();
+		const promise = (async () => {
+			const results = [];
+			try {
+				for (const repo of repos) {
+					results.push(await comparer.analyze(repo, items.filter(item => item.repo === repo), { signal: controller.signal }));
+				}
+			} catch (error) {
+				if (!controller.signal.aborted) {
+					treeView.message = error.message;
+				}
+				return;
+			}
+			if (controller.signal.aborted) {
+				return;
+			}
+			const before = JSON.stringify(analyses.map(one => [one.conflicts, one.same, one.skipped]));
+			analyses = results;
+			found = byPath(analyses);
+			if (JSON.stringify(analyses.map(one => [one.conflicts, one.same, one.skipped])) !== before) {
+				renderSoon();
+			}
+		})();
+		comparing = { controller, promise };
+		return promise;
+	}
+
+	async function showConflicts(node) {
+		const conflicts = node?.conflict ? [node.conflict] : (found.get(node?.item?.path)?.conflicts.map(one => one.entry) ?? []);
+		const all = conflicts.flatMap(conflict => conflict.files.map(file => ({ conflict, file })));
+		for (const { conflict, file } of all.slice(0, OPENED)) {
+			const uri = vscode.Uri.from({ scheme: SCHEME, path: `/${file}`, query: `${conflict.tree} ${shown(conflict.a)} and ${shown(conflict.b)}` });
+			documents.set(uri.toString(), { conflict, file });
+			await vscode.window.showTextDocument(await vscode.workspace.openTextDocument(uri), { preview: false, preserveFocus: true });
+		}
+		if (all.length > OPENED) {
+			inform(`Opened ${OPENED} of ${all.length} conflicting files.`);
+		}
+	}
+
+	async function suggestMergeOrder() {
+		try {
+			await refresh();
+			await compareBranches();
+			const texts = [];
+			for (const analysis of analyses) {
+				const steps = await comparer.order(analysis);
+				if (steps.length) {
+					texts.push(`${multiple() ? `${analysis.repo.root}\n\n` : ''}${orderText(analysis, steps)}`);
+				}
+			}
+			if (!texts.length) {
+				inform('No worktree has a branch to merge.');
+				return;
+			}
+			const content = texts.join('\n');
+			await vscode.window.showTextDocument(await vscode.workspace.openTextDocument({ content, language: 'markdown' }), { preview: false });
+		} catch (error) {
+			fail(error.message);
+		}
+	}
 
 	/** The size walk finds what would make a cleanup refuse; the row says so beforehand. */
 	function mark(item) {
@@ -157,6 +263,7 @@ exports.activate = (context, vscode = require('vscode')) => {
 				watch();
 				if (treeView.visible) {
 					void measureAll();
+					void compareBranches();
 				}
 			} catch (error) {
 				if (!controller.signal.aborted) {
@@ -207,6 +314,7 @@ exports.activate = (context, vscode = require('vscode')) => {
 			stale = true;
 			scanning?.controller.abort();
 			sizing?.abort();
+			comparing?.controller.abort();
 			unwatch();
 		}
 	}
@@ -393,7 +501,15 @@ exports.activate = (context, vscode = require('vscode')) => {
 	context.subscriptions.push(
 		treeView,
 		changed,
-		{ dispose: () => ((disposed = true), scanning?.controller.abort(), sizing?.abort(), unwatch()) },
+		{ dispose: () => ((disposed = true), scanning?.controller.abort(), sizing?.abort(), comparing?.controller.abort(), unwatch(), void comparer.dispose()) },
+		vscode.workspace.registerTextDocumentContentProvider(SCHEME, {
+			provideTextDocumentContent: uri => {
+				const document = documents.get(uri.toString());
+				return document ? comparer.merged(document.conflict, document.file) : 'This comparison is gone. Show the conflicts again.';
+			},
+		}),
+		vscode.commands.registerCommand(CMD('showConflicts'), showConflicts),
+		vscode.commands.registerCommand(CMD('suggestMergeOrder'), suggestMergeOrder),
 		treeView.onDidChangeVisibility(visibility),
 		vscode.workspace.onDidChangeWorkspaceFolders(() => (treeView.visible ? void refresh() : (stale = true))),
 		// Edits in a worktree do not touch the repository folder that is watched.
@@ -412,7 +528,7 @@ exports.activate = (context, vscode = require('vscode')) => {
 	if (treeView.visible && stale) {
 		void refresh();
 	}
-	return { settled: () => scanning?.promise };
+	return { settled: () => scanning?.promise, compared: () => comparing?.promise };
 };
 
 exports.deactivate = () => {};
