@@ -24,7 +24,7 @@ Find the row of the code you are about to change and read its file before the fi
 | `files`, `search`, `app/src/explorer.rs`: disk access, watchers, globs, ripgrep | [files-and-search.md](files-and-search.md) |
 | `config`, `storage`, `app/src/keybindings`, `app/src/user_data_profile.rs`: settings, storage, profiles, keybinding tables | [settings-and-storage.md](settings-and-storage.md) |
 | `app/src/debug.rs`, `app/src/debug`: debug sessions, adapters, breakpoints | [debug.md](debug.md) |
-| `app/src/clean_build.rs`, `app/src/xcode_settings.rs`, `app/src/apple_account.rs`, `apple_id`: Clean Build Folder, the Xcode settings pages, the Apple Account | [xcode.md](xcode.md) |
+| `app/src/clean_build.rs`, `app/src/xcode_settings.rs`, `app/src/apple_account.rs`, `apple_id`, `port/extensions/xcode/size.js`, `port/extensions/xcode/lib/link-errors.js`: Clean Build Folder, link errors, binary size, the Xcode settings pages, the Apple Account | [xcode.md](xcode.md) |
 | `app/src/testing.rs`, `app/src/testing_coverage.rs`: test controllers, runs, results, coverage | [test-explorer.md](test-explorer.md) |
 | `app/src/scm.rs`, `app/src/scm_history.rs`: source control providers, the SCM view, quick diff | [scm.md](scm.md) |
 | `app/src/notebook.rs`, `app/src/notebook`: notebook models, kernels, cell editors, outputs | [notebooks.md](notebooks.md) |

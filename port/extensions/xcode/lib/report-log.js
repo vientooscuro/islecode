@@ -5,6 +5,7 @@ const path = require('node:path');
 const { stripVTControlCharacters } = require('node:util');
 const { parseIssue } = require('./archive');
 const { LOCKED } = require('./build-lock');
+const { createLinkParser, PREFIX } = require('./link-errors');
 const { absolutePath, projectPath } = require('./safe');
 
 const MAX_ISSUES = 500;
@@ -160,6 +161,7 @@ function step(line) {
 
 function diagnostic(line, cwd) {
 	if (LOCKED.test(line)) return { severity: 'error', message: 'The Build Database Is Locked' };
+	line = line.replace(PREFIX, '');
 	const issue = parseIssue(line);
 	if (issue) return issue;
 	const match = /^(?:(.+?):(\d+)(?::(\d+))?:\s*|(?:(?:---\s+)?xcodebuild|ld|clang|swiftc|swift-frontend|ibtool|actool|[^:]+\.(?:xcodeproj|xcassets|xcworkspace|storyboard|xib|xcstrings)):\s*)?(?:fatal )?(error|warning):\s*(.+)$/i.exec(line);
@@ -170,7 +172,8 @@ function diagnostic(line, cwd) {
 
 function createLog({ roots, cwd, project, onStep }) {
 	const rows = [], groups = [], issues = new Map(), sources = new Map();
-	const log = { rows, groups, issues, sources, append, diagnostic: addIssue, retry, truncated: false };
+	const linker = createLinkParser();
+	const log = { rows, groups, issues, sources, append, diagnostic: issue => addIssue(issue && { ...issue, link: undefined }), locate, retry, truncated: false, located: 0 };
 	const ids = new Map();
 	let current, attempts = 1, nextId = 0, firstRow = 0, firstGroup = 0;
 	let remaining = { ...LIMITS };
@@ -194,24 +197,45 @@ function createLog({ roots, cwd, project, onStep }) {
 		if (!['error', 'warning'].includes(issue?.severity)) return;
 		if (typeof issue.message !== 'string') return;
 		const suffix = TARGET.exec(issue.message);
-		const message = text(suffix ? issue.message.slice(0, suffix.index) : issue.message);
+		// The link parser cleans the names itself: a mangled symbol looks like a secret to text().
+		const message = issue.link ? issue.message : text(suffix ? issue.message.slice(0, suffix.index) : issue.message);
 		if (!message) return;
 		const source = sourceAt(roots, issue.file, issue.line, issue.column);
 		const target = text(issue.target ?? suffix?.[1], 96);
 		const group = target ? { project: text(issue.project ?? suffix?.[2], 96) || project, target } : current;
 		const value = { project, ...group, severity: issue.severity, message, source };
-		const key = issueKey(value, true);
+		// The users of a symbol can differ by architecture. It is one failure all the same.
+		const key = issue.link ? JSON.stringify([issue.link.kind, issue.link.name, value.project, value.target]) : issueKey(value, true);
 		if (issues.has(key)) return;
 		const row = add({ ...test, text: message, location: location(source), severity: issue.severity }, group);
 		if (row) {
 			if (source) sources.set(row.id, source);
-			issues.set(key, { ...value, id: row.id });
+			issues.set(key, { ...value, id: row.id, ...(issue.link && { link: issue.link }) });
 		}
 		return row;
 	}
+	/** What was found for a link error after its line was read: its source, else the `anchor` in the project file. */
+	function locate(issue, { source, anchor }) {
+		log.located++;
+		issue.anchor = anchor;
+		if (!source) return;
+		issue.source = source;
+		sources.set(issue.id, source);
+		const row = rows.findLast(item => item.id === issue.id);
+		if (row) row.location = location(source);
+	}
 	function append(raw) {
 		if (typeof raw !== 'string' || !raw) return;
-		const line = stripVTControlCharacters(raw.slice(0, 8192)).trim().replace(/^▸\s*/, '');
+		const plain = stripVTControlCharacters(raw.slice(0, 8192)).trimEnd();
+		// A block of the linker ends with the line after it, which can be a step or an issue of its own.
+		const { issues: linked, handled } = linker.feed(plain);
+		let last;
+		for (const issue of linked) last = addIssue(issue) ?? last;
+		const own = handled ? undefined : appendLine(plain.trim());
+		return last ?? own;
+	}
+	function appendLine(value) {
+		const line = value.replace(/^▸\s*/, '');
 		const heading = /^=== BUILD TARGET (.+?) OF PROJECT (.+?) WITH CONFIGURATION /.exec(line);
 		const suffix = TARGET.exec(line);
 		const target = heading ?? suffix;

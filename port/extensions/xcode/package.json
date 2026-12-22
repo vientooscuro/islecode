@@ -125,6 +125,12 @@
 				"icon": "$(checklist)"
 			},
 			{
+				"command": "rscode.xcode.analyzeSize",
+				"title": "Analyze Binary Size...",
+				"category": "Xcode",
+				"icon": "$(pie-chart)"
+			},
+			{
 				"command": "rscode.xcode.archive",
 				"title": "Archive...",
 				"category": "Xcode",
@@ -401,6 +407,10 @@
 					"group": "3_tools@4"
 				},
 				{
+					"command": "rscode.xcode.analyzeSize",
+					"group": "3_tools@7"
+				},
+				{
 					"command": "rscode.xcode.configureDiagnostics",
 					"group": "2_choose@3"
 				},
@@ -484,6 +494,10 @@
 				},
 				{
 					"command": "rscode.xcode.configureDiagnostics",
+					"when": "rscode.xcode.active"
+				},
+				{
+					"command": "rscode.xcode.analyzeSize",
 					"when": "rscode.xcode.active"
 				},
 				{

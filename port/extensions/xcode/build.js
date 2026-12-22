@@ -55,7 +55,11 @@ function deviceOf(destination) {
 	return /^(?:iOS|watchOS|tvOS|visionOS)Device$/.test(destination?.type) ? { name: destination.name, udid: destination.id.replace(/^[a-z]+device-/i, '') } : undefined;
 }
 
-async function perform(env, action) {
+/**
+ * Builds or cleans the chosen scheme. `configure` may choose another configuration for this build, or none to give up;
+ * `flags` are build settings of this build alone; `done` runs after a successful one with what it was built with.
+ */
+async function perform(env, action, { title: heading, configure, flags: own = [], done } = {}) {
 	if (!(await ui.requireTrust())) return;
 	const { root, container } = env;
 	if (!container && vscode.workspace.getConfiguration('sweetpad.build').get('xcodeWorkspacePath')) {
@@ -63,15 +67,17 @@ async function perform(env, action) {
 	}
 	if (vscode.env?.remoteName || !root || !container) throw new Error('Choose a local Xcode workspace or project.');
 	const current = () => vscode.workspace.isTrusted && env.root === root && env.container?.path === container.path;
-	const title = action === 'clean' ? 'Clean' : 'Build';
+	const title = heading ?? (action === 'clean' ? 'Clean' : 'Build');
 	await ui.withProgress(env, 'Xcode: ' + title, async signal => {
 		const selection = await ui.resolveSelection(env, { ask: true, signal, allowGeneric: true });
 		if (!selection || selection.missing.length || signal.aborted || !current()) return;
+		if (configure) selection.configuration = await configure(selection);
+		if (!selection.configuration || signal.aborted || !current()) return;
 		const { scheme, configuration, destination } = selection;
 		const sdk = destinationSDK(destination);
 		if (!sdk) throw new Error('Choose an Xcode destination for this scheme.');
 		const { extra, env: environment, derivedDataPath } = configuredOptions(env, selection);
-		const flags = action === 'build' ? diagnostics.buildFlags(await require('./mac').options(env, selection)) : [];
+		const flags = action === 'build' ? [...diagnostics.buildFlags(await require('./mac').options(env, selection)), ...own] : [];
 		if (signal.aborted || !current()) return;
 		const target = { ...selection, container };
 		if (action === 'build' && !extra.includes('-showBuildTimingSummary')) extra.push('-showBuildTimingSummary');
@@ -85,6 +91,11 @@ async function perform(env, action) {
 		if (result.aborted || signal.aborted || !current()) return;
 		if (result.code !== 0) throw new Error(`${title} failed. See Build Reports or the Xcode output.`);
 		await refreshIndex(env, target, { root, sdk, derivedDataPath, shouldClean: action === 'clean' });
+		if (signal.aborted || !current()) return;
+		await done?.({
+			scheme, configuration, destination, signal, environment,
+			args: [...selectionArgs(target, extra), ...extra.filter(arg => !['-showBuildTimingSummary', '-allowProvisioningUpdates'].includes(arg)), ...flags],
+		});
 	});
 }
 

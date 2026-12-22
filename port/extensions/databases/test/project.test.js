@@ -376,6 +376,27 @@ test('a chat opens objects, saves queries and applies only what was approved', a
 	assert.deepEqual(rows, [['Cy']]);
 });
 
+test('a client secret typed in the form signs in without a question, over a remembered one', async t => {
+	const dir = folder(t, []);
+	const profile = { engine: 'ozma', name: 'CRM', host: 'demo', user: 'client', database: '', remember: true };
+	const secrets = new Map();
+	await vaultOn(secrets).keep(profile, 'old');
+	const it = host(t, dir, { fake: true, ozma: true, secrets, memento: new Map([['passwordScope', 'here']]) });
+	await settle();
+	const [panel] = it.panels;
+	panel.receive({ type: 'ready' });
+	await panel.receive({ type: 'connect', profile: { ...profile, user: '' }, secret: 'typed' });
+	assert.equal(it.last(panel, 'error').error, 'Enter the client ID of this client secret.');
+	void panel.receive({ type: 'connect', profile, secret: 'typed' });
+	await settle();
+	assert.equal(it.workers()[0].data.password, 'typed');
+	assert.deepEqual(it.prompts, []);
+	it.workers()[0].emit('message', { items: [] });
+	await settle();
+	assert.ok(!JSON.stringify(file(dir)).includes('typed'), 'the project file holds no secret');
+	assert.deepEqual([...secrets.values()], ['typed']);
+});
+
 test('an Ozma project lists its code, opens a UserView natively and publishes only over the source that was read', async t => {
 	const dir = folder(t, [{ id: 'crm', name: 'CRM', engine: 'ozma', host: 'demo', user: '', database: '', remember: true }]);
 	const it = host(t, dir, { fake: true, ozma: true, input: () => '' });
