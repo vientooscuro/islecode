@@ -500,7 +500,12 @@ impl Workbench {
         let found = cx.background_spawn(async move {
             let mut listed = list(&program, &folders)?;
             listed.retain(|listed| listed.turn.after.is_some() && !listed.turn.who.restore && listed.root.is_some());
-            if let Some(session) = session.filter(|session| listed.iter().any(|listed| listed.turn.who.session == *session)) {
+            let session = session.filter(|session| listed.iter().any(|listed| listed.turn.who.session == *session));
+            let done = match session {
+                Some(_) => "Every recorded turn of this task is taken back already. Show Turn Checkpoints lists the turns of other agents.",
+                None => "Every recorded turn is taken back already.",
+            };
+            if let Some(session) = session {
                 listed.retain(|listed| listed.turn.who.session == session);
             }
             let any = !listed.is_empty();
@@ -518,7 +523,7 @@ impl Workbench {
                     return Ok(Some(TurnRef { root, id: turn.who.turn }));
                 }
             }
-            if any { Err("Every recorded turn is taken back already.".to_owned()) } else { Ok(None) }
+            if any { Err(done.to_owned()) } else { Ok(None) }
         });
         cx.spawn_in(window, async move |workbench, cx| {
             let found = found.await;
