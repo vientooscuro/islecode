@@ -1,6 +1,8 @@
 //! OzmaCRM ArgumentEditor.vue, form_modes.ts and UserView.vue::applyUpdatedArguments.
 //! A filter belongs to a query. It never owns a row binding or a transaction.
+mod columns;
 mod render;
+pub(super) use columns::{Filter, Op};
 
 use super::{Design, Layout, Model, View, Workbench, model, navigation, pages::PageMove};
 use crate::contextkey::truthy;
@@ -17,6 +19,8 @@ pub(super) struct Argument {
     pub value: Option<Value>,
     pub names: BTreeMap<i64, String>,
     display: String,
+    // A condition on a column of the table, which the view itself does not declare.
+    column: Option<Box<columns::Column>>,
 }
 
 impl Argument {
@@ -163,6 +167,9 @@ pub(super) struct Arguments {
     pub visible: Vec<usize>,
     chips: Vec<usize>,
     show_button: bool,
+    // The editor was not asked for by the view: IsleCode shows it on every root page.
+    inferred: bool,
+    root: bool,
     suspended: Option<Box<Suspended>>,
     confirm: bool,
     mode: Option<usize>,
@@ -170,13 +177,50 @@ pub(super) struct Arguments {
 }
 
 impl Arguments {
+    /// The rules of a related view: the view decides whether its filters show.
     pub fn parse(info: &Value, result: &Value, args: &Value) -> Option<Box<Self>> {
-        let parameters = info["arguments"].as_array().filter(|a| !a.is_empty() && args.is_object())?;
+        Self::build_for(info, result, args, None)
+    }
+
+    /// The root page of a tab. ArgumentEditor.vue shows the editor of every view with arguments in
+    /// development mode, and IsleCode is where views are developed. Tables add their columns.
+    pub fn root(info: &Value, result: &Value, args: &Value, filters: &[Filter]) -> Option<Box<Self>> {
+        Self::build_for(info, result, args, Some(filters))
+    }
+
+    /// What `driver.js::parametersOf` knows of a view that did not load.
+    pub fn unanswered(parameters: &Value, args: &Value) -> Option<Box<Self>> {
+        let mut known = Self::root(&parameters["info"], &json!({"argumentAttributes":parameters["result"]["argumentAttributes"]}), args, &[])?;
+        known.confirm = true;
+        Some(known)
+    }
+
+    fn missing(&self) -> Option<usize> {
+        self.visible.iter().copied().find(|&i| self.fields[i].value.is_none())
+    }
+
+    // A label read takes the reply channel for a round trip. Only an editor that the view asks for
+    // may hold back the first page.
+    pub fn deferred_label(&self, index: usize) -> bool {
+        self.inferred || self.fields[index].column.is_some()
+    }
+
+    fn build_for(info: &Value, result: &Value, args: &Value, root: Option<&[Filter]>) -> Option<Box<Self>> {
+        if !args.is_object() {
+            return None;
+        }
+        let parameters = info["arguments"].as_array().map(Vec::as_slice).unwrap_or_default();
         let attrs = &result["attributes"];
-        let enabled = truthy(attrs.get("show_argument_editor")) || truthy(attrs.get("show_argument_button"));
+        let table = Layout::from_attrs(attrs) == Layout::Table;
+        let columns = root.filter(|_| table).zip(info["columns"].as_array());
+        if parameters.is_empty() && columns.is_none() {
+            return None;
+        }
+        let declared = truthy(attrs.get("show_argument_editor")) || truthy(attrs.get("show_argument_button"));
+        let enabled = declared || root.is_some();
         let mode_name = attrs["form_mode_argument"].as_str();
         // HeaderPanel.vue::tableFilterChips is independent of the editor button.
-        let table_chips = Layout::from_attrs(attrs) == Layout::Table && args.as_object().is_some_and(|a| !a.is_empty());
+        let table_chips = table && args.as_object().is_some_and(|a| !a.is_empty());
         if !enabled && !table_chips && mode_name.is_none() {
             return None;
         }
@@ -192,9 +236,13 @@ impl Arguments {
                 value: None,
                 names: BTreeMap::new(),
                 display: String::new(),
+                column: None,
             };
             field.value = args.get(name).or_else(|| field.default_value()).cloned();
             fields.push(field);
+        }
+        if let Some((filters, columns)) = columns {
+            fields.extend(columns.iter().enumerate().filter_map(|(i, info)| Argument::for_column(info, &result["columnAttributes"][i], attrs, filters)));
         }
         let mut choices: Vec<(String, String)> = vec![];
         let mode = mode_name
@@ -230,16 +278,21 @@ impl Arguments {
         let mut chips = vec![];
         if enabled || table_chips {
             for (i, arg) in fields.iter_mut().enumerate() {
-                if mode == Some(i) || arg.attrs["visible"] == false {
+                // A hidden argument without a value would leave the view closed for good.
+                let needed = root.is_some() && arg.value.is_none();
+                if !needed && (mode == Some(i) || arg.attrs["visible"] == false) {
                     continue;
                 }
-                let chip = arg.info["optional"] == true && args.get(&arg.name).is_some_and(|value| !value.is_null());
+                let chip = match &arg.column {
+                    Some(column) => column.applied.is_some(),
+                    None => arg.info["optional"] == true && args.get(&arg.name).is_some_and(|value| !value.is_null()),
+                };
                 if enabled || chip {
                     arg.format();
                     if enabled || !arg.display.is_empty() {
                         visible.push(i);
                     }
-                    if chip && !arg.display.is_empty() {
+                    if chip && (!arg.display.is_empty() || arg.column.is_some()) {
                         chips.push(i);
                     }
                 }
@@ -253,15 +306,20 @@ impl Arguments {
             visible,
             chips,
             show_button: enabled,
+            inferred: !declared,
+            root: root.is_some(),
             suspended: None,
-            confirm: truthy(attrs.get("confirm_argument_changes")),
+            confirm: !declared || truthy(attrs.get("confirm_argument_changes")),
             mode,
             choices,
         }))
     }
 
     pub fn compatible(&self, previous: &Self) -> bool {
-        self.same_fields(previous) && self.fields.iter().zip(&previous.fields).all(|(a, b)| a.value == b.value)
+        self.same_fields(previous) && self.fields.iter().zip(&previous.fields).all(|(a, b)| match (&a.column, &b.column) {
+            (Some(a), Some(b)) => a.applied == b.applied,
+            _ => a.value == b.value,
+        })
     }
 
     fn same_fields(&self, previous: &Self) -> bool {
@@ -271,11 +329,54 @@ impl Arguments {
             && self.confirm == previous.confirm
             && self.visible == previous.visible
             && self.fields.len() == previous.fields.len()
-            && self.fields.iter().zip(&previous.fields).all(|(a, b)| a.info == b.info && a.attrs == b.attrs)
+            // The operator of a column is part of the draft and changes what can be typed.
+            && self.fields.iter().zip(&previous.fields).all(|(a, b)| a.name == b.name && a.attrs == b.attrs && (a.column.is_some() && b.column.is_some() || a.info == b.info))
     }
 
     fn has_editor(&self, design: Design) -> bool {
-        self.show_button && self.visible.iter().any(|&i| !design.cards() || self.fields[i].name != "id")
+        self.show_button && self.visible.iter().any(|&i| self.root || !design.cards() || self.fields[i].name != "id")
+    }
+
+    fn chip_label(&self, index: usize) -> String {
+        let arg = &self.fields[index];
+        match arg.column.as_ref().and_then(|c| Some(c.title(c.applied.as_ref()?.op()))) {
+            Some(op) => format!("{} {op} {}", arg.caption, arg.display).trim_end().to_owned(),
+            None => format!("{}: {}", arg.caption, arg.display),
+        }
+    }
+
+    // The values that narrow this page, also the ones a view requires and so has no chip for.
+    fn set<'a>(&'a self, args: &'a Value) -> impl Iterator<Item = usize> + 'a {
+        self.visible.iter().copied().filter(|&i| match &self.fields[i].column {
+            Some(column) => column.applied.is_some(),
+            None => args.get(&self.fields[i].name).is_some_and(|v| !v.is_null()),
+        })
+    }
+
+    fn summary(&self, args: &Value) -> String {
+        self.set(args).map(|i| self.chip_label(i)).collect::<Vec<_>>().join("\n")
+    }
+
+    fn conditions(&self, draft: &BTreeMap<usize, Value>) -> Result<Vec<Filter>, (usize, String)> {
+        self.fields
+            .iter()
+            .enumerate()
+            .filter(|(_, arg)| arg.column.is_some())
+            .filter_map(|(i, arg)| arg.condition(draft.get(&i).or(arg.value.as_ref())).map_err(|message| (i, message)).transpose())
+            .collect()
+    }
+
+    // The names a picker already showed. The next page reads them again only if one is missing.
+    pub fn adopt_names(&mut self, previous: &Self) {
+        for arg in &mut self.fields {
+            if let Some(old) = previous.fields.iter().find(|old| old.name == arg.name && !old.names.is_empty()) {
+                // A label the server just answered with is newer.
+                for (id, name) in &old.names {
+                    arg.names.entry(*id).or_insert_with(|| name.clone());
+                }
+                arg.format();
+            }
+        }
     }
 
     pub(super) fn allows(&self, index: usize) -> bool {
@@ -284,7 +385,7 @@ impl Arguments {
 
     fn build(&self, draft: &BTreeMap<usize, Value>) -> Result<Value, (usize, String)> {
         let mut args = json!({});
-        for (i, arg) in self.fields.iter().enumerate() {
+        for (i, arg) in self.fields.iter().enumerate().filter(|(_, arg)| arg.column.is_none()) {
             let raw = draft.get(&i).or(arg.value.as_ref());
             // Reset restores a typed default. Parsing an empty string as input
             // would turn it into the explicit null reserved for Clear.
@@ -322,8 +423,16 @@ pub(super) struct Editor {
     timer: Option<Task<()>>,
     deferred: bool,
     queued_text: Option<(usize, String)>,
+    // The text that narrows a long list, and the fields it leaves.
+    pub find: String,
+    found: Option<Vec<usize>>,
+    // The first value a closed view waits for gets the focus once.
+    pub reveal: Option<usize>,
     scroll: UniformListScrollHandle,
 }
+
+/// A list shorter than this is read at a glance.
+const FINDABLE: usize = 8;
 
 impl Editor {
     fn new(scope: usize) -> Self {
@@ -339,12 +448,19 @@ impl Editor {
             timer: None,
             deferred: false,
             queued_text: None,
+            find: String::new(),
+            found: None,
+            reveal: None,
             scroll: UniformListScrollHandle::new(),
         }
     }
 
     fn value<'a>(&'a self, arg: &'a Argument, index: usize) -> &'a Value {
         self.draft.get(&index).or(arg.value.as_ref()).unwrap_or(&Value::Null)
+    }
+
+    fn shown<'a>(&'a self, args: &'a Arguments) -> &'a [usize] {
+        self.found.as_deref().unwrap_or(&args.visible)
     }
 }
 
@@ -373,7 +489,33 @@ impl View {
     }
 
     pub(super) fn arguments_at(&self, scope: usize) -> Option<&Arguments> {
-        self.model_at(scope)?.arguments.as_deref().filter(|_| self.allows_arguments(scope))
+        let args = match self.model_at(scope) {
+            Some(model) => model.arguments.as_deref(),
+            None if scope == 0 => self.parameters.as_deref(),
+            None => None,
+        };
+        args.filter(|_| self.allows_arguments(scope))
+    }
+
+    pub(super) fn arguments_mut(&mut self, scope: usize) -> Option<&mut Arguments> {
+        if scope == 0 && self.model.is_none() {
+            return self.parameters.as_deref_mut();
+        }
+        self.model_at_mut(scope)?.arguments.as_deref_mut()
+    }
+
+    /// Why the view has no page yet, with the editor open on what it waits for.
+    pub(super) fn ask_arguments(&mut self, known: Option<Box<Arguments>>, refused: Option<(&str, &str)>, cx: &mut Context<Workbench>) {
+        self.drop_filters();
+        self.parameters = known;
+        let Some(args) = self.arguments_at(0) else { return };
+        let refused = refused.and_then(|(name, reason)| Some((args.fields.iter().position(|arg| arg.name == name)?, reason != "required")));
+        let Some(index) = args.missing().or(refused.map(|(i, _)| i)) else { return };
+        if self.begin_filters(0, cx) {
+            let editor = self.filters.as_mut().unwrap();
+            editor.reveal = Some(index);
+            editor.error = refused.filter(|(_, wrong)| *wrong).map(|(i, _)| (i, "Check this value.".into()));
+        }
     }
 
     pub(super) fn can_filter(&self, scope: usize) -> bool {
@@ -412,7 +554,7 @@ impl View {
         } else {
             let generation = self.cache.generation;
             if let Some(previous) = self.filters.take().filter(|e| !e.draft.is_empty())
-                && let Some(args) = self.model_at_mut(previous.scope).and_then(|m| m.arguments.as_mut())
+                && let Some(args) = self.arguments_mut(previous.scope)
             {
                 args.suspended = Some(Box::new(Suspended {
                     generation,
@@ -423,17 +565,19 @@ impl View {
             }
             let mut editor = Editor::new(scope);
             if let Some(stored) = self
-                .model_at_mut(scope)
-                .and_then(|m| m.arguments.as_mut())
+                .arguments_mut(scope)
                 .and_then(|args| args.suspended.take())
                 .filter(|s| s.generation == generation)
             {
                 editor.draft = stored.draft;
                 editor.error = stored.error;
                 editor.retry = stored.retry;
+            } else if let Some(args) = self.arguments_mut(scope) {
+                args.fields.iter_mut().for_each(Argument::restore_op);
             }
             self.filters = Some(editor);
         }
+        self.reset_input();
         self.sync_argument_reset();
         true
     }
@@ -446,7 +590,7 @@ impl View {
         };
         let initial = self.opening_args(editor.scope);
         let reset = args.fields.iter().enumerate().any(|(i, field)| {
-            args.mode != Some(i)
+            field.column.as_ref().is_some_and(|c| c.op.unary()) || args.mode != Some(i)
                 && !field.equal(
                     editor.draft.get(&i).or(field.value.as_ref()),
                     initial.get(&field.name).or_else(|| field.default_value()),
@@ -468,6 +612,11 @@ impl View {
             .filter(|(i, _)| Some(*i) != args.mode)
             .map(|(i, field)| (i, initial.get(&field.name).or_else(|| field.default_value()).cloned().unwrap_or_default()))
             .collect();
+        for arg in &mut self.arguments_mut(scope).unwrap().fields {
+            if let Some(op) = arg.column.as_ref().map(|c| c.ops[0]) {
+                arg.set_op(op);
+            }
+        }
         let editor = self.filters.as_mut().unwrap();
         editor.draft = draft;
         editor.input = None;
@@ -498,7 +647,7 @@ impl View {
             return;
         }
         let scope = editor.scope;
-        let Some(index) = editor.input else { return };
+        let Some(index) = editor.input else { return self.find_argument() };
         if !matches!(self.phase, super::Phase::Idle) {
             // Only committed text can follow a pending auto-apply. The input box
             // may return to search before the previous reply arrives.
@@ -514,6 +663,37 @@ impl View {
         }
         let name = arg.name.clone();
         self.update_argument(scope, &name, Value::from(self.input.input.value.clone()), cx);
+    }
+
+    fn find_argument(&mut self) {
+        let text = self.input.input.value.clone();
+        let Some(scope) = self.filters.as_ref().filter(|e| e.find != text).map(|e| e.scope) else { return };
+        let needle = text.trim().to_lowercase();
+        let Some(args) = self.arguments_at(scope) else { return };
+        let found = (!needle.is_empty()).then(|| {
+            let has = |text: &str| text.to_lowercase().contains(&needle);
+            args.visible.iter().copied().filter(|&i| has(&args.fields[i].caption) || has(&args.fields[i].name)).collect()
+        });
+        let editor = self.filters.as_mut().unwrap();
+        editor.find = text;
+        editor.found = found;
+        editor.scroll.scroll_to_item(0, gpui::ScrollStrategy::Top);
+    }
+
+    pub(super) fn choose_op(&mut self, scope: usize, index: usize, op: Op, cx: &mut Context<Workbench>) {
+        if !self.can_filter(scope) || !self.filters.as_ref().is_some_and(|e| e.open && e.scope == scope) {
+            return;
+        }
+        let Some(arg) = self.arguments_mut(scope).and_then(|a| a.fields.get_mut(index)) else { return };
+        let keep = arg.set_op(op);
+        let editor = self.filters.as_mut().unwrap();
+        if !keep {
+            editor.draft.insert(index, Value::Null);
+        }
+        if editor.input == Some(index) && (!keep || op.unary()) {
+            self.leave_argument_input();
+        }
+        self.schedule_arguments(cx);
     }
 
     fn schedule_arguments(&mut self, cx: &mut Context<Workbench>) {
@@ -597,7 +777,8 @@ impl View {
         let Some(editor) = self.filters.as_ref().filter(|e| e.scope == scope) else {
             return;
         };
-        let result = self.arguments_at(scope).unwrap().build(&editor.draft);
+        let args = self.arguments_at(scope).unwrap();
+        let result = args.build(&editor.draft).and_then(|next| Ok((next, args.conditions(&editor.draft)?)));
         let editor = self.filters.as_mut().unwrap();
         editor.timer = None;
         editor.deferred = false;
@@ -607,11 +788,12 @@ impl View {
                 editor.open = true;
                 editor.error = Some((index, error));
                 let args = self.arguments_at(scope).unwrap();
-                if let Some(pos) = args.visible.iter().position(|&i| i == index) {
-                    self.filters.as_ref().unwrap().scroll.scroll_to_item(pos, gpui::ScrollStrategy::Nearest);
+                let editor = self.filters.as_ref().unwrap();
+                if let Some(pos) = editor.shown(args).iter().position(|&i| i == index) {
+                    editor.scroll.scroll_to_item(pos, gpui::ScrollStrategy::Nearest);
                 }
             }
-            Ok(args) => {
+            Ok((args, conditions)) => {
                 editor.error = None;
                 let movement = if auto {
                     PageMove::AutoFilters {
@@ -620,11 +802,12 @@ impl View {
                 } else {
                     PageMove::Filters
                 };
-                if self.args_at(scope) != &args || self.query_at(scope).offset != 0 || (scope == 0 && !self.route.query.search.is_empty()) {
+                let query = self.query_at(scope);
+                if self.args_at(scope) != &args || query.filters != conditions || query.offset != 0 || (scope == 0 && (self.model.is_none() || !query.search.is_empty())) {
                     if !auto {
                         self.leave_argument_input();
                     }
-                    self.change_arguments(scope, args, movement);
+                    self.change_query(scope, args, conditions, movement);
                 } else if !self.filters_open() {
                     self.resume_search(cx);
                     self.load_visible(scope);
@@ -648,6 +831,10 @@ impl View {
         let Some(editor) = self.filters.as_ref().filter(|e| e.scope == model.scope) else {
             return;
         };
+        if self.model_at(model.scope).is_none() {
+            // The form of a closed view has done its work.
+            return self.drop_filters();
+        }
         let keep =
             movement.filters() && (editor.open || editor.queued_text.is_some()) && model.arguments.as_ref().is_some_and(|args| args.has_editor(self.design));
         if keep
@@ -801,6 +988,11 @@ impl Workbench {
             return;
         }
         view.filters = Some(Editor::new(scope));
+        if let Some(arg) = view.arguments_mut(scope).and_then(|a| a.fields.get_mut(index))
+            && let Some(op) = arg.column.as_ref().map(|c| c.ops[0])
+        {
+            arg.set_op(op);
+        }
         view.update_argument(scope, &name, Value::Null, cx);
         view.filters.as_mut().unwrap().open = false;
         view.apply_arguments(scope, cx);
@@ -814,9 +1006,11 @@ impl Workbench {
             return;
         };
         let name = arg.name.clone();
+        // An argument that takes no null only goes back to its default.
+        let empty = if arg.info["optional"] == true { Value::Null } else { arg.default_value().cloned().unwrap_or_default() };
         view.filters.as_mut().unwrap().input = None;
         view.reset_input();
-        view.update_argument(scope, &name, Value::Null, cx);
+        view.update_argument(scope, &name, empty, cx);
         window.focus(&self.editor_focus, cx);
         cx.notify();
     }

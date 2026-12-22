@@ -32,7 +32,7 @@ function subscribe(worker, session, receive) {
 }
 
 // The workbench holds one reply per idle tab. No public extension command accepts transactions.
-async function open({ vscode, worker, actions, item, text, args, connection, canDispatch, onReady, openTab, target, defaults, openSource, revision }) {
+async function open({ vscode, worker, actions, item, text, args, connection, canDispatch, onReady, openTab, target, defaults, openSource, revision, connectionId, home, main }) {
 	const parameters = JSON.parse(args || '{}');
 	if (!parameters || Array.isArray(parameters) || typeof parameters !== 'object') throw Error('Expected JSON view arguments.');
 	if (text !== undefined && !text.trim()) throw Error('Enter FunQL to open the draft.');
@@ -232,7 +232,7 @@ async function open({ vscode, worker, actions, item, text, args, connection, can
 			void vscode.window.showErrorMessage(error.message);
 		}
 	}
-	const initial = await invoke({ open: true, ...(openSource && { editSource: true }), routingKey, title, actions, schema: item.schema, args: parameters, ...(target && { target, defaults }) });
+	const initial = await invoke({ open: true, ...(openSource && { editSource: true }), routingKey, title, actions, schema: item.schema, name: item.name, args: parameters, connection: connectionId, home: home === true, ...(main && { main }), ...(target && { target, defaults }) });
 	const unsubscribe = subscribe(worker, session, receive);
 	const handle = { session, routingKey, watch, labels, dispose, closed, disconnect: sessions => invoke({ disconnect: true, sessions }) };
 	try {

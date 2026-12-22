@@ -402,7 +402,7 @@ impl Workbench {
                     }
                 }
                 Control::Argument { scope, index, .. } => {
-                    if let Some(arg) = view.model_at_mut(*scope).and_then(|m| m.arguments.as_mut()).and_then(|a| a.fields.get_mut(*index)) {
+                    if let Some(arg) = view.arguments_mut(*scope).and_then(|a| a.fields.get_mut(*index)) {
                         arg.names.extend(names);
                     }
                 }

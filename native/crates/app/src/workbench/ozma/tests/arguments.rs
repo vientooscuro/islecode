@@ -781,7 +781,7 @@ fn input_child_form_mode_keeps_a_dismissed_parent_filter(cx: &mut gpui::TestAppC
 }
 
 #[gpui::test]
-fn input_chips_can_remove_visible_filters_without_enabling_a_hidden_editor(cx: &mut gpui::TestAppContext) {
+fn input_chips_can_remove_visible_filters_of_a_view_that_asks_for_no_editor(cx: &mut gpui::TestAppContext) {
     let (wb, cx) = fixture(cx);
     let mut view = query_page();
     view["result"]["attributes"] = json!({"type":"table"});
@@ -791,47 +791,20 @@ fn input_chips_can_remove_visible_filters_without_enabling_a_hidden_editor(cx: &
         .push(json!({"name":"scope","argType":{"type":"int"},"optional":true}));
     view["result"]["argumentAttributes"] = json!({"scope":{"visible":false}});
     let mut request = open(&wb, cx, json!({"q":"A","scope":8}), &view);
-    assert!(cx.debug_bounds("ozma-filters").is_none());
+    assert!(cx.debug_bounds("ozma-filters").is_some());
     assert!(cx.debug_bounds("ozma-argument-chip-scope").is_none());
     click(cx, "ozma-argument-chip-q");
     assert_eq!(sent(&mut request)["args"], json!({"scope":8}));
     let mut retry = reply(&wb, cx, json!({"error":"Unavailable"}));
-    assert!(cx.debug_bounds("ozma-argument-q").is_none());
-    wb.read_with(cx, |wb, _| {
-        let v = wb.ozma.as_ref().unwrap();
-        assert!(v.idle());
-        assert!(v.status.contains("Unavailable"));
-        assert_eq!(v.route.args, json!({"q":"A","scope":8}));
-    });
-    click(cx, "ozma-argument-chip-q");
+    assert!(cx.debug_bounds("ozma-argument-q").is_some(), "the failed change can be retried");
+    assert!(cx.debug_bounds("ozma-argument-scope").is_none());
+    wb.read_with(cx, |wb, _| assert_eq!(wb.ozma.as_ref().unwrap().route.args, json!({"q":"A","scope":8})));
+    click(cx, "ozma-arguments-apply");
     assert_eq!(sent(&mut retry)["args"], json!({"scope":8}));
 }
 
 #[gpui::test]
-fn input_chips_failed_id_removal_keeps_card_filters_hidden(cx: &mut gpui::TestAppContext) {
-    let (wb, cx) = fixture(cx);
-    let view = page(
-        json!({"type":"table","show_argument_editor":true}),
-        json!([{"name":"id","argType":{"type":"int"},"optional":true}]),
-    );
-    let mut request = open(&wb, cx, json!({"id":8}), &view);
-    assert!(cx.debug_bounds("ozma-filters").is_none());
-    click(cx, "ozma-argument-chip-id");
-    assert_eq!(sent(&mut request)["args"], json!({}));
-    let mut retry = reply(&wb, cx, json!({"error":"Unavailable"}));
-    assert!(cx.debug_bounds("ozma-argument-id").is_none());
-    wb.read_with(cx, |wb, _| {
-        let v = wb.ozma.as_ref().unwrap();
-        assert!(v.idle());
-        assert!(v.status.contains("Unavailable"));
-        assert_eq!(v.route.args, json!({"id":8}));
-    });
-    click(cx, "ozma-argument-chip-id");
-    assert_eq!(sent(&mut retry)["args"], json!({}));
-}
-
-#[gpui::test]
-fn input_chips_validation_errors_do_not_open_a_hidden_editor(cx: &mut gpui::TestAppContext) {
+fn input_chips_validation_errors_open_the_form_on_the_wrong_value(cx: &mut gpui::TestAppContext) {
     let (wb, cx) = fixture(cx);
     let view = page(
         json!({"type":"table"}),
@@ -840,12 +813,7 @@ fn input_chips_validation_errors_do_not_open_a_hidden_editor(cx: &mut gpui::Test
     let mut request = open(&wb, cx, json!({"q":"A","scope":"invalid"}), &view);
     click(cx, "ozma-argument-chip-q");
     assert!(request.try_recv().unwrap().is_none());
-    assert!(cx.debug_bounds("ozma-argument-q").is_none());
-    wb.read_with(cx, |wb, _| {
-        let v = wb.ozma.as_ref().unwrap();
-        assert!(v.idle());
-        assert!(v.status.contains("integer"));
-    });
+    assert!(cx.debug_bounds("ozma-argument-error-scope").is_some());
 }
 
 #[gpui::test]

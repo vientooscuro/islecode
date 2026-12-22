@@ -146,7 +146,7 @@ impl Workbench {
                 let mut modes = 0.;
                 if view.detail.is_none() {
                     let limit = (width * 0.20).clamp(68., 240.);
-                    (controls, modes) = self.ozma_argument_controls(controls, view, model, Some(limit), cx);
+                    (controls, modes) = self.ozma_argument_controls(controls, view, model, Some((limit, compact)), cx);
                 }
                 if table {
                     controls = controls.child(self.ozma_column_options(view, cx));
@@ -154,10 +154,10 @@ impl Workbench {
                 // Reserve room for the title, search, state and fixed actions.
                 // Measure no field text or menu contents during a resize.
                 let base = match (split, table) {
-                    (true, true) => 485.,
-                    (true, false) => 320.,
-                    (false, true) => 755.,
-                    (false, false) => 520.,
+                    (true, true) => 545.,
+                    (true, false) => 380.,
+                    (false, true) => 845.,
+                    (false, false) => 610.,
                 };
                 let mut reserve = base + modes;
                 if !split {
@@ -199,6 +199,7 @@ impl Workbench {
         let p = self.ozma_palette();
         let expanded = view.expanded_scope().is_some();
         let mut heading = row().flex_1().gap(px(7.)).when(width >= 640., |d| d.min_w(px(185.)));
+        heading = heading.children(self.ozma_home_button(view, cx).filter(|_| !expanded));
         if !expanded && view.can_go_back() {
             heading = heading.child(self.ozma_tool_icon("ozma-back", "arrow-left", "Back", cx, |wb, _, cx| wb.ozma_back(cx)));
         }
@@ -402,25 +403,52 @@ impl Workbench {
         message.into_any_element()
     }
 
-    pub(super) fn ozma_unavailable(&self, view: &View, cx: &mut Context<Self>) -> AnyElement {
+    pub(super) fn ozma_unavailable(&self, view: &View, window: &Window, cx: &mut Context<Self>) -> AnyElement {
         let p = self.ozma_palette();
         let content = div().flex().flex_col().flex_1().min_h_0().min_w_0().items_center().justify_center().gap(px(8.));
         if let Some(activity) = view.activity() {
             return content.child(self.ozma_loading(activity, true)).into_any_element();
         }
         let offset = view.route.query.offset;
+        let form = self.ozma_argument_card(view, window, cx);
+        let asking = form.is_some();
+        let live = asking || view.show_controls();
+        let mut actions = row().gap(px(8.));
+        if !asking && live && view.arguments_at(0).is_some() {
+            actions = actions.child(self.ozma_button("ozma-set-filters", label("Set Filters"), true, cx, |wb, window, cx| wb.ozma_open_filters(0, window, cx)));
+        }
+        if live && view.offers_closed_source() {
+            actions = actions.child(self.ozma_button("ozma-edit-source", label("Edit Source"), false, cx, |wb, window, cx| {
+                // The form gives the reply channel back first and keeps what was typed.
+                wb.ozma_dismiss_filters(false, window, cx);
+                if let Some(ticket) = wb.ozma.as_ref().map(|v| v.button_ticket()) {
+                    wb.ozma_edit_source(ticket, 0, cx);
+                }
+            }));
+        }
+        if !asking && live {
+            let primary = view.arguments_at(0).is_none();
+            actions = actions.child(self.ozma_button("ozma-retry", label("Retry"), primary, cx, move |wb, _, cx| wb.ozma_page(0, offset, None, cx)));
+        }
         content
             .id("ozma-unavailable")
             .debug_selector(|| "ozma-unavailable".into())
             .role(Role::Status)
-            .child(self.icon("warning", 28., 22., p.muted))
-            .child(div().font_weight(FontWeight::SEMIBOLD).text_size(px(15.)).child(label("View Unavailable")))
+            .child(self.icon(if asking { "filter" } else { "warning" }, 28., 22., if asking { p.link } else { p.muted }))
+            .child(
+                div()
+                    .font_weight(FontWeight::SEMIBOLD)
+                    .text_size(px(15.))
+                    .child(label(if asking { "Set Filters to Open This View" } else { "View Unavailable" })),
+            )
             .when(!view.status.is_empty(), |d| {
                 d.child(
                     div()
                         .id("ozma-status")
+                        .debug_selector(|| "ozma-status".into())
+                        .flex_none()
                         .max_h(px(140.))
-                        .max_w_full()
+                        .max_w(px(620.))
                         .min_w_0()
                         .overflow_y_scroll()
                         .text_color(p.muted)
@@ -428,15 +456,15 @@ impl Workbench {
                         .child(view.status.clone()),
                 )
             })
-            .when(view.show_controls(), |d| {
-                d.child(self.ozma_button("ozma-retry", label("Retry"), true, cx, move |wb, _, cx| wb.ozma_page(0, offset, None, cx)))
-            })
+            .children(form)
+            .child(actions)
             .into_any_element()
     }
 
     pub(super) fn ozma_empty(&self, view: &View, table: bool) -> Div {
         let p = self.ozma_palette();
-        let searched = table && !view.grid.filter.trim().is_empty();
+        let filtered = table && !view.route.query.filters.is_empty();
+        let searched = table && !view.grid.filter.trim().is_empty() || filtered;
         let (id, icon, text) = if searched {
             ("ozma-no-matches", "search", "No Matching Records")
         } else {
@@ -462,7 +490,7 @@ impl Workbench {
                     .text_center()
                     .child(self.icon(icon, 30., 24., p.muted))
                     .child(div().font_weight(FontWeight::SEMIBOLD).text_size(px(15.)).child(label(text)))
-                    .when(searched, |d| d.child(div().text_color(p.muted).child(label("Change or clear the search.")))),
+                    .when(searched, |d| d.child(div().text_color(p.muted).child(label(if filtered { "Change or clear the filters." } else { "Change or clear the search." })))),
             )
     }
 }

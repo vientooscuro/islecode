@@ -28,7 +28,7 @@ impl Workbench {
     // extension owns the catalog and any anonymous draft behind the root route.
     pub(super) fn ozma_edit_source(&mut self, ticket: ButtonTicket, scope: usize, cx: &mut gpui::Context<Self>) {
         let Some(view) = self.ozma_button_view(ticket) else { return };
-        if !view.scope_available(scope) || !view.model_at(scope).is_some_and(|m| view.offers_source(m)) {
+        if !view.source_available(scope) || !view.model_at(scope).map_or(view.offers_closed_source(), |m| view.offers_source(m)) {
             return;
         }
         let mut message = json!({"type":"editSource","args":view.args_at(scope)});
@@ -400,7 +400,16 @@ impl View {
 
     pub(super) fn source_allowed(&self) -> bool {
         matches!(self.phase, Phase::OpeningSource { ticket, scope }
-            if ticket == self.button_ticket() && self.scope_available(scope) && !self.uncertain)
+            if ticket == self.button_ticket() && self.source_available(scope) && !self.uncertain)
+    }
+
+    // The code of a view opens also when the view itself does not.
+    fn source_available(&self, scope: usize) -> bool {
+        self.scope_available(scope) || scope == 0 && self.model.is_none() && self.visible()
+    }
+
+    pub(super) fn offers_closed_source(&self) -> bool {
+        self.source_editor && self.parent.is_none() && self.model.is_none()
     }
 
     pub(super) fn button_ticket(&self) -> ButtonTicket {

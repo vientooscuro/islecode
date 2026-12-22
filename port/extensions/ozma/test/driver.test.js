@@ -1194,3 +1194,88 @@ test('a refused token names the OAuth code', async () => {
 		db.close();
 	});
 });
+
+const refused = (status, body) => Response.json(body, { status });
+const load = operation => ({ item: { kind: 'View', schema: 'crm', name: 'by_name', id: 4 }, args: {}, language: 'en',
+	operation: { type: 'load', scope: 0, offset: 0, limit: 50, autoPage: true, pageMode: 'auto', args: {}, ...operation } });
+
+test('a view without its required arguments answers with the server message and the arguments it declares', async () => {
+	const calls = [];
+	await fixture(async (url, options) => {
+		calls.push([options.method, url, options.body && JSON.parse(options.body)]);
+		if (url.endsWith('/info')) return Response.json({
+			info: { columns: [], arguments: [{ name: 'name', argType: { type: 'string' }, optional: false }, { name: 'limit', argType: { type: 'int' }, optional: false, defaultValue: 5 }] },
+			constAttributes: { type: 'form' }, constColumnAttributes: [], constArgumentAttributes: { name: { caption: { en: 'Name' } } },
+		});
+		return refused(422, { error: 'argument', argument: 'name', inner: { error: 'required', message: 'Required argument not found' },
+			message: 'User view execution failed: Error in argument $name: Required argument not found' });
+	}, async () => {
+		const db = await connect({ host: 'sample' });
+		const error = await db.userView(load()).then(assert.fail, error => error);
+		assert.equal(error.message, 'User view execution failed: Error in argument $name: Required argument not found. Ozma HTTP 422.');
+		assert.equal(error.safe, false, 'an agent gets no server text');
+		assert.deepEqual([error.parameters.argument, error.parameters.reason], ['name', 'required']);
+		assert.deepEqual(error.parameters.info.arguments.map(a => a.name), ['name', 'limit']);
+		assert.equal(error.parameters.result.argumentAttributes.name.caption, 'Name');
+		assert.deepEqual(calls.map(([method, url]) => [method, new URL(url).pathname]), [['POST', '/views/by_name/crm/by_name/entries'], ['GET', '/views/by_name/crm/by_name/info']]);
+		// The draft of a view is described by its text.
+		calls.length = 0;
+		const draft = await db.userView({ ...load(), text: '{ $name string }: select $name' }).then(assert.fail, error => error);
+		assert.equal(draft.parameters.argument, 'name');
+		assert.deepEqual(calls[1], ['POST', 'https://sample.api.ozma.org/views/anonymous/info', { query: '{ $name string }: select $name' }]);
+		// An open page keeps its own arguments.
+		calls.length = 0;
+		await assert.rejects(db.userView(load({ autoPage: false, pageMode: 'infinite' })), /Required argument/);
+		assert.equal(calls.length, 1);
+		db.close();
+	});
+});
+
+test('a refused view keeps the server text apart from the message that agents read', async () => {
+	let reply;
+	await fixture(async () => reply(), async () => {
+		const db = await connect({ host: 'sample' });
+		reply = () => refused(404, { error: 'notFound', message: 'User view not found' });
+		await assert.rejects(db.userView(load()), { message: 'User view not found. Ozma HTTP 404. Check server support for this API.' });
+		reply = () => refused(403, { error: 'accessDenied', message: 'User view access denied' });
+		assert.equal((await db.userView({ ...load(), session: 'tab' })).error, 'User view access denied. Ozma HTTP 403. Check permissions.');
+		reply = () => new Response('<html>', { status: 422, headers: { 'content-type': 'text/html' } });
+		await assert.rejects(db.userView(load()), { message: 'Ozma HTTP 422.' });
+		reply = () => refused(422, { error: 'request', message: 'Private value' });
+		await assert.rejects(db.select('select 1'), { message: 'Ozma HTTP 422.', safe: true });
+		db.close();
+	});
+});
+
+test('column filters reach the server as quoted names and typed arguments, and never as text', async () => {
+	const bodies = [];
+	await fixture(async (url, options) => {
+		if (url.endsWith('/entries')) bodies.push(JSON.parse(options.body).chunk);
+		return entries(['title'], [['A']]);
+	}, async () => {
+		const db = await connect({ host: 'sample' });
+		await db.userView(load({ search: 'x', filters: [
+			{ column: 'title', op: 'contains', type: 'string', value: '50%_"$$user' },
+			{ column: 'a"b', op: 'notEqual', type: 'int', value: 7 },
+			{ column: 'owner', pun: true, op: 'startsWith', type: 'string', value: 'An' },
+			{ column: 'note', op: 'empty', type: 'string' },
+			{ column: 'day', op: 'notEmpty', type: 'date' },
+			{ column: 'day', op: 'atMost', type: 'date', value: '2026-06-19' },
+		] }));
+		assert.equal(bodies[0].search, 'x');
+		assert.deepEqual(bodies[0].where, {
+			expression: '("title" ilike $filter_0) and (("a""b" is null or "a""b" <> $filter_1)) and ("__pun__owner" ilike $filter_2) and (("note" is null or "note" = \'\')) and ("day" is not null) and ("day" <= $filter_5)',
+			arguments: { filter_0: { type: 'string', value: '%50\\%\\_"$$user%' }, filter_1: { type: 'int', value: 7 },
+				filter_2: { type: 'string', value: 'An%' }, filter_5: { type: 'date', value: '2026-06-19' } },
+		});
+		await db.userView(load({ filters: [] }));
+		assert.equal(bodies.at(-1).where, undefined);
+		const count = bodies.length;
+		for (const filter of [{ column: '', op: 'equal' }, { column: 'a', op: 'constructor' }, { column: 'a', op: 'equal', type: 'int) or (1', value: 1 },
+			{ column: 'a', op: 'equal', type: 'int', value: {} }, { column: 'a', op: 'contains', type: 'int', value: 5 }]) {
+			await assert.rejects(db.userView(load({ filters: [filter] })), /Invalid column filters/);
+		}
+		assert.equal(bodies.length, count);
+		db.close();
+	});
+});

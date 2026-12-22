@@ -435,6 +435,10 @@ impl Workbench {
         context
     }
 
+    pub(super) fn welcome_focused(&self, window: &Window) -> bool {
+        self.welcome.focus.as_ref().is_some_and(|focus| focus.is_focused(window))
+    }
+
     fn welcome_page_active(&self) -> bool {
         self.editors.active().is_some_and(|editor| editor.document().is(WALKTHROUGH_SCHEME, Path::new(GETTING_STARTED_PATH)))
     }

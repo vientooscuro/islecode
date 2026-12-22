@@ -742,6 +742,7 @@ impl Workbench {
         let p = self.ozma_palette();
         let expanded = view.expanded_scope().is_some();
         let mut header = div().flex().items_center().gap(px(8.)).flex_none().min_h(px(36.));
+        header = header.children(self.ozma_home_button(view, cx).filter(|_| !expanded));
         if !expanded && view.can_go_back() {
             header = header.child(self.ozma_icon_button("ozma-back", "arrow-left", "Back", cx, |wb, _, cx| wb.ozma_back(cx)));
         }
@@ -910,8 +911,9 @@ impl Workbench {
         {
             body = body.child(self.ozma_layout_bar(view, model, cx));
         }
-        if native && view.model.is_none() && !matches!(view.phase, Phase::Choosing(_)) {
-            return body.child(self.ozma_unavailable(view, cx)).into_any_element();
+        if (native || view.arguments_at(0).is_some()) && view.model.is_none() && !matches!(view.phase, Phase::Choosing(_)) {
+            let body = body.child(self.ozma_unavailable(view, window, cx));
+            return self.ozma_overlays(body, view, window, cx);
         }
         let status = if native { &view.status } else { view.activity().unwrap_or(&view.status) };
         if !status.is_empty() {
@@ -922,6 +924,10 @@ impl Workbench {
         }
         let Some(model) = &view.model else {
             if view.show_controls() {
+                if view.offers_closed_source() {
+                    let ticket = view.button_ticket();
+                    body = body.child(self.ozma_button("ozma-edit-source", "Edit Source", false, cx, move |wb, _, cx| wb.ozma_edit_source(ticket, 0, cx)));
+                }
                 let offset = view.route.query.offset;
                 body = body.child(self.ozma_button("ozma-retry", "Retry", false, cx, move |wb, _, cx| wb.ozma_page(0, offset, None, cx)));
             }

@@ -177,7 +177,7 @@ impl Workbench {
             Control::Argument { ticket, scope, index } => {
                 if self.workspace_trust.is_trusted()
                     && let Some(view) = self.ozma.as_mut().filter(|v| v.ticket() == *ticket && v.filters_open())
-                    && let Some(arg) = view.model_at_mut(*scope).and_then(|m| m.arguments.as_mut()).and_then(|a| a.fields.get_mut(*index))
+                    && let Some(arg) = view.arguments_mut(*scope).and_then(|a| a.fields.get_mut(*index))
                 {
                     let name = arg.name.clone();
                     if let (Some(id), Some(label)) = (value.as_i64(), label) {

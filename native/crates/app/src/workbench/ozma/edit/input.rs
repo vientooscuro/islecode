@@ -124,7 +124,10 @@ impl View {
             self.search.scope = 0;
         }
         self.input.input = InputBox::default();
-        let filter = self.grid_at(self.search.scope).filter.clone();
+        let filter = match self.filters.as_ref().filter(|e| e.open && e.input.is_none()) {
+            Some(editor) => editor.find.clone(),
+            None => self.grid_at(self.search.scope).filter.clone(),
+        };
         self.input.input.set_value(filter);
     }
 
@@ -512,7 +515,7 @@ impl Workbench {
         let p = self.ozma_palette();
         let focused = view.input.focus.is_focused(window);
         let argument = view.argument_input();
-        let search = edit.is_none() && argument.is_none() && view.picker.is_none() && view.selection.is_none();
+        let search = edit.is_none() && !view.filters_open() && view.picker.is_none() && view.selection.is_none();
         let id = if search && let Some(model) = view.model_at(view.search.scope) {
             model.ui_id("ozma-input")
         } else {
@@ -532,6 +535,8 @@ impl Workbench {
                 Some("Search, Paste an ID or QR Code".into())
             } else if view.picker.is_some() {
                 Some("Search Options".into())
+            } else if view.filters_open() {
+                Some("Find a Filter".into())
             } else if search {
                 Some(view.search_placeholder(view.search.scope).into())
             } else {

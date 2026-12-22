@@ -10,6 +10,7 @@ mod edit;
 mod export;
 mod form;
 mod frame;
+mod home;
 mod import;
 mod inspect;
 mod labels;
@@ -139,6 +140,9 @@ pub(super) struct View {
     compact: bool,
     inspector: Option<inspect::Inspector>,
     filters: Option<arguments::Editor>,
+    // What a view that did not load can be given. A model carries its own.
+    parameters: Option<Box<arguments::Arguments>>,
+    origin: home::Origin,
     calendar: Option<Calendar>,
     picker: Option<edit::Picker>,
     anchor: gpui::Point<gpui::Pixels>,
@@ -195,6 +199,8 @@ impl View {
             compact: false,
             inspector: None,
             filters: None,
+            parameters: None,
+            origin: Default::default(),
             calendar: None,
             picker: None,
             anchor: Default::default(),
@@ -456,6 +462,10 @@ impl Workbench {
                 if wb.ozma.session(session).is_some() {
                     return Outcome::error("This UserView session is already open.");
                 }
+                let startup = data["main"] == "startup";
+                if data["main"].is_string() && wb.show_ozma_home(data["connection"].as_str().unwrap_or_default(), window, cx) || startup && !wb.ozma_startup_allowed() {
+                    return Outcome::done();
+                }
                 let Some(route) = Route::for_open(&data) else { return Outcome::error("Invalid UserView link.") };
                 let tab = wb.ozma.allocate();
                 let mut view = View::new(
@@ -468,6 +478,7 @@ impl Workbench {
                 );
                 view.live.routing_key = realtime::token(&data["routingKey"]).filter(|key| key != session);
                 view.design = wb.ozma_design();
+                view.origin = home::Origin::new(&data);
                 view.source_editor = data["editSource"] == true;
                 view.catalog = data["actions"]
                     .as_array()
@@ -477,12 +488,19 @@ impl Workbench {
                     .collect();
                 let request = view.load();
                 let path = tab.path();
+                // Someone who types in a search, a chat or a terminal keeps the keyboard.
+                let focus = !startup || window.focused(cx).is_none() || wb.editor_focus.is_focused(window) || wb.welcome_focused(window);
                 wb.leave_locked_group(SCHEME, &path);
                 let document = TextDocument::from_text(SCHEME, &path, "", "utf8".into(), None, &wb.languages, &wb.settings.lock().unwrap());
                 wb.editors.open(document, false);
                 wb.ozma.insert(view);
+                if startup {
+                    wb.close_welcome_for_ozma(window, cx);
+                }
                 wb.editors_changed(cx);
-                window.focus(&wb.editor_focus, cx);
+                if focus {
+                    window.focus(&wb.editor_focus, cx);
+                }
                 window.refresh();
                 cx.notify();
                 return Outcome::Ready(Ok(request));

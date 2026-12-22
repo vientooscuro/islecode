@@ -250,7 +250,15 @@ impl Workbench {
         if let Some(terminal) = terminal.filter(|_| self.appearance_customization_enabled()) {
             actions = self.open_terminal_appearance_menu(terminal, actions);
         }
+        let source = super::ozma::TabId::of(&self.editors.editors[index]).and_then(|tab| self.ozma_tab_source(tab));
+        if source.is_some() {
+            actions.push(MenuAction::Separator);
+            actions.push(MenuAction::Command { id: "ozma.editSource".into(), title: "Edit Source".into(), enabled: true, checked: false, alt: None });
+        }
         self.show_context_menu_actions(actions, &context, anchor, args, window, cx);
+        if let Some((menu, run)) = self.context_menu.as_mut().zip(source) {
+            menu.item_runs.insert("ozma.editSource".into(), Rc::new(run));
+        }
     }
 
     /// `_showScrollbarContextMenu`: on the scrollbar or the minimap, the `editor.minimap.*` toggles and choices, each

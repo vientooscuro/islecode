@@ -161,7 +161,7 @@ impl Workbench {
             scope: model.scope,
             editorial: view.design.cards(),
             native: view.design.native(),
-            grid: view.design.cards() && view.title.split_whitespace().next() == Some("user.main"),
+            grid: view.design.cards() && view.at_home(),
             enabled: view.idle() && view.allows_actions_at(model.scope),
         };
         let centered = model.attrs["menu_centered"] == true && !style.grid;

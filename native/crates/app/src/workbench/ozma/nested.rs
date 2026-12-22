@@ -183,12 +183,17 @@ impl Nested {
 
 impl Model {
     pub fn ui_id(&self, id: impl Into<String>) -> String {
-        let id = id.into();
-        if self.scope == 0 {
-            id
-        } else {
-            format!("ozma-child-{}-{}", self.scope, id.strip_prefix("ozma-").unwrap_or(&id))
-        }
+        scoped_id(self.scope, id)
+    }
+}
+
+/// The controls of a view that has no model yet are named the same.
+pub(super) fn scoped_id(scope: usize, id: impl Into<String>) -> String {
+    let id = id.into();
+    if scope == 0 {
+        id
+    } else {
+        format!("ozma-child-{scope}-{}", id.strip_prefix("ozma-").unwrap_or(&id))
     }
 }
 

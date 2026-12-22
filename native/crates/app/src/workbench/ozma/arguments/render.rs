@@ -1,6 +1,7 @@
 //! HeaderPanel.vue filters and form modes, ArgumentEditor.vue field list.
-use super::{Layout, Model, View, Workbench, model};
-use gpui::{AnyElement, ClickEvent, Context, Div, FontWeight, MouseButton, Role, Window, div, prelude::*, px, uniform_list};
+use super::{FINDABLE, Layout, Model, View, Workbench, model};
+use crate::{menus::MenuAction, workbench::ozma::{TabId, nested::scoped_id}};
+use gpui::{AnyElement, Bounds, ClickEvent, Context, Div, FontWeight, MouseButton, Role, Window, div, prelude::*, px, uniform_list};
 
 impl Workbench {
     pub(in crate::workbench::ozma) fn ozma_argument_buttons(&self, header: Div, view: &View, model: &Model, cx: &mut Context<Self>) -> Div {
@@ -12,7 +13,8 @@ impl Workbench {
         mut header: Div,
         view: &View,
         model: &Model,
-        mode_limit: Option<f32>,
+        // The widest form mode and whether the bar is short of room.
+        root: Option<(f32, bool)>,
         cx: &mut Context<Self>,
     ) -> (Div, f32) {
         let scope = model.scope;
@@ -32,7 +34,7 @@ impl Workbench {
                         view.change_form_mode(scope, &value, cx);
                     }
                 });
-                if let Some(limit) = mode_limit {
+                if let Some((limit, _)) = root {
                     reserved = limit;
                     modes = modes.child(mode.max_w(px(limit)).truncate().tooltip(self.title_tooltip(caption.clone())));
                 } else {
@@ -46,31 +48,39 @@ impl Workbench {
         }
         if args.has_editor(view.design) {
             let p = self.ozma_palette();
-            let open = move |wb: &mut Self, window: &mut Window, cx: &mut Context<Self>| {
-                if let Some(view) = wb.ozma.as_mut()
-                    && view.begin_filters(scope, cx)
-                {
-                    window.focus(&wb.editor_focus, cx);
-                    cx.notify();
-                }
-            };
-            if scope == 0 && view.design.native() {
-                let filters = self
-                    .ozma_tool_icon("ozma-filters", "filter", "Filters", cx, open)
-                    .when(!args.chips.is_empty() || view.filters_open(), |d| d.bg(p.selected));
-                return (header.child(filters), reserved);
-            }
-            header = header.child(
-                self.ozma_button_control(model.ui_id("ozma-filters"), "Filters", false, cx, open)
-                    .flex()
-                    .items_center()
-                    .gap(px(6.))
-                    .rounded(px(7.))
-                    .border_1()
-                    .border_color(p.control)
-                    .bg(p.surface)
-                    .child(self.icon("filter", 15., 14., if args.chips.is_empty() { p.muted } else { p.link })),
-            );
+            let count = args.set(view.args_at(scope)).count();
+            let short = root.is_some_and(|(_, short)| short);
+            let title = super::super::chrome::label("Filters");
+            let hint = if count == 0 { title.clone() } else { args.summary(view.args_at(scope)) };
+            let button = self
+                .ozma_button_box(model.ui_id("ozma-filters").into(), title.clone().into(), false)
+                .aria_description(hint.clone())
+                .tooltip(self.title_tooltip(hint))
+                .flex()
+                .items_center()
+                .gap(px(6.))
+                .border_1()
+                .border_color(p.control)
+                .bg(if view.filters_open() { p.selected } else { p.surface })
+                .child(self.icon("filter", 15., 14., if count == 0 { p.muted } else { p.link }))
+                .when(!short, |d| d.child(title))
+                .when(count > 0, |d| {
+                    d.child(
+                        div()
+                            .debug_selector(|| "ozma-filters-count".into())
+                            .min_w(px(17.))
+                            .px(px(4.))
+                            .rounded_full()
+                            .text_center()
+                            .text_size(px(11.))
+                            .line_height(px(17.))
+                            .bg(p.accent)
+                            .text_color(p.on_accent)
+                            .child(count.to_string()),
+                    )
+                })
+                .on_click(self.ozma_listener(cx, move |wb, _: &ClickEvent, window, cx| wb.ozma_open_filters(scope, window, cx)));
+            header = header.child(button);
         }
         (header, reserved)
     }
@@ -96,7 +106,7 @@ impl Workbench {
             let arg = &args.fields[i];
             let id = model.ui_id(format!("ozma-argument-chip-{}", arg.name));
             let remove = editable && args.allows(i);
-            let label = format!("{}: {}", arg.caption, arg.display);
+            let label = args.chip_label(i);
             let mut chip = div()
                 .id(id.clone())
                 .debug_selector(move || id.clone())
@@ -129,14 +139,92 @@ impl Workbench {
         Some(bar.into_any_element())
     }
 
+    pub(in crate::workbench::ozma) fn ozma_open_filters(&mut self, scope: usize, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(view) = self.ozma.as_mut() else { return };
+        if !view.begin_filters(scope, cx) {
+            return;
+        }
+        // A long list starts at its search, so that a filter is a few keys away.
+        let long = view.arguments_at(scope).is_some_and(|args| args.visible.len() > FINDABLE);
+        window.focus(if long { &view.input.focus } else { &self.editor_focus }, cx);
+        cx.notify();
+    }
+
+    /// Focuses the value that a view waits for, unless the person is somewhere else by now.
+    pub(in crate::workbench::ozma) fn ozma_reveal_argument(&mut self, tab: TabId, index: usize, window: &mut Window, cx: &mut Context<Self>) {
+        let free = window.focused(cx).is_none() || self.editor_focus.is_focused(window);
+        let selected = self.ozma.selected(tab);
+        let Some(view) = self.ozma.get_mut(tab).filter(|v| selected && (free || v.focus.contains_focused(window, cx) || v.input.focus.is_focused(window))) else { return };
+        let Some(arg) = view.arguments_at(0).filter(|args| args.allows(index)).map(|args| &args.fields[index]) else { return };
+        if matches!(arg.kind()["type"].as_str(), Some("string" | "int" | "decimal" | "uuid" | "json" | "interval")) {
+            view.type_argument(0, index, window, cx);
+        }
+    }
+
+    fn ozma_choose_op(&mut self, scope: usize, index: usize, position: gpui::Point<gpui::Pixels>, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(view) = self.ozma.as_ref().filter(|v| v.can_filter(scope) && v.filters_open()) else { return };
+        let Some(column) = view.arguments_at(scope).and_then(|args| args.fields.get(index)?.column.as_deref()) else { return };
+        let (ticket, ops) = (view.ticket(), column.ops);
+        let actions = ops
+            .iter()
+            .enumerate()
+            .map(|(i, &op)| MenuAction::Command { id: format!("ozma.filterOperator.{i}"), title: column.title(op).into(), enabled: true, checked: op == column.op, alt: None })
+            .collect();
+        self.show_dropdown_menu_actions(actions, &Default::default(), Bounds::new(position, Default::default()), Vec::new(), window, cx);
+        if let Some(menu) = &mut self.context_menu {
+            menu.item_runs = ops
+                .iter()
+                .enumerate()
+                .map(|(i, &op)| {
+                    let run: std::rc::Rc<dyn Fn(&mut Self, &mut Window, &mut Context<Self>)> = std::rc::Rc::new(move |wb, _, cx| {
+                        if let Some(view) = wb.ozma.as_mut().filter(|v| v.ticket() == ticket) {
+                            view.choose_op(scope, index, op, cx);
+                            cx.notify();
+                        }
+                    });
+                    (format!("ozma.filterOperator.{i}"), run)
+                })
+                .collect();
+        }
+    }
+
+    /// The form over the page it filters.
     pub(in crate::workbench::ozma) fn ozma_argument_panel(&self, view: &View, window: &Window, cx: &mut Context<Self>) -> Option<AnyElement> {
+        let scope = view.filters.as_ref().filter(|e| e.open)?.scope;
+        view.model_at(scope)?;
+        let card = self.ozma_argument_card(view, window, cx)?;
+        Some(
+            div()
+                .id("ozma-arguments-dismiss")
+                .absolute()
+                .inset_0()
+                .occlude()
+                .flex()
+                .items_start()
+                .justify_end()
+                .pt(px(48.))
+                .px(px(10.))
+                .pb(px(10.))
+                .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
+                .on_click(self.ozma_listener(cx, |wb, _: &ClickEvent, window, cx| {
+                    cx.stop_propagation();
+                    wb.ozma_dismiss_filters(false, window, cx);
+                }))
+                .child(card)
+                .into_any_element(),
+        )
+    }
+
+    pub(in crate::workbench::ozma) fn ozma_argument_card(&self, view: &View, window: &Window, cx: &mut Context<Self>) -> Option<AnyElement> {
         let editor = view.filters.as_ref().filter(|e| e.open)?;
         let scope = editor.scope;
         let args = view.arguments_at(scope)?;
-        let model = view.model_at(scope)?;
         let p = self.ozma_palette();
-        let count = args.visible.len();
-        let height = (count as f32 * 64.).min((f32::from(window.viewport_size().height) - 255.).clamp(64., 384.));
+        let ui_id = |id: &str| scoped_id(scope, id);
+        let count = editor.shown(args).len();
+        // The list keeps its height while a search narrows it, so nothing under the pointer moves.
+        let height = (args.visible.len() as f32 * 64.).min((f32::from(window.viewport_size().height) - 300.).clamp(64., 512.));
+        let find = args.visible.len() > FINDABLE;
         let busy = !matches!(view.phase, super::super::Phase::Idle | super::super::Phase::Options);
         let mut footer = div()
             .flex_none()
@@ -148,7 +236,7 @@ impl Workbench {
             .gap(px(6.));
         if editor.reset && !busy {
             footer = footer.child(
-                self.ozma_button(model.ui_id("ozma-arguments-reset"), "Reset", false, cx, move |wb, window, cx| {
+                self.ozma_button(ui_id("ozma-arguments-reset"), "Reset", false, cx, move |wb, window, cx| {
                     if let Some(view) = wb.ozma.as_mut() {
                         view.reset_arguments(scope, cx);
                         window.focus(&wb.editor_focus, cx);
@@ -160,7 +248,7 @@ impl Workbench {
         footer = footer.child(div().flex_1());
         if !busy && (args.confirm || editor.retry.is_some()) {
             let label = if editor.retry.is_some() { "Retry" } else { "Apply" };
-            footer = footer.child(self.ozma_button(model.ui_id("ozma-arguments-apply"), label, true, cx, move |wb, window, cx| {
+            footer = footer.child(self.ozma_button(ui_id("ozma-arguments-apply"), label, true, cx, move |wb, window, cx| {
                 if let Some(view) = wb.ozma.as_mut() {
                     view.apply_arguments(scope, cx);
                     if view.argument_input().is_none() {
@@ -183,7 +271,7 @@ impl Workbench {
             (!args.visible.contains(index)).then(|| format!("{}: {message}", args.fields[*index].caption))
         });
         let panel = div()
-            .id(model.ui_id("ozma-arguments"))
+            .id(ui_id("ozma-arguments"))
             .role(Role::Group)
             .aria_label("Filters")
             .occlude()
@@ -196,7 +284,7 @@ impl Workbench {
             .shadow_lg()
             .border_1()
             .border_color(p.control)
-            .w(px(380.))
+            .w(px(420.))
             .min_w_0()
             .max_w_full()
             .max_h_full()
@@ -211,14 +299,33 @@ impl Workbench {
                     .child(self.icon("filter", 17., 16., p.link))
                     .child(div().flex_1().text_size(px(14.)).font_weight(FontWeight::SEMIBOLD).child("Filters"))
                     .child(
-                        self.ozma_icon_button(model.ui_id("ozma-arguments-close"), "close", "Close Filters", cx, |wb, w, cx| {
+                        self.ozma_icon_button(ui_id("ozma-arguments-close"), "close", "Close Filters", cx, |wb, w, cx| {
                             wb.ozma_dismiss_filters(false, w, cx)
                         }),
                     ),
             )
+            .when(find, |d| {
+                // One field takes text at a time: a value that is being typed or the search.
+                d.child(if editor.input.is_none() && view.picker.is_none() {
+                    div().flex_none().flex().min_w_0().child(self.ozma_input_field(view, window, cx)).into_any_element()
+                } else {
+                    self.ozma_button_control(ui_id("ozma-arguments-find"), if editor.find.is_empty() { "Find a Filter".to_owned() } else { editor.find.clone() }, false, cx, |wb, window, cx| {
+                        if let Some(view) = wb.ozma.as_mut() {
+                            view.leave_argument_input();
+                            window.focus(&view.input.focus, cx);
+                            cx.notify();
+                        }
+                    })
+                    .h(px(32.))
+                    .border_1()
+                    .border_color(p.control)
+                    .text_color(p.muted)
+                    .into_any_element()
+                })
+            })
             .child(
                 uniform_list(
-                    model.ui_id("ozma-arguments-list"),
+                    ui_id("ozma-arguments-list"),
                     count,
                     self.ozma_processor(cx, move |wb, range: std::ops::Range<usize>, window, cx| {
                         range.map(|pos| wb.ozma_argument_row(scope, pos, window, cx)).collect::<Vec<_>>()
@@ -239,26 +346,7 @@ impl Workbench {
                     .child(message)
             }))
             .child(footer);
-        Some(
-            div()
-                .id("ozma-arguments-dismiss")
-                .absolute()
-                .inset_0()
-                .occlude()
-                .flex()
-                .items_start()
-                .justify_end()
-                .pt(px(48.))
-                .px(px(10.))
-                .pb(px(10.))
-                .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
-                .on_click(self.ozma_listener(cx, |wb, _: &ClickEvent, window, cx| {
-                    cx.stop_propagation();
-                    wb.ozma_dismiss_filters(false, window, cx);
-                }))
-                .child(panel)
-                .into_any_element(),
-        )
+        Some(panel.into_any_element())
     }
 
     fn ozma_argument_row(&self, scope: usize, pos: usize, window: &Window, cx: &mut Context<Self>) -> AnyElement {
@@ -269,10 +357,10 @@ impl Workbench {
         let Some(args) = view.arguments_at(scope) else {
             return div().into_any_element();
         };
-        let Some(&index) = args.visible.get(pos) else {
+        let Some(&index) = editor.shown(args).get(pos) else {
             return div().into_any_element();
         };
-        let model = view.model_at(scope).unwrap();
+        let ui_id = |id: String| scoped_id(scope, id);
         let arg = &args.fields[index];
         let value = editor.value(arg, index);
         let p = self.ozma_palette();
@@ -285,9 +373,10 @@ impl Workbench {
             .gap(px(6.))
             .text_size(px(12.))
             .font_weight(FontWeight::MEDIUM)
+            .children(arg.column.is_some().then(|| self.icon("symbol-field", 13., 12., p.muted)))
             .child(div().flex_1().truncate().child(caption.clone()));
         if let Some((_, msg)) = error {
-            let id = model.ui_id(format!("ozma-argument-error-{}", arg.name));
+            let id = ui_id(format!("ozma-argument-error-{}", arg.name));
             heading = heading.child(
                 div()
                     .id(id.clone())
@@ -299,8 +388,12 @@ impl Workbench {
                     .child(msg.clone())
                     .tooltip(self.title_tooltip(msg.clone())),
             );
+        } else if value.is_null() && !arg.nullable() {
+            let id = ui_id(format!("ozma-argument-missing-{}", arg.name));
+            heading = heading.child(div().debug_selector(move || id.clone()).flex_none().text_color(self.color("errorForeground")).child("Required"));
         }
-        let id = model.ui_id(format!("ozma-argument-{}", arg.name));
+        let unary = arg.column.as_ref().is_some_and(|c| c.op.unary());
+        let id = ui_id(format!("ozma-argument-{}", arg.name));
         let mut control = div()
             .id(id.clone())
             .debug_selector(move || id.clone())
@@ -312,7 +405,9 @@ impl Workbench {
         if editor.input == Some(index) {
             control = control.child(self.ozma_input_field(view, window, cx));
         } else {
-            let text = if editor.draft.contains_key(&index) {
+            let text = if unary {
+                String::new()
+            } else if editor.draft.contains_key(&index) {
                 arg.label(value)
             } else {
                 arg.display.clone()
@@ -323,19 +418,19 @@ impl Workbench {
                 "bool" | "enum" | "reference" | "array" => Some("chevron-down"),
                 _ => None,
             };
-            let placeholder = model::label(&arg.attrs["placeholder"]).filter(|s| !s.is_empty()).unwrap_or("Not Set");
+            let placeholder = model::label(&arg.attrs["placeholder"]).filter(|s| !s.is_empty()).unwrap_or(if unary { "No Value" } else { "Not Set" });
             let label = if text.is_empty() { placeholder.to_owned() } else { text.clone() };
             control = control
                 .rounded(px(8.))
                 .px(px(10.))
                 .gap(px(6.))
                 .border_1()
-                .border_color(if error.is_some() { self.color("errorForeground") } else { p.control })
+                .border_color(if error.is_some() || value.is_null() && !arg.nullable() { self.color("errorForeground") } else { p.control })
                 .bg(p.input)
                 .text_color(if text.is_empty() || !editable { p.muted } else { p.text })
                 .child(div().flex_1().truncate().child(label.clone()))
                 .children(icon.map(|i| self.icon(i, 15., 14., p.muted)));
-            if editable {
+            if editable && !unary {
                 control = control
                     .role(Role::Button)
                     .aria_label(format!("{caption}: {label}"))
@@ -347,10 +442,32 @@ impl Workbench {
                     }));
             }
         }
-        let mut row = div().flex().items_center().gap(px(4.)).child(control);
-        if arg.nullable() && editable && !value.is_null() {
+        let mut row = div().flex().items_center().gap(px(4.));
+        if let Some(column) = &arg.column {
+            let title = column.title(column.op);
+            row = row.child(
+                self.ozma_button_box(ui_id(format!("ozma-argument-op-{}", arg.name)).into(), format!("{caption}: {title}").into(), false)
+                    .flex()
+                    .items_center()
+                    .justify_between()
+                    .gap(px(4.))
+                    .w(px(138.))
+                    .h(px(32.))
+                    .border_1()
+                    .border_color(p.control)
+                    .child(div().min_w_0().truncate().child(title))
+                    .child(self.icon("chevron-down", 13., 12., p.muted))
+                    .when(editable, |d| {
+                        d.on_click(self.ozma_listener(cx, move |wb, event: &ClickEvent, window, cx| {
+                            wb.ozma_choose_op(scope, index, event.position(), window, cx);
+                        }))
+                    }),
+            );
+        }
+        row = row.child(control);
+        if arg.nullable() && editable && !unary && !value.is_null() {
             row = row.child(self.ozma_icon_button(
-                model.ui_id(format!("ozma-argument-clear-{}", arg.name)),
+                ui_id(format!("ozma-argument-clear-{}", arg.name)),
                 "close",
                 "Clear Filter",
                 cx,

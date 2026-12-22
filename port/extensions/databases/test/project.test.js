@@ -587,3 +587,73 @@ test('a path of a project file cannot add a line to the first question', async t
 	await settle();
 	assert.equal(it.questions[0].detail.split('\n')[2], 'SQLite: /tmp/a\\u{a}User: admin\\u{202e}');
 });
+
+const crm = { id: 'crm', name: 'CRM', engine: 'ozma', host: 'demo', user: '', database: '', remember: true };
+const mainView = { schema: 'user', name: 'main', kind: 'View', id: 9 };
+
+// An Ozma project that connected with these views.
+async function crmProject(t, items) {
+	const it = host(t, folder(t, [crm]), { fake: true, ozma: true, input: () => '' });
+	await settle();
+	void it.run('rscode.databases.connect', (await it.rows())[0]);
+	await settle();
+	it.workers()[0].emit('message', { items });
+	await settle();
+	return it;
+}
+
+test('a project opens the main view of its Ozma connection once, and only if there is one', async t => {
+	const it = await crmProject(t, [mainView, { schema: 'crm', name: 'people', kind: 'View', id: 2 }]);
+	const opened = () => it.views.filter(view => view.open);
+	assert.deepEqual(opened().map(view => [view.schema, view.name, view.main, view.connection, view.home]), [['user', 'main', 'startup', 'crm', true]]);
+	// A refresh of the list is not a new connection.
+	it.run('rscode.databases.refreshTree');
+	await settle();
+	it.workers()[0].emit('message', { items: [mainView] });
+	await settle();
+	assert.equal(opened().length, 1);
+	void it.run('rscode.databases.openMain');
+	void it.run('rscode.databases.openMain', 'crm');
+	await settle();
+	assert.deepEqual(opened().slice(1).map(view => view.main), ['show', 'show']);
+
+	const other = await crmProject(t, [{ schema: 'user', name: 'main', kind: 'Action', id: 1 }, { schema: 'crm', name: 'main', kind: 'View', id: 2 }]);
+	assert.equal(other.views.length, 0);
+	await other.run('rscode.databases.openMain');
+	assert.equal(other.views.length, 0);
+});
+
+test('Open Main View connects a saved connection that is not open', async t => {
+	const it = host(t, folder(t, [crm]), { fake: true, ozma: true, input: () => '' });
+	await settle();
+	assert.equal(it.workers().length, 0);
+	void it.run('rscode.databases.openMain');
+	await settle();
+	it.workers()[0].emit('message', { items: [mainView] });
+	await settle();
+	assert.ok(it.views.some(view => view.main === 'show'));
+});
+
+test('the source of a view opens from the tree or a tab without loading the view', async t => {
+	const people = { schema: 'crm', name: 'people', kind: 'View', id: 2 };
+	const it = await crmProject(t, [people]);
+	const [views] = await it.rows();
+	const [row] = await it.rows(views);
+	assert.equal(it.row(row).contextValue, 'object.userView.code');
+	void it.run('rscode.databases.editSource', row);
+	await settle();
+	assert.deepEqual(plain(it.workers()[0].sent.at(-1)), { type: 'source', index: 0 });
+	it.workers()[0].emit('message', { source: 'select 1', revision: 'r1' });
+	await settle();
+	assert.equal(it.shown.at(-1).getText(), 'select 1');
+	assert.equal(it.shown.at(-1).languageId, 'funql');
+	assert.equal(it.views.length, 0, 'the view is not loaded');
+	// The open document is shown again, with its unpublished edits.
+	const sent = it.workers()[0].sent.length;
+	await it.run('rscode.databases.editSource', { connection: 'crm', schema: 'crm', name: 'people' });
+	assert.equal(it.workers()[0].sent.length, sent);
+	assert.equal(it.shown.at(-1), it.shown.at(-2));
+	void it.run('rscode.databases.editSource', { connection: 'crm', schema: 'crm', name: 'missing' });
+	await settle();
+	assert.equal(it.workers()[0].sent.length, sent);
+});

@@ -371,6 +371,11 @@ impl Model {
     }
 
     pub fn parse_with_args(payload: &Value, args: &Value) -> Result<Self, String> {
+        Self::parse_page(payload, args, None)
+    }
+
+    /// `filters` are those of a root page. A related view and a picker have none.
+    pub fn parse_page(payload: &Value, args: &Value, filters: Option<&[super::arguments::Filter]>) -> Result<Self, String> {
         let info = &payload["info"];
         let result = &payload["result"];
         let source_attrs = &result["attributes"];
@@ -395,7 +400,10 @@ impl Model {
             blank: false,
             frame_markup: BTreeMap::new(),
             form_mode: mode.map(Into::into),
-            arguments: super::arguments::Arguments::parse(info, result, args),
+            arguments: match filters {
+                Some(filters) => super::arguments::Arguments::root(info, result, args, filters),
+                None => super::arguments::Arguments::parse(info, result, args),
+            },
             user_strings: payload["userStrings"].clone(),
             attrs: attributes(source_attrs),
             export_to_csv: source_attrs["export_to_csv"] == true,

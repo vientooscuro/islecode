@@ -81,6 +81,18 @@
         "command": "rscode.databases.openProjectFile",
         "title": "Open Project File",
         "category": "Databases"
+      },
+      {
+        "command": "rscode.databases.openMain",
+        "title": "Open Main View",
+        "category": "Ozma",
+        "icon": "$(home)"
+      },
+      {
+        "command": "rscode.databases.editSource",
+        "title": "Edit Source",
+        "category": "Ozma",
+        "icon": "$(code)"
       }
     ],
     "menus": {
@@ -89,6 +101,11 @@
           "command": "rscode.databases.open",
           "when": "view == workbench.explorer.fileView",
           "group": "navigation@5"
+        },
+        {
+          "command": "rscode.databases.openMain",
+          "when": "view == rscode.databases.project && rscode.databases.mainView",
+          "group": "navigation@0"
         },
         {
           "command": "rscode.databases.newQuery",
@@ -160,6 +177,14 @@
         {
           "command": "rscode.databases.connect",
           "when": "false"
+        },
+        {
+          "command": "rscode.databases.openMain",
+          "when": "rscode.databases.mainView"
+        },
+        {
+          "command": "rscode.databases.editSource",
+          "when": "false"
         }
       ],
       "view/item/context": [
@@ -177,6 +202,11 @@
           "command": "rscode.databases.openObject",
           "when": "view == rscode.databases.project && viewItem =~ /^object/",
           "group": "1_open@1"
+        },
+        {
+          "command": "rscode.databases.editSource",
+          "when": "view == rscode.databases.project && viewItem == object.userView.code",
+          "group": "1_open@2"
         },
         {
           "command": "rscode.databases.newQuery",
