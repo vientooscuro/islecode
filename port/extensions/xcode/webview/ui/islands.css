@@ -67,7 +67,9 @@ button {
 	background: var(--vscode-button-background, #196ac3);
 	color: var(--vscode-button-foreground, white);
 	cursor: pointer;
-	padding: 4px 11px;
+	/* A capsule, as `button_radius` in native. A row or a segment sets its own radius. */
+	border-radius: 999px;
+	padding: 4px 14px;
 	font-weight: 500;
 	line-height: 1.35;
 	min-height: 28px;
@@ -101,6 +103,7 @@ button:is(.secondary, .quiet, .danger):hover:enabled { background: color-mix(in 
 	background: transparent;
 	color: var(--ink);
 	padding: 3px 13px;
+	border-radius: var(--control-radius);
 	border: 1px solid transparent;
 	white-space: nowrap;
 }

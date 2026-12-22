@@ -22,7 +22,7 @@ header button { margin-left: auto; }
 summary::-webkit-details-marker { display: none; }
 .menu summary::after { content: ""; width: 6px; height: 6px; border: solid currentColor; border-width: 0 1.3px 1.3px 0; transform: translateY(-1px) rotate(45deg); }
 .menu summary:hover, .menu[open] summary { background: var(--inset); }
-.menu:last-child summary { color: var(--vscode-button-foreground, white); background: var(--vscode-button-background, #196ac3); border-color: transparent; }
+.menu:last-child summary { border-radius: 999px; padding-inline: 14px; color: var(--vscode-button-foreground, white); background: var(--vscode-button-background, #196ac3); border-color: transparent; }
 .menu-list {
 	position: absolute;
 	z-index: 5;

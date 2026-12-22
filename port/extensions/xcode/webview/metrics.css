@@ -162,6 +162,7 @@ strong { font-weight: 600; white-space: nowrap; }
 	font-weight: 500;
 	padding: 2px 10px;
 	min-height: 22px;
+	border-radius: var(--control-radius);
 }
 .period button:hover:enabled { background: var(--hover); }
 .period button[aria-pressed="true"] { background: var(--surface); color: var(--ink); border-color: var(--edge); }
@@ -216,7 +217,7 @@ strong { font-weight: 600; white-space: nowrap; }
 .diagnosis strong, .diagnosis .hint { font-size: var(--small); }
 .diagnosis .hint { grid-column: 1 / 3; margin: 0; }
 .searches { display: flex; gap: 6px; grid-column: 3; grid-row: 1 / 3; }
-.searches button { font-size: var(--small); min-height: 24px; padding: 3px 9px; white-space: nowrap; }
+.searches button { font-size: var(--small); min-height: 24px; padding: 3px 12px; white-space: nowrap; }
 
 /* Keep the monitor palette local. Other webviews use charts.* for syntax colors. */
 @media not (forced-colors: active) {

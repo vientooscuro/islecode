@@ -18,6 +18,8 @@ body {
 [hidden] { display: none !important; }
 button, button:hover:enabled { background: transparent; color: var(--ink); border: 0; }
 button { flex: none; display: inline-flex; align-items: center; justify-content: center; padding: 4px; gap: 5px; font-weight: 400; }
+/* The icons, segments and nodes are no text buttons. */
+header button, .controls button, .switch button, .object-node, .ref { border-radius: var(--control-radius); }
 button:hover:enabled { background: var(--hover); }
 button:disabled { opacity: .37; }
 button[aria-pressed="true"] { color: var(--accent); background: var(--tint); }
@@ -144,7 +146,7 @@ footer button { color: inherit; }
 .info code { font-size: 11px; }
 .info p { margin: 4px 0 0; font-size: var(--small); }
 .routes { display: flex; gap: 4px; margin-top: 7px; }
-.routes button { color: var(--accent); font-size: var(--small); padding: 3px 6px; }
+.routes button { color: var(--accent); font-size: var(--small); padding: 3px 12px; }
 .routes .icon { width: 15px; height: 15px; }
 .refs h3 { padding: 5px 8px; font-size: var(--small); color: var(--muted); }
 .switch { display: flex; gap: 2px; border: 1px solid var(--edge); border-radius: 8px; background: var(--inset); padding: 2px; margin: 0 10px 8px; }

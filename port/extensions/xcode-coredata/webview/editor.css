@@ -5,7 +5,7 @@ body { display: flex; flex-direction: column; overflow: hidden; }
 button.icon { background: transparent; color: var(--ink); padding: 0 6px; font-size: 1.1em; }
 button.icon:hover:enabled { background: var(--hover); }
 .seg { display: flex; align-items: center; padding: 2px; border: 1px solid var(--edge); border-radius: 8px; background: var(--inset); }
-.seg button { padding: 3px 11px; min-height: 25px; color: var(--ink); background: transparent; }
+.seg button { border-radius: var(--control-radius); padding: 3px 11px; min-height: 25px; color: var(--ink); background: transparent; }
 .seg button[aria-pressed="true"] { background: var(--surface); border-color: var(--edge); box-shadow: 0 1px 2px #0001; }
 .seg button:hover:enabled { background: var(--hover); }
 .toolbar { display: flex; flex-wrap: wrap; gap: 8px; align-items: center; padding: 10px 12px; border-bottom: 1px solid var(--edge); }
