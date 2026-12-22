@@ -7,7 +7,7 @@
 const { execFile } = require('node:child_process');
 const { Worker } = require('node:worker_threads');
 const { checkStatement, checkFilter } = require('./readonly');
-const { pgTypes, mysqlType, mongoType, scrub, own, verify, hintOf } = require('./shared');
+const { pgTypes, mysqlType, mongoType, scrub, own, verify, hintOf, dialectOf } = require('./shared');
 
 const timeout = 30000;
 // A combine input: more rows than an answer shows, under its own byte budget.
@@ -397,6 +397,7 @@ function ozma(p, password, path, load) {
 }
 
 function open(p, password, ozmaPath, load) {
+	if (p.engine === 'files') return require('./files').share(p);
 	if (p.engine === 'ozma') return ozma(p, password, ozmaPath, load);
 	if (p.engine === 'sqlite') return sqlite(p);
 	if (p.engine === 'mongodb') return mongo(p, password, load);
@@ -438,7 +439,7 @@ function create({ profile, password, ozmaPath, display, load = require }) {
 			for (const object of items) described.push({ ...object, columns: await db.describe(object) });
 			return { items: described };
 		}
-		if (profile.engine !== 'mongodb') checkStatement(text, profile.engine);
+		if (profile.engine !== 'mongodb') checkStatement(text, dialectOf(profile.engine));
 		if (profile.engine !== 'ozma' && args && Object.keys(args).length) throw own('Arguments are supported for Ozma only.');
 		const db = await connection();
 		if (type === 'rows') return rows(await db.query({ text, item, args, limit: bulkRows + 1, budget: bulkBytes }));
@@ -488,4 +489,4 @@ function create({ profile, password, ozmaPath, display, load = require }) {
 	};
 }
 
-module.exports = { create };
+module.exports = { create, sqliteReader };

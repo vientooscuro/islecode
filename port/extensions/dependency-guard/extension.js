@@ -276,7 +276,8 @@ exports.activate = (context, { client = createClient(), delay = 800 } = {}) => {
 
 	const ready = scan();
 	void watchGit().catch(() => {});
-	return { ready };
+	// `brief` is read-only, for Pull Request Brief.
+	return { ready, brief: (root, options) => require('./lib/brief').brief(root, { ignored: context.workspaceState.get(IGNORED, []), ...options }) };
 };
 
 exports.deactivate = () => {};

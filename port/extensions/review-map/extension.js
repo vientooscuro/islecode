@@ -227,4 +227,8 @@ exports.activate = context => {
 	);
 	setContext('mode', mode);
 	visibility();
+	// Read-only, for Pull Request Brief.
+	return {
+		brief: (root, options) => require('./lib/brief').brief(root, { baseBranch: vscode.workspace.getConfiguration('rscode.reviewMap').get('baseBranch', ''), ...options }),
+	};
 };

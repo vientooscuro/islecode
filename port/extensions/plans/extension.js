@@ -173,4 +173,6 @@ exports.activate = (context, vscode = require('vscode'), now = Date.now) => {
 		},
 	);
 	visibility();
+	// Read-only, for Pull Request Brief.
+	return { brief: (folder, options) => require('./lib/brief').brief(folder, options) };
 };
