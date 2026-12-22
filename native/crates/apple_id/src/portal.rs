@@ -334,18 +334,20 @@ struct ProfileAnswer {
 }
 
 impl ProfileAnswer {
-    fn read(self, platform: Platform) -> Profile {
+    /// None without a proper UUID, which becomes the name of the profile's file.
+    fn read(self, platform: Platform) -> Option<Profile> {
+        let uuid = self.uuid.filter(|uuid| is_uuid(uuid))?;
         let kinds = [ProfileKind::Development, ProfileKind::AdHoc, ProfileKind::AppStore, ProfileKind::DeveloperId];
-        Profile {
+        Some(Profile {
             id: self.provisioning_profile_id,
             name: self.name,
-            uuid: self.uuid.unwrap_or_default(),
+            uuid,
             kind: kinds.into_iter().find(|kind| Some(kind.method()) == self.distribution_method.as_deref()),
             platform: if self.sub_platform.as_deref() == Some("tvOS") { Platform::TvOs } else { platform },
             active: self.status.as_deref() == Some("Active"),
             expires: self.date_expire.as_deref().and_then(parse_iso),
             managed_by_xcode: self.managing_app.as_deref() == Some("Xcode"),
-        }
+        })
     }
 }
 
@@ -496,7 +498,7 @@ impl Portal<'_> {
         let fields = [("sort", "name=asc"), ("includeInactiveProfiles", "true"), ("onlyCountLists", "true")];
         let answers: Vec<ProfileAnswer> = self.list("profile list", Family::Profiles, &path, "provisioningProfiles", &fields)?;
         let family = if platform == Platform::MacOs { Platform::MacOs } else { Platform::Ios };
-        Ok(answers.into_iter().map(|profile| profile.read(family)).filter(|profile| profile.platform == platform).collect())
+        Ok(answers.into_iter().filter_map(|profile| profile.read(family)).filter(|profile| profile.platform == platform).collect())
     }
 
     /// The list names neither the app id nor the certificates of a profile.
@@ -526,7 +528,7 @@ impl Portal<'_> {
             fields.push(("subPlatform", "tvOS"));
         }
         let answer = self.create(step, Family::Profiles, &path, new.kind.right(), &fields)?;
-        Ok(part::<ProfileAnswer>(answer, "provisioningProfile", step)?.read(new.platform))
+        part::<ProfileAnswer>(answer, "provisioningProfile", step)?.read(new.platform).ok_or(Error::ProtocolChanged { step, status: Some(200) })
     }
 
     /// The `.mobileprovision` or `.provisionprofile` file.
@@ -616,6 +618,10 @@ fn form(fields: &[(&str, &str)]) -> String {
 fn part<T: DeserializeOwned>(mut answer: Value, name: &str, step: &'static str) -> Result<T> {
     let value = answer.get_mut(name).map(Value::take).unwrap_or_default();
     serde_json::from_value(value).map_err(|_| Error::ProtocolChanged { step, status: Some(200) })
+}
+
+fn is_uuid(text: &str) -> bool {
+    text.len() == 36 && text.bytes().enumerate().all(|(index, byte)| if matches!(index, 8 | 13 | 18 | 23) { byte == b'-' } else { byte.is_ascii_hexdigit() })
 }
 
 fn contains(body: &[u8], text: &[u8]) -> bool {

@@ -8,6 +8,7 @@ use super::*;
 use crate::test_support::{Script, body, session};
 
 const TEAM: &str = "TEAM123456";
+const UUID: &str = "ad2281da-76c0-4698-80ac-c16c430e1a9a";
 const REQUEST: &str = "-----BEGIN CERTIFICATE REQUEST-----\nMIIB+/8=\n-----END CERTIFICATE REQUEST-----";
 
 type Step = (&'static str, String, Response);
@@ -174,7 +175,7 @@ fn finds_makes_and_extends_an_app_id() {
 
 fn profile() -> Value {
     json!({ "provisioningProfileId": "P1", "name": "App Development", "status": "Active", "distributionMethod": "limited", "dateExpire": "2027-04-06",
-        "managingApp": null, "UUID": "ad2281da", "appId": app_id(), "certificates": [{ "certificateId": "CERT1" }], "devices": [device("D1")] })
+        "managingApp": null, "UUID": UUID, "appId": app_id(), "certificates": [{ "certificateId": "CERT1" }], "devices": [device("D1")] })
 }
 
 #[test]
@@ -209,13 +210,32 @@ fn lists_reads_makes_and_downloads_a_profile() {
         let new = NewProfile { name: "App", kind, platform, app_id: &app, certificates: &certificates, devices: &devices };
         let (script, file) = run(steps, |portal| {
             let profile = portal.create_profile(&new)?;
-            assert_eq!((profile.uuid.as_str(), profile.active, profile.platform), ("ad2281da", true, platform));
+            assert_eq!((profile.uuid.as_str(), profile.active, profile.platform), (UUID, true, platform));
             portal.download_profile(&profile)
         });
         assert_eq!(file.unwrap(), b"\x30 <!DOCTYPE plist PUBLIC \xff");
         let requests = script.finish();
         assert_eq!(requests[1].header("csrf"), Some("token"));
         assert_eq!(requests[1].text(), format!("teamId=TEAM123456&provisioningProfileName=App&appIdId=APP1&distributionType={method}&certificateIds=CERT1{rest}"));
+    }
+}
+
+#[test]
+fn a_profile_without_a_uuid_is_none() {
+    let list = |profiles: Value| post("ios/profile/listProvisioningProfiles.action", json!({ "provisioningProfiles": profiles }));
+    let named = |uuid: Value| {
+        let mut profile = profile();
+        profile["UUID"] = uuid;
+        profile
+    };
+    let app: AppId = serde_json::from_value(app_id()).unwrap();
+    for uuid in [json!("../../../evil"), json!("ad2281da-76c0-4698-80ac-c16c430e1a9/"), json!("ad2281da076c0046980080ac0c16c430e1a9"), json!(""), Value::Null] {
+        let (_, profiles) = run(vec![list(json!([named(uuid.clone()), profile()]))], |portal| portal.profiles(Platform::Ios));
+        assert_eq!(profiles.unwrap().iter().map(|profile| profile.uuid.as_str()).collect::<Vec<_>>(), [UUID]);
+        let new = NewProfile { name: "App", kind: ProfileKind::AppStore, platform: Platform::Ios, app_id: &app, certificates: &[], devices: &[] };
+        let steps = vec![list(json!([])), post("ios/profile/createProvisioningProfile.action", json!({ "provisioningProfile": named(uuid) }))];
+        let (_, created) = run(steps, |portal| portal.create_profile(&new));
+        assert_eq!(created.unwrap_err(), Error::ProtocolChanged { step: "profile creation", status: Some(200) });
     }
 }
 
