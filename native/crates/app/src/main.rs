@@ -830,6 +830,9 @@ pub(crate) fn open_window(request: WindowRequest, cx: &mut App) -> anyhow::Resul
                         cx.update(|window, _| window.refresh()).ok();
                         cx.background_executor().timer(Duration::from_millis(100)).await;
                         if in_background {
+                            // The first frame asks for the icons it is the first to show, the second has them.
+                            cx.update(|window, cx| window.draw(cx).clear(cx)).ok();
+                            cx.background_executor().timer(Duration::from_millis(150)).await;
                             cx.update(|window, cx| window.draw(cx).clear(cx)).ok();
                         }
                         let saved = cx.update(|window, _| save_screenshot(window, &path)).and_then(|result| result);
