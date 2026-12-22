@@ -1,4 +1,4 @@
-import { afterAll, afterEach, beforeEach, expect, mock, test } from 'bun:test';
+import { afterAll, afterEach, beforeAll, beforeEach, expect, mock, test } from 'bun:test';
 import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
@@ -93,6 +93,10 @@ for (const file of ['a.png', 'b.png', 'a.mov', 'b.mov', 'notes.txt', 'A/same.png
 	writeFileSync(join(root, file), '');
 }
 afterAll(() => rmSync(root, { recursive: true, force: true }));
+// The helper is a stand-in, so the panel works on every system.
+const platform = process.platform;
+beforeAll(() => Object.defineProperty(process, 'platform', { value: 'darwin' }));
+afterAll(() => Object.defineProperty(process, 'platform', { value: platform }));
 
 let context: any;
 let api: any;

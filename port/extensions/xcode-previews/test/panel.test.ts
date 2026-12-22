@@ -132,7 +132,7 @@ test('extension deactivation waits for the preview to close', async () => {
 	try {
 		Object.defineProperty(process, 'platform', { value: 'darwin' });
 		await extension.activate({ ...context, subscriptions: [] });
-		window.activeTextEditor = { document };
+		Object.defineProperty(window, 'activeTextEditor', { value: { document }, configurable: true });
 		await state.registered.get('rscode.xcodePreviews.show')!();
 		let finished = false;
 		const disposing = Promise.resolve(extension.deactivate()).then(() => { finished = true; });

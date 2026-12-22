@@ -88,7 +88,7 @@ test('a configuration the user set goes to the archive', async () => {
 	expect(calls().find(line => line.endsWith(' archive'))).toContain('-configuration Staging');
 });
 
-test('an upload asks first, in a modal that names app, version, build, team and destination, and a no uploads nothing', async () => {
+test.skipIf(process.platform !== 'darwin')('an upload asks first, in a modal that names app, version, build, team and destination, and a no uploads nothing', async () => {
 	await distribution().uploadCommand(environment(), archivePath);
 	expect(warnings).toHaveLength(1);
 	expect(warnings[0].options.modal).toBe(true);
@@ -96,7 +96,7 @@ test('an upload asks first, in a modal that names app, version, build, team and 
 	expect(calls().filter(line => line.includes('-exportArchive'))).toEqual([]);
 });
 
-test('a yes uploads with generated export options and the Xcode account', async () => {
+test.skipIf(process.platform !== 'darwin')('a yes uploads with generated export options and the Xcode account', async () => {
 	answer = 'Upload';
 	await distribution().uploadCommand(environment(), archivePath);
 	const [call] = calls().filter(line => line.includes('-exportArchive'));
@@ -109,7 +109,7 @@ test('a yes uploads with generated export options and the Xcode account', async 
 	expect(text).toContain('<string>TEAM123</string>');
 });
 
-test('an API key the user configured is passed as a path and ids, and never opened', async () => {
+test.skipIf(process.platform !== 'darwin')('an API key the user configured is passed as a path and ids, and never opened', async () => {
 	answer = 'Upload';
 	state.config['rscode.xcode.distribution.apiKeyPath'] = '/nonexistent/AuthKey_K1.p8';
 	state.config['rscode.xcode.distribution.apiKeyId'] = 'K1';
@@ -129,7 +129,7 @@ test('a half-set key explains what to set and stops before the modal', async () 
 	expect(calls().filter(line => line.includes('-exportArchive'))).toEqual([]);
 });
 
-test('validation exports with the validation method and uploads nothing', async () => {
+test.skipIf(process.platform !== 'darwin')('validation exports with the validation method and uploads nothing', async () => {
 	await distribution().validateCommand(environment(), archivePath);
 	const text = readFileSync(log, 'utf8');
 	expect(text).toContain('<string>validation</string>');
@@ -137,7 +137,7 @@ test('validation exports with the validation method and uploads nothing', async 
 	expect(warnings).toEqual([]);
 });
 
-test('Show Archives lists the archives folder and the one picked is read for its version', async () => {
+test.skipIf(process.platform !== 'darwin')('Show Archives lists the archives folder and the one picked is read for its version', async () => {
 	let shown: any[] = [];
 	(vscode.window as any).showQuickPick = async (items: any[]) => ((shown = shown.length ? shown : items), items[0]);
 	const { readArchive } = distribution();
@@ -167,7 +167,7 @@ async function withAccount(answer: any, run: (output: string[]) => Promise<void>
 }
 const accountEnvironment = (output: string[]) => ({ ...environment(), output: { appendLine: (line: string) => output.push(line), show() {} } });
 
-test('with the signed-in account the app does it all, and the extension only shows its output', async () => {
+test.skipIf(process.platform !== 'darwin')('with the signed-in account the app does it all, and the extension only shows its output', async () => {
 	for (const [run, action] of [['uploadCommand', 'upload'], ['validateCommand', 'validate']]) {
 		await withAccount({ done: true, path: null }, async output => {
 			await distribution()[run](accountEnvironment(output), archivePath);
@@ -178,7 +178,7 @@ test('with the signed-in account the app does it all, and the extension only sho
 	expect([calls().filter(line => line.includes('-exportArchive')), warnings, state.messages]).toEqual([[], [], ['App passed validation.']]);
 });
 
-test('Cancel and a failure in the app end the upload, and Xcode\'s account keeps its own modal', async () => {
+test.skipIf(process.platform !== 'darwin')('Cancel and a failure in the app end the upload, and Xcode\'s account keeps its own modal', async () => {
 	await withAccount({ canceled: true }, output => distribution().uploadCommand(accountEnvironment(output), archivePath));
 	expect([calls(), warnings, state.messages]).toEqual([[], [], []]);
 	// The app shows the reason, and the extension only learns that it ended.
@@ -189,7 +189,7 @@ test('Cancel and a failure in the app end the upload, and Xcode\'s account keeps
 	expect(calls()).toEqual([]);
 });
 
-test('a complete API key goes before the account', async () => {
+test.skipIf(process.platform !== 'darwin')('a complete API key goes before the account', async () => {
 	answer = 'Upload';
 	for (const [name, value] of [['apiKeyPath', '/k.p8'], ['apiKeyId', 'K1'], ['apiKeyIssuerId', 'I1']]) state.config[`rscode.xcode.distribution.${name}`] = value;
 	await withAccount(new Error('unexpected'), output => distribution().uploadCommand(accountEnvironment(output), archivePath));

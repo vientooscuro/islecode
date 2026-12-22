@@ -100,7 +100,8 @@ test('external or ambiguous pointer masks cannot redirect edits or lose archived
 });
 
 test('a custom recognizer is attached to a view and can be assigned a class in Identity', () => {
-	const source = fixture('view');
+	// Objects are deleted only from a document Interface Builder calls a XIB.
+	const source = fixture('view').replace('<document ', '<document type="com.apple.InterfaceBuilder3.CocoaTouch.XIB" ');
 	const item = addObject(openDocument(source), 'g', 'gestureRecognizer');
 	let text = applyEdits(source, item.edits);
 	const added = openDocument(text);

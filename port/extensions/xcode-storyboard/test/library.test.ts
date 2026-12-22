@@ -184,7 +184,10 @@ test('managed roots, prototype cells and content views cannot be moved to an arb
 	const nested = add(story, view, 'containerView');
 	expect(() => duplicate(nested.doc, nested.id)).toThrow();
 	expect(kindsFor(nested.doc, 'Ctv-01-stu')).not.toContain('containerView');
-	expect(() => moveTo(nested.doc, nested.id, 'Cel-01-pqr')).toThrow(/repeated/);
+	expect(() => moveTo(nested.doc, nested.id, 'Cel-01-pqr')).toThrow(/same scene/);
+	const list = add(nested.text, view, 'tableView');
+	const cell = add(list.text, list.id, 'tableViewCell');
+	expect(() => moveTo(cell.doc, nested.id, cell.id)).toThrow(/repeated/);
 	const inner = add(nested.text, 'Cel-01-pqr', 'view');
 	expect(() => addObject(inner.doc, inner.id, 'containerView')).toThrow();
 });

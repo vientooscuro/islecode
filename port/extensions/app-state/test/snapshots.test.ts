@@ -46,7 +46,7 @@ beforeEach(() => {
 	calls = [];
 });
 
-test('a snapshot copies the containers, takes the preferences from cfprefsd and leaves the metadata out', async () => {
+test.skipIf(process.platform !== 'darwin')('a snapshot copies the containers, takes the preferences from cfprefsd and leaves the metadata out', async () => {
 	const store = new snapshots.Snapshots({ capture, fs, simctl, storage });
 	const meta = await store.save({ app, device, name: 'Onboarding done', size: 123, now: new Date('2026-12-20T10:00:00Z') });
 	expect(meta).toMatchObject({ id: '2026-12-20T10-00-00-000Z', bundleId: 'dev.example.probe', name: 'Onboarding done', size: 123, device: { udid: 'U', name: 'iPhone', runtime: 'iOS 26.4' } });
@@ -61,7 +61,7 @@ test('a snapshot copies the containers, takes the preferences from cfprefsd and 
 	expect(await store.list('dev.example.other')).toEqual([]);
 });
 
-test('restore quits the app, drops cfprefsd\u2019s copy, replaces the containers and imports the preferences', async () => {
+test.skipIf(process.platform !== 'darwin')('restore quits the app, drops cfprefsd\u2019s copy, replaces the containers and imports the preferences', async () => {
 	const store = new snapshots.Snapshots({ capture, fs, simctl, storage });
 	const meta = await store.save({ app, device, size: 1, now: new Date('2026-12-20T11:00:00Z') });
 	write(join(appData, 'Documents', 'notes.txt'), 'changed');
@@ -112,7 +112,7 @@ test('only a container folder of the device is ever emptied', async () => {
 	expect(snapshots.safeName('../a b')).toBe('.._a_b');
 });
 
-test('a missing group in the snapshot leaves all live data and preferences untouched', async () => {
+test.skipIf(process.platform !== 'darwin')('a missing group in the snapshot leaves all live data and preferences untouched', async () => {
 	const store = new snapshots.Snapshots({ capture, fs, simctl, storage });
 	const meta = await store.save({ app, device });
 	rmSync(join(store.snapshotDir(app.bundleId, meta.id), 'groups'), { recursive: true });
@@ -124,7 +124,7 @@ test('a missing group in the snapshot leaves all live data and preferences untou
 	expect(readFileSync(join(group, 'shared.txt'), 'utf8')).toBe('shared');
 });
 
-test('a group import failure rolls back both containers and the latest live preferences', async () => {
+test.skipIf(process.platform !== 'darwin')('a group import failure rolls back both containers and the latest live preferences', async () => {
 	const plist = join(group, 'Library', 'Preferences', 'group.plist');
 	write(plist, 'before');
 	write(join(appData, 'SnapshotOnly', 'item'), 'saved');
@@ -153,7 +153,7 @@ test('a group import failure rolls back both containers and the latest live pref
 	expect(readdirSync(storage)).toEqual(['snapshots']);
 });
 
-test('a failed termination prevents both restore and reset', async () => {
+test.skipIf(process.platform !== 'darwin')('a failed termination prevents both restore and reset', async () => {
 	const store = new snapshots.Snapshots({ capture, fs, storage, simctl: {
 		...simctl,
 		terminate: async () => { throw new Error('Timed out'); },
@@ -167,7 +167,7 @@ test('a failed termination prevents both restore and reset', async () => {
 	expect(readFileSync(join(appData, 'Documents', 'notes.txt'), 'utf8')).toBe('current');
 });
 
-test('a failed rollback reports the retained original files for recovery', async () => {
+test.skipIf(process.platform !== 'darwin')('a failed rollback reports the retained original files for recovery', async () => {
 	const store = new snapshots.Snapshots({ capture, fs, storage, simctl });
 	const meta = await store.save({ app, device });
 	write(join(appData, 'Documents', 'notes.txt'), 'unsaved edits');

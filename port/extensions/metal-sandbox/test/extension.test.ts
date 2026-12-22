@@ -131,6 +131,8 @@ const wait = async (check: () => boolean, ms = 20000) => {
 };
 
 test('the command needs a .metal file and opens one panel beside the editor, with a nonce page', async () => {
+	const platform = process.platform;
+	Object.defineProperty(process, 'platform', { value: 'darwin' });
 	const open = state.commands.get('rscode.metalSandbox.open')!;
 	await open(vscode.Uri.file('/w/readme.md'));
 	expect(state.errors).toEqual(['Metal Sandbox: open a .metal file first.']);
@@ -155,6 +157,7 @@ test('the command needs a .metal file and opens one panel beside the editor, wit
 	expect(panel.posted.find((message: any) => message.type === 'model' && message.unsupported.length).unsupported[0]).toMatchObject({ name: 'k', line: 0 });
 	panel.dispose();
 	expect(state.panels).toHaveLength(1);
+	Object.defineProperty(process, 'platform', { value: platform });
 });
 
 test.skipIf(process.platform !== 'darwin' || !fs.existsSync('/Applications/Xcode.app'))('a save of an included header compiles again; its error shows in the header and at the include line; closing clears them', async () => {

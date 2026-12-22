@@ -117,5 +117,8 @@ test("a package ships SweetPad's CLI with its mode bits, its relative link and i
 test('a package ships the grammars that color the syntax and those that find the variables, each once', () => {
 	expect(treeSitterLanguages).toEqual(['css', 'typescript', 'ini', 'regex']);
 	expect([...treeSitterGrammars].sort()).toEqual(['css', 'ini', 'javascript', 'python', 'regex', 'rust', 'tsx', 'typescript']);
+});
+
+test.skipIf(!existsSync(join(vscodeSrc, 'node_modules/@vscode/tree-sitter-wasm')))('every shipped grammar is in the package it comes from', () => {
 	expect(treeSitterGrammars.filter(grammar => !existsSync(join(vscodeSrc, `node_modules/@vscode/tree-sitter-wasm/wasm/tree-sitter-${grammar}.wasm`)))).toEqual([]);
 });

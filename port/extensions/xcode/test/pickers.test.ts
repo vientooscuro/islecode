@@ -634,6 +634,8 @@ test('SweetPad workspace and scheme configuration follow the selected local cont
 		if (!args.includes('-list')) throw new Error('Workspace sync must not run tools');
 		return list('QA', 'GroupsApp');
 	};
+	const platform = process.platform;
+	Object.defineProperty(process, 'platform', { value: 'darwin' });
 	const api = await require('../extension').activate({ ...env.context, subscriptions });
 	try {
 		const sync = { workspacePath: second, scheme: 'QA', configuration: 'Staging' };
@@ -660,6 +662,7 @@ test('SweetPad workspace and scheme configuration follow the selected local cont
 		expect(await api.selection({ ask: false })).toBeUndefined();
 		expect(calls.at(-1).args).toContain(work.xcodeproj);
 	} finally {
+		Object.defineProperty(process, 'platform', { value: platform });
 		for (const item of subscriptions) item?.dispose();
 	}
 });

@@ -26,7 +26,7 @@ function expectReleaseUrls(product: object, platform: string) {
 	expect(product).not.toHaveProperty('releaseNotesUrl');
 }
 
-test('each package has an independent identity, profile and protocol', async () => {
+test.skipIf(!existsSync(join(root, 'upstream/package.json')))('each package has an independent identity, profile and protocol', async () => {
 	for (const platform of platforms) {
 		const product = await buildProduct(platform);
 		expect(product).toMatchObject({

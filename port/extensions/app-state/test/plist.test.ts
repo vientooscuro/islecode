@@ -36,7 +36,7 @@ test('an XML plist reads with every type: 64-bit integers as text, reals, dates,
 	expect(() => plist.parseXml('<?xml version="1.0"')).toThrow();
 });
 
-test('a binary preferences file reads through plutil in a child with the same values as its XML', async () => {
+test.skipIf(process.platform !== 'darwin')('a binary preferences file reads through plutil in a child with the same values as its XML', async () => {
 	const xmlFile = join(root, 'prefs.plist');
 	writeFileSync(xmlFile, xml);
 	expect(spawnSync('plutil', ['-convert', 'binary1', xmlFile]).status).toBe(0);
@@ -48,7 +48,7 @@ test('a binary preferences file reads through plutil in a child with the same va
 	await expect(readFile(join(root, 'missing.plist'), capture)).rejects.toThrow();
 });
 
-test('toXml writes a value plutil reads back as the same typed value, with markup escaped', () => {
+test.skipIf(process.platform !== 'darwin')('toXml writes a value plutil reads back as the same typed value, with markup escaped', () => {
 	const value = plist.parseXml(xml);
 	const file = join(root, 'round.plist');
 	writeFileSync(file, `<?xml version="1.0" encoding="UTF-8"?><plist version="1.0">${plist.toXml(value)}</plist>`);
