@@ -209,7 +209,7 @@ impl Workbench {
         let mut panel = WebviewPanel::new(handle.to_owned(), WEBVIEW_PANEL_SCHEME.into(), path, view_type, title, extension, init["webviewOptions"].clone(), retain, None);
         panel.find_enabled = init["panelOptions"]["enableFindWidget"] == true;
         if let Some(kind) = database_page::Kind::of(view_type, &panel.extension_id) {
-            panel.database = Some(self.add_database_page(handle, kind, &panel.extension_id, cx));
+            panel.database = Some(self.add_database_page(handle, kind, cx));
         }
         self.webview_panels.panels.push(panel);
         let column = &show["viewColumn"];

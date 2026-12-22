@@ -38,6 +38,7 @@ pub(crate) mod agent_checkpoints;
 mod agent_runtime;
 mod agent_review;
 mod agent_tree;
+mod database_page;
 mod debug_console;
 mod debug_memory;
 mod problems_quick_fix;
@@ -59,7 +60,6 @@ mod xcode_navigation;
 #[cfg(target_os = "macos")]
 mod xcode_signing;
 mod disassembly_view;
-mod database_page;
 mod ozma;
 mod testing_continuous;
 mod testing_filter;

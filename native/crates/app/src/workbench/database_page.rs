@@ -3,23 +3,28 @@
 
 mod home;
 mod object_tab;
+#[allow(dead_code, reason = "the workspace and the object tabs that draw most of it are placeholders")]
+mod state;
 #[cfg(test)]
 mod tests;
 mod work;
 
 use std::cell::Cell;
+use std::collections::HashMap;
 use std::rc::Rc;
 
-use gpui::{AnyElement, App, BoxShadow, Context, Div, FocusHandle, FontWeight, MouseButton, MouseDownEvent, Rgba, Role, SharedString, Stateful, Window, canvas, div, point, prelude::*, px};
+use gpui::{AnyElement, App, Bounds, BoxShadow, Context, Div, FocusHandle, FontWeight, MouseButton, MouseDownEvent, Pixels, Rgba, Role, ScrollHandle, SharedString, Stateful, Window, canvas, div, point, prelude::*, px};
 use serde_json::{Value, json};
 
 use super::Workbench;
+use super::context_menu::ItemRun;
 use super::dialog_view::ShownInput;
 use super::input_box_view::{InputId, InputLook, InputView};
 use crate::editor::OpenEditor;
 use crate::input_box::InputBox;
+use crate::menus::MenuAction;
 use crate::theme::color_mix;
-use home::Home;
+use state::{Effect, Field, FormValues, MenuEntry, ObjectTab, Screen, Workspace};
 
 const EXTENSIONS: [&str; 2] = ["rscode.databases", "rscode.ozma"];
 /// The width below which the page takes its narrow layout.
@@ -89,12 +94,47 @@ impl DatabaseField {
     }
 }
 
-#[derive(Clone, Copy, PartialEq, Eq)]
-enum Screen {
-    /// The extension has not answered `ready` yet.
-    Blank,
-    Home,
-    Work,
+impl From<Field> for DatabaseField {
+    fn from(field: Field) -> Self {
+        match field {
+            Field::Name => Self::Name,
+            Field::Host => Self::Host,
+            Field::Port => Self::Port,
+            Field::Database => Self::Database,
+            Field::User => Self::User,
+            Field::Secret => Self::Secret,
+            Field::Username => Self::UserName,
+            Field::Password => Self::Password,
+            Field::AuthSource => Self::AuthSource,
+        }
+    }
+}
+
+/// What the page shows, which `state.rs` keeps.
+enum Content {
+    Panel(Box<Workspace>),
+    Tab(Box<ObjectTab>),
+}
+
+impl Content {
+    fn new(kind: Kind) -> Self {
+        match kind {
+            Kind::Panel => Content::Panel(Default::default()),
+            Kind::Tab => Content::Tab(Default::default()),
+        }
+    }
+
+    /// The screen without what it borrows, to tell a move to another.
+    fn screen(&self) -> u8 {
+        match self {
+            Content::Tab(_) => 0,
+            Content::Panel(workspace) => match workspace.screen() {
+                Screen::Starting => 1,
+                Screen::Home => 2,
+                Screen::Work(_) => 3,
+            },
+        }
+    }
 }
 
 /// The state of one panel of the extension. No `Debug`: it holds the typed secrets.
@@ -102,7 +142,7 @@ pub(super) struct Page {
     id: PageId,
     handle: String,
     kind: Kind,
-    screen: Screen,
+    content: Content,
     /// Focused when the page is, and the parent of everything focusable in it.
     focus: FocusHandle,
     /// Whether the focus was in the page as it drew last (webviewElement.ts `_focused`).
@@ -110,34 +150,33 @@ pub(super) struct Page {
     /// Its tab is the active one of its group.
     visible: bool,
     ready: bool,
-    /// A request waits for the extension's answer.
-    busy: bool,
-    notice: Option<SharedString>,
     inputs: [ShownInput; DatabaseField::ALL.len()],
-    home: Home,
+    /// The New Connection button's.
+    new_focus: FocusHandle,
+    /// The home screen's.
+    scroll: ScrollHandle,
     /// Measured by the last frame.
     width: Rc<Cell<f32>>,
 }
 
 impl Page {
-    fn new(id: PageId, handle: String, kind: Kind, extension: &str, cx: &mut App) -> Self {
+    fn new(id: PageId, handle: String, kind: Kind, cx: &mut App) -> Self {
         Page {
             id,
             handle,
             kind,
-            screen: Screen::Blank,
+            content: Content::new(kind),
             focus: cx.focus_handle(),
             focused: Cell::new(false),
             visible: true,
             ready: false,
-            busy: false,
-            notice: None,
             inputs: DatabaseField::ALL.map(|field| ShownInput {
                 input: if field.is_secret() { InputBox::secret() } else { InputBox::default() },
                 view: InputView::default(),
                 focus: cx.focus_handle().tab_stop(true),
             }),
-            home: Home::new(extension, cx),
+            new_focus: cx.focus_handle().tab_stop(true),
+            scroll: ScrollHandle::new(),
             width: Rc::new(Cell::new(f32::MAX)),
         }
     }
@@ -161,11 +200,44 @@ impl Page {
     /// Whether the field is on the screen and takes text now.
     fn accepts(&self, field: DatabaseField) -> bool {
         self.visible
-            && match self.screen {
-                Screen::Blank => false,
-                Screen::Home => !self.busy && self.home.shows(field),
-                Screen::Work => DatabaseField::FILTERS.contains(&field),
+            && match &self.content {
+                Content::Tab(_) => field == DatabaseField::RowFilter,
+                Content::Panel(workspace) => match workspace.screen() {
+                    Screen::Starting => false,
+                    Screen::Home => !workspace.home_busy && workspace.form.open && workspace.form.fields().iter().any(|spec| DatabaseField::from(spec.field) == field),
+                    Screen::Work(_) => DatabaseField::FILTERS.contains(&field),
+                },
             }
+    }
+
+    /// The form's inputs take the values the engine starts with. `all` includes the ones no engine changes.
+    fn reset_form(&mut self, all: bool) {
+        self.wipe_secrets();
+        let Page { content: Content::Panel(workspace), inputs, .. } = self else { return };
+        for field in DatabaseField::ALL.into_iter().filter(|field| !field.is_secret() && !DatabaseField::FILTERS.contains(field)) {
+            if all || !matches!(field, DatabaseField::Name | DatabaseField::AuthSource) {
+                let value = workspace.form.fields().iter().find(|spec| DatabaseField::from(spec.field) == field).map_or("", |spec| spec.value);
+                inputs[field as usize].input = InputBox::default();
+                inputs[field as usize].input.set_value(value.into());
+            }
+        }
+    }
+
+    /// The form's Connect, with the texts of the inputs.
+    fn connect(&mut self) -> Vec<Effect> {
+        let Page { content: Content::Panel(workspace), inputs, .. } = self else { return Vec::new() };
+        let text = |field: DatabaseField| inputs[field as usize].input.value.as_str();
+        workspace.connect(&FormValues {
+            name: text(DatabaseField::Name),
+            host: text(DatabaseField::Host),
+            port: text(DatabaseField::Port),
+            database: text(DatabaseField::Database),
+            user: text(DatabaseField::User),
+            secret: text(DatabaseField::Secret),
+            username: text(DatabaseField::UserName),
+            password: text(DatabaseField::Password),
+            auth_source: text(DatabaseField::AuthSource),
+        })
     }
 
     fn wipe_secrets(&mut self) {
@@ -263,10 +335,10 @@ fn focus_ring(colors: Colors) -> Vec<BoxShadow> {
 
 impl Workbench {
     /// The page of a new panel, which tells the extension it is ready.
-    pub(super) fn add_database_page(&mut self, handle: &str, kind: Kind, extension: &str, cx: &mut Context<Self>) -> PageId {
+    pub(super) fn add_database_page(&mut self, handle: &str, kind: Kind, cx: &mut Context<Self>) -> PageId {
         let id = PageId(self.database_pages.next);
         self.database_pages.next += 1;
-        self.database_pages.pages.push(Page::new(id, handle.to_owned(), kind, extension, cx));
+        self.database_pages.pages.push(Page::new(id, handle.to_owned(), kind, cx));
         id
     }
 
@@ -290,27 +362,6 @@ impl Workbench {
         self.host.send("ExtHostWebviews", "$onMessage", vec![json!(page.handle), json!(message.to_string()), json!([])]);
     }
 
-    /// `post_database` of a message the extension answers: the page is busy until then. Nothing while it already is.
-    pub(super) fn request_database(&mut self, id: PageId, message: Value, cx: &mut Context<Self>) {
-        if !self.workspace_trust.is_trusted() {
-            return;
-        }
-        let Some(page) = self.database_pages.get_mut(id).filter(|page| !page.busy) else { return };
-        page.notice = None;
-        page.busy = true;
-        self.post_database(id, message);
-        cx.notify();
-    }
-
-    pub(super) fn set_database_notice(&mut self, id: PageId, text: &str, cx: &mut Context<Self>) {
-        let Some(page) = self.database_pages.get_mut(id) else { return };
-        page.notice = (!text.is_empty()).then(|| text.to_owned().into());
-        if !text.is_empty() && page.visible {
-            self.aria_alert(text);
-        }
-        cx.notify();
-    }
-
     /// The extension's `postMessage`, also while the tab is hidden. Whether the page took it.
     pub(super) fn receive_database(&mut self, id: PageId, text: &str, window: &mut Window, cx: &mut Context<Self>) -> bool {
         if !self.workspace_trust.is_trusted() {
@@ -318,63 +369,84 @@ impl Workbench {
         }
         let Some(page) = self.database_pages.get(id) else { return false };
         let Ok(message) = serde_json::from_str::<Value>(text) else { return false };
-        let (screen, focused) = (page.screen, page.is_focused());
-        match page.kind {
-            Kind::Panel => self.receive_panel(id, &message, window, cx),
-            Kind::Tab => self.receive_object_tab(id, &message, window, cx),
-        }
-        // What had the focus went with its screen.
-        if focused && self.database_pages.get(id).is_some_and(|page| page.screen != screen && !page.inputs.iter().any(|input| input.focus.is_focused(window))) {
-            self.focus_database_page(id, window, cx);
-        }
-        cx.notify();
+        let text = self.database_editor_text(page);
+        self.act_in_database_page(id, window, cx, |page| match &mut page.content {
+            Content::Panel(workspace) => workspace.receive(&message, &text),
+            Content::Tab(tab) => tab.receive(&message),
+        });
         true
     }
 
-    fn receive_panel(&mut self, id: PageId, message: &Value, window: &mut Window, cx: &mut Context<Self>) {
-        let kind = message["type"].as_str().unwrap_or_default();
+    /// Runs an action on the page's state and carries out what it answers.
+    fn act_in_database_page(&mut self, id: PageId, window: &mut Window, cx: &mut Context<Self>, action: impl FnOnce(&mut Page) -> Vec<Effect>) {
         let Some(page) = self.database_pages.get_mut(id) else { return };
-        let at_home = page.screen != Screen::Work;
-        if matches!(kind, "setup" | "home") {
-            page.home.set_up(message);
+        let (screen, focused) = (page.content.screen(), page.is_focused());
+        let effects = action(page);
+        let moved = page.content.screen() != screen;
+        for effect in effects {
+            self.apply_database_effect(id, effect, window, cx);
         }
-        if matches!(kind, "sessions" | "home" | "catalog") {
-            page.home.set_roster(message);
+        // What had the focus went with its screen.
+        if moved && focused && self.database_pages.get(id).is_some_and(|page| !page.inputs.iter().any(|input| input.focus.is_focused(window))) {
+            self.focus_database_page(id, window, cx);
         }
-        let text = |key: &str| message[key].as_str().unwrap_or_default();
-        match kind {
-            "setup" => {}
-            "sessions" => {
-                if !text("notice").is_empty() {
-                    self.set_database_notice(id, text("notice"), cx);
+        cx.notify();
+    }
+
+    /// `act_in_database_page` for the state of a panel, with the text of its query editor.
+    fn act_in_workspace(&mut self, id: PageId, window: &mut Window, cx: &mut Context<Self>, action: impl FnOnce(&mut Workspace, &str) -> Vec<Effect>) {
+        let Some(page) = self.database_pages.get(id) else { return };
+        let text = self.database_editor_text(page);
+        self.act_in_database_page(id, window, cx, |page| match &mut page.content {
+            Content::Panel(workspace) => action(workspace, &text),
+            Content::Tab(_) => Vec::new(),
+        });
+    }
+
+    fn apply_database_effect(&mut self, id: PageId, effect: Effect, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(page) = self.database_pages.get_mut(id) else { return };
+        match effect {
+            Effect::Post(message) => self.post_database(id, message),
+            Effect::ResetForm { all } => page.reset_form(all),
+            Effect::ClearSecrets => page.wipe_secrets(),
+            Effect::FocusField(field) if page.visible => self.focus_database_field(id, field.into(), window, cx),
+            Effect::FocusNewConnection => {
+                let focus = page.new_focus.clone();
+                self.focus_in_database_page(id, focus, window, cx);
+            }
+            Effect::Announce(text) if page.visible => {
+                let notice = matches!(&page.content, Content::Panel(workspace) if workspace.notice.as_deref() == Some(text.as_str()));
+                if notice { self.aria_alert(&text) } else { self.aria_status(&text) }
+            }
+            // A hidden page neither takes the focus nor speaks.
+            Effect::FocusField(_) | Effect::Announce(_) => {}
+            effect => self.apply_work_effect(id, effect, window, cx),
+        }
+    }
+
+    /// The menu of `entries`, its right edge at that of `anchor`.
+    fn show_database_menu(&mut self, id: PageId, entries: Vec<MenuEntry>, anchor: Bounds<Pixels>, window: &mut Window, cx: &mut Context<Self>) {
+        let mut runs: HashMap<String, ItemRun> = HashMap::new();
+        let mut actions = Vec::with_capacity(entries.len());
+        for entry in entries {
+            let item = format!("_isle.databases.menu.{}", actions.len());
+            actions.push(match entry {
+                MenuEntry::Separator => MenuAction::Separator,
+                MenuEntry::Group(title) => MenuAction::Command { id: item, title: title.into(), enabled: false, checked: false, alt: None },
+                MenuEntry::Item { title, action, checked, detail, production } => {
+                    let parts = [Some(title.as_ref()), detail, production.then_some("Production")];
+                    let title = parts.into_iter().flatten().collect::<Vec<_>>().join(" \u{b7} ");
+                    runs.insert(item.clone(), Rc::new(move |workbench, window, cx| {
+                        let action = action.clone();
+                        workbench.act_in_workspace(id, window, cx, |workspace, text| workspace.pick(action, text));
+                    }));
+                    MenuAction::Command { id: item, title, enabled: true, checked: checked == Some(true), alt: None }
                 }
-                // The switcher of the workspace lists them too.
-                self.receive_work(id, message, window, cx);
-            }
-            "connectError" => {
-                page.busy &= !at_home;
-                self.set_database_notice(id, text("error"), cx);
-                self.receive_work(id, message, window, cx);
-            }
-            "catalog" if message["show"] == true => {
-                page.screen = Screen::Work;
-                page.busy = message["busy"] == true;
-                page.notice = None;
-                page.wipe_secrets();
-                self.receive_work(id, message, window, cx);
-            }
-            "home" => {
-                page.busy = false;
-                self.receive_work(id, message, window, cx);
-                self.set_database_notice(id, text("error"), cx);
-                self.show_database_home(id, message, window, cx);
-            }
-            // Without a session they are about the form, or a connect from a saved row.
-            "error" | "cancelled" | "opening" if at_home && message["session"].is_null() => {
-                page.busy = kind == "opening";
-                self.set_database_notice(id, text("error"), cx);
-            }
-            _ => self.receive_work(id, message, window, cx),
+            });
+        }
+        self.show_dropdown_menu_actions(actions, &Default::default(), anchor, Vec::new(), window, cx);
+        if let Some(menu) = &mut self.context_menu {
+            menu.item_runs = runs;
         }
     }
 
@@ -419,9 +491,8 @@ impl Workbench {
     pub(super) fn revoke_database_trust(&mut self) {
         for page in &mut self.database_pages.pages {
             page.wipe_secrets();
-            page.screen = Screen::Blank;
-            (page.ready, page.busy, page.notice) = (false, false, None);
-            page.home.clear();
+            page.content = Content::new(page.kind);
+            page.ready = false;
         }
     }
 
@@ -463,7 +534,7 @@ impl Workbench {
         match keystroke.key.as_str() {
             "tab" => self.move_tab_focus(modifiers.shift, window, cx),
             "enter" if !modifiers.shift && !DatabaseField::FILTERS.contains(&field) => {
-                self.connect_database(id, window, cx);
+                self.act_in_database_page(id, window, cx, Page::connect);
                 true
             }
             _ => false,
@@ -609,12 +680,12 @@ impl Workbench {
             .child(self.database_input(page, field, label, placeholder, colors, window, cx))
     }
 
-    fn database_notice(&self, text: &SharedString, window: &Window, colors: Colors) -> impl IntoElement {
+    fn database_notice(&self, text: &str, window: &Window, colors: Colors) -> impl IntoElement {
         div()
             .id("database-notice")
             .debug_selector(|| "database-notice".into())
             .role(Role::Alert)
-            .aria_label(text.clone())
+            .aria_label(text.to_owned())
             .flex_none()
             .w_full()
             // A long text scrolls, so that it cannot push the form out.
@@ -626,7 +697,7 @@ impl Workbench {
             .border_color(self.theme.color("inputValidation.errorBorder").unwrap_or(colors.line))
             .bg(self.theme.color("inputValidation.errorBackground").unwrap_or(colors.background))
             .text_color(self.foreground_or("inputValidation.errorForeground"))
-            .child(div().whitespace_normal().child(text.clone()))
+            .child(div().whitespace_normal().child(text.to_owned()))
     }
 
     /// The body of the page's tab.
@@ -637,11 +708,16 @@ impl Workbench {
         // The dispatch tree is of the last frame, which lacks an input that got the focus as it was made.
         page.focused.set(page.focus.contains_focused(window, cx) || page.inputs.iter().any(|input| input.focus.is_focused(window)));
         let colors = self.database_colors();
-        let content = match (page.kind, page.screen) {
-            (Kind::Tab, _) => self.object_tab_body(page, colors, window, cx),
-            (Kind::Panel, Screen::Blank) => div().into_any_element(),
-            (Kind::Panel, Screen::Home) => self.database_home(page, colors, window, cx),
-            (Kind::Panel, Screen::Work) => self.work_body(page, colors, window, cx),
+        let (content, notice) = match &page.content {
+            Content::Tab(tab) => (self.object_tab_body(page, tab, colors, window, cx), None),
+            Content::Panel(workspace) => {
+                let content = match workspace.screen() {
+                    Screen::Starting => div().into_any_element(),
+                    Screen::Home => self.database_home(page, workspace, colors, window, cx),
+                    Screen::Work(session) => self.work_body(page, workspace, session, colors, window, cx),
+                };
+                (content, workspace.notice.as_deref())
+            }
         };
         let (width, narrow) = (page.width.clone(), page.narrow());
         div()
@@ -673,7 +749,7 @@ impl Workbench {
                 .absolute()
                 .size_full(),
             )
-            .children(page.notice.as_ref().map(|text| self.database_notice(text, window, colors)))
+            .children(notice.map(|text| self.database_notice(text, window, colors)))
             .child(div().flex_1().min_h_0().min_w_0().flex().flex_col().child(content))
             .into_any_element()
     }

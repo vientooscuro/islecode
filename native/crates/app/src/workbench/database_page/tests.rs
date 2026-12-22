@@ -11,6 +11,13 @@ use DatabaseField as Field;
 
 const PANEL: &str = "rscode.databases";
 
+fn workspace(page: &Page) -> &Workspace {
+    match &page.content {
+        Content::Panel(workspace) => workspace,
+        Content::Tab(_) => panic!("a panel"),
+    }
+}
+
 struct Fixture<'a> {
     workbench: Entity<Workbench>,
     cx: &'a mut VisualTestContext,
@@ -52,7 +59,7 @@ impl Fixture<'_> {
     fn home(&mut self, message: Value) {
         self.create(PANEL, "h1", PANEL);
         assert_eq!(self.posted(), [json!({ "type": "ready" })]);
-        let mut home = json!({ "type": "home", "profiles": [], "sessions": [] });
+        let mut home = json!({ "type": "home", "engines": ["postgres", "mysql", "mariadb", "mongodb", "sqlite", "files", "ozma"], "project": false, "profiles": [], "sessions": [] });
         home.as_object_mut().unwrap().extend(message.as_object().unwrap().clone());
         assert!(self.receive("h1", home));
     }
@@ -179,7 +186,7 @@ fn the_form_connects_to_a_server(cx: &mut TestAppContext) {
     it.click("database-remember");
     it.click("database-connect");
     let connect = json!({ "type": "connect", "save": true, "profile": {
-        "engine": "postgres", "name": "Shop", "host": "localhost", "port": "5432", "database": "shop", "user": "app", "authSource": "", "tls": false, "remember": true,
+        "engine": "postgres", "name": "Shop", "host": "localhost", "port": "5432", "database": "shop", "user": "app", "authSource": "", "username": "", "tls": false, "remember": true,
     } });
     assert_eq!(it.posted(), [connect]);
     // Busy: neither the form nor its buttons do anything.
@@ -187,22 +194,22 @@ fn the_form_connects_to_a_server(cx: &mut TestAppContext) {
     it.click("database-engine-mysql");
     it.cx.simulate_input("x");
     assert_eq!(it.posted(), Vec::<Value>::new());
-    assert!(it.page(|page| page.busy && page.text(Field::User) == "app" && page.home.form.engine == home::Engine::Postgres));
+    assert!(it.page(|page| workspace(page).home_busy && page.text(Field::User) == "app" && workspace(page).form.engine == Some(state::Engine::Postgres)));
     assert!(it.receive("h1", json!({ "type": "cancelled" })));
-    assert!(!it.page(|page| page.busy));
+    assert!(!it.page(|page| workspace(page).home_busy));
 }
 
 #[gpui::test]
 fn each_engine_has_its_fields_and_message(cx: &mut TestAppContext) {
     let mut it = fixture(cx);
     it.home(json!({}));
-    let profile = |engine: &str, host: &str, port: &str| json!({ "engine": engine, "name": "", "host": host, "port": port, "database": "", "user": "", "authSource": "", "tls": true, "remember": false });
+    let profile = |engine: &str, host: &str, port: &str| json!({ "engine": engine, "name": "", "host": host, "port": port, "database": "", "user": "", "username": "", "authSource": "", "tls": true, "remember": false });
     for (button, engine, port) in [("database-engine-mysql", "mysql", "3306"), ("database-engine-mariadb", "mariadb", "3306"), ("database-engine-mongodb", "mongodb", "27017"), ("database-engine-sqlite", "sqlite", ""), ("database-engine-files", "files", "")] {
         it.click(button);
         assert_eq!(it.shown("database-auth-source"), engine == "mongodb");
         assert_eq!(it.shown("database-host"), !port.is_empty());
         it.click("database-connect");
-        assert_eq!(it.posted(), [json!({ "type": "connect", "save": true, "profile": profile(engine, "localhost", port) })]);
+        assert_eq!(it.posted(), [json!({ "type": "connect", "save": true, "profile": profile(engine, if port.is_empty() { "" } else { "localhost" }, port) })]);
         it.receive("h1", json!({ "type": "cancelled" }));
     }
 }
@@ -245,8 +252,8 @@ fn ozma_sends_its_secrets_beside_the_profile_and_forgets_them(cx: &mut TestAppCo
     it.receive("h1", json!({ "type": "catalog", "show": true, "session": "s1", "items": [], "engine": "ozma", "name": "acme", "sessions": [connection("s1", "ozma")], "saved": [] }));
     assert!(it.shown("database-work") && !it.shown("database-form"));
     it.page(|page| {
-        assert!(page.text(Field::Secret).is_empty() && page.text(Field::Password).is_empty() && !page.busy && page.notice.is_none());
-        assert_eq!(page.home.sessions.len(), 1);
+        assert!(page.text(Field::Secret).is_empty() && page.text(Field::Password).is_empty() && workspace(page).notice.is_none());
+        assert_eq!(workspace(page).roster.sessions.len(), 1);
         assert!(page.is_focused(), "the focus of the form stays in the page");
     });
 }
@@ -260,7 +267,7 @@ fn the_form_names_what_is_missing(cx: &mut TestAppContext) {
     it.cx.simulate_input("x7y");
     assert_eq!(it.page(|page| page.text(Field::Port).to_owned()), "7", "a port has digits only");
     it.cx.simulate_keystrokes("backspace enter");
-    assert_eq!(it.page(|page| page.notice.clone()).unwrap(), "Enter a port from 1 to 65535.");
+    assert_eq!(it.page(|page| workspace(page).notice.clone()).unwrap(), "Enter a port from 1 to 65535.");
     it.click("database-engine-ozma");
     it.click("database-connect");
     assert_eq!(it.focused(), Some(Field::Host));
@@ -274,10 +281,10 @@ fn an_error_is_a_wrapped_bar_over_the_whole_page(cx: &mut TestAppContext) {
     it.receive("h1", json!({ "type": "error", "error": "Short" }));
     let (page, short) = (it.cx.debug_bounds("database-page").unwrap(), it.cx.debug_bounds("database-notice").unwrap());
     assert_eq!((short.origin, short.size.width), (page.origin, page.size.width));
-    let text = "The server refused the connection. ".repeat(20);
+    let text = "The server refused the connection. ".repeat(60);
     it.receive("h1", json!({ "type": "error", "error": text }));
     let long = it.cx.debug_bounds("database-notice").unwrap();
-    assert_eq!(it.page(|page| page.notice.clone()).unwrap(), text);
+    assert_eq!(it.page(|page| workspace(page).notice.clone()).unwrap(), text);
     assert!(long.size.height > short.size.height * 2. && long.size.width == page.size.width);
     assert!(it.cx.debug_bounds("database-home").unwrap().origin.y >= long.bottom(), "the form starts below it");
     // The next request takes it away.
@@ -335,7 +342,7 @@ fn a_new_roster_keeps_a_half_filled_form(cx: &mut TestAppContext) {
     it.click("database-new");
     assert_eq!(it.focused(), Some(Field::Name));
     assert!(!it.shown("database-new") && !it.shown("database-save"), "a project keeps every connection");
-    assert!(it.page(|page| page.home.form.remember));
+    assert!(it.page(|page| workspace(page).form.remember));
     it.cx.simulate_input("Half");
     it.receive("h1", json!({ "type": "sessions", "sessions": [connection("s1", "postgres")], "saved": [], "notice": "shop: ended" }));
     assert!(it.shown("database-open-s1") && !it.shown("database-open-shop") && it.shown("database-notice"));
@@ -344,6 +351,7 @@ fn a_new_roster_keeps_a_half_filled_form(cx: &mut TestAppContext) {
     assert!(it.shown("database-new") && !it.shown("database-form"));
     // The button has the focus again, and Space presses it.
     it.cx.simulate_keystrokes("space");
+    it.cx.simulate_event(gpui::KeyUpEvent { keystroke: gpui::Keystroke::parse("space").unwrap() });
     assert!(it.shown("database-form"));
 }
 
@@ -370,7 +378,7 @@ fn an_untrusted_workspace_draws_and_sends_nothing(cx: &mut TestAppContext) {
         let id = workbench.database_pages.pages[0].id;
         workbench.post_database(id, json!({ "type": "home" }));
     });
-    assert!(it.posted().is_empty() && it.page(|page| page.home.saved.is_empty()));
+    assert!(it.posted().is_empty() && it.page(|page| workspace(page).roster.saved.is_empty()));
 }
 
 #[gpui::test]
