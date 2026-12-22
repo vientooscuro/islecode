@@ -2,7 +2,7 @@
 //! The work folds to one line once the answer is there.
 use super::super::{HoverContent, HoverOptions, list_scroll::ListId};
 use super::agent_runtime::{Step, StepKind, StepOutcome};
-use super::answer::{Prose, provider_icon};
+use super::answer::{PATCH_LINES, Prose, provider_icon};
 use super::trail::{Entry, Family, Trail, duration, file_name, tokens};
 use super::*;
 use gpui::{Animation, AnimationExt, AnyElement, Div, FontWeight, Rgba, Role, Stateful, Transformation, list, percentage};
@@ -207,7 +207,7 @@ impl Workbench {
         let mut column = div().w_full().min_w_0().flex().flex_col();
         if folded {
             let header = self
-                .agent_fold_row(("agents-trail", index), open, trail.summary().into(), cx, move |wb, cx| wb.toggle_agent_fold(index, Fold::Trail, !open, cx))
+                .agent_fold_row(("agents-trail", index), open, trail.summary().into(), self.agent_trail_facts(index, trail), cx, move |wb, cx| wb.toggle_agent_fold(index, Fold::Trail, !open, cx))
                 .debug_selector(move || format!("agents-trail-{index}"));
             let copy = self.agent_copy(format!("trail-{}", trail.id), "Copy Steps", move |wb| wb.agent_chat.active().turns.get(index).map(|turn| turn.trail.text()).unwrap_or_default(), cx);
             column = column.child(
@@ -234,13 +234,13 @@ impl Workbench {
     }
 
     /// A chevron and a muted line, which opens what is under it.
-    fn agent_fold_row(&self, id: impl Into<gpui::ElementId>, open: bool, label: SharedString, cx: &mut Context<Self>, toggle: impl Fn(&mut Self, &mut Context<Self>) + 'static) -> Stateful<Div> {
+    fn agent_fold_row(&self, id: impl Into<gpui::ElementId>, open: bool, label: SharedString, shown: Div, cx: &mut Context<Self>, toggle: impl Fn(&mut Self, &mut Context<Self>) + 'static) -> Stateful<Div> {
         let muted = self.foreground_or("descriptionForeground");
         let foreground = self.foreground_or("foreground");
         div()
             .id(id)
             .role(Role::Button)
-            .aria_label(label.clone())
+            .aria_label(label)
             .aria_expanded(open)
             .flex()
             .min_w_0()
@@ -253,11 +253,31 @@ impl Workbench {
             .text_color(muted)
             .hover(move |row| row.text_color(foreground))
             .child(self.icon(if open { "chevron-down" } else { "chevron-right" }, RAIL, 14., muted))
-            .child(div().min_w_0().truncate().child(label))
+            .child(shown)
             .on_click(cx.listener(move |wb, _, _, cx| toggle(wb, cx)))
     }
 
-    #[allow(clippy::too_many_arguments)]
+    /// The time of a turn and how much of each kind of work it took, which fits the narrowest side bar.
+    fn agent_trail_facts(&self, index: usize, trail: &Trail) -> Div {
+        let muted = self.foreground_or("descriptionForeground");
+        let fact = |icon: &str, count: usize, color: Rgba| {
+            let count = div().text_size(px(11.5)).text_color(color).child(count.to_string());
+            div().flex().flex_none().items_center().gap(px(2.)).child(self.icon(icon, 16., 13., color)).child(count)
+        };
+        let stopped = trail.stopped();
+        div()
+            .relative()
+            .flex()
+            .min_w_0()
+            .items_center()
+            .gap(px(9.))
+            .child(div().flex_none().child(format!("Worked for {}", duration(trail.elapsed()))))
+            .children(trail.counts().into_iter().map(|(family, count)| fact(family.icon(), count, muted)))
+            .when(stopped > 0, |facts| facts.child(fact("error", stopped, self.foreground_or("errorForeground"))))
+            .child(self.hover_target(("agents-trail-facts", index), HoverContent::Text(trail.summary()), HoverOptions::element()))
+    }
+
+    #[allow(clippy::too_many_arguments, reason = "what is drawn, and what drawing needs")]
     fn agent_group(&self, index: usize, trail: &Trail, family: Family, range: Range<usize>, (above, below): (bool, bool), window: &Window, cx: &mut Context<Self>) -> Div {
         let muted = self.foreground_or("descriptionForeground");
         let foreground = self.foreground_or("foreground");
@@ -368,7 +388,7 @@ impl Workbench {
     }
 
     /// `+3 −1` in the colors of a diff, `Exit 0` as a badge, other notes as they are.
-    fn agent_step_note(&self, step: &Step) -> Option<Div> {
+    pub(super) fn agent_step_note(&self, step: &Step) -> Option<Div> {
         if step.note.is_empty() {
             return None;
         }
@@ -384,7 +404,7 @@ impl Workbench {
         })
     }
 
-    #[allow(clippy::too_many_arguments)]
+    #[allow(clippy::too_many_arguments, reason = "what is drawn, and what drawing needs")]
     fn agent_step_body(&self, id: &str, turn: usize, at: usize, step: &Step, single: bool, window: &Window, cx: &mut Context<Self>) -> AnyElement {
         let muted = self.foreground_or("descriptionForeground");
         let error = (step.outcome == StepOutcome::Failed && step.kind != StepKind::Shell && !step.output.trim().is_empty())
@@ -449,7 +469,7 @@ impl Workbench {
                             .into_any_element(),
                     );
                 }
-                let frame = self.agent_frame(icon, path.into(), buttons).child(self.agent_patch(id, &step.detail, Some(&language), window));
+                let frame = self.agent_frame(icon, path.into(), buttons).child(self.agent_patch(id, &step.detail, Some(&language), PATCH_LINES, window));
                 div().flex().flex_col().gap(px(4.)).child(frame).children(error).into_any_element()
             }
             StepKind::Shell => {
@@ -523,14 +543,19 @@ impl Workbench {
         let muted = self.foreground_or("descriptionForeground");
         let accent = self.foreground_or("textLink.foreground");
         let stopping = job.cancel.load(Ordering::Acquire);
-        let label = if stopping { "Stopping…" } else { &job.label };
+        let asking = job.permission.is_some() && !stopping;
+        let label = match (stopping, asking) {
+            (true, _) => "Stopping…",
+            (_, true) => "Waiting for Your Answer",
+            _ => &job.label,
+        };
         let mut facts = vec![duration(turn.trail.elapsed())];
         if turn.trail.thinking > 0 {
             facts.push(format!("{} tokens", tokens(turn.trail.thinking)));
         }
-        let mark = self.icon("loading", RAIL, 14., accent);
+        let mark = self.icon(if asking { "bell-dot" } else { "loading" }, RAIL, 14., accent);
         // Ten steps a second turn it smoothly enough and cost a fraction of the display's frames.
-        let mark = match self.is_motion_reduced() {
+        let mark = match asking || self.is_motion_reduced() {
             true => mark.into_any_element(),
             false => {
                 let color = accent;

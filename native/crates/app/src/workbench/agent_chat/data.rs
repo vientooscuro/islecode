@@ -738,7 +738,7 @@ impl Workbench {
         let (key, id) = (self.agent_chat.active().key.clone(), permission.id);
         let mut button = |button_id: &'static str, label: &'static str, consent| {
             let key = key.clone();
-            self.chip_button(button_id, label, consent == Consent::Show, cx, move |wb, _, cx| {
+            self.agent_answer_button(button_id, label, consent == Consent::Show, cx, move |wb, _, cx| {
                 wb.answer_agent_query(&key, id, consent, cx)
             })
         };
@@ -747,9 +747,8 @@ impl Workbench {
             .flex_none()
             .flex_wrap()
             .items_center()
-            .gap_1()
-            .p_2()
-            .child(button("agents-deny", "Deny", Consent::Deny))
+            .gap(px(6.))
+            .p(px(10.))
             .child(button("agents-query-show", "Run and Show Me", Consent::Show))
             .child(button("agents-query-share", "Run and Share Rows", Consent::Share))
             .when(!pending.production(), |buttons| {
@@ -758,7 +757,8 @@ impl Workbench {
             .when(self.agent_grantable(&pending.sources), |buttons| {
                 buttons.child(button("agents-query-share-project", "Always in This Project", Consent::ShareProject))
             })
-            .child(self.chip_button("agents-stop", "Stop", false, cx, |wb, _, cx| wb.stop_active_agent(cx)));
+            .child(button("agents-deny", "Deny", Consent::Deny))
+            .child(self.agent_answer_button("agents-stop", "Stop", false, cx, |wb, _, cx| wb.stop_active_agent(cx)));
         let provider = provider_name(self.agent_chat.active().provider);
         div()
             .flex_1()

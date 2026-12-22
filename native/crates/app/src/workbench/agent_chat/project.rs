@@ -411,18 +411,18 @@ impl Workbench {
         let (key, id, shares) = (self.agent_chat.active().key.clone(), permission.id, matches!(change.act, Act::Share(_)));
         let mut button = |button_id: &'static str, label: &'static str, apply: bool| {
             let key = key.clone();
-            self.chip_button(button_id, label, apply, cx, move |wb, _, cx| wb.answer_agent_change(&key, id, apply, cx))
+            self.agent_answer_button(button_id, label, apply, cx, move |wb, _, cx| wb.answer_agent_change(&key, id, apply, cx))
         };
         let buttons = div()
             .flex()
             .flex_none()
             .flex_wrap()
             .items_center()
-            .gap_1()
-            .p_2()
-            .child(button("agents-change-deny", "Deny", false))
+            .gap(px(6.))
+            .p(px(10.))
             .child(button("agents-change-apply", if shares { "Share Code" } else { "Apply" }, true))
-            .child(self.chip_button("agents-stop", "Stop", false, cx, |wb, _, cx| wb.stop_active_agent(cx)));
+            .child(button("agents-change-deny", "Deny", false))
+            .child(self.agent_answer_button("agents-stop", "Stop", false, cx, |wb, _, cx| wb.stop_active_agent(cx)));
         // A statement and a difference read as code, a request to share it is a sentence.
         let block = super::query_view::Block { label: None, engine: change.source.engine.clone(), text: permission.detail.clone() };
         let code: Vec<_> = (!shares).then_some(block).into_iter().collect();

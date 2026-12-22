@@ -17,6 +17,8 @@ use std::{cell::RefCell, ops::Range, rc::Rc, time::Duration};
 
 /// The code blocks of about two long answers.
 const KEPT: usize = 48;
+/// The lines of a patch in the feed. An approval shows all of them.
+pub(super) const PATCH_LINES: usize = 400;
 const TAB: usize = 4;
 pub(super) const CODE_SIZE: f32 = 12.;
 pub(super) const CODE_LINE: f32 = 18.;
@@ -324,7 +326,8 @@ impl Workbench {
             line_height: prose.line,
             foreground: prose.color,
             link_foreground: self.foreground_or("textLink.foreground"),
-            code_foreground: self.theme.color("textPreformat.foreground"),
+            // The fill marks code. A paler text on it would be hard to read.
+            code_foreground: None,
             code_background: Some(self.agent_fill(0.09)),
             selectable: prose.selectable,
             code_font: None,
@@ -338,7 +341,7 @@ impl Workbench {
         self.markdown_inline(id, inline, style, cx)
     }
 
-    #[allow(clippy::too_many_arguments)]
+    #[allow(clippy::too_many_arguments, reason = "what is drawn, and what drawing needs")]
     fn agent_list(&self, id: &str, start: Option<u64>, items: &[Vec<Block>], prose: Prose, depth: usize, window: &Window, cx: &mut Context<Self>) -> Div {
         let muted = self.foreground_or("descriptionForeground");
         // Room for the widest number, so the texts of a long list stay on one edge.
@@ -521,7 +524,7 @@ impl Workbench {
         ];
         let frame = self.agent_frame(icon, title.into(), buttons);
         if language == "diff" {
-            return frame.child(self.agent_patch(id, text, None, window));
+            return frame.child(self.agent_patch(id, text, None, PATCH_LINES, window));
         }
         let (shown, runs) = self.agent_colors(&language, text);
         frame.child(self.agent_mono(format!("{id}-code"), shown, &runs, selectable, window))
@@ -535,8 +538,7 @@ impl Workbench {
 
     /// The lines of a patch, the new ones on green and the gone ones on red, wrapped. With `language` the lines are
     /// colored as its code.
-    pub(super) fn agent_patch(&self, id: &str, text: &str, language: Option<&str>, window: &Window) -> Div {
-        const MOST: usize = 400;
+    pub(super) fn agent_patch(&self, id: &str, text: &str, language: Option<&str>, most: usize, window: &Window) -> Div {
         let muted = self.foreground_or("descriptionForeground");
         let tone = |line: &str, whole: &str, fallback: u32| self.theme.color(line).or_else(|| self.theme.color(whole)).unwrap_or(gpui::rgba(fallback));
         let added = tone("diffEditor.insertedLineBackground", "diffEditor.insertedTextBackground", 0x2ea04326);
@@ -549,8 +551,8 @@ impl Workbench {
                 _ => (' ', line),
             })
             .collect();
-        let rest = lines.len().saturating_sub(MOST);
-        lines.truncate(MOST);
+        let rest = lines.len().saturating_sub(most);
+        lines.truncate(most);
         let code: Vec<String> = lines.iter().map(|(_, line)| (*line).to_owned()).collect();
         let runs = match language {
             Some(language) => self.agent_colors(language, &code.join("\n")),

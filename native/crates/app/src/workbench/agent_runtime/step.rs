@@ -17,6 +17,23 @@ pub(in crate::workbench) enum StepKind {
     Note,
 }
 
+impl StepKind {
+    pub fn icon(self) -> &'static str {
+        match self {
+            Self::Thought => "thinking",
+            Self::Read => "file",
+            Self::List => "folder",
+            Self::Search => "search",
+            Self::Edit => "edit",
+            Self::Create => "new-file",
+            Self::Shell => "terminal",
+            Self::Data => "database",
+            Self::Peer => "comment-discussion",
+            Self::Note => "info",
+        }
+    }
+}
+
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub(in crate::workbench) enum Outcome {
     #[default]

@@ -199,6 +199,23 @@ impl Trail {
         }
     }
 
+    /// How often each family but thinking worked, in the order it first did, for a line with little room.
+    pub(super) fn counts(&self) -> Vec<(Family, usize)> {
+        let mut counts: Vec<(Family, usize)> = Vec::new();
+        for family in self.entries.iter().map(|entry| Family::of(entry.step.kind)).filter(|family| *family != Family::Thought) {
+            match counts.iter_mut().find(|(known, _)| *known == family) {
+                Some((_, count)) => *count += 1,
+                None => counts.push((family, 1)),
+            }
+        }
+        counts
+    }
+
+    /// How many steps failed or were refused.
+    pub(super) fn stopped(&self) -> usize {
+        self.entries.iter().filter(|entry| matches!(entry.step.outcome, StepOutcome::Failed | StepOutcome::Denied)).count()
+    }
+
     /// What a finished turn did, in one line: `Worked for 42 s · 3 Files Read · 1 Edited`.
     pub(super) fn summary(&self) -> String {
         let count = |kinds: &[StepKind]| self.entries.iter().filter(|entry| kinds.contains(&entry.step.kind)).count();
@@ -213,8 +230,7 @@ impl Trail {
         add(distinct(&self.entries, |kind| matches!(kind, StepKind::Edit | StepKind::Create)), "File Edited", "Files Edited");
         add(count(&[StepKind::Shell]), "Command", "Commands");
         add(count(&[StepKind::Data]), "Database Step", "Database Steps");
-        let stopped = self.entries.iter().filter(|entry| matches!(entry.step.outcome, StepOutcome::Failed | StepOutcome::Denied)).count();
-        add(stopped, "Not Done", "Not Done");
+        add(self.stopped(), "Not Done", "Not Done");
         parts.join(" · ")
     }
 
@@ -324,6 +340,7 @@ mod tests {
             ]
         );
         trail.finish();
+        assert_eq!(trail.counts(), [(Family::Explore, 4), (Family::Edit, 1), (Family::Shell, 1)]);
         assert_eq!(trail.summary(), "Worked for 1 s · 2 Files Read · 1 Search · 1 File Edited · 1 Command · 1 Not Done");
         assert!(trail.text().ends_with("Ran cargo test · Exit 1 · Failed\nboom"));
     }

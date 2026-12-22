@@ -35,6 +35,8 @@ mod card_view;
 mod data;
 mod drop;
 mod feed;
+#[cfg(test)]
+mod feed_tests;
 mod history;
 mod import;
 mod media;

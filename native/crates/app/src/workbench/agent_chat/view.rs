@@ -262,7 +262,6 @@ impl Workbench {
             let branch = session.tree.as_ref().map(|t| &t.base[..8]).unwrap_or(&session.key[..8]);
             let mut task = div()
                 .flex()
-                .flex_wrap()
                 .flex_none()
                 .items_center()
                 .gap_1()
@@ -276,11 +275,12 @@ impl Workbench {
                         .aria_label("Worktree Details")
                         .cursor_pointer()
                         .flex()
+                        .flex_1()
                         .min_w_0()
                         .items_center()
                         .text_color(muted)
                         .child(self.icon("git-branch", 18., 13., muted))
-                        .child(div().truncate().child(format!("{name} · {branch}")))
+                        .child(div().min_w_0().truncate().child(format!("{name} · {branch}")))
                         .on_click(cx.listener(|wb, _, window, cx| wb.agent_tree_info(window, cx))),
                 );
             if session.available() {
@@ -295,6 +295,8 @@ impl Workbench {
                         .id("agents-report")
                         .role(Role::Button)
                         .aria_label("Show Last Check Output")
+                        .min_w_0()
+                        .truncate()
                         .text_color(accent)
                         .child(report.label.clone())
                         .cursor_pointer()
@@ -361,36 +363,146 @@ impl Workbench {
             .child(self.scrollable(DETAIL, None, body, cx).flex_1())
     }
 
-    fn agent_permission(&self, permission: &Approval, window: &Window, cx: &mut Context<Self>) -> Div {
+    /// An answer to a request of the agent. The one that goes on is filled.
+    pub(super) fn agent_answer_button(&self, id: &'static str, label: &'static str, primary: bool, cx: &mut Context<Self>, clicked: impl Fn(&mut Self, &mut Window, &mut Context<Self>) + 'static) -> Stateful<Div> {
+        const SIZE: f32 = 28.;
+        let (fill, hover, ink) = match primary {
+            true => (self.color("button.background"), self.color("button.hoverBackground"), self.foreground_or("button.foreground")),
+            false => (self.agent_fill(0.08), self.agent_fill(0.14), self.foreground_or("foreground")),
+        };
+        let border = self.theme.color("contrastBorder").unwrap_or(gpui::transparent_black().into());
+        div()
+            .id(id)
+            .debug_selector(move || id.into())
+            .role(Role::Button)
+            .aria_label(label)
+            .flex_none()
+            .h(px(SIZE))
+            .px(px(self.button_padding(10., SIZE)))
+            .rounded(px(self.button_radius(6.)))
+            .border_1()
+            .border_color(border)
+            .flex()
+            .items_center()
+            .whitespace_nowrap()
+            .cursor_pointer()
+            .text_size(px(12.5))
+            .line_height(px(16.))
+            .font_weight(if primary { FontWeight::SEMIBOLD } else { FontWeight::NORMAL })
+            .text_color(ink)
+            .bg(fill)
+            .hover(move |button| button.bg(hover))
+            .child(label)
+            .on_click(cx.listener(move |wb, _, window, cx| {
+                clicked(wb, window, cx);
+                cx.notify();
+            }))
+    }
+
+    /// A file operation to decide on. The text is the escaped one of the request and is there to its last line.
+    fn agent_permission(&self, permission: &Approval, height: f32, window: &Window, cx: &mut Context<Self>) -> Div {
         let session = self.agent_chat.active();
         let id = permission.id;
         let key = session.key.clone();
-        let mut button = |button_id, label, allow, remember| {
+        let muted = self.foreground_or("descriptionForeground");
+        let accent = self.foreground_or("textLink.foreground");
+        let mut button = |button_id, label, primary, allow, remember| {
             let key = key.clone();
-            self.chip_button(button_id, label, false, cx, move |wb, _, cx| {
-                wb.answer_agent_permission(&key, id, allow, remember, cx)
-            })
+            self.agent_answer_button(button_id, label, primary, cx, move |wb, _, cx| wb.answer_agent_permission(&key, id, allow, remember, cx))
         };
         let mut buttons = div()
             .flex()
             .items_center()
             .flex_wrap()
             .flex_none()
-            .gap_1()
-            .p_2()
-            .child(button("agents-deny", "Deny", false, false))
-            .child(button("agents-allow", "Allow Once", true, false));
+            .gap(px(6.))
+            .p(px(10.))
+            .child(button("agents-allow", "Allow Once", true, true, false))
+            .child(button("agents-deny", "Deny", false, false, false));
         if permission.read_only {
-            buttons = buttons.child(button("agents-allow-reads", "Allow Reads This Turn", true, true));
+            buttons = buttons.child(button("agents-allow-reads", "Allow Reads This Turn", false, true, true));
         }
-        buttons = buttons.child(self.chip_button("agents-stop", "Stop", false, cx, |wb, _, cx| wb.stop_active_agent(cx)));
-        div()
-            .flex_1()
-            .min_h_0()
+        let changed = |line: &str| line.starts_with("- ") || line.starts_with("+ ");
+        let facts = permission.detail.lines().take_while(|line| !changed(line)).collect::<Vec<_>>().join("\n");
+        let patch: String = permission.detail.lines().skip_while(|line| !changed(line)).map(|line| format!("{}{}\n", &line[..1], line.get(2..).unwrap_or_default())).collect();
+        let (icon, note) = match &permission.step {
+            Some(step) => (step.kind.icon(), self.agent_step_note(step)),
+            None => ("question", None),
+        };
+        let body = div()
+            .id("agents-permission-body")
             .flex()
             .flex_col()
-            .child(self.agent_detail(format!("Approval Required · {}", permission.title), permission.detail.clone(), &[], None, window, cx))
+            .gap(px(8.))
+            .px(px(12.))
+            .pb(px(2.))
+            .text_size(px(12.))
+            .line_height(px(17.))
+            .child(div().text_color(muted).child(facts))
+            .when(!patch.is_empty(), |body| {
+                body.child(
+                    div()
+                        .rounded(px(self.ui_radius(6.)))
+                        .border_1()
+                        .border_color(self.agent_line())
+                        .overflow_hidden()
+                        .bg(self.color("textCodeBlock.background"))
+                        .child(self.agent_patch("agents-permission", &patch, None, usize::MAX, window)),
+                )
+            });
+        div()
+            .flex_none()
+            .flex()
+            .flex_col()
+            .child(
+                div()
+                    .flex()
+                    .flex_none()
+                    .items_center()
+                    .gap(px(8.))
+                    .px(px(12.))
+                    .pt(px(10.))
+                    .pb(px(6.))
+                    .child(self.icon(icon, 20., 15., accent))
+                    .child(div().flex_1().min_w_0().truncate().font_weight(FontWeight::SEMIBOLD).child(permission.title.clone()))
+                    .children(note)
+                    .child(self.agent_icon("agents-stop", "debug-stop", "Stop", cx, |wb, _, cx| wb.stop_active_agent(cx))),
+            )
+            .child(self.scrollable(DETAIL, None, body, cx).max_h(px(height)))
             .child(buttons)
+    }
+
+    /// A request of the agent on its own surface under the conversation, or in place of it where both do not fit.
+    fn agent_request(&self, panel: Div, request: &Approval, window: &Window, cx: &mut Context<Self>) -> Div {
+        let (width, height) = self.agent_place();
+        let filled = matches!(request.reply, Answer::File(_));
+        // A query is read as a whole before it runs, so in a side bar it takes the conversation's place.
+        let tall = height >= SHORT && (filled || width >= NARROW);
+        let room = (height * 0.62).min(520.);
+        let content = match &request.reply {
+            Answer::File(_) => self.agent_permission(request, if tall { room - 96. } else { (height - 190.).max(60.) }, window, cx),
+            Answer::Query(pending) => self.agent_query_permission(request, pending, window, cx),
+            Answer::Change(change) => self.agent_change_permission(request, change, window, cx),
+        };
+        if !tall {
+            return panel.child(content);
+        }
+        panel.child(self.agent_conversation(window, cx)).child(
+            div()
+                .debug_selector(|| "agents-request".into())
+                .flex_none()
+                .flex()
+                .flex_col()
+                .when(!filled, |sheet| sheet.h(px(room)).pt(px(6.)))
+                .mx(px(8.))
+                .mb(px(8.))
+                .rounded(px(self.ui_radius(10.)))
+                .border_1()
+                .border_color(self.agent_line())
+                .bg(self.agent_fill(0.04))
+                .overflow_hidden()
+                .child(content),
+        )
     }
 
     fn agent_composer(&self, window: &Window, cx: &mut Context<Self>) -> Div {
@@ -706,11 +818,7 @@ impl Workbench {
             return panel.child(self.agent_history(window, cx));
         }
         if let Some(request) = session.job.as_ref().and_then(|j| j.permission.as_ref()) {
-            return panel.child(match &request.reply {
-                Answer::File(_) => self.agent_permission(request, window, cx),
-                Answer::Query(pending) => self.agent_query_permission(request, pending, window, cx),
-                Answer::Change(change) => self.agent_change_permission(request, change, window, cx),
-            });
+            return self.agent_request(panel, request, window, cx);
         }
         if let Some(detail) = &session.detail {
             let text = detail.text.clone();
