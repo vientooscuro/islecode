@@ -75,6 +75,18 @@
 				"title": "Prune Missing Worktree...",
 				"category": "Worktrees",
 				"icon": "$(trash)"
+			},
+			{
+				"command": "rscode.worktrees.showConflicts",
+				"title": "Show Conflicts",
+				"category": "Worktrees",
+				"icon": "$(git-merge)"
+			},
+			{
+				"command": "rscode.worktrees.suggestMergeOrder",
+				"title": "Suggest Merge Order",
+				"category": "Worktrees",
+				"icon": "$(list-ordered)"
 			}
 		],
 		"viewsWelcome": [
@@ -85,6 +97,11 @@
 		],
 		"menus": {
 			"view/title": [
+				{
+					"command": "rscode.worktrees.suggestMergeOrder",
+					"when": "view == rscode.worktrees.view",
+					"group": "navigation@0"
+				},
 				{
 					"command": "rscode.worktrees.cleanUp",
 					"when": "view == rscode.worktrees.view",
@@ -97,6 +114,11 @@
 				}
 			],
 			"view/item/context": [
+				{
+					"command": "rscode.worktrees.showConflicts",
+					"when": "view == rscode.worktrees.view && viewItem =~ /\\b(conflict|conflicted)\\b/",
+					"group": "inline@0"
+				},
 				{
 					"command": "rscode.worktrees.openInNewWindow",
 					"when": "view == rscode.worktrees.view && viewItem =~ /\\bpresent\\b/",
@@ -151,6 +173,11 @@
 					"command": "rscode.worktrees.prune",
 					"when": "view == rscode.worktrees.view && viewItem =~ /\\bmissing\\b/",
 					"group": "3_delete@2"
+				},
+				{
+					"command": "rscode.worktrees.showConflicts",
+					"when": "view == rscode.worktrees.view && viewItem =~ /\\b(conflict|conflicted)\\b/",
+					"group": "2_compare@2"
 				}
 			],
 			"commandPalette": [
@@ -180,6 +207,10 @@
 				},
 				{
 					"command": "rscode.worktrees.prune",
+					"when": "false"
+				},
+				{
+					"command": "rscode.worktrees.showConflicts",
 					"when": "false"
 				}
 			]
