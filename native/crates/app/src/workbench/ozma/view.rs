@@ -179,7 +179,7 @@ impl Workbench {
         let session = view.session.clone();
         let target = format!("{}.{}", action.schema, action.name);
         let title = model::confirm_text(confirm, "title").unwrap_or(&target);
-        let mut detail = view.title.clone();
+        let mut detail = view.page_title().to_owned();
         if title != target {
             detail.push_str(&format!("\n{target}"));
         }
@@ -1112,7 +1112,7 @@ impl Workbench {
                     } else if offset == 0 && !query.more {
                         format!("Total Rows: {count}")
                     } else {
-                        format!("{}–{}  ·  {}", offset + 1, offset + count, view.title)
+                        format!("{}–{}  ·  {}", offset + 1, offset + count, view.page_title())
                     }
                 }));
             if !view.dirty() && view.show_controls() {
