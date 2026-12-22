@@ -1,0 +1,36 @@
+# Path: /dd/Build/Intermediates.noindex/App.build/Release-iphoneos/App.build/Objects-normal/arm64/Binary/App
+# Arch: arm64
+# Object files:
+[  0] linker synthesized
+[  1] /dd/Build/Intermediates.noindex/App.build/Release-iphoneos/App.build/Objects-normal/arm64/Tally.o
+[  2] /dd/Build/Intermediates.noindex/App.build/Release-iphoneos/App.build/Objects-normal/arm64/ContentView.o
+[  3] /w/Vendor/libKit.a[4](Parser.o)
+[  4] /dd/Build/Products/Release-iphoneos/Networking.o
+[  5] /Xcode/SDKs/iPhoneOS.sdk/usr/lib/libobjc.tbd
+[  6] /w/loose/extra.o
+# Sections:
+# Address	Size    	Segment	Section
+0x100001000	0x00000400	__TEXT	__text
+0x100001400	0x00000040	__TEXT	__stubs
+0x100001440	0x00000020	__TEXT	__cstring
+0x100001460	0x00000060	__TEXT	__unwind_info
+0x100008000	0x00001000	__DATA	__bss
+# Symbols:
+# Address	Size    	File  Name
+0x100000000	0x00000000	[  0] __mh_execute_header
+0x100001000	0x00000100	[  1] -[Tally increment]
+0x100001000	0x00000100	[  1] -[Tally folded]
+0x100001100	0x00000080	[  2] _$s3App11ContentViewV4bodyQrvg
+0x100001180	0x00000180	[  3] _parse
+0x100001300	0x000000C0	[  4] _$s10Networking6ClientC4loadyyF
+0x1000013C0	0x00000030	[  6] _extra
+0x100001400	0x0000000C	[  5] _objc_release.stub
+0x100001440	0x00000010	[  1] literal string: a secret
+second line of it
+0x100001450	0x00000010	[  1] literal string: v16@0:8
+0x100001460	0x00000040	[  0] compact unwind info
+0x100008000	0x00001000	[  2] _buffer
+
+# Dead Stripped Symbols:
+#        	Size    	File  Name
+<<dead>>	0x00000008	[  2] _unused

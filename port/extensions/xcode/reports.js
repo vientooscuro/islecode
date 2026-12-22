@@ -2,9 +2,9 @@
 const vscode = require('vscode');
 const { absolutePath } = require('./lib/safe');
 const { location } = require('./lib/report-log');
-const { createHistory } = require('./lib/report-history');
 const { createTitle } = require('./lib/build-progress');
 const { createEditor } = require('./lib/report-editor');
+const { createHistory, projectName } = require('./lib/report-history');
 const { checkedFile, createPublisher, diagnostics, merge, range } = require('./lib/issues');
 
 const COUNTS = 'rscode.xcode.issueCounts';
@@ -149,6 +149,26 @@ function register(env) {
 		setCounts(scope ? { errors, warnings: latest.size - errors } : undefined);
 		issuesView.replace(issueNodes(byId, filter, active?.info.status === 'running'));
 		publisher.publish(active, scope?.roots);
+		if (active) void findLinkSources(active);
+	}
+
+	// One look per link error. The answer is dropped when the build it belongs to is no longer the newest.
+	async function findLinkSources(entry) {
+		const active = scope;
+		const waiting = [...entry.log.issues.values()].filter(issue => issue.link && !issue.link.asked);
+		if (!active || !waiting.length) return;
+		const { anchor, locate } = require('./lib/link-source');
+		for (const issue of waiting) issue.link.asked = true;
+		for (const issue of waiting) {
+			const { link, project } = issue;
+			const source = await locate(link, active.roots).catch(() => undefined);
+			const owner = active.containers?.find(item => item.path.endsWith('.xcodeproj') && projectName(item) === project);
+			const fallback = !source && owner && await anchor(link, owner.path, active.roots).catch(() => undefined);
+			if (entry !== entries[0] || scope !== active || disposed) return;
+			if (source || fallback) entry.log.locate(issue, { source, anchor: fallback || undefined });
+		}
+		dirtyIssues = true;
+		flush(editor.selected === entry);
 	}
 
 	function flush(resetReport = false) {

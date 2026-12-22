@@ -105,12 +105,14 @@ function createPublisher() {
 		if (!collection || !entry) return reset();
 		if (entry !== current?.entry) {
 			reset();
-			current = { entry, roots, files: new Map(), pending: new Map(), published: new Set(), seen: 0 };
+			current = { entry, roots, files: new Map(), pending: new Map(), published: new Set(), seen: 0, located: 0 };
 		}
-		const issues = entry.log.issues;
-		if (issues.size === current.seen) return;
-		for (const issue of [...issues.values()].slice(current.seen)) {
-			const { source, message, severity } = issue;
+		const { issues, located } = entry.log;
+		if (issues.size === current.seen && located === current.located) return;
+		// A link error gets its source after it was seen, so then every issue is looked at again.
+		for (const issue of [...issues.values()].slice(located === current.located ? current.seen : 0)) {
+			const { message, severity } = issue;
+			const source = issue.source ?? issue.anchor;
 			if (!source) continue;
 			const markerKey = issueKey(issue);
 			if (current.published.has(markerKey)) continue;
@@ -125,6 +127,7 @@ function createPublisher() {
 			current.pending.set(key, file);
 		}
 		current.seen = issues.size;
+		current.located = located;
 		if (!current.running) void flush(current).catch(() => {});
 	}
 	return { reset, publish, dispose() { reset(); collection?.dispose?.(); } };
