@@ -1,0 +1,74 @@
+{
+	"name": "translations",
+	"displayName": "Translations",
+	"description": "Missing and mismatched translations in code and locale files, and a way to have an agent fill them.",
+	"version": "1.0.0",
+	"publisher": "rscode",
+	"license": "LicenseRef-IsleCode-1.1",
+	"engines": {
+		"vscode": "^1.151.0"
+	},
+	"categories": [
+		"Programming Languages"
+	],
+	"main": "./extension.js",
+	"activationEvents": [
+		"workspaceContains:l10n.yaml",
+		"workspaceContains:**/*.xcstrings",
+		"workspaceContains:**/*.lproj/*.strings",
+		"workspaceContains:**/res/values*/strings.xml",
+		"workspaceContains:**/lib/l10n/*.arb",
+		"workspaceContains:**/{locales,i18n,lang,messages,translations}/{en,en-US}.{json,yml}",
+		"workspaceContains:**/{locales,i18n,lang,messages,translations}/{en,en-US}/*.json",
+		"workspaceContains:**/config/locales/*.yml",
+		"workspaceContains:**/{po,locale,locales}/**/*.po"
+	],
+	"capabilities": {
+		"untrustedWorkspaces": {
+			"supported": true,
+			"description": "Translations only reads text files of the folder and edits them when asked."
+		},
+		"virtualWorkspaces": false
+	},
+	"contributes": {
+		"commands": [
+			{
+				"command": "rscode.translations.showMissing",
+				"title": "Show Missing Translations",
+				"category": "Translations"
+			},
+			{
+				"command": "rscode.translations.copyMissing",
+				"title": "Copy Missing for an Agent",
+				"category": "Translations"
+			},
+			{
+				"command": "rscode.translations.paste",
+				"title": "Paste Translations",
+				"category": "Translations"
+			},
+			{
+				"command": "rscode.translations.extract",
+				"title": "Extract to Translations",
+				"category": "Translations"
+			}
+		],
+		"configuration": {
+			"title": "Translations",
+			"properties": {
+				"rscode.translations.inlayHints": {
+					"type": "boolean",
+					"default": false,
+					"scope": "resource",
+					"description": "Show the source text after each translation key."
+				},
+				"rscode.translations.sourceLocale": {
+					"type": "string",
+					"default": "",
+					"scope": "resource",
+					"description": "The locale the others are checked against. Empty uses English."
+				}
+			}
+		}
+	}
+}
