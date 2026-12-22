@@ -38,6 +38,7 @@ pub(crate) mod agent_checkpoints;
 mod agent_runtime;
 mod agent_review;
 mod agent_tree;
+mod database_page;
 mod debug_console;
 mod debug_memory;
 mod problems_quick_fix;
