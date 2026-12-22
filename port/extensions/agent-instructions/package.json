@@ -14,7 +14,8 @@
 	],
 	"main": "./extension.js",
 	"activationEvents": [
-		"onLanguage:markdown"
+		"onLanguage:markdown",
+		"onView:rscode.agentInstructions.view"
 	],
 	"capabilities": {
 		"untrustedWorkspaces": {
@@ -35,16 +36,6 @@
 				]
 			}
 		],
-		"views": {
-			"islecode-agent-workspace": [
-				{
-					"id": "rscode.agentInstructions.view",
-					"name": "Instructions",
-					"icon": "$(book)",
-					"contextualTitle": "Agent Instructions"
-				}
-			]
-		},
 		"viewsWelcome": [
 			{
 				"view": "rscode.agentInstructions.view",

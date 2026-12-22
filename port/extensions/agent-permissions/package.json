@@ -24,7 +24,8 @@
 		"workspaceContains:.vscode/mcp.json",
 		"workspaceContains:.devcontainer/devcontainer.json",
 		"workspaceContains:.devcontainer.json",
-		"workspaceContains:.codex/config.toml"
+		"workspaceContains:.codex/config.toml",
+		"onView:rscode.agentPermissions.view"
 	],
 	"capabilities": {
 		"untrustedWorkspaces": {
@@ -34,16 +35,6 @@
 		"virtualWorkspaces": false
 	},
 	"contributes": {
-		"views": {
-			"islecode-agent-workspace": [
-				{
-					"id": "rscode.agentPermissions.view",
-					"name": "Permissions",
-					"icon": "$(shield)",
-					"contextualTitle": "Agent Permissions"
-				}
-			]
-		},
 		"viewsWelcome": [
 			{
 				"view": "rscode.agentPermissions.view",

@@ -12,7 +12,9 @@
 		"Other"
 	],
 	"main": "./extension.js",
-	"activationEvents": [],
+	"activationEvents": [
+		"onView:rscode.reviewMap.view"
+	],
 	"capabilities": {
 		"untrustedWorkspaces": {
 			"supported": false,
@@ -76,15 +78,6 @@
 				"icon": "$(copy)"
 			}
 		],
-		"views": {
-			"islecode-agent-workspace": [
-				{
-					"id": "rscode.reviewMap.view",
-					"name": "Review Map",
-					"icon": "$(checklist)"
-				}
-			]
-		},
 		"viewsWelcome": [
 			{
 				"view": "rscode.reviewMap.view",

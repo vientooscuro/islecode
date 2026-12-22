@@ -12,7 +12,9 @@
 		"Other"
 	],
 	"main": "./extension.js",
-	"activationEvents": [],
+	"activationEvents": [
+		"onView:rscode.services.view"
+	],
 	"capabilities": {
 		"untrustedWorkspaces": {
 			"supported": "limited",
@@ -21,15 +23,6 @@
 		"virtualWorkspaces": false
 	},
 	"contributes": {
-		"views": {
-			"islecode-agent-workspace": [
-				{
-					"id": "rscode.services.view",
-					"name": "Running Services",
-					"icon": "$(server-process)"
-				}
-			]
-		},
 		"viewsWelcome": [
 			{
 				"view": "rscode.services.view",

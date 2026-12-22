@@ -12,7 +12,9 @@
 		"Other"
 	],
 	"main": "./extension.js",
-	"activationEvents": [],
+	"activationEvents": [
+		"onView:rscode.worktrees.view"
+	],
 	"capabilities": {
 		"untrustedWorkspaces": {
 			"supported": false,
@@ -22,21 +24,59 @@
 	},
 	"contributes": {
 		"commands": [
-			{ "command": "rscode.worktrees.refresh", "title": "Refresh", "category": "Worktrees", "icon": "$(refresh)" },
-			{ "command": "rscode.worktrees.cleanUp", "title": "Clean Up...", "category": "Worktrees", "icon": "$(clear-all)" },
-			{ "command": "rscode.worktrees.openInNewWindow", "title": "Open in New Window", "category": "Worktrees", "icon": "$(empty-window)" },
-			{ "command": "rscode.worktrees.reveal", "title": "Reveal in File Manager", "category": "Worktrees" },
-			{ "command": "rscode.worktrees.openTerminal", "title": "Open Terminal Here", "category": "Worktrees", "icon": "$(terminal)" },
-			{ "command": "rscode.worktrees.compare", "title": "Compare With Default Branch", "category": "Worktrees", "icon": "$(diff-multiple)" },
-			{ "command": "rscode.worktrees.deleteBuildOutput", "title": "Delete Build Output...", "category": "Worktrees" },
-			{ "command": "rscode.worktrees.remove", "title": "Remove Worktree...", "category": "Worktrees", "icon": "$(trash)" },
-			{ "command": "rscode.worktrees.prune", "title": "Prune Missing Worktree...", "category": "Worktrees", "icon": "$(trash)" }
+			{
+				"command": "rscode.worktrees.refresh",
+				"title": "Refresh",
+				"category": "Worktrees",
+				"icon": "$(refresh)"
+			},
+			{
+				"command": "rscode.worktrees.cleanUp",
+				"title": "Clean Up...",
+				"category": "Worktrees",
+				"icon": "$(clear-all)"
+			},
+			{
+				"command": "rscode.worktrees.openInNewWindow",
+				"title": "Open in New Window",
+				"category": "Worktrees",
+				"icon": "$(empty-window)"
+			},
+			{
+				"command": "rscode.worktrees.reveal",
+				"title": "Reveal in File Manager",
+				"category": "Worktrees"
+			},
+			{
+				"command": "rscode.worktrees.openTerminal",
+				"title": "Open Terminal Here",
+				"category": "Worktrees",
+				"icon": "$(terminal)"
+			},
+			{
+				"command": "rscode.worktrees.compare",
+				"title": "Compare With Default Branch",
+				"category": "Worktrees",
+				"icon": "$(diff-multiple)"
+			},
+			{
+				"command": "rscode.worktrees.deleteBuildOutput",
+				"title": "Delete Build Output...",
+				"category": "Worktrees"
+			},
+			{
+				"command": "rscode.worktrees.remove",
+				"title": "Remove Worktree...",
+				"category": "Worktrees",
+				"icon": "$(trash)"
+			},
+			{
+				"command": "rscode.worktrees.prune",
+				"title": "Prune Missing Worktree...",
+				"category": "Worktrees",
+				"icon": "$(trash)"
+			}
 		],
-		"views": {
-			"islecode-agent-workspace": [
-				{ "id": "rscode.worktrees.view", "name": "Worktrees" }
-			]
-		},
 		"viewsWelcome": [
 			{
 				"view": "rscode.worktrees.view",
@@ -45,30 +85,103 @@
 		],
 		"menus": {
 			"view/title": [
-				{ "command": "rscode.worktrees.cleanUp", "when": "view == rscode.worktrees.view", "group": "navigation@1" },
-				{ "command": "rscode.worktrees.refresh", "when": "view == rscode.worktrees.view", "group": "navigation@2" }
+				{
+					"command": "rscode.worktrees.cleanUp",
+					"when": "view == rscode.worktrees.view",
+					"group": "navigation@1"
+				},
+				{
+					"command": "rscode.worktrees.refresh",
+					"when": "view == rscode.worktrees.view",
+					"group": "navigation@2"
+				}
 			],
 			"view/item/context": [
-				{ "command": "rscode.worktrees.openInNewWindow", "when": "view == rscode.worktrees.view && viewItem =~ /\\bpresent\\b/", "group": "inline@1" },
-				{ "command": "rscode.worktrees.compare", "when": "view == rscode.worktrees.view && viewItem =~ /\\bcomparable\\b/", "group": "inline@2" },
-				{ "command": "rscode.worktrees.remove", "when": "view == rscode.worktrees.view && viewItem =~ /\\bready\\b/", "group": "inline@3" },
-				{ "command": "rscode.worktrees.prune", "when": "view == rscode.worktrees.view && viewItem =~ /\\bmissing\\b/", "group": "inline@3" },
-				{ "command": "rscode.worktrees.openInNewWindow", "when": "view == rscode.worktrees.view && viewItem =~ /\\bpresent\\b/", "group": "1_open@1" },
-				{ "command": "rscode.worktrees.openTerminal", "when": "view == rscode.worktrees.view && viewItem =~ /\\bpresent\\b/", "group": "1_open@2" },
-				{ "command": "rscode.worktrees.reveal", "when": "view == rscode.worktrees.view && viewItem =~ /\\bpresent\\b/", "group": "1_open@3" },
-				{ "command": "rscode.worktrees.compare", "when": "view == rscode.worktrees.view && viewItem =~ /\\bcomparable\\b/", "group": "2_compare@1" },
-				{ "command": "rscode.worktrees.deleteBuildOutput", "when": "view == rscode.worktrees.view && viewItem =~ /\\bpresent\\b/", "group": "3_delete@1" },
-				{ "command": "rscode.worktrees.remove", "when": "view == rscode.worktrees.view && viewItem =~ /\\bready\\b/", "group": "3_delete@2" },
-				{ "command": "rscode.worktrees.prune", "when": "view == rscode.worktrees.view && viewItem =~ /\\bmissing\\b/", "group": "3_delete@2" }
+				{
+					"command": "rscode.worktrees.openInNewWindow",
+					"when": "view == rscode.worktrees.view && viewItem =~ /\\bpresent\\b/",
+					"group": "inline@1"
+				},
+				{
+					"command": "rscode.worktrees.compare",
+					"when": "view == rscode.worktrees.view && viewItem =~ /\\bcomparable\\b/",
+					"group": "inline@2"
+				},
+				{
+					"command": "rscode.worktrees.remove",
+					"when": "view == rscode.worktrees.view && viewItem =~ /\\bready\\b/",
+					"group": "inline@3"
+				},
+				{
+					"command": "rscode.worktrees.prune",
+					"when": "view == rscode.worktrees.view && viewItem =~ /\\bmissing\\b/",
+					"group": "inline@3"
+				},
+				{
+					"command": "rscode.worktrees.openInNewWindow",
+					"when": "view == rscode.worktrees.view && viewItem =~ /\\bpresent\\b/",
+					"group": "1_open@1"
+				},
+				{
+					"command": "rscode.worktrees.openTerminal",
+					"when": "view == rscode.worktrees.view && viewItem =~ /\\bpresent\\b/",
+					"group": "1_open@2"
+				},
+				{
+					"command": "rscode.worktrees.reveal",
+					"when": "view == rscode.worktrees.view && viewItem =~ /\\bpresent\\b/",
+					"group": "1_open@3"
+				},
+				{
+					"command": "rscode.worktrees.compare",
+					"when": "view == rscode.worktrees.view && viewItem =~ /\\bcomparable\\b/",
+					"group": "2_compare@1"
+				},
+				{
+					"command": "rscode.worktrees.deleteBuildOutput",
+					"when": "view == rscode.worktrees.view && viewItem =~ /\\bpresent\\b/",
+					"group": "3_delete@1"
+				},
+				{
+					"command": "rscode.worktrees.remove",
+					"when": "view == rscode.worktrees.view && viewItem =~ /\\bready\\b/",
+					"group": "3_delete@2"
+				},
+				{
+					"command": "rscode.worktrees.prune",
+					"when": "view == rscode.worktrees.view && viewItem =~ /\\bmissing\\b/",
+					"group": "3_delete@2"
+				}
 			],
 			"commandPalette": [
-				{ "command": "rscode.worktrees.openInNewWindow", "when": "false" },
-				{ "command": "rscode.worktrees.reveal", "when": "false" },
-				{ "command": "rscode.worktrees.openTerminal", "when": "false" },
-				{ "command": "rscode.worktrees.compare", "when": "false" },
-				{ "command": "rscode.worktrees.deleteBuildOutput", "when": "false" },
-				{ "command": "rscode.worktrees.remove", "when": "false" },
-				{ "command": "rscode.worktrees.prune", "when": "false" }
+				{
+					"command": "rscode.worktrees.openInNewWindow",
+					"when": "false"
+				},
+				{
+					"command": "rscode.worktrees.reveal",
+					"when": "false"
+				},
+				{
+					"command": "rscode.worktrees.openTerminal",
+					"when": "false"
+				},
+				{
+					"command": "rscode.worktrees.compare",
+					"when": "false"
+				},
+				{
+					"command": "rscode.worktrees.deleteBuildOutput",
+					"when": "false"
+				},
+				{
+					"command": "rscode.worktrees.remove",
+					"when": "false"
+				},
+				{
+					"command": "rscode.worktrees.prune",
+					"when": "false"
+				}
 			]
 		}
 	}

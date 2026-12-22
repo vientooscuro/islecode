@@ -12,7 +12,9 @@
 		"Other"
 	],
 	"main": "./extension.js",
-	"activationEvents": [],
+	"activationEvents": [
+		"onView:rscode.mcpServers.view"
+	],
 	"capabilities": {
 		"untrustedWorkspaces": {
 			"supported": "limited",
@@ -83,14 +85,6 @@
 				"icon": "$(diff)"
 			}
 		],
-		"views": {
-			"islecode-agent-workspace": [
-				{
-					"id": "rscode.mcpServers.view",
-					"name": "MCP Servers"
-				}
-			]
-		},
 		"viewsWelcome": [
 			{
 				"view": "rscode.mcpServers.view",

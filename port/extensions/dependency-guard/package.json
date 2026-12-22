@@ -13,7 +13,8 @@
 	],
 	"main": "./extension.js",
 	"activationEvents": [
-		"workspaceContains:.git"
+		"workspaceContains:.git",
+		"onView:rscode.newDependencies.view"
 	],
 	"capabilities": {
 		"untrustedWorkspaces": {
@@ -71,15 +72,6 @@
 				"category": "Dependency Guard"
 			}
 		],
-		"views": {
-			"islecode-agent-workspace": [
-				{
-					"id": "rscode.newDependencies.view",
-					"name": "New Dependencies",
-					"when": "rscode.dependencyGuard.hasNew"
-				}
-			]
-		},
 		"menus": {
 			"view/title": [
 				{
