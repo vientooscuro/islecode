@@ -12,6 +12,7 @@ const { statementAt } = require('../readonly');
 const { addressOf, create: vaultOf, pack } = require('../vault');
 const { scrub } = require('../shared');
 
+const { withDocuments } = require('./documents');
 const settle = async () => { for (let i = 0; i < 12; i++) await new Promise(resolve => setImmediate(resolve)); };
 const plain = value => value === undefined ? value : JSON.parse(JSON.stringify(value));
 async function until(ready) {
@@ -69,7 +70,7 @@ function host(t, dir, { fake = false, input = () => 'secret', secrets = new Map(
 		env: { language: 'en', clipboard: { async writeText() {} } },
 		workspace: { isTrusted: true, workspaceFolders: [{ uri: { fsPath: dir } }], textDocuments: documents,
 			getConfiguration: () => ({ get() {} }), onDidChangeConfiguration() {},
-			async openTextDocument({ language, content }) { const doc = { languageId: language, getText: () => content }; documents.push(doc); return doc; } },
+		},
 		extensions: { getExtension: id => id === 'rscode.ozma' && ozma ? { extensionPath: path.resolve(__dirname, '../../ozma') } : undefined },
 		languages: { registerDocumentSemanticTokensProvider() { return { dispose() {} }; }, registerCompletionItemProvider() { return { dispose() {} }; } }, SemanticTokensLegend: class {},
 		window: {
@@ -97,6 +98,7 @@ function host(t, dir, { fake = false, input = () => 'secret', secrets = new Map(
 			},
 		},
 	};
+	const { restore } = withDocuments(vscode, documents);
 	const root = path.resolve(__dirname, '..');
 	const context = { extensionPath: root, subscriptions: [],
 		workspaceState: { get: (key, fallback) => memento.get(key) ?? fallback, async update(key, value) { memento.set(key, value); } },
@@ -110,7 +112,7 @@ function host(t, dir, { fake = false, input = () => 'secret', secrets = new Map(
 	t.after(() => context.subscriptions.forEach(item => item?.dispose?.()));
 	const label = node => provider.getTreeItem(node).label;
 	return {
-		vscode, tickets, views, panels, prompts, questions, errors, offered, secrets, shown, documents, memento,
+		vscode, restore, tickets, views, panels, prompts, questions, errors, offered, secrets, shown, documents, memento,
 		workers: () => FakeWorker.all,
 		run: (name, ...args) => commands.get(name)(...args),
 		agent: async request => plain(await commands.get('_isle.databases.agent')(request)),
