@@ -1477,6 +1477,12 @@ Decisions: checkboxes are managed manually, so ticking a nested task never casca
 
 Known limits: an ignored plan, for example under a `.claude` folder the repository ignores, is not listed; setext headings and tasks inside block quotes of fences are not read; at most eight workspace folders; changes made only in another worktree appear after Refresh or the next change here. Checks: `bun test port/extensions/plans` or `node --test` in that folder.
 
+### Translations (`rscode.translations`)
+
+`port/extensions/translations` is for the screen an agent adds with English text in the code or a key in one locale of six. It reads JSON (i18next, react-intl, vue-i18n), Flutter ARB, Xcode string catalogs, Apple `.strings`, Android `strings.xml`, gettext `.po` and block-mapping YAML, reports missing and unknown keys, differing placeholders and plural forms (CLDR categories in `port/extensions/translations/lib/plural.js::required`) as diagnostics, and hands the gap to an agent as JSON that Paste Translations validates before it inserts. Compared with: i18n Ally (inline texts, extraction, its own editor and translation services), i18next-parser (extracts keys from code, no checks between locales) and Xcode's string catalog editor (per-locale progress, one format). Nothing is sent anywhere and there is no translation service. Edits go through one workspace edit and stay unsaved, so one undo takes them back.
+
+An unused key is a hint only for JSON and YAML, and only when no call anywhere passes a key that is a bare expression: a key built from a fixed start keeps that prefix, `t(name)` turns the hint off. Known limits: PHP, `.stringsdict` and Vue `<i18n>` blocks are not read; a namespace file that a locale lacks altogether is not reported; YAML anchors and flow mappings are skipped; extraction adds no import or hook and does not handle interpolated strings or gettext; code is matched by patterns, not parsed. Checks: `bun test port/extensions/translations`.
+
 ## Dependency Guard (built-in `rscode.dependency-guard`)
 
 `port/extensions/dependency-guard` answers one question after an agent worked: what did it add to the dependencies, and which of it deserves a look. The New Dependencies view in the Agent Workspace container (shown only when there is something) lists added direct dependencies, then major version changes, then the number of transitive packages; serious findings put a warning on the manifest line, every new line has a hover, and Copy Report gives Markdown for a pull request. It only reads: no package manager is ever run.
