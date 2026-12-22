@@ -108,6 +108,7 @@ mod extension_locks;
 mod user_data_profile;
 mod profiles_editor_view;
 pub(crate) mod project_tabs;
+mod database_page;
 mod database_project;
 pub(crate) mod project_picker;
 pub(crate) mod open_quickly;
