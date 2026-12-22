@@ -6,7 +6,7 @@ use std::cell::RefCell;
 use std::collections::HashMap;
 use std::rc::Rc;
 
-use gpui::{App, BorderStyle, Bounds, Context, Div, FocusHandle, InteractiveElement, KeyDownEvent, MouseButton, ParentElement, Pixels, Stateful, Styled, IntoElement, Window, canvas, fill, outline, px};
+use gpui::{App, BorderStyle, Bounds, Context, Corners, Div, FocusHandle, InteractiveElement, KeyDownEvent, MouseButton, ParentElement, Pixels, Stateful, Styled, IntoElement, Window, canvas, fill, outline, px};
 
 use super::Workbench;
 
@@ -42,7 +42,7 @@ impl Workbench {
         self.action_bar_item_with_tab_stop(bar, key, false, item, cx)
     }
 
-    pub(super) fn action_bar_item_with_tab_stop(&self, bar: &'static str, key: &str, own_tab_stop: bool, item: Stateful<Div>, cx: &App) -> Stateful<Div> {
+    pub(super) fn action_bar_item_with_tab_stop(&self, bar: &'static str, key: &str, own_tab_stop: bool, mut item: Stateful<Div>, cx: &App) -> Stateful<Div> {
         let focus = self.action_bar_focus(bar, key, cx);
         let tab_stop = own_tab_stop || self.is_roving_tab_stop(bar, &focus);
         let drawn = self.action_bars.drawn.clone();
@@ -50,13 +50,18 @@ impl Workbench {
         let painted = focus.clone();
         // `activity_item_focus_indicator` draws the activity bar's, which depends on the item being checked.
         let own_indicator = bar == "activity";
+        // Upstream's Chromium outline is square here; the Islands design's follows the item, a capsule for a button.
+        let radii = self.islands_layout().then(|| item.style().corner_radii.clone());
         item.relative()
             .track_focus(&focus.clone().tab_stop(tab_stop))
             .on_mouse_down(MouseButton::Left, |_, window, _| window.prevent_default())
             .child(
                 canvas(move |bounds, _, _| drawn.borrow_mut().entry(bar).or_default().push(DrawnItem { focus, bounds }), move |bounds, _, window, _| {
                     if let Some(border) = border.filter(|_| !own_indicator && painted.is_focused(window)) {
-                        window.paint_quad(outline(bounds, border, BorderStyle::Solid));
+                        let rem = window.rem_size();
+                        let radius = |corner: Option<gpui::AbsoluteLength>| corner.map_or(px(0.), |corner| corner.to_pixels(rem));
+                        let radii = radii.map(|radii| Corners { top_left: radius(radii.top_left), top_right: radius(radii.top_right), bottom_right: radius(radii.bottom_right), bottom_left: radius(radii.bottom_left) });
+                        window.paint_quad(outline(bounds, border, BorderStyle::Solid).corner_radii(radii.unwrap_or_default().clamp_radii_for_quad_size(bounds.size)));
                     }
                 })
                 .absolute()

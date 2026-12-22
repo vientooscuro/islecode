@@ -66,7 +66,7 @@ impl Workbench {
             .text_color(self.color("foreground"));
         let high_contrast = self.theme.kind.is_high_contrast();
         if !single || high_contrast {
-            widget = widget.bg(self.color("editorWidget.background")).rounded(px(RADIUS_MEDIUM)).when_some(self.theme.color("contrastBorder"), |widget, border| widget.border_1().border_color(border));
+            widget = widget.bg(self.color("editorWidget.background")).rounded(px(self.button_radius(RADIUS_MEDIUM))).when_some(self.theme.color("contrastBorder"), |widget, border| widget.border_1().border_color(border));
         }
         if !single {
             // --vscode-shadow-lg.
@@ -125,14 +125,14 @@ impl Workbench {
             }
             None => {
                 let item = div().flex().items_center().child(tooltip.clone());
-                if single { item.h(px(28.)).px(px(8.)) } else { item.px(px(6.)).py(px(4.)).line_height(px(14.)) }
+                if single { item.h(px(28.)).px(px(self.button_padding(8., 28.))) } else { item.px(px(self.button_padding(6., 22.))).py(px(4.)).line_height(px(14.)) }
             }
         };
         let hover_background = self.color("button.hoverBackground");
         let command = action.command.clone();
         label
             .id(("floating-menu-action", index))
-            .rounded(px(if single { RADIUS_MEDIUM } else { RADIUS_SMALL }))
+            .rounded(px(self.button_radius(if single { RADIUS_MEDIUM } else { RADIUS_SMALL })))
             .when(primary, |label| label.bg(self.color("button.background")).text_color(self.color("button.foreground")).hover(move |style| style.bg(hover_background)))
             .when(single && !high_contrast, |label| {
                 label.shadow(vec![BoxShadow { color: self.color("widget.shadow").into(), offset: point(px(0.), px(2.)), blur_radius: px(8.), spread_radius: px(0.), inset: false }])

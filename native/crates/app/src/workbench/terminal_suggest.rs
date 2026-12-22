@@ -749,7 +749,7 @@ impl Workbench {
                     .justify_center()
                     .h_full()
                     .px(px(3.))
-                    .rounded(px(5.))
+                    .rounded(px(if highlighted { self.button_radius(5.) } else { 5. }))
                     .cursor_pointer()
                     .when(highlighted, |action| action.bg(self.color("button.background")))
                     .when(!highlighted, |action| action.hover(|action| action.bg(self.color("toolbar.hoverBackground"))))

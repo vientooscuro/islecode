@@ -118,7 +118,7 @@ impl Workbench {
             "workbench.views.extensions.searchOutdated" if !pane.extensions.is_empty() => {
                 let command = "workbench.extensions.action.updateAllExtensions";
                 // actionbar.css `.action-label` of an action without an icon: its title, 11px, 3px padding.
-                let label = div().id(command).px(px(3.)).rounded(px(self.ui_radius(4.))).text_size(px(11.)).cursor_pointer().hover(|label| label.bg(self.color("toolbar.hoverBackground"))).child(localize_key(Some("vs/workbench/contrib/extensions/browser/extensions.contribution#updateAll"), "Update All Extensions").into_owned()).on_click(cx.listener(move |workbench, _: &ClickEvent, window, cx| {
+                let label = div().id(command).px(px(self.button_padding(3., 20.))).rounded(px(self.button_radius(4.))).text_size(px(11.)).cursor_pointer().hover(|label| label.bg(self.color("toolbar.hoverBackground"))).child(localize_key(Some("vs/workbench/contrib/extensions/browser/extensions.contribution#updateAll"), "Update All Extensions").into_owned()).on_click(cx.listener(move |workbench, _: &ClickEvent, window, cx| {
                     cx.stop_propagation();
                     drop(workbench.execute_command(command, Vec::new(), window, cx));
                 }));
@@ -519,9 +519,10 @@ impl Workbench {
         let has_dropdown = !button.dropdown.is_empty();
         let command = button.command;
         let args = button.args.clone();
-        let label = div()
+        let label = self
+            .button_part(div(), true, !has_dropdown)
             .id(gpui::SharedString::from(format!("extension-button-{}-{}", button.label, args.first().and_then(Value::as_str).unwrap_or_default())))
-            .px(px(5.))
+            .px(px(self.button_padding(5., line_height + 2.)))
             .text_size(px(11.))
             .line_height(px(line_height))
             .whitespace_nowrap()
@@ -540,7 +541,7 @@ impl Workbench {
             .id(gpui::SharedString::from(format!("extension-action-{}-{}", button.label, button.args.first().and_then(Value::as_str).unwrap_or_default())))
             .flex()
             .items_center()
-            .rounded(px(self.ui_radius(4.)))
+            .rounded(px(self.button_radius(4.)))
             .overflow_hidden()
             .text_color(foreground)
             .when_some(background, |button, background| button.bg(background))
@@ -552,7 +553,7 @@ impl Workbench {
             let dropdown = button.dropdown;
             let args = button.args;
             container = container.child(div().w(px(1.)).h(px(10.)).bg(separator)).child(
-                self.icon("chevron-down", 18., 16., foreground).id("extension-dropdown").cursor_pointer().when_some(hover, |icon, hover| icon.hover(move |icon| icon.bg(hover))).on_mouse_down(
+                self.button_part(self.icon("chevron-down", 18., 16., foreground), false, true).id("extension-dropdown").cursor_pointer().when_some(hover, |icon, hover| icon.hover(move |icon| icon.bg(hover))).on_mouse_down(
                     MouseButton::Left,
                     cx.listener(move |workbench, event: &MouseDownEvent, window, cx| {
                         cx.stop_propagation();

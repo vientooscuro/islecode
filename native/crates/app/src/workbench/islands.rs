@@ -24,6 +24,8 @@ pub(super) const CARD_RADIUS: f32 = 12.;
 pub(super) const TAB_STRIP_HEIGHT: f32 = 40.;
 pub(super) const TAB_HEIGHT: f32 = 28.;
 /// A tool window's header: the side bar's and the panel's title.
+/// More than half of any button.
+const CAPSULE: f32 = 999.;
 pub(super) const HEADER_HEIGHT: f32 = 40.;
 /// The Explorer's rows, the selection's distance from the card and the first twistie's from the selection.
 pub(super) const TREE_ROW_HEIGHT: f32 = 24.;
@@ -166,6 +168,24 @@ impl Workbench {
     /// Use the laid-out style so rows never lock settings to paint their corners.
     pub(super) fn ui_radius(&self, classic: f32) -> f32 {
         if self.islands_layout() { classic + 2. } else { classic }
+    }
+
+    /// A button's corners: a capsule in the Islands design, `classic` in upstream's. GPUI clamps a radius to half of the
+    /// shorter side, so the border, the fill and a focus ring around them stay concentric at any height.
+    pub(super) fn button_radius(&self, classic: f32) -> f32 {
+        if self.islands_layout() { CAPSULE } else { classic }
+    }
+
+    /// The space at the sides of a button's text, which in a capsule of `height` starts past the curve.
+    pub(super) fn button_padding(&self, classic: f32, height: f32) -> f32 {
+        if self.islands_layout() { classic.max(height / 2.) } else { classic }
+    }
+
+    /// Rounds the outer ends of one part of a split button: GPUI clips a child to its parent's rectangle, so a part's
+    /// hover fill would show outside the capsule.
+    pub(super) fn button_part<E: gpui::Styled>(&self, part: E, first: bool, last: bool) -> E {
+        let end = |outer: bool| px(if outer && self.islands_layout() { CAPSULE } else { 0. });
+        part.rounded_l(end(first)).rounded_r(end(last))
     }
 
     /// `islands_design` as laid out: rows ask it without locking the settings.

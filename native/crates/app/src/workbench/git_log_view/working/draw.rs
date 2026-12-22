@@ -220,7 +220,7 @@ impl Workbench {
         let hover = self.color("button.hoverBackground");
         let shown = changes.clone();
         let commit = div().id("git-working-commit").debug_selector(|| "git-working-commit".into()).role(Role::Button).aria_label(label)
-            .rounded(px(4.)).h(px(26.)).px(px(12.)).flex().flex_none().items_center().bg(self.color("button.background")).text_color(self.foreground_or("button.foreground")).child(label)
+            .rounded(px(self.button_radius(4.))).h(px(26.)).px(px(self.button_padding(12., 26.))).flex().flex_none().items_center().bg(self.color("button.background")).text_color(self.foreground_or("button.foreground")).child(label)
             .when(!enabled, |commit| commit.opacity(0.5))
             .when(enabled, |commit| commit.cursor_pointer().hover(move |button| button.bg(hover)).on_click(cx.listener(move |workbench, _: &ClickEvent, window, cx| workbench.commit_working_index(&shown, window, cx))));
         let can_amend = self.git.busy.is_none() && (amend || changes.head.is_some());

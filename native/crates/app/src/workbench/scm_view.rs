@@ -1368,7 +1368,9 @@ impl Workbench {
         let command = button["command"].clone();
         let title = command["title"].as_str().unwrap_or_default().to_string();
         let label = self.button_label(&title, foreground);
-        let main = div()
+        let secondary = button["secondaryCommands"].as_array().filter(|groups| !groups.is_empty()).cloned();
+        let main = self
+            .button_part(div(), true, secondary.is_none())
             .id(gpui::SharedString::from(format!("scm-action-button-{handle}")))
             .debug_selector(move || format!("scm-action-button-{handle}"))
             .flex_1()
@@ -1383,12 +1385,11 @@ impl Workbench {
                 }
             }))
             .child(label);
-        let secondary = button["secondaryCommands"].as_array().filter(|groups| !groups.is_empty()).cloned();
         let dropdown = secondary.map(|groups| {
             let bounds = Rc::new(std::cell::Cell::new(Bounds::default()));
             let measured = bounds.clone();
             let chevron = self
-                .icon("chevron-down", 26., 16., foreground)
+                .button_part(self.icon("chevron-down", 26., 16., foreground), false, true)
                 .id(gpui::SharedString::from(format!("scm-action-button-dropdown-{handle}")))
                 .debug_selector(move || format!("scm-action-button-dropdown-{handle}"))
                 .when(enabled, |chevron| chevron.cursor_pointer().hover(|chevron| chevron.bg(self.color("button.hoverBackground"))))
@@ -1416,7 +1417,7 @@ impl Workbench {
             .items_center()
             .pl(px(scm_control_inset(level)))
             .pr(px(8.))
-            .child(div().flex_1().h(px(26.)).flex().rounded(px(2.)).bg(background).text_color(foreground).when(!enabled, |button| button.opacity(0.4)).child(main).children(dropdown))
+            .child(div().flex_1().h(px(26.)).flex().rounded(px(self.button_radius(2.))).bg(background).text_color(foreground).when(!enabled, |button| button.opacity(0.4)).child(main).children(dropdown))
     }
 
     /// scmViewPane.ts `SCMActionButton.setButton`: `secondaryCommands` (`ICommandDto[][]`) as the dropdown's
@@ -1629,7 +1630,7 @@ impl Workbench {
                 let path = if self.theme.kind == crate::theme::ThemeKind::Light { light } else { dark };
                 div().size(px(22.)).flex().items_center().justify_center().child(img(path.clone()).size(px(16.)))
             }
-            None => div().px(px(4.)).child(title.to_string()),
+            None => div().px(px(self.button_padding(4., 22.))).child(title.to_string()),
         }
     }
 
@@ -1642,7 +1643,7 @@ impl Workbench {
         self.command_icon(icon, &title, foreground)
             .id(gpui::SharedString::from(format!("submenu-button-{key}")))
             .debug_selector(move || format!("submenu-button-{submenu:?}"))
-            .rounded(px(self.ui_radius(4.)))
+            .rounded(px(if icon.is_some() { self.ui_radius(4.) } else { self.button_radius(4.) }))
             .cursor_pointer()
             .hover(|icon| icon.bg(self.color("toolbar.hoverBackground")))
             .on_mouse_down(MouseButton::Left, stop_action_mouse_down)
@@ -1661,10 +1662,11 @@ impl Workbench {
     }
 
     pub(in crate::workbench) fn command_button_with_icon(&self, id: &str, icon: Option<&crate::menus::CommandIcon>, title: String, args: Vec<Value>, foreground: Rgba, cx: &mut Context<Self>) -> gpui::Stateful<Div> {
+        let radius = if icon.is_some() { self.ui_radius(4.) } else { self.button_radius(4.) };
         let icon = self.command_icon(icon, &title, foreground);
         let command = id.to_string();
         icon.id(gpui::SharedString::from(format!("command-button-{id}-{}", args.first().map(Value::to_string).unwrap_or_default())))
-            .rounded(px(self.ui_radius(4.)))
+            .rounded(px(radius))
             .cursor_pointer()
             .hover(|icon| icon.bg(self.color("toolbar.hoverBackground")))
             .on_mouse_down(MouseButton::Left, stop_action_mouse_down)

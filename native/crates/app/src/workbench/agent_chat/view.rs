@@ -234,9 +234,9 @@ impl Workbench {
                 );
             if session.available() {
                 task = task
-                    .child(self.debug_chip("agents-review", "Review Changes", true, cx, |wb, window, cx| wb.review_agent_task(window, cx)))
-                    .child(self.debug_chip("agents-build", "Build", false, cx, |wb, window, cx| wb.choose_agent_check(false, window, cx)))
-                    .child(self.debug_chip("agents-test", "Test", false, cx, |wb, window, cx| wb.choose_agent_check(true, window, cx)));
+                    .child(self.chip_button("agents-review", "Review Changes", true, cx, |wb, window, cx| wb.review_agent_task(window, cx)))
+                    .child(self.chip_button("agents-build", "Build", false, cx, |wb, window, cx| wb.choose_agent_check(false, window, cx)))
+                    .child(self.chip_button("agents-test", "Test", false, cx, |wb, window, cx| wb.choose_agent_check(true, window, cx)));
             }
             if let Some(report) = &session.report {
                 task = task.child(
@@ -518,11 +518,9 @@ impl Workbench {
         let key = session.key.clone();
         let mut button = |button_id, label, allow, remember| {
             let key = key.clone();
-            self.debug_chip(button_id, label, false, cx, move |wb, _, cx| {
+            self.chip_button(button_id, label, false, cx, move |wb, _, cx| {
                 wb.answer_agent_permission(&key, id, allow, remember, cx)
             })
-            .role(Role::Button)
-            .aria_label(label)
         };
         let mut buttons = div()
             .flex()
@@ -536,7 +534,7 @@ impl Workbench {
         if permission.read_only {
             buttons = buttons.child(button("agents-allow-reads", "Allow Reads This Turn", true, true));
         }
-        buttons = buttons.child(self.debug_chip("agents-stop", "Stop", false, cx, |wb, _, cx| wb.stop_active_agent(cx)));
+        buttons = buttons.child(self.chip_button("agents-stop", "Stop", false, cx, |wb, _, cx| wb.stop_active_agent(cx)));
         div()
             .flex_1()
             .min_h_0()
@@ -575,7 +573,7 @@ impl Workbench {
                     .child(div().min_w_0().flex_1().child(message.clone()))
                     .when(session.can_reconnect(), |row| {
                         row.child(
-                            self.debug_chip("agents-reconnect", "Reconnect", true, cx, |wb, window, cx| wb.reconnect_agent_source(window, cx))
+                            self.chip_button("agents-reconnect", "Reconnect", true, cx, |wb, window, cx| wb.reconnect_agent_source(window, cx))
                                 .role(Role::Button)
                                 .aria_label("Reconnect"),
                         )
@@ -872,10 +870,10 @@ impl Workbench {
                     .flex_none()
                     .p_2()
                     .gap_2()
-                    .child(self.debug_chip("agents-back", "Back to Chat", true, cx, |wb, window, cx| {
+                    .child(self.chip_button("agents-back", "Back to Chat", true, cx, |wb, window, cx| {
                         wb.dismiss_agent_overlay(window, cx);
                     }))
-                    .child(self.debug_chip("agents-copy-detail", "Copy", false, cx, move |_, _, cx| {
+                    .child(self.chip_button("agents-copy-detail", "Copy", false, cx, move |_, _, cx| {
                         cx.write_to_clipboard(gpui::ClipboardItem::new_string(text.to_string()))
                     })),
             );

@@ -20,6 +20,7 @@ impl Workbench {
             Control::Cancel | Control::Add => "button.secondaryHoverBackground",
             _ => "toolbar.hoverBackground",
         });
+        let text = matches!(control, Control::Save | Control::Cancel | Control::Add | Control::Delete);
         div()
             .id(selector.clone())
             .debug_selector(move || selector.to_string())
@@ -31,9 +32,9 @@ impl Workbench {
             .justify_center()
             .h(px(24.))
             .gap(px(5.))
-            .px(px(6.))
+            .px(px(if text { self.button_padding(6., 24.) } else { 6. }))
             .whitespace_nowrap()
-            .rounded(px(6.))
+            .rounded(px(if text { self.button_radius(6.) } else { 6. }))
             .border_1()
             .border_color(if active { self.color("focusBorder") } else { Default::default() })
             .when(active, |button| button.aria_active_descendant())

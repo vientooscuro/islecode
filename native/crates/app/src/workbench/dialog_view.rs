@@ -463,7 +463,7 @@ impl Workbench {
         };
         let hover_color = self.color(hover);
         let island = self.islands_design();
-        let radius = if island { 9. } else { self.ui_radius(4.) };
+        let radius = self.button_radius(4.);
         let text_button = div()
             .h(px(if island { 32. } else { 26. }))
             .px(px(if island { 16. } else { 8. }))
