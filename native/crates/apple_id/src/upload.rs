@@ -2,11 +2,11 @@
 //! Connect API, over the `iris/v1` that App Store Connect's own pages use. No open source writes these two with a web
 //! session, so Apple may refuse it: [`Error::UploadNotAvailable`].
 
-use std::fs::File;
+use std::fs::{File, Metadata};
 use std::io::{Read, Seek, SeekFrom};
 use std::path::Path;
 use std::sync::atomic::{AtomicBool, Ordering};
-use std::time::Duration;
+use std::time::{Duration, SystemTime};
 
 use md5::{Digest, Md5};
 use serde::Deserialize;
@@ -35,6 +35,8 @@ pub struct App {
     pub id: String,
     pub name: String,
     pub bundle_id: String,
+    /// The team of the app, which is checked again before an upload.
+    pub team_id: i64,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -193,17 +195,20 @@ impl Resource<UploadAttributes> {
 }
 
 impl Session {
-    /// The app of the selected team with this bundle id. None when App Store Connect has no record of it.
-    pub fn find_app(&mut self, bundle_id: &str) -> Result<Option<App>> {
+    /// The app with this bundle id in the team, which has to be the selected one. None when App Store Connect has no
+    /// record of it.
+    pub fn find_app(&mut self, team_id: i64, bundle_id: &str) -> Result<Option<App>> {
+        self.confirm_team(team_id)?;
         let path = format!("/iris/v1/apps?{}={}", encode("filter[bundleId]"), encode(bundle_id));
         let apps: Vec<Resource<AppAttributes>> = self.upload_request(APPS, connect_request("GET", &path))?;
         // The filter also gives longer bundle ids.
         let app = apps.into_iter().find(|app| app.attributes.bundle_id == bundle_id);
-        Ok(app.map(|app| App { id: app.id, name: app.attributes.name, bundle_id: app.attributes.bundle_id }))
+        Ok(app.map(|app| App { id: app.id, name: app.attributes.name, bundle_id: app.attributes.bundle_id, team_id }))
     }
 
     /// The uploads of one build number, to see that a build is there already.
     pub fn build_uploads(&mut self, app: &App, version: &str, build: &str) -> Result<Vec<BuildUpload>> {
+        self.confirm_team(app.team_id)?;
         let filter = |name: &str, value: &str| format!("{}={}", encode(&format!("filter[{name}]")), encode(value));
         let filters = format!("{}&{}", filter("cfBundleShortVersionString", version), filter("cfBundleVersion", build));
         let path = format!("/iris/v1/apps/{}/buildUploads?{filters}", encode(&app.id));
@@ -227,9 +232,13 @@ impl Session {
             _ => return Err(Error::UnreadableBuild),
         };
         let name = new.file.file_name().and_then(|name| name.to_str()).ok_or(Error::UnreadableBuild)?;
+        // Before the open, which would wait for the writer of a pipe.
+        Stamp::read(std::fs::metadata(new.file))?;
         let mut file = File::open(new.file).map_err(|_| Error::UnreadableBuild)?;
-        let size = file.metadata().ok().filter(|metadata| metadata.is_file() && metadata.len() > 0).ok_or(Error::UnreadableBuild)?.len();
+        let stamp = Stamp::read(file.metadata())?;
+        let size = stamp.length;
         cancelled(cancel)?;
+        self.confirm_team(new.app.team_id)?;
 
         let attributes = json!({ "cfBundleShortVersionString": new.version, "cfBundleVersion": new.build, "platform": new.platform.name() });
         let app = json!({ "app": { "data": { "type": "apps", "id": new.app.id } } });
@@ -244,6 +253,12 @@ impl Session {
         let reserved: Resource<FileAttributes> = self.upload_request(FILE, connect_request("POST", "/iris/v1/buildUploadFiles").json(&body))?;
 
         let checksum = send_parts(&*self.client.transport, &mut file, size, reserved.attributes.upload_operations, cancel, progress)?;
+
+        // The checksum is of the bytes as they went, so it would also fit a mix of an old and a new file.
+        if Stamp::read(file.metadata())? != stamp || Stamp::read(std::fs::metadata(new.file))? != stamp {
+            return Err(Error::UnreadableBuild);
+        }
+        cancelled(cancel)?;
 
         let checksums = json!({ "file": { "hash": checksum, "algorithm": "MD5" } });
         let attributes = json!({ "uploaded": true, "sourceFileChecksums": checksums });
@@ -260,6 +275,26 @@ impl Session {
             return Err(refusal(&answer, step, writes));
         }
         answer.json(step).map(|document: Document<T>| document.data)
+    }
+}
+
+/// What tells one file, and one state of it, from another.
+#[derive(PartialEq)]
+struct Stamp {
+    length: u64,
+    modified: Option<SystemTime>,
+    /// Device and inode.
+    file: (u64, u64),
+}
+
+impl Stamp {
+    fn read(metadata: std::io::Result<Metadata>) -> Result<Self> {
+        let metadata = metadata.ok().filter(|metadata| metadata.is_file() && metadata.len() > 0).ok_or(Error::UnreadableBuild)?;
+        #[cfg(unix)]
+        let file = (std::os::unix::fs::MetadataExt::dev(&metadata), std::os::unix::fs::MetadataExt::ino(&metadata));
+        #[cfg(not(unix))]
+        let file = (0, 0);
+        Ok(Stamp { length: metadata.len(), modified: metadata.modified().ok(), file })
     }
 }
 
@@ -319,6 +354,10 @@ fn send_parts(
     let mut end = 0u64;
     for operation in &operations {
         let host = split_https_url(&operation.url).map(|(host, _)| host).ok_or_else(strange)?;
+        // curl would take `@file` for a file with headers.
+        if !operation.request_headers.iter().all(|header| is_token(&header.name)) {
+            return Err(strange());
+        }
         if operation.method != "PUT" || operation.offset != end || operation.length == 0 || !host.ends_with(".apple.com") {
             return Err(strange());
         }
@@ -337,6 +376,11 @@ fn send_parts(
         progress(operation.offset + operation.length, size);
     }
     Ok(checksum.finalize().iter().map(|byte| format!("{byte:02X}")).collect())
+}
+
+/// RFC 9110, the name of a header.
+fn is_token(name: &str) -> bool {
+    !name.is_empty() && name.bytes().all(|byte| byte.is_ascii_alphanumeric() || b"!#$%&'*+-.^_`|~".contains(&byte))
 }
 
 fn send_part(transport: &dyn Transport, file: &mut File, request: &Request, offset: u64, length: u64, checksum: &Md5, cancel: &AtomicBool) -> Result<Md5> {

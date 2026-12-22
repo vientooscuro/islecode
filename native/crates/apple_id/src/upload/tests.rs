@@ -3,7 +3,7 @@ use std::sync::Arc;
 
 use super::*;
 use crate::TransportError;
-use crate::test_support::{Script, body, session};
+use crate::test_support::{Script, body, olympus, other_team, session};
 
 const IRIS: &str = "https://appstoreconnect.apple.com/iris/v1";
 const STORE: &str = "https://northamerica-1.object-storage.apple.com/itms-assets/part";
@@ -22,7 +22,7 @@ impl Build {
         std::fs::create_dir(&folder).unwrap();
         let file = folder.join("App.ipa");
         std::fs::write(&file, content).unwrap();
-        Build { folder, file, app: App { id: "1234".to_owned(), name: "App".to_owned(), bundle_id: "com.example.app".to_owned() } }
+        Build { folder, file, app: App { id: "1234".to_owned(), name: "App".to_owned(), bundle_id: "com.example.app".to_owned(), team_id: TEAM } }
     }
 
     fn new_build(&self) -> NewBuild<'_> {
@@ -35,6 +35,8 @@ impl Drop for Build {
         let _ = std::fs::remove_dir_all(&self.folder);
     }
 }
+
+const TEAM: i64 = 4321;
 
 fn reserve() -> Step {
     ("POST", format!("{IRIS}/buildUploads"), body(201, json!({ "data": { "type": "buildUploads", "id": "U1", "attributes": {} } })))
@@ -66,6 +68,7 @@ fn commit(status: u16) -> Step {
 fn upload(steps: Vec<Step>) -> (Arc<Script>, Result<String>, Vec<(u64, u64)>) {
     let build = Build::new(b"hello world");
     let (script, mut session) = session();
+    script.push(olympus());
     steps.into_iter().for_each(|step| script.push(step));
     let mut seen = Vec::new();
     let result = session.upload_build(&build.new_build(), &AtomicBool::new(false), &mut |sent, all| seen.push((sent, all)));
@@ -81,7 +84,7 @@ fn reserves_sends_the_parts_and_commits_with_the_checksum() {
     let (script, result, seen) = upload(vec![reserve(), two_parts(), part(1, 200), part(2, 200), commit(200)]);
     assert_eq!(result.unwrap(), "U1");
     assert_eq!(seen, [(0, 11), (6, 11), (11, 11)]);
-    let requests = script.finish();
+    let requests = &script.finish()[1..];
     let attributes = json!({ "cfBundleShortVersionString": "1.2.3", "cfBundleVersion": "45", "platform": "IOS" });
     let app = json!({ "app": { "data": { "type": "apps", "id": "1234" } } });
     assert_eq!(requests[0].json(), json!({ "data": { "type": "buildUploads", "attributes": attributes, "relationships": app } }));
@@ -96,7 +99,7 @@ fn reserves_sends_the_parts_and_commits_with_the_checksum() {
 #[test]
 fn a_part_carries_only_the_headers_of_its_operation() {
     let (script, _, _) = upload(vec![reserve(), two_parts(), part(1, 200), part(2, 200), commit(200)]);
-    let requests = script.finish();
+    let requests = &script.finish()[1..];
     assert!(requests[1].header("Cookie").is_some());
     for part in &requests[2..4] {
         assert_eq!(part.headers(), [("Content-Type".to_owned(), "application/octet-stream".to_owned())]);
@@ -118,7 +121,7 @@ fn refuses_a_plan_that_leaves_apple_or_the_file() {
     ] {
         let (script, result, _) = upload(vec![reserve(), reserve_file(operations)]);
         assert_eq!(result.unwrap_err(), Error::ProtocolChanged { step: PART, status: None });
-        assert_eq!(script.finish().len(), 2);
+        assert_eq!(script.finish().len(), 3);
     }
 }
 
@@ -130,6 +133,7 @@ fn repeats_one_part_and_not_forever() {
         (script.finish(), result)
     };
     let (script, mut first) = session();
+    script.push(olympus());
     script.push(reserve());
     script.push(two_parts());
     script.push(part(1, 503));
@@ -139,9 +143,10 @@ fn repeats_one_part_and_not_forever() {
     script.push(commit(200));
     let (requests, result) = run(&script, &mut first);
     result.unwrap();
-    assert_eq!(requests[5].json()["data"]["attributes"]["sourceFileChecksums"]["file"]["hash"], "5EB63BBBE01EEED093CB22BB8F5ACDC3");
+    assert_eq!(requests[6].json()["data"]["attributes"]["sourceFileChecksums"]["file"]["hash"], "5EB63BBBE01EEED093CB22BB8F5ACDC3");
 
     let (script, mut second) = session();
+    script.push(olympus());
     script.push(reserve());
     script.push(two_parts());
     (0..PART_ATTEMPTS).for_each(|_| script.push(part(1, 500)));
@@ -183,17 +188,94 @@ fn a_refused_method_is_not_a_missing_role() {
     }
 }
 
-#[test]
-fn a_cancel_stops_before_the_commit() {
+/// An upload whose progress callback does something to the build or to the cancel flag.
+fn upload_with(steps: Vec<Step>, act: impl Fn(&Build, &AtomicBool, u64)) -> (Arc<Script>, Error) {
     let build = Build::new(b"hello world");
     let (script, mut session) = session();
-    for step in [reserve(), two_parts(), part(1, 200)] {
-        script.push(step);
-    }
+    script.push(olympus());
+    steps.into_iter().for_each(|step| script.push(step));
     let cancel = AtomicBool::new(false);
-    let result = session.upload_build(&build.new_build(), &cancel, &mut |sent, _| cancel.store(sent == 6, Ordering::Relaxed));
-    assert_eq!(result.unwrap_err(), Error::Cancelled);
+    let result = session.upload_build(&build.new_build(), &cancel, &mut |sent, _| act(&build, &cancel, sent));
+    (script, result.unwrap_err())
+}
+
+#[test]
+fn a_cancel_stops_before_the_commit() {
+    for (stop, steps) in [(6, vec![reserve(), two_parts(), part(1, 200)]), (11, vec![reserve(), two_parts(), part(1, 200), part(2, 200)])] {
+        let (script, error) = upload_with(steps, |_, cancel, sent| cancel.store(sent == stop, Ordering::Relaxed));
+        assert_eq!(error, Error::Cancelled);
+        script.finish();
+    }
+}
+
+#[test]
+fn a_file_that_changed_during_the_upload_is_not_committed() {
+    let later = || SystemTime::now() + Duration::from_secs(10);
+    let steps = || vec![reserve(), two_parts(), part(1, 200), part(2, 200)];
+    // The first part was sent before its bytes changed, so every byte of the checksum was sent.
+    let rewrite = |build: &Build, _: &AtomicBool, sent: u64| {
+        if sent == 6 {
+            std::fs::write(&build.file, b"HELLO world").unwrap();
+            File::options().write(true).open(&build.file).unwrap().set_modified(later()).unwrap();
+        }
+    };
+    let replace = |build: &Build, _: &AtomicBool, sent: u64| {
+        if sent == 6 {
+            let modified = std::fs::metadata(&build.file).unwrap().modified().unwrap();
+            let other = build.folder.join("other");
+            std::fs::write(&other, b"HELLO world").unwrap();
+            File::options().write(true).open(&other).unwrap().set_modified(modified).unwrap();
+            std::fs::rename(&other, &build.file).unwrap();
+        }
+    };
+    let (script, error) = upload_with(steps(), rewrite);
+    assert_eq!(error, Error::UnreadableBuild);
     script.finish();
+    if cfg!(unix) {
+        let (script, error) = upload_with(steps(), replace);
+        assert_eq!(error, Error::UnreadableBuild);
+        script.finish();
+    }
+}
+
+#[test]
+fn a_build_goes_to_no_other_team_than_the_confirmed_one() {
+    let build = Build::new(b"hello world");
+    let (script, mut session) = session();
+    (0..3).for_each(|_| script.push(other_team()));
+    let result = session.upload_build(&build.new_build(), &AtomicBool::new(false), &mut |_, _| {});
+    assert_eq!(result.unwrap_err(), Error::UnknownTeam);
+    assert_eq!(session.build_uploads(&build.app, "1.2.3", "45").unwrap_err(), Error::UnknownTeam);
+    assert_eq!(session.find_app(TEAM, "com.example.app").unwrap_err(), Error::UnknownTeam);
+    assert_eq!(script.finish().len(), 3);
+}
+
+#[test]
+fn refuses_a_header_name_that_is_no_token() {
+    for name in ["@/etc/hosts", "", "A B", "A:B", "A;", "Ä"] {
+        let mut operation = operation(STORE, 0, 11);
+        operation["requestHeaders"][0]["name"] = name.into();
+        let (script, result, _) = upload(vec![reserve(), reserve_file(json!([operation]))]);
+        assert_eq!(result.unwrap_err(), Error::ProtocolChanged { step: PART, status: None }, "{name}");
+        script.finish();
+    }
+}
+
+/// Opening a pipe waits for its writer, which never comes.
+#[cfg(unix)]
+#[test]
+fn a_pipe_is_no_build() {
+    let mut build = Build::new(b"x");
+    build.file = build.folder.join("Pipe.ipa");
+    assert!(std::process::Command::new("mkfifo").arg(&build.file).status().unwrap().success());
+    let (sender, receiver) = std::sync::mpsc::channel();
+    std::thread::spawn(move || {
+        let (_, mut session) = session();
+        let result = session.upload_build(&build.new_build(), &AtomicBool::new(false), &mut |_, _| {});
+        let _ = sender.send(result);
+    });
+    let result = receiver.recv_timeout(Duration::from_secs(5)).expect("the open waits for the pipe");
+    assert_eq!(result.unwrap_err(), Error::UnreadableBuild);
 }
 
 #[test]
@@ -212,11 +294,13 @@ fn finds_the_app_and_reads_the_state_of_a_build() {
     let (script, mut session) = session();
     let app = |id: &str, bundle_id: &str| json!({ "type": "apps", "id": id, "attributes": { "name": "App", "bundleId": bundle_id } });
     let apps = json!({ "data": [app("9", "com.example.app.beta"), app("1234", "com.example.app")] });
+    script.push(olympus());
     script.push(("GET", format!("{IRIS}/apps?filter%5BbundleId%5D=com.example.app"), body(200, apps)));
-    let app = session.find_app("com.example.app").unwrap().unwrap();
+    let app = session.find_app(TEAM, "com.example.app").unwrap().unwrap();
     assert_eq!(app.id, "1234");
+    script.push(olympus());
     script.push(("GET", format!("{IRIS}/apps?filter%5BbundleId%5D=com.example"), body(200, json!({ "data": [] }))));
-    assert_eq!(session.find_app("com.example").unwrap(), None);
+    assert_eq!(session.find_app(TEAM, "com.example").unwrap(), None);
 
     // The shape of spaceship/spec/connect_api/fixtures/testflight/build_uploads.json.
     let upload = |state: &str| {
@@ -224,6 +308,7 @@ fn finds_the_app_and_reads_the_state_of_a_build() {
         json!({ "type": "buildUploads", "id": "U1", "attributes": { "cfBundleShortVersionString": "1.2.3", "cfBundleVersion": "45", "state": state, "platform": "IOS" } })
     };
     let list = format!("{IRIS}/apps/1234/buildUploads?filter%5BcfBundleShortVersionString%5D=1.2.3&filter%5BcfBundleVersion%5D=45");
+    script.push(olympus());
     script.push(("GET", list, body(200, json!({ "data": [upload("COMPLETE")] }))));
     assert_eq!(session.build_uploads(&app, "1.2.3", "45").unwrap()[0].state, BuildState::Complete);
     for (state, expected) in [("FAILED", BuildState::Failed), ("PROCESSING", BuildState::Processing), ("AWAITING_UPLOAD", BuildState::AwaitingUpload), ("NEW", BuildState::Unknown)] {
