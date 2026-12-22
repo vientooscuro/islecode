@@ -103,7 +103,9 @@ jobs:
     name: SAFETY comments${{ github.event_name != 'pull_request' && ' and smoke' || '' }} (macos arm64)
     needs: changes
     if: needs.changes.outputs.rust == 'true' && (github.event_name != 'pull_request' || needs.changes.outputs.macos == 'true')
-    runs-on: macos-26
+    runs-on: macos-15
+    env:
+      DEVELOPER_DIR: /Applications/Xcode_26.3.app/Contents/Developer
     timeout-minutes: 90
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -111,7 +113,7 @@ jobs:
         with:
           upstream-mode: ${{ github.event_name == 'pull_request' && 'source' || 'full' }}
           build-exthost: ${{ github.event_name != 'pull_request' }}
-          rust-cache-job: safety-smoke
+          rust-cache-job: safety-smoke-macos-15
           save-rust-cache: true
       - working-directory: native
         run: cargo clippy --workspace --all-targets --locked -- -D warnings
@@ -158,18 +160,21 @@ jobs:
         run: xvfb-run -a -s '-screen 0 1600x1000x24' cargo test --workspace --locked --no-fail-fast --lib --bins --tests
 
   # Runs on main/dispatch and on PRs touching macOS-specific/Cargo/CI paths; keeps the 5-runner macOS pool uncontended.
-  # app's build.rs renders the Dock icons with Xcode 26's ictool.
+  # macos-26 runners were too scarce: jobs were dropped after 15 minutes in the queue. app's build.rs renders the Dock icons
+  # with Xcode 26's ictool, and macos-15 starts with Xcode 16, so both macOS jobs name Xcode 26.
   test-macos:
     name: test (macos arm64)
     needs: changes
     if: needs.changes.outputs.rust == 'true' && (github.event_name != 'pull_request' || needs.changes.outputs.macos == 'true')
-    runs-on: macos-26
+    runs-on: macos-15
+    env:
+      DEVELOPER_DIR: /Applications/Xcode_26.3.app/Contents/Developer
     timeout-minutes: 120
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
       - uses: ./.github/actions/setup
         with:
-          rust-cache-job: test
+          rust-cache-job: test-macos-15
           upstream-mode: tests
       - name: cargo test
         working-directory: native
