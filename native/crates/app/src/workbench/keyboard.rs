@@ -476,6 +476,8 @@ impl Workbench {
                     "v" if secondary => "editor.action.clipboardPasteAction",
                     "a" if secondary => "editor.action.selectAll",
                     "w" if secondary && quick_input => "quickInput.hide",
+                    // A modal dialog keeps the editor behind it.
+                    "w" if secondary && !self.dialogs.is_empty() => return cx.stop_propagation(),
                     "w" if secondary => "workbench.action.closeActiveEditor",
                     "q" if secondary => "workbench.action.quit",
                     // The system's own, which no command of the app has.

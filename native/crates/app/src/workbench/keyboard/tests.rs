@@ -670,12 +670,15 @@ fn no_keybinding_sees_or_takes_the_keys_of_a_dialogs_password(cx: &mut TestAppCo
     let (workbench, cx, _) = workbench_with(Vec::new(), cx);
     let calls = spy_on_keys(&workbench, cx);
     let button = |label: &str| DialogButton { label: label.into(), detail: None };
+    workbench.update_in(cx, |workbench, window, cx| workbench.open_untitled(None, window, cx));
     let mut answer = workbench.update_in(cx, |workbench, window, cx| {
         let inputs = vec![DialogInput { placeholder: "Password".into(), password: true, value: String::new() }];
         let dialog = CustomDialog { icon: "lock", message: "Log In".into(), detail: None, details: Vec::new(), inputs, checkbox: None, checkbox_checked: false, buttons: vec![button("Log In"), button("Cancel")], cancel: Some(1) };
         workbench.show_input_dialog(dialog, window, cx)
     });
     cx.run_until_parked();
+    cx.simulate_keystrokes(if cfg!(target_os = "macos") { "cmd-w" } else { "ctrl-w" });
+    assert!(workbench.read_with(cx, |workbench, _| workbench.editors.active().is_some()), "the editor behind the dialog stays");
     cx.simulate_input("oh so 5ecret");
     cx.simulate_keystrokes("enter");
     cx.run_until_parked();

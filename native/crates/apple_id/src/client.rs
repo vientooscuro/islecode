@@ -42,7 +42,7 @@ impl Client {
     }
 
     pub(crate) fn send_without_cookies(&self, request: Request) -> Result<Response> {
-        self.transport.send(&request.header("User-Agent", "RSCode")).map_err(|error| match error {
+        self.transport.send(&request.header("User-Agent", "IsleCode")).map_err(|error| match error {
             TransportError::Unreachable => Error::Offline,
             TransportError::Interrupted => Error::Interrupted,
         })
