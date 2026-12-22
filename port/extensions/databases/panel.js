@@ -4,8 +4,11 @@ const api = acquireVsCodeApi();
 const $ = id => document.getElementById(id);
 const labels = { postgres: 'PostgreSQL', mysql: 'MySQL', mariadb: 'MariaDB', mongodb: 'MongoDB', sqlite: 'SQLite', ozma: 'OzmaCRM / DB' };
 const ports = { postgres: 5432, mysql: 3306, mariadb: 3306, mongodb: 27017 };
-const revisions = new Map();
-const replaced = new Map();
+let revisions = new Map();
+let replaced = new Map();
+// What each session looked like when the panel left it, by session id, and what it was sent since.
+const states = new Map(), inbox = new Map();
+let current, roster = { sessions: [], saved: [] }, shownMessage = [], resultsAt = [0, 0];
 const narrow = matchMedia('(max-width:540px)');
 let crm, draftKey, lastPreview, engine, items, index, busy, selectedMode, drafts = new Map();
 let askable, production, result, stats, lastQuery, failure, sort, order, cards, structure, objectView = 'data', inspecting = false, menuAnchor;
@@ -41,9 +44,15 @@ function notice(text) {
 	$('notice').textContent = text || '';
 }
 
+// A message about the current session carries its id, so that a slow one never gets another's.
+function post(type, extra = {}) {
+	api.postMessage({ type, ...current && { session: current }, ...extra });
+}
+
 function setBusy(value) {
 	busy = value;
-	for (const el of document.querySelectorAll('button:not(#disconnect,#toggle,#closeInspector),select,#form input')) el.disabled = value;
+	// Moving to another session never waits for this one.
+	for (const el of document.querySelectorAll('button:not(#disconnect,#toggle,#closeInspector,#switcher,.live,#menu button),select,#form input')) el.disabled = value;
 	$('query').readOnly = value;
 	$('disconnect').textContent = value ? 'Stop & Disconnect' : 'Disconnect';
 	$('connect').textContent = value ? 'Connecting…' : engine === 'sqlite' ? 'Choose File…' : 'Connect';
@@ -54,7 +63,7 @@ function request(type, extra = {}) {
 	if (busy) return;
 	notice('');
 	setBusy(true);
-	api.postMessage({ type, ...extra });
+	post(type, extra);
 }
 
 function choose(key) {
@@ -102,41 +111,67 @@ function closeMenu(focus) {
 	if (focus) menuAnchor.focus();
 }
 
-function openMenu(anchor, entries) {
+// An entry is [title, action, options]; a bare string starts a labelled group.
+function openMenu(anchor, entries, { start = false } = {}) {
 	const menu = $('menu');
 	closeMenu();
 	menuAnchor = anchor;
 	menu.replaceChildren();
-	for (const [title, action] of entries) {
-		button(menu, title, () => {
+	let group = menu;
+	for (const entry of entries) {
+		if (entry === null) {
+			node('hr', '', menu);
+			group = menu;
+			continue;
+		}
+		if (typeof entry === 'string') {
+			group = node('div', '', menu);
+			group.setAttribute('role', 'group');
+			group.setAttribute('aria-label', entry);
+			node('small', entry, group).setAttribute('aria-hidden', 'true');
+			continue;
+		}
+		const [title, action, { checked, detail, production } = {}] = entry;
+		const item = button(group, '', () => {
 			closeMenu(true);
 			action();
-		}).setAttribute('role', 'menuitem');
+		});
+		item.setAttribute('role', checked === undefined ? 'menuitem' : 'menuitemradio');
+		if (checked !== undefined) {
+			item.setAttribute('aria-checked', checked);
+			node('span', checked ? '✓' : '', item).className = 'mark';
+			item.firstChild.setAttribute('aria-hidden', 'true');
+		}
+		node('span', title, item).className = 'label';
+		if (production) node('span', 'Production', item).className = 'badge';
+		if (detail) node('small', detail, item);
 	}
 	menu.hidden = false;
 	anchor.setAttribute('aria-expanded', 'true');
 	const box = anchor.getBoundingClientRect();
-	menu.style.left = Math.max(4, Math.min(box.right - menu.offsetWidth, innerWidth - menu.offsetWidth - 4)) + 'px';
-	menu.style.top = (box.bottom + menu.offsetHeight + 4 > innerHeight ? Math.max(4, box.top - menu.offsetHeight) : box.bottom + 2) + 'px';
-	menu.firstChild.focus();
+	menu.style.left = Math.max(4, Math.min(start ? box.left : box.right - menu.offsetWidth, innerWidth - menu.offsetWidth - 4)) + 'px';
+	menu.style.top = (box.bottom + menu.offsetHeight + 4 > innerHeight && box.top > menu.offsetHeight ? box.top - menu.offsetHeight : box.bottom + 2) + 'px';
+	(menu.querySelector('[aria-checked=true]') ?? menu.querySelector('button')).focus();
 }
 
-function connectionRow(profile) {
-	const row = node('li', '', $('profiles'));
-	const connect = button(row, '', () => request('connect', { id: profile.id }));
-	connect.className = 'connection';
+function connectionRow(profile, list, open) {
+	const row = node('li', '', list);
+	const connect = button(row, '', () => open ? switchTo(profile.id) : request('connect', { id: profile.id }));
+	connect.className = 'connection' + (open ? ' live' : '');
 	const identity = node('span', '', connect);
 	identity.className = 'identity';
 	node('strong', profile.name, identity);
 	node('small', [labels[profile.engine], profile.location].filter(Boolean).join(' · '), identity);
 	icon(connect, engineIcons[profile.engine] ?? 'db');
 	if (profile.production) node('span', 'Production', connect).className = 'badge';
-	const more = button(row, '', () => openMenu(more, [
+	const more = button(row, '', () => openMenu(more, open ? [
+		['Disconnect', () => post('disconnect', { session: profile.id })],
+	] : [
 		['Rename…', () => request('rename', { id: profile.id })],
 		[profile.production ? 'Remove Production Mark' : 'Mark as Production', () => request('production', { id: profile.id })],
 		['Forget…', () => request('forget', { id: profile.id })],
 	]));
-	more.className = 'icon more';
+	more.className = 'icon more' + (open ? ' live' : '');
 	more.title = 'More';
 	more.setAttribute('aria-label', 'More actions for ' + profile.name);
 	more.setAttribute('aria-haspopup', 'menu');
@@ -144,8 +179,38 @@ function connectionRow(profile) {
 	icon(more, 'more');
 }
 
+// Keeps the sessions the host still has, and redraws the lists. A half-filled form stays.
+function setRoster({ sessions = roster.sessions, saved = roster.saved }) {
+	roster = { sessions, saved };
+	const ids = new Set(sessions.map(session => session.id));
+	for (const map of [states, inbox]) for (const id of map.keys()) if (!ids.has(id)) map.delete(id);
+	for (const [section, list, entries, open] of [['open', 'sessions', sessions, true], ['saved', 'profiles', saved, false]]) {
+		$(section).hidden = !entries.length;
+		$(list).replaceChildren();
+		for (const entry of entries) connectionRow(entry, $(list), open);
+	}
+}
+
+function openSwitcher() {
+	const { sessions, saved } = roster;
+	const connect = profile => {
+		notice('');
+		$('connecting').textContent = 'Connecting to ' + profile.name + '…';
+		api.postMessage({ type: 'connect', id: profile.id });
+	};
+	openMenu($('switcher'), [
+		'Connected',
+		...sessions.map(s => [s.name, () => switchTo(s.id), { checked: s.id === current, detail: labels[s.engine], production: s.production }]),
+		...saved.length ? [null, 'Saved', ...saved.map(p => [p.name, () => connect(p), { detail: labels[p.engine], production: p.production }])] : [],
+		null,
+		['New Connection…', () => api.postMessage({ type: 'home', form: true })],
+		['All Connections', () => api.postMessage({ type: 'home' })],
+		['Disconnect', () => post('disconnect')],
+	], { start: true });
+}
+
 function showForm(open) {
-	const saved = !$('saved').hidden;
+	const saved = !$('saved').hidden || !$('open').hidden;
 	$('form').hidden = !open;
 	$('new').hidden = !saved || open;
 	$('new').setAttribute('aria-expanded', open);
@@ -153,25 +218,108 @@ function showForm(open) {
 	$('cancelForm').hidden = !saved;
 }
 
+function fresh() {
+	lastPreview = draftKey = selectedMode = index = lastQuery = structure = undefined;
+	drafts = new Map();
+	revisions = new Map();
+	replaced = new Map();
+	items = [];
+	inspecting = false;
+	$('query').value = $('search').value = $('title').textContent = '';
+	$('objects').replaceChildren();
+	$('paint').replaceChildren();
+}
+
+// Leaves the current session on screen for later.
+function stash() {
+	if (!current) return;
+	states.set(current, {
+		crm, draftKey, lastPreview, engine, items, index, busy, selectedMode, drafts, revisions, replaced, production,
+		result, stats, lastQuery, failure, sort, order, cards, structure, objectView, inspecting, shownMessage,
+		title: $('title').textContent, query: $('query').value, search: $('search').value, filter: $('filter').value,
+		fold: $('layout').classList.contains('fold'), scroll: [$('objects').scrollTop, ...result ? [$('grid').scrollTop, $('grid').scrollLeft] : resultsAt],
+	});
+	current = undefined;
+}
+
+function showWork() {
+	$('home').hidden = true;
+	$('work').hidden = false;
+	$('engine').textContent = labels[engine];
+	$('production').hidden = !production;
+	$('switcher').setAttribute('aria-label', 'Connection ' + $('title').textContent + ', ' + labels[engine] + '. Switch connection');
+}
+
+function modeOptions() {
+	$('mode').replaceChildren();
+	const modes = engine === 'ozma' ? { funql: 'FunQL', sql: 'SQL · Read Only', javascript: 'JavaScript · Check', view: 'View Arguments' }
+		: engine === 'mongodb' ? { filter: 'JSON Filter' } : { sql: 'SQL' };
+	for (const [key, label] of Object.entries(modes)) node('option', label, $('mode')).value = key;
+}
+
+function restore(id) {
+	const state = states.get(id);
+	states.delete(id);
+	closeMenu();
+	clearResults('');
+	fresh();
+	current = id;
+	({ crm, draftKey, lastPreview, engine, items, index, drafts, revisions, replaced, production,
+		lastQuery, structure, objectView, inspecting } = state);
+	$('title').textContent = state.title;
+	$('search').value = state.search;
+	$('layout').classList.toggle('fold', state.fold);
+	showWork();
+	modeOptions();
+	changeMode(state.selectedMode, state.query);
+	renderTree();
+	const { result: kept, stats: timing, failure: hint, sort: by, cards: asCards } = state;
+	if (kept) {
+		result = kept;
+		stats = timing;
+		if (kept.columns.length) grid.show(kept);
+		$('filter').value = state.filter;
+		cards = asCards;
+		if (by || state.filter) {
+			sort = by;
+			order = grid.arrange({ sort, filter: state.filter });
+		}
+		if (cards) renderCards();
+	}
+	failure = hint;
+	message(...state.shownMessage);
+	if (structure) renderStructure();
+	setBusy(state.busy);
+	updateToolbar();
+	$('objects').scrollTop = state.scroll[0];
+	$('grid').scrollTop = state.scroll[1];
+	$('grid').scrollLeft = state.scroll[2];
+	for (const data of inbox.get(id) ?? []) receive(data);
+	inbox.delete(id);
+}
+
+function switchTo(id) {
+	if (id === current) return;
+	$('connecting').textContent = '';
+	notice('');
+	stash();
+	if (!states.has(id)) return post('switch', { session: id });
+	restore(id);
+	post('switch', { cached: true });
+}
+
 function showHome(data) {
+	stash();
 	$('work').hidden = true;
 	$('home').hidden = false;
 	$('form').reset();
-	$('profiles').replaceChildren();
-	$('saved').hidden = !data.profiles.length;
-	for (const profile of data.profiles) connectionRow(profile);
-	showForm(!data.profiles.length || !!data.engine);
-	lastPreview = undefined;
-	drafts.clear();
-	revisions.clear();
-	replaced.clear();
-	items = [];
-	index = undefined;
-	$('objects').replaceChildren();
-	$('paint').replaceChildren();
-	$('query').value = $('title').textContent = '';
+	fresh();
 	clearResults();
+	setRoster({ sessions: data.sessions ?? [], saved: data.profiles });
+	showForm(!(data.profiles.length || data.sessions?.length) || !!data.engine || !!data.form);
 	choose(engines.includes(data.engine) ? data.engine : engines[0]);
+	setBusy(!!data.connecting);
+	if (data.form) $('name').focus();
 }
 
 function renderTree() {
@@ -291,10 +439,11 @@ function updateInspector() {
 }
 
 function copy(text) {
-	api.postMessage({ type: 'copy', text });
+	post('copy', { text });
 }
 
 function message(text, detail, ask) {
+	shownMessage = [text, detail, ask];
 	const box = $('message');
 	box.replaceChildren();
 	if (!text) return;
@@ -408,7 +557,7 @@ function results(data) {
 }
 
 function ask(kind) {
-	api.postMessage({ type: 'ask', text: logic.askDraft({ kind, object: objectName(), query: lastQuery, hint: failure }) });
+	post('ask', { text: logic.askDraft({ kind, object: objectName(), query: lastQuery, hint: failure }) });
 }
 
 function showError(error, hint) {
@@ -447,7 +596,7 @@ function showTab(name) {
 	if (name === 'structure') {
 		if (!structure || structure.error) {
 			structure = undefined;
-			api.postMessage({ type: 'describe', index });
+			post('describe', { index });
 		}
 		renderStructure();
 	} else if (!result && !failure && !busy && ['Table', 'View', 'Entity', 'Collection'].includes(items[index]?.kind)) {
@@ -485,11 +634,37 @@ function applyDraft(draft) {
 	$('query').focus();
 }
 
-window.addEventListener('message', ({ data }) => {
+function receive(data) {
 	// These leave a pending request alone.
 	if (data.type === 'design') { document.body.dataset.isleDesign = data.design; return; }
-	if (data.type === 'copied') { $('stats').textContent = 'Copied'; return; }
 	if (data.type === 'askable') { askable = true; updateToolbar(); return; }
+	if (data.type === 'sessions') {
+		$('connecting').textContent = '';
+		setRoster(data);
+		if (data.notice) notice(data.notice);
+		return;
+	}
+	if (data.type === 'connectError') {
+		$('connecting').textContent = '';
+		notice(data.error);
+		if ($('work').hidden) setBusy(false);
+		return;
+	}
+	if (data.type === 'show') return switchTo(data.session);
+	if (data.type === 'catalog' && data.show) {
+		stash();
+		states.delete(data.session);
+		fresh();
+		current = data.session;
+		$('connecting').textContent = '';
+		notice('');
+	} else if (data.session && data.session !== current) {
+		// For a session that is not on screen: kept until it is.
+		if (!inbox.has(data.session)) inbox.set(data.session, []);
+		inbox.get(data.session).push(data);
+		return;
+	}
+	if (data.type === 'copied') { $('stats').textContent = 'Copied'; return; }
 	if (data.type === 'structure') {
 		if (data.index !== index) return;
 		structure = data;
@@ -514,24 +689,22 @@ window.addEventListener('message', ({ data }) => {
 		production = data.production;
 		structure = undefined;
 		objectView = 'data';
-		$('home').hidden = true;
-		$('work').hidden = false;
 		$('title').textContent = data.name;
-		$('engine').textContent = labels[engine];
-		$('production').hidden = !production;
+		showWork();
+		if (data.sessions) setRoster(data);
 		if (data.initial) {
 			selectedMode = undefined;
 			$('layout').classList.remove('fold');
 			$('search').value = '';
-			$('mode').replaceChildren();
-			const modes = engine === 'ozma' ? { funql: 'FunQL', sql: 'SQL · Read Only', javascript: 'JavaScript · Check', view: 'View Arguments' }
-				: engine === 'mongodb' ? { filter: 'JSON Filter' } : { sql: 'SQL' };
-			for (const [key,label] of Object.entries(modes)) node('option', label, $('mode')).value = key;
+			modeOptions();
 		}
 		changeMode($('mode').value);
 		renderTree();
 		clearResults(items.length ? undefined : 'This database has no objects yet. Run a query to create one, then refresh the catalog.');
 		applyDraft(data.draft);
+		if (data.busy) setBusy(true);
+		for (const queued of inbox.get(current) ?? []) receive(queued);
+		inbox.delete(current);
 	}
 	if (data.type === 'published') {
 		revisions.set(draftKey, data.revision);
@@ -546,7 +719,9 @@ window.addEventListener('message', ({ data }) => {
 	}
 	if (data.type === 'draft') applyDraft(data.draft);
 	if (data.type === 'result') results(data);
-});
+}
+
+window.addEventListener('message', ({ data }) => receive(data));
 
 function run(mode) {
 	const query = $('query');
@@ -562,13 +737,14 @@ function run(mode) {
 $('mode').onchange = () => changeMode($('mode').value);
 $('search').oninput = renderTree;
 $('toggle').onclick = () => $('layout').classList.toggle('fold');
-$('disconnect').onclick = () => api.postMessage({ type: 'disconnect' });
+$('disconnect').onclick = () => post('disconnect');
+$('switcher').onclick = openSwitcher;
 $('refresh').onclick = () => request('catalog');
 function sendDraft(type) {
 	const argumentsText = items[index]?.kind === 'View'
 		? selectedMode === 'view' ? $('query').value : drafts.get(objectKey('view'))
 		: undefined;
-	api.postMessage({ type, index, mode: selectedMode, text: $('query').value, revision: revisions.get(draftKey), argumentsText });
+	post(type, { index, mode: selectedMode, text: $('query').value, revision: revisions.get(draftKey), argumentsText });
 }
 $('editor').onclick = () => sendDraft('editor');
 $('crm').onclick = () => sendDraft('crm');
@@ -633,12 +809,13 @@ $('tabs').onkeydown = event => {
 	$(name === 'data' ? 'tabData' : 'tabStructure').focus();
 };
 $('menu').onkeydown = event => {
-	const entries = [...$('menu').children];
+	const entries = [...$('menu').querySelectorAll('button')];
 	const at = entries.indexOf(document.activeElement);
-	const step = { ArrowDown: 1, ArrowUp: entries.length - 1 }[event.key];
-	if (step) {
+	const next = { ArrowDown: (at + 1) % entries.length, ArrowUp: (at + entries.length - 1) % entries.length,
+		Home: 0, End: entries.length - 1 }[event.key];
+	if (next !== undefined) {
 		event.preventDefault();
-		entries[(at + step) % entries.length].focus();
+		entries[next].focus();
 	} else if (event.key === 'Tab') closeMenu();
 };
 document.addEventListener('pointerdown', event => {
