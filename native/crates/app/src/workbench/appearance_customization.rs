@@ -709,7 +709,7 @@ impl Workbench {
         let preview_icon = self.appearance_editor.draft_icon.as_str().unwrap_or(default_icon);
         let preview_color = self.appearance_editor.draft_color.as_str().map(|id| self.color(id)).unwrap_or_else(|| self.color("foreground"));
         let name_focused = self.appearance_editor.name_focus.as_ref().is_some_and(|focus| focus.is_focused(window));
-        let input_border = if name_focused { self.color("focusBorder") } else { self.theme.color("input.border").unwrap_or_default() };
+        let input_border = self.field_border(name_focused, None, self.theme.color("input.border").unwrap_or_default());
         let placeholder = if self.appearance_editor.same_name {
             localize_key(Some("vs/workbench/contrib/terminal/browser/terminalActions#terminalNamePlaceholder"), "Terminal name")
         } else {
@@ -725,7 +725,7 @@ impl Workbench {
             .items_center()
             .border_1()
             .border_color(input_border)
-            .bg(self.color("input.background"))
+            .bg(self.field_fill(name_focused))
             .child(div().w(px(24.)).h(px(24.)).flex_none().flex().items_center().justify_center().child(self.icon(preview_icon, 16., 16., preview_color)))
             .child(div().flex().flex_1().min_w_0().h_full().pl(px(4.)).pr(px(6.)).child(self.input_text(InputId::AppearanceName, InputLook { password: false, placeholder: Some(placeholder.into_owned()), focused: name_focused }, cx)));
 

@@ -140,6 +140,7 @@ fn write(dir: &File, name: &str, contents: &str, mode: Option<Mode>) -> Option<(
     result
 }
 
+const APPLIED: &str = "Applied in isolated worktree.";
 const OVERSIZED: &str = "Edit blocked: both file versions must fit the 512 KiB review limit.";
 
 fn diff_lines(prefix: char, text: &str) -> String {
@@ -175,6 +176,59 @@ impl Action {
             format!("{verb} {}…", path.chars().take(159).collect::<String>())
         } else {
             format!("{verb} {path}")
+        }
+    }
+
+    /// The action as the feed shows it, once its path passed `approval`.
+    fn step(&self) -> Step {
+        let kind = match self.action.as_str() {
+            "read" => StepKind::Read,
+            "list" => StepKind::List,
+            "search" => StepKind::Search,
+            "create" => StepKind::Create,
+            _ => StepKind::Edit,
+        };
+        let path = if self.path.is_empty() { "." } else { &self.path };
+        let mut step = Step::new(kind, path);
+        match kind {
+            StepKind::Read if self.line().is_some_and(|line| line > 1) => step.title = format!("{path}:{}", self.text),
+            StepKind::Search => step.title = format!("\"{}\" in {path}", self.text.lines().next().unwrap_or_default()),
+            StepKind::Edit | StepKind::Create => {
+                let (old, new) = if kind == StepKind::Create { ("", &self.text) } else { (self.text.as_str(), &self.replacement) };
+                let (text, added, gone) = patch(old, new);
+                step.detail = text;
+                step.note = if gone == 0 { format!("+{added}") } else { format!("+{added} −{gone}") };
+            }
+            _ => {}
+        }
+        if matches!(kind, StepKind::Read | StepKind::Edit | StepKind::Create) {
+            step.path = Some(self.path.clone());
+        }
+        step
+    }
+
+    fn finished(&self, result: Option<&str>) -> Finished {
+        let reads = matches!(self.action.as_str(), "read" | "list" | "search");
+        let count = |one: &str, many: &str| match result.unwrap_or_default().lines().filter(|line| *line != "[truncated]").count() {
+            1 => format!("1 {one}"),
+            lines => format!("{lines} {many}"),
+        };
+        match result {
+            Some(text) if reads || text == APPLIED => Finished {
+                outcome: StepOutcome::Done,
+                note: match self.action.as_str() {
+                    "read" => count("line", "lines"),
+                    "list" => count("item", "items"),
+                    "search" => count("match", "matches"),
+                    _ => String::new(),
+                },
+                output: String::new(),
+            },
+            refused => Finished {
+                outcome: StepOutcome::Failed,
+                note: String::new(),
+                output: refused.unwrap_or("Check the path, the size and the exact text.").to_owned(),
+            },
         }
     }
 
@@ -275,7 +329,7 @@ impl Action {
             }
             write(&dir, name, &new, Some(mode))?;
         }
-        Some("Applied in isolated worktree.".into())
+        Some(APPLIED.into())
     }
 }
 
@@ -327,7 +381,8 @@ fn run_shell(script: &str, path: &Path, root: &File, started: Instant, cancel: &
         .ok_or("Agent request timed out.")?
         .min(Duration::from_secs(120));
     emit(Event::Writing);
-    emit(Event::Step(format!("Shell · {script}")));
+    let title = script.lines().find(|line| !line.trim().is_empty()).unwrap_or_default().trim();
+    emit(Event::Step(Step::new(StepKind::Shell, title).detail(script)));
     emit(Event::Status("Executing Worktree Command".into()));
     let (abort, _) = AbortHandle::new_pair();
     let result = thread::scope(|scope| {
@@ -358,7 +413,11 @@ fn run_shell(script: &str, path: &Path, root: &File, started: Instant, cancel: &
         ),
         Err(error) => (error.code.map_or_else(|| "Command failed".into(), |code| format!("Exit {code}")), error.message),
     };
-    emit(Event::Step(format!("Worktree Command · {status}")));
+    emit(Event::StepDone(Finished {
+        outcome: if status == "Exit 0" { StepOutcome::Done } else { StepOutcome::Failed },
+        note: status.clone(),
+        output: output[output.ceil_char_boundary(output.len().saturating_sub(LIMIT))..].trim().to_owned(),
+    }));
     emit(Event::Status(format!("Worktree Command · {status}")));
     let start = output.ceil_char_boundary(output.len().saturating_sub(LIMIT));
     let omitted = if start == 0 { "" } else { "[Earlier output omitted]\n" };
@@ -398,6 +457,7 @@ pub(super) fn execute(
         } else {
             let (reply, rx) = mpsc::channel();
             emit(Event::Approval {
+                step: action.step(),
                 title: action.title(),
                 detail,
                 reply,
@@ -407,15 +467,15 @@ pub(super) fn execute(
         };
         if allowed {
             if autonomous.is_some() {
-                emit(Event::Step(action.title()));
+                emit(Event::Step(action.step()));
             }
             emit(Event::Status(action.title()));
             if !read_only {
                 emit(Event::Writing);
             }
-            action
-                .perform(root, cancel)
-                .unwrap_or_else(|| "Operation failed. Check path, size and exact text.".into())
+            let result = action.perform(root, cancel);
+            emit(Event::StepDone(action.finished(result.as_deref())));
+            result.unwrap_or_else(|| "Operation failed. Check path, size and exact text.".into())
         } else {
             "Denied by user. Do not retry. Answer now.".into()
         }

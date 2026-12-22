@@ -2,8 +2,9 @@
 //! marked) into the blocks and styled text the views draw.
 
 use std::ops::Range;
+use std::sync::Arc;
 
-use pulldown_cmark::{CodeBlockKind, Event, Options, Parser, Tag, TagEnd};
+use pulldown_cmark::{Alignment, CodeBlockKind, Event, Options, Parser, Tag, TagEnd};
 use serde_json::Value;
 
 #[cfg(test)]
@@ -18,6 +19,16 @@ pub enum Block {
     List { start: Option<u64>, items: Vec<Vec<Block>> },
     Quote(Vec<Block>),
     Rule,
+    /// Only of `parse_answer`: the first row is the header, and every row has as many cells.
+    Table { align: Vec<Align>, rows: Vec<Vec<Inline>> },
+}
+
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum Align {
+    #[default]
+    Start,
+    Center,
+    End,
 }
 
 /// The text of a paragraph or heading with its styled ranges and, with `supportThemeIcons`, its `$(icon)`s.
@@ -27,6 +38,8 @@ pub struct Inline {
     pub spans: Vec<Span>,
     /// The byte offset in `text` each icon sits at, and its codicon id.
     pub icons: Vec<(usize, String)>,
+    /// The icons inside a link: the index in `icons` and the link as a span with an empty range, as an icon has no text.
+    pub icon_links: Vec<(usize, Span)>,
     /// The paragraph is a `history-item-hover-references` section's (scmHistory.ts `toHistoryItemHoverContent`): its
     /// labels as flex items 4px apart, their codicons at scm.css' sizes. The hover sets it, the parse never does.
     pub labels: bool,
@@ -39,8 +52,8 @@ pub struct Span {
     pub italic: bool,
     pub strike: bool,
     pub code: bool,
-    /// The link target, kept only where `isLinkAllowed` lets it through.
-    pub link: Option<String>,
+    /// The link target, kept only where `isLinkAllowed` lets it through. The spans and icons of a link share it.
+    pub link: Option<Arc<str>>,
     /// Which `<a>` of the markdown the span belongs to, counted from 1; 0 outside links.
     pub link_index: usize,
     /// The link has the keyboard focus (`a:focus`); the workbench hover sets it, parsing never does.
@@ -113,6 +126,7 @@ pub fn plain_text(blocks: &[Block]) -> String {
             Block::List { items, .. } => lines.extend(items.iter().map(|item| plain_text(item))),
             Block::Quote(blocks) => lines.push(plain_text(blocks)),
             Block::Rule => {}
+            Block::Table { rows, .. } => lines.extend(rows.iter().map(|row| row.iter().map(|cell| cell.text.as_str()).collect::<Vec<_>>().join(" "))),
         }
     }
     let text = lines.join("\n");
@@ -130,23 +144,30 @@ pub fn plain_text(blocks: &[Block]) -> String {
 /// without it, in a trusted string (its `renderer.html` override keeps those and drops the rest); their text stays in
 /// either case, and other tags render nothing.
 pub fn parse(markdown: &MarkdownString) -> Vec<Block> {
-    parse_blocks(markdown, false)
+    parse_blocks(markdown, false, Options::ENABLE_STRIKETHROUGH)
 }
 
 /// `parse` with each image as the text commentsTreeViewer.ts `getRenderedComment` puts in its place: "Image: {alt}",
 /// or "Image" without alt text.
 pub fn parse_labeling_images(markdown: &MarkdownString) -> Vec<Block> {
-    parse_blocks(markdown, true)
+    parse_blocks(markdown, true, Options::ENABLE_STRIKETHROUGH)
 }
 
-fn parse_blocks(markdown: &MarkdownString, label_images: bool) -> Vec<Block> {
+/// The Markdown of an agent's answer: tables, and task lists whose items start with `☐` or `☑`. Not upstream's, whose
+/// chat is not a part of the port.
+pub fn parse_answer(text: &str) -> Vec<Block> {
+    let markdown = MarkdownString { value: text, is_trusted: &Value::Null, support_theme_icons: false, support_html: false };
+    parse_blocks(&markdown, true, Options::ENABLE_STRIKETHROUGH | Options::ENABLE_TABLES | Options::ENABLE_TASKLISTS)
+}
+
+fn parse_blocks(markdown: &MarkdownString, label_images: bool, options: Options) -> Vec<Block> {
     // preprocessMarkdownString: values that are too long would freeze the UI.
     let value = match markdown.value.char_indices().nth(100_000) {
         Some((end, _)) => format!("{}…", &markdown.value[..end]),
         None => markdown.value.to_owned(),
     };
     let mut builder = Builder { markdown, stack: vec![Container::Root(Vec::new())], styles: Vec::new(), html_spans: Vec::new(), html_span_count: 0, links: 0, image_alt: None, label_images };
-    for event in Parser::new_ext(&value, Options::ENABLE_STRIKETHROUGH) {
+    for event in Parser::new_ext(&value, options) {
         builder.event(event);
     }
     match builder.stack.pop() {
@@ -163,6 +184,8 @@ enum Container {
     List { start: Option<u64>, items: Vec<Vec<Block>> },
     Item(Vec<Block>),
     Quote(Vec<Block>),
+    Table { align: Vec<Align>, rows: Vec<Vec<Inline>> },
+    Cell(Inline),
 }
 
 #[derive(Clone)]
@@ -170,7 +193,7 @@ enum Style {
     Bold,
     Italic,
     Strike,
-    Link(Option<String>, usize),
+    Link(Option<Arc<str>>, usize),
 }
 
 struct Builder<'a, 'b> {
@@ -199,7 +222,8 @@ impl Builder<'_, '_> {
             Event::HardBreak => self.text("\n", false),
             Event::Rule => self.push_block(Block::Rule),
             Event::InlineHtml(html) => self.inline_html(&html),
-            Event::Html(_) | Event::FootnoteReference(_) | Event::TaskListMarker(_) => {}
+            Event::Html(_) | Event::FootnoteReference(_) => {}
+            Event::TaskListMarker(done) => self.text(if done { "\u{2611} " } else { "\u{2610} " }, false),
             Event::InlineMath(text) | Event::DisplayMath(text) => self.text(&text, false),
         }
     }
@@ -218,6 +242,21 @@ impl Builder<'_, '_> {
             Tag::List(start) => Container::List { start, items: Vec::new() },
             Tag::Item => Container::Item(Vec::new()),
             Tag::BlockQuote(_) => Container::Quote(Vec::new()),
+            Tag::Table(align) => {
+                let align = align.iter().map(|align| match align {
+                    Alignment::Center => Align::Center,
+                    Alignment::Right => Align::End,
+                    Alignment::None | Alignment::Left => Align::Start,
+                });
+                Container::Table { align: align.collect(), rows: Vec::new() }
+            }
+            Tag::TableHead | Tag::TableRow => {
+                if let Some(Container::Table { rows, .. }) = self.stack.last_mut() {
+                    rows.push(Vec::new());
+                }
+                return;
+            }
+            Tag::TableCell => Container::Cell(Inline::default()),
             Tag::Strong => return self.styles.push(Style::Bold),
             Tag::Emphasis => return self.styles.push(Style::Italic),
             Tag::Strikethrough => return self.styles.push(Style::Strike),
@@ -244,7 +283,7 @@ impl Builder<'_, '_> {
                     self.text(&label, false);
                 }
             }
-            TagEnd::Paragraph | TagEnd::Heading(_) | TagEnd::CodeBlock | TagEnd::List(_) | TagEnd::Item | TagEnd::BlockQuote(_) => {
+            TagEnd::Paragraph | TagEnd::Heading(_) | TagEnd::CodeBlock | TagEnd::List(_) | TagEnd::Item | TagEnd::BlockQuote(_) | TagEnd::Table | TagEnd::TableCell => {
                 // The browser closes the spans a block leaves open at its end.
                 self.html_spans.clear();
                 let block = match self.stack.pop().expect("an open container") {
@@ -261,6 +300,13 @@ impl Builder<'_, '_> {
                     Container::Item(blocks) => {
                         if let Some(Container::List { items, .. }) = self.stack.last_mut() {
                             items.push(blocks);
+                        }
+                        return;
+                    }
+                    Container::Table { align, rows } => Block::Table { align, rows },
+                    Container::Cell(cell) => {
+                        if let Some(Container::Table { rows, .. }) = self.stack.last_mut() && let Some(row) = rows.last_mut() {
+                            row.push(cell);
                         }
                         return;
                     }
@@ -306,6 +352,8 @@ impl Builder<'_, '_> {
             let offset = last.text.len();
             last.text.push_str(&inline.text);
             last.spans.extend(inline.spans.into_iter().map(|span| Span { range: span.range.start + offset..span.range.end + offset, ..span }));
+            let icons = last.icons.len();
+            last.icon_links.extend(inline.icon_links.into_iter().map(|(icon, span)| (icon + icons, Span { range: span.range.start + offset..span.range.end + offset, ..span })));
             last.icons.extend(inline.icons.into_iter().map(|(at, icon)| (at + offset, icon)));
             return;
         }
@@ -335,7 +383,7 @@ impl Builder<'_, '_> {
             (span.html.inline_block, span.html.border_radius) = (innermost.inline_block, innermost.border_radius);
         }
         let support_icons = self.markdown.support_theme_icons && !code;
-        let Some(Container::Paragraph(inline) | Container::Heading(_, inline)) = self.stack.last_mut() else { return };
+        let Some(Container::Paragraph(inline) | Container::Heading(_, inline) | Container::Cell(inline)) = self.stack.last_mut() else { return };
         let mut rest = text;
         while !rest.is_empty() {
             let (before, icon, after) = match support_icons.then(|| split_icon(rest)).flatten() {
@@ -348,6 +396,10 @@ impl Builder<'_, '_> {
                 inline.spans.push(Span { range: start..inline.text.len(), ..span.clone() });
             }
             if let Some(icon) = icon {
+                if span.link.is_some() {
+                    let at = inline.text.len();
+                    inline.icon_links.push((inline.icons.len(), Span { range: at..at, link: span.link.clone(), link_index: span.link_index, ..Span::default() }));
+                }
                 inline.icons.push((inline.text.len(), icon.to_owned()));
             }
             rest = after;
@@ -371,7 +423,7 @@ impl Builder<'_, '_> {
 
     /// The link checks of `renderMarkdown`: `data:` and `javascript:` links, and `command:` links the string does not
     /// trust, drop to their text.
-    fn allowed_link(&self, href: &str) -> Option<String> {
+    fn allowed_link(&self, href: &str) -> Option<Arc<str>> {
         let lower = href.to_ascii_lowercase();
         if href.is_empty() || lower.starts_with("data:") || lower.contains("javascript:") {
             return None;
@@ -383,7 +435,7 @@ impl Builder<'_, '_> {
                 return None;
             }
         }
-        Some(href.to_owned())
+        Some(href.into())
     }
 }
 

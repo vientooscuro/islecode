@@ -245,10 +245,13 @@ impl Workbench {
             wb.read_with(&app, |wb, _| wb.agent_data_rows(sources)).unwrap_or_default()
         };
         let pick = Pick {
-            title: "Add Data Source",
+            title: "Add Data Source".into(),
             placeholder: "Search databases",
             loading: true,
             decorate: |_, item| item.icon = Some("database".into()),
+            section: |_| None,
+            anchor: Some((super::actions::TOOLS, "agents-context")),
+            question: false,
         };
         self.agent_pick_with(pick, Vec::new(), rows, window, cx, |wb, choice, window, cx| {
             wb.choose_agent_data(choice, window, cx)

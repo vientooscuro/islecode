@@ -6,7 +6,8 @@ use std::sync::LazyLock;
 
 use super::smart_select::pattern_word_at;
 use super::in_place_replace::DEFAULT_WORD_REGEXP;
-use super::Position;
+use super::folding::tracked;
+use super::{Position, TextModel};
 
 #[cfg(test)]
 mod tests;
@@ -55,6 +56,37 @@ impl UnicodeHighlights {
     /// Whether the character reads as Cyrillic text once it is in a comment or a string.
     pub fn is_cyrillic_prose(&self, position: Position) -> bool {
         self.cyrillic_prose.binary_search(&(position.line, position.column)).is_ok()
+    }
+
+    /// The highlights shown at model version `version` moved through the model's edits since, as unicodeHighlighter.ts
+    /// decorations of stickiness `NeverGrowsWhenTypingAtEdges` move; `None` when the log no longer holds those edits.
+    pub fn moved(&self, model: &TextModel, version: u32) -> Option<Self> {
+        let mut ranges = self.ranges.clone();
+        for (start, end, new_end) in model.edits_since(version)? {
+            for (range_start, range_end) in &mut ranges {
+                *range_start = tracked(*range_start, start, end, new_end, false);
+                *range_end = tracked(*range_end, start, end, new_end, true);
+            }
+        }
+        // Their columns move with the character; `binary_search` needs them in order.
+        let (mut cyrillic_lookalikes, mut cyrillic_prose) = (self.cyrillic_lookalikes.clone(), self.cyrillic_prose.clone());
+        for (start, end, new_end) in model.edits_since(version)? {
+            for at in cyrillic_lookalikes.iter_mut().chain(&mut cyrillic_prose) {
+                let moved = tracked(Position::new(at.0, at.1), start, end, new_end, false);
+                *at = (moved.line, moved.column);
+            }
+        }
+        cyrillic_lookalikes.sort_unstable();
+        cyrillic_prose.sort_unstable();
+        Some(UnicodeHighlights {
+            ranges,
+            cyrillic_lookalikes,
+            cyrillic_prose,
+            has_more: self.has_more,
+            ambiguous_character_count: self.ambiguous_character_count,
+            invisible_character_count: self.invisible_character_count,
+            non_basic_ascii_character_count: self.non_basic_ascii_character_count,
+        })
     }
 }
 

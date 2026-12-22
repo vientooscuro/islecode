@@ -256,7 +256,7 @@ pub(super) fn execute(action: &Action, sources: &[Source], project: bool, starte
     let request = match parsed {
         Ok(request) => request,
         Err(reason) => {
-            emit(Event::Step(format!("Blocked · {reason}")));
+            emit(Event::Step(Step::new(StepKind::Data, "Request Blocked").failed(reason.clone())));
             return Ok(reason);
         }
     };
@@ -592,6 +592,7 @@ mod tests {
             resume_origin: None,
             provider: Provider::Claude,
             session_key: String::new(),
+            effort: None,
             model: None,
             prompt: "How many orders?".into(),
             persist: false,
@@ -669,8 +670,11 @@ mod tests {
                 Ok(Turn {
                     reply: replies[prompts.len() - 1].to_string(),
                     session: None,
-                    input: 1,
-                    output: 1,
+                    usage: Usage {
+                        input: 1,
+                        output: 1,
+                        thinking: 0,
+                    },
                 })
             },
             |action, emit| execute(action, &request.sources, false, Instant::now(), &cancel, emit),

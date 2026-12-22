@@ -22,7 +22,11 @@ mod data;
 pub(super) use data::{DataRequest, Input, Presentation, Project, Query, Source, ViewKind, check as check_query, hidden, nested_words};
 mod sql;
 pub(super) use sql::{Line as QueryLine, lines as query_lines};
+mod step;
+pub(super) use step::{Finished, Outcome as StepOutcome, Step, StepKind, Usage, patch};
 mod steps;
+mod catalog;
+pub(super) use catalog::{Generation, Model, model_name, models, valid_effort};
 #[cfg(unix)]
 mod tools;
 #[cfg(unix)]
@@ -35,6 +39,8 @@ pub(super) struct Request {
     pub autonomous: bool,
     pub prompt: String,
     pub model: Option<String>,
+    /// How long the model thinks, one of the levels its catalog names.
+    pub effort: Option<String>,
     pub resume: Option<String>,
     pub resume_origin: Option<Origin>,
     pub persist: bool,
@@ -54,8 +60,17 @@ pub(super) enum Event {
     SharedId(String),
     Text(String),
     Status(String),
-    Step(String),
+    /// The provider starts its next answer: what came before has ended.
+    Round,
+    Thinking {
+        text: String,
+        tokens: u64,
+    },
+    Step(Step),
+    /// The end of the last step.
+    StepDone(Finished),
     Approval {
+        step: Step,
         read_only: bool,
         title: String,
         detail: String,
@@ -66,10 +81,7 @@ pub(super) enum Event {
         request: DataRequest,
         reply: mpsc::Sender<String>,
     },
-    Usage {
-        input: u64,
-        output: u64,
-    },
+    Usage(Usage),
     Model(String),
     /// The next step may write to the worktree. The handler runs before the write does.
     Writing,
@@ -84,6 +96,7 @@ pub(super) enum Provider {
 
 const MAX_LINE: usize = 2 * 1024 * 1024;
 const MAX_REPLY: usize = 512 * 1024;
+const MAX_THOUGHT: usize = 256 * 1024;
 const TIMEOUT: Duration = Duration::from_secs(600);
 
 #[derive(Clone, Default, PartialEq, Eq)]
@@ -291,62 +304,6 @@ impl Drop for Running {
     }
 }
 
-pub(super) fn models(provider: Provider, cli: Cli) -> Result<Vec<String>, String> {
-    if provider == Provider::Claude {
-        return Ok(["sonnet", "opus", "haiku"].map(str::to_string).into());
-    }
-    // The CLI's bundled catalog avoids contacting the account or starting an app-server with user connectors.
-    let mut nonce = [0; 16];
-    getrandom::fill(&mut nonce).map_err(|e| e.to_string())?;
-    let scratch = Scratch::new(&format!("{:032x}", u128::from_ne_bytes(nonce)))?;
-    let mut child = Running(
-        cli_command(&provider.executable(&cli)?.0)
-            .current_dir(&scratch.0)
-            .args(["debug", "models", "--bundled"])
-            .stdin(Stdio::null())
-            .spawn()
-            .map_err(|e| e.to_string())?,
-        false,
-    );
-    let output = child.0.stdout.take().unwrap();
-    let (tx, rx) = mpsc::channel();
-    thread::Builder::new()
-        .spawn(move || {
-            let mut bytes = Vec::new();
-            let _ = tx.send(output.take(8 * 1024 * 1024).read_to_end(&mut bytes).map(|_| bytes));
-        })
-        .map_err(|e| e.to_string())?;
-    let deadline = Instant::now() + Duration::from_secs(5);
-    let bytes = rx
-        .recv_timeout(Duration::from_secs(5))
-        .map_err(|_| "Model catalog unavailable.")?
-        .map_err(|e| e.to_string())?;
-    while Instant::now() < deadline {
-        if let Some(status) = child.0.try_wait().map_err(|e| e.to_string())? {
-            child.1 = true;
-            if !status.success() {
-                break;
-            }
-            let catalog: Value = serde_json::from_slice(&bytes).map_err(|_| "Invalid model catalog.")?;
-            let mut models = Vec::new();
-            for model in catalog["models"].as_array().into_iter().flatten() {
-                if model["visibility"] == "list"
-                    && let Some(slug) = model["slug"].as_str().filter(|s| valid_model(s))
-                    && !models.iter().any(|m| m == slug)
-                {
-                    models.push(slug.to_owned());
-                }
-            }
-            if !models.is_empty() {
-                return Ok(models);
-            }
-            break;
-        }
-        thread::sleep(Duration::from_millis(20));
-    }
-    Err("Model catalog unavailable. Use the CLI default or enter a model.".into())
-}
-
 pub(super) fn valid_model(model: &str) -> bool {
     model.len() <= 128 && model.starts_with(|c: char| c.is_ascii_alphanumeric()) && model.bytes().all(|b| b.is_ascii_alphanumeric() || b"._-:/[]".contains(&b))
 }
@@ -389,7 +346,12 @@ fn command(launch: &Launch<'_>, resume: Option<&str>, images: bool) -> Result<Co
                 "--json",
                 "-c",
                 "web_search=\"disabled\"",
+                "-c",
+                "model_reasoning_summary=\"auto\"",
             ]);
+            if let Some(effort) = &request.effort {
+                cmd.arg("-c").arg(format!("model_reasoning_effort=\"{effort}\""));
+            }
             for feature in [
                 "hooks",
                 "shell_tool",
@@ -440,7 +402,13 @@ fn command(launch: &Launch<'_>, resume: Option<&str>, images: bool) -> Result<Co
                 "stream-json",
                 "--verbose",
                 "--include-partial-messages",
+                // A setting and not `--thinking-display`: an older CLI skips a key it does not know and refuses such a flag.
+                "--settings",
+                r#"{"showThinkingSummaries":true}"#,
             ]);
+            if let Some(effort) = &request.effort {
+                cmd.args(["--effort", effort]);
+            }
             if images {
                 cmd.args(["--input-format", "stream-json"]);
             }
@@ -489,8 +457,7 @@ fn response_schema(request: &Request) -> String {
 struct Turn {
     reply: String,
     session: Option<String>,
-    input: u64,
-    output: u64,
+    usage: Usage,
 }
 
 fn turn(launch: &Launch<'_>, prompt: String, resume: Option<&str>, cancel: &AtomicBool, emit: &mut impl FnMut(Event)) -> Result<Turn, String> {
@@ -514,6 +481,7 @@ fn turn(launch: &Launch<'_>, prompt: String, resume: Option<&str>, cancel: &Atom
             .map_err(|e| format!("Could not start {provider:?}: {e}"))?,
         false,
     );
+    emit(Event::Round);
     emit(Event::Status("Waiting for response…".into()));
     if cancel.load(Ordering::Acquire) {
         return Err("Stopped".into());
@@ -555,11 +523,11 @@ fn turn(launch: &Launch<'_>, prompt: String, resume: Option<&str>, cancel: &Atom
     let mut turn = Turn {
         reply: String::new(),
         session: None,
-        input: 0,
-        output: 0,
+        usage: Usage::default(),
     };
     let mut completed = false;
     let mut bytes = 0;
+    let mut thought = 0;
     let tick = Duration::from_millis(50);
     let failed = || format!("{provider:?} request failed. Check the CLI version and sign-in status.");
     loop {
@@ -605,8 +573,7 @@ fn turn(launch: &Launch<'_>, prompt: String, resume: Option<&str>, cancel: &Atom
                 if (provider == Provider::Codex && kind == "turn.completed") || (provider == Provider::Claude && kind == "result" && event["is_error"] == false)
                 {
                     completed = true;
-                    turn.input = event["usage"]["input_tokens"].as_u64().unwrap_or_default();
-                    turn.output = event["usage"]["output_tokens"].as_u64().unwrap_or_default();
+                    turn.usage = step::usage(provider, &event["usage"]);
                     if structured && provider == Provider::Claude {
                         turn.reply = event["structured_output"].to_string();
                         if turn.reply.len() > MAX_REPLY {
@@ -614,16 +581,27 @@ fn turn(launch: &Launch<'_>, prompt: String, resume: Option<&str>, cancel: &Atom
                         }
                     }
                 }
+                if let Some(part) = step::thinking(provider, &event) {
+                    thought += part.text.len();
+                    let text = if thought <= MAX_THOUGHT { part.text } else { "" };
+                    emit(Event::Thinking {
+                        text: text.to_owned(),
+                        tokens: part.tokens,
+                    });
+                }
                 if let Some(text) = delta(provider, &event, bytes > 0).map_err(|_| failed())?.filter(|s| !s.is_empty()) {
                     bytes += text.len();
                     if bytes > MAX_REPLY {
                         return Err("Reply exceeds 512 KiB.".into());
                     }
                     if !structured {
-                        if bytes == text.len() {
+                        let first = bytes == text.len();
+                        if first {
                             emit(Event::Status("Receiving response…".into()));
                         }
-                        emit(Event::Text(text.to_owned()));
+                        // Codex sends whole messages, Claude Code parts of one.
+                        let gap = if first || provider == Provider::Claude { "" } else { "\n\n" };
+                        emit(Event::Text(format!("{gap}{text}")));
                     } else if provider == Provider::Codex {
                         turn.reply = text.to_owned();
                     }
@@ -672,6 +650,9 @@ pub(super) fn run(mut request: Request, cancel: Arc<AtomicBool>, mut emit: impl 
         }
         emit(Event::Model(model.clone()));
     }
+    if request.effort.as_deref().is_some_and(|effort| !valid_effort(effort)) {
+        return Err("Invalid reasoning effort.".into());
+    }
     let (binary, origin) = request.provider.executable(&request.cli)?;
     request.bind_origin(&origin)?;
     emit(Event::CliOrigin(origin));
@@ -689,10 +670,7 @@ pub(super) fn run(mut request: Request, cancel: Arc<AtomicBool>, mut emit: impl 
         return steps::run(&launch, &cancel, &mut emit);
     }
     let result = turn(&launch, request.prompt.clone(), request.resume.as_deref(), &cancel, &mut emit)?;
-    emit(Event::Usage {
-        input: result.input,
-        output: result.output,
-    });
+    emit(Event::Usage(result.usage));
     Ok(result.session.filter(|_| request.persist))
 }
 
@@ -718,6 +696,7 @@ mod tests {
             persist: true,
             session_key: key,
             model: None,
+            effort: None,
             shared_root: None,
             worktree: None,
             replay: Some("local context".into()),
@@ -780,6 +759,7 @@ mod tests {
                 persist: false,
                 session_key: key.clone(),
                 model: None,
+                effort: None,
                 shared_root: Some(project.0.clone()),
                 worktree: None,
                 replay: Some("old messages".into()),
@@ -827,6 +807,7 @@ mod tests {
             persist: true,
             session_key: "unused".into(),
             model: None,
+            effort: None,
             shared_root: None,
             worktree: None,
             replay: Some("local transcript".into()),
@@ -887,6 +868,7 @@ fn live_cancellation_stops_both_provider_processes() {
             provider,
             session_key: key.clone(),
             model: None,
+            effort: None,
             prompt: "unused".into(),
             persist: false,
             resume: None,

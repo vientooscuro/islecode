@@ -455,3 +455,19 @@ test('port/product.json pins every extension on every target a package is built 
 		}
 	}
 });
+
+test('a package without a file its manifest names is fetched again when in place, and refused when the VSIX lacks it', () => {
+	const manifest = JSON.stringify({ version: '1.0.0', main: './src/extension' });
+	const whole = checkout([{ name: 'a.b', version: '1.0.0' }], { 'package.json': manifest, 'src/extension.js': '' });
+	expect(whole.fetch('linux-x64').exitCode).toBe(0);
+	// As an extraction that dropped the subfolders left it (rscode#1187).
+	rmSync(join(whole.out, 'a.b/src'), { recursive: true });
+	expect(whole.fetch('linux-x64').exitCode).toBe(0);
+	expect(existsSync(join(whole.out, 'a.b/src/extension.js'))).toBe(true);
+	whole.remove();
+
+	const partial = checkout([{ name: 'a.b', version: '1.0.0' }], { 'package.json': manifest });
+	const run = partial.fetch('linux-x64');
+	expect([run.exitCode === 0, run.stderr.toString()]).toEqual([false, expect.stringContaining('a.b 1.0.0: package.json names ./src/extension, which the VSIX does not hold')]);
+	partial.remove();
+});
