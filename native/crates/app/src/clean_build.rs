@@ -4,6 +4,8 @@
 use std::collections::HashSet;
 use std::fs::{self, DirEntry};
 use std::path::{Component, Path, PathBuf};
+use std::process::Command;
+use std::time::Duration;
 
 use crate::git_command::{GitCommand, GitError, GitRunner};
 
@@ -17,6 +19,19 @@ const ZIG: &[&str] = &["zig-out", ".zig-cache"];
 /// Where CMake's own build folders usually nest, such as `out/build/debug`.
 const CMAKE_PARENTS: &[&str] = &["build", "builds", "_build", "out"];
 const WALK_LIMIT: usize = 200_000;
+/// Where the tools write, by the program that empties it.
+const OUTPUT: &[(&str, &[&str])] = &[
+    ("swift", &[".build"]),
+    ("gradle", &["build"]),
+    ("gradlew", &["build"]),
+    ("mvn", &["target"]),
+    ("mvnw", &["target"]),
+    ("dotnet", &["bin", "obj"]),
+    ("flutter", &["build", ".dart_tool"]),
+    ("mix", &["_build"]),
+];
+const CARGO: &str = "cargo";
+const CARGO_TIMEOUT: Duration = Duration::from_secs(30);
 
 /// A tool's own clean. The words are safe for a shell: `command` refuses any other.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -24,6 +39,10 @@ pub struct CleanCommand {
     pub program: String,
     pub args: Vec<String>,
     pub folder: PathBuf,
+    /// The folders its arguments pin it to, by their real paths.
+    deletes: Vec<PathBuf>,
+    /// The ones of them that are not the project's own `target`: the user is asked first.
+    pub asks: Vec<PathBuf>,
 }
 
 impl CleanCommand {
@@ -55,6 +74,7 @@ enum Removable {
 /// The plan of the nearest project above `file` inside `root`, or of `root` without a file.
 pub fn plan(root: &Path, file: Option<&Path>, git: &str) -> Option<Plan> {
     let mut plan = levels(root, file).iter().rev().find_map(|folder| detect(root, folder))?;
+    check_commands(root, &mut plan);
     let (remove, kept) = removable(&plan.folder, &plan.kinds, git);
     plan.remove = remove;
     plan.kept.extend(kept);
@@ -113,14 +133,14 @@ fn detect(root: &Path, folder: &Path) -> Option<Plan> {
         found = true;
         match args.iter().find(|word| !is_safe(word)) {
             Some(word) => plan.kept.push(format!("{word}: its name cannot be passed to {program} safely")),
-            None => plan.commands.push(CleanCommand { program: program.into(), args: args.iter().map(|word| (*word).to_owned()).collect(), folder: folder.to_path_buf() }),
+            None => plan.commands.push(CleanCommand { program: program.into(), args: args.iter().map(|word| (*word).to_owned()).collect(), folder: folder.to_path_buf(), deletes: Vec::new(), asks: Vec::new() }),
         }
     };
     if has(&["Package.swift"]) {
         run("swift", &["package", "clean"]);
     }
     if has(&["Cargo.toml"]) {
-        run("cargo", &["clean"]);
+        run(CARGO, &["clean"]);
     }
     if has(&["build.gradle", "build.gradle.kts", "settings.gradle", "settings.gradle.kts"]) {
         run(&wrapper(root, folder, "gradlew", "gradlew.bat").unwrap_or_else(|| "gradle".into()), &["clean"]);
@@ -181,6 +201,98 @@ fn detect(root: &Path, folder: &Path) -> Option<Plan> {
     (found || !plan.xcode.is_empty() || !plan.kinds.is_empty()).then_some(plan)
 }
 
+/// Takes out the commands that would delete elsewhere, and pins `cargo clean` to the folders it was checked with.
+fn check_commands(root: &Path, plan: &mut Plan) {
+    let folder = plan.folder.clone();
+    // The folder of a task goes through `${...}`, which would name another one.
+    if folder.to_string_lossy().contains("${") {
+        plan.kept.extend(plan.commands.drain(..).map(|command| format!("{}: the path of its folder has \"${{\", which a task reads as a variable", command.line())));
+        return;
+    }
+    let commands = std::mem::take(&mut plan.commands);
+    for mut command in commands {
+        let refused = match command.program.as_str() {
+            CARGO => pin_cargo(root, &mut command).err(),
+            program => linked_output(program, &folder),
+        };
+        match refused {
+            Some(reason) => plan.kept.push(format!("{}: {reason}", command.line())),
+            None => plan.commands.push(command),
+        }
+    }
+}
+
+/// An output folder of the project, or of a module right below it, that is a link: the tool would empty its target.
+fn linked_output(program: &str, folder: &Path) -> Option<String> {
+    let name = program.rsplit(['/', '\\']).next().unwrap_or(program);
+    let name = name.strip_suffix(".bat").or_else(|| name.strip_suffix(".cmd")).unwrap_or(name);
+    let (_, outputs) = OUTPUT.iter().find(|(program, _)| *program == name)?;
+    let modules = entries(folder).1.into_iter().map(|module| folder.join(module));
+    let link = std::iter::once(folder.to_path_buf()).chain(modules).flat_map(|module| outputs.iter().map(move |output| module.join(output))).find(|output| fs::symlink_metadata(output).is_ok_and(|metadata| !metadata.is_dir() && !metadata.is_file()))?;
+    let target = fs::read_link(&link).map(|target| format!(" to {}", target.display())).unwrap_or_default();
+    Some(format!("{} is a link{target}", link.strip_prefix(folder).unwrap_or(&link).display()))
+}
+
+/// Asks cargo for its folders and gives them to the clean as arguments, which win over every configuration file and
+/// variable: the terminal can have others than this process. The question builds nothing and asks no registry.
+fn pin_cargo(root: &Path, command: &mut CleanCommand) -> Result<(), String> {
+    let unknown = |reason: String| format!("cargo did not say which folder it would delete: {reason}");
+    let mut question = Command::new(CARGO);
+    // A toolchain of the project that is not installed is not installed for this either.
+    question.args(["metadata", "--no-deps", "--offline", "--format-version", "1"]).current_dir(&command.folder).env("RUSTUP_AUTO_INSTALL", "0");
+    let (output, _) = crate::git_command::run_to_end(question, "cargo metadata", Vec::new(), Some(CARGO_TIMEOUT), 64 * 1024 * 1024).map_err(|error| unknown(error.message))?;
+    let metadata: serde_json::Value = serde_json::from_slice(&output).map_err(|error| unknown(error.to_string()))?;
+    let path = |key: &str| metadata[key].as_str().map(|path| real(Path::new(path)));
+    let (Some(target), Some(project)) = (path("target_directory"), path("workspace_root")) else { return Err(unknown("its answer has no target_directory".into())) };
+    let own = project.join("target");
+    // A link does not compare equal: `target` is its real path by now.
+    let asks = |folder: &Path| *folder != own || !project.starts_with(real(root)) || !is_folder_or_missing(&own);
+    command.args.extend(["--target-dir".to_owned(), shell_path(&target)?]);
+    // An older cargo has no folder of its own for the intermediate files.
+    if let Some(build) = path("build_directory") {
+        if cfg!(unix) {
+            // The quotes inside are TOML's. A task leaves an argument alone that is quoted already.
+            command.args.extend(["--config".to_owned(), format!("'build.build-dir=\"{}\"'", shell_path(&build)?)]);
+        } else if build != target {
+            return Err(format!("its build directory {} cannot be passed to it", build.display()));
+        }
+        if build != target {
+            command.deletes.push(build);
+        }
+    }
+    command.deletes.insert(0, target);
+    command.asks = command.deletes.iter().filter(|folder| asks(folder)).cloned().collect();
+    Ok(())
+}
+
+/// The path without links. What does not exist yet is named below its real parent.
+fn real(path: &Path) -> PathBuf {
+    let real = fs::canonicalize(path).ok().or_else(|| Some(real(path.parent()?).join(path.file_name()?))).unwrap_or_else(|| path.to_path_buf());
+    match real.to_str().and_then(|real| real.strip_prefix(r"\\?\")) {
+        // Windows writes a canonical path in a form that tools do not take.
+        Some(plain) if cfg!(windows) => plain.into(),
+        _ => real,
+    }
+}
+
+fn is_folder_or_missing(path: &Path) -> bool {
+    match fs::symlink_metadata(path) {
+        Ok(metadata) => metadata.is_dir(),
+        Err(error) => error.kind() == std::io::ErrorKind::NotFound,
+    }
+}
+
+fn shell_path(path: &Path) -> Result<String, String> {
+    let safe = |text: &&str| is_safe(&if cfg!(windows) { text.replace([':', '\\'], "/") } else { (*text).to_owned() });
+    path.to_str().filter(safe).map(str::to_owned).ok_or_else(|| format!("the path of {} cannot be passed to it safely", path.display()))
+}
+
+/// What changed since the plan, right before the command runs.
+pub fn changed(command: &CleanCommand) -> Option<String> {
+    let moved = command.deletes.iter().find(|folder| real(folder) != **folder || !is_folder_or_missing(folder));
+    moved.map(|folder| format!("{} changed meanwhile", folder.display())).or_else(|| linked_output(&command.program, &command.folder))
+}
+
 /// A name out of the project goes to a shell and through `${...}` of tasks: only plain characters may.
 fn is_safe(word: &str) -> bool {
     let option = matches!(word, "--build" | "--target" | "-t");
@@ -238,7 +350,7 @@ fn removable(folder: &Path, kinds: &[Removable], git: &str) -> (Vec<PathBuf>, Ve
     }
     let git = GitRunner::new(git, folder, Default::default());
     let (mut remove, mut kept) = (Vec::new(), Vec::new());
-    let versioned = match git.run(&GitCommand::query(["rev-parse", "--is-inside-work-tree"])) {
+    let versioned = match git.run(&query(["rev-parse", "--is-inside-work-tree"])) {
         Ok(answer) => answer.starts_with(b"true"),
         Err(error) if error.message.contains("not a git repository") => false,
         Err(error) => return (remove, vec![format!("Git could not tell what is build output: {}", error.message)]),
@@ -299,8 +411,13 @@ fn removable(folder: &Path, kinds: &[Removable], git: &str) -> (Vec<PathBuf>, Ve
     (remove, kept)
 }
 
+/// git runs a program the repository names in `core.fsmonitor` to list its files.
+fn query<S: Into<String>>(args: impl IntoIterator<Item = S>) -> GitCommand {
+    GitCommand::query(["-c", "core.fsmonitor=false"].map(String::from).into_iter().chain(args.into_iter().map(Into::into)))
+}
+
 fn is_ignored(git: &GitRunner, name: &str) -> Result<bool, GitError> {
-    match git.run(&GitCommand::query(["check-ignore", "-q", "--", name])) {
+    match git.run(&query(["check-ignore", "-q", "--", name])) {
         Ok(_) => Ok(true),
         Err(error) if error.code == Some(1) => Ok(false),
         Err(error) => Err(error),
@@ -309,7 +426,7 @@ fn is_ignored(git: &GitRunner, name: &str) -> Result<bool, GitError> {
 
 fn list(git: &GitRunner, args: &[&str], paths: impl Iterator<Item = String>) -> Result<Vec<String>, GitError> {
     let args = ["ls-files", "-z", "--exclude-standard"].into_iter().chain(args.iter().copied()).map(str::to_owned).chain(["--".to_owned()]).chain(paths);
-    let output = git.run(&GitCommand::query(args))?;
+    let output = git.run(&query(args))?;
     Ok(output.split(|byte| *byte == 0).filter(|path| !path.is_empty()).map(|path| String::from_utf8_lossy(path).into_owned()).collect())
 }
 

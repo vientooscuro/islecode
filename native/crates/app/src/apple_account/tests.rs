@@ -97,6 +97,8 @@ impl Transport for Apple {
 pub(crate) struct Memory {
     pub(crate) saved: Arc<Mutex<Option<String>>>,
     pub(crate) broken: Arc<AtomicBool>,
+    /// Runs before the next write.
+    pub(crate) meanwhile: Arc<Mutex<Option<Box<dyn FnOnce() + Send>>>>,
 }
 
 impl Memory {
@@ -111,7 +113,7 @@ impl Memory {
             { "id": 99, "name": "Other Team", "public_id": null, "selected": false, "roles": [] },
         ]);
         let saved = json!({ "version": 1, "account": { "name": "Dev Example", "email": "dev@example.com", "teams": teams }, "cookies": [] });
-        Memory { saved: Arc::new(Mutex::new(Some(saved.to_string()))), broken: Arc::default() }
+        Memory { saved: Arc::new(Mutex::new(Some(saved.to_string()))), broken: Arc::default(), meanwhile: Arc::default() }
     }
 }
 
@@ -148,6 +150,9 @@ impl Vault for Memory {
     }
 
     fn write(&self, session: &Secret) -> Result<(), String> {
+        if let Some(meanwhile) = self.meanwhile.lock().unwrap().take() {
+            meanwhile();
+        }
         self.check()?;
         *self.saved.lock().unwrap() = Some(session.expose().to_owned());
         Ok(())
@@ -344,19 +349,27 @@ fn the_keychain_keeps_and_forgets_a_session() {
     keychain.delete().unwrap();
 }
 
+/// Once a cancel took back the state, no late answer brings it on again; once somebody is signed in, no cancel does.
 #[test]
-fn the_profile_keeps_who_and_nothing_of_the_session() {
-    let (_, account) = account(&Memory::with_session(&["ADMIN"]));
-    let state = account.load().unwrap();
-    let mut storage = Storage::in_memory();
-    remember(&mut storage, &state);
-    remember(&mut storage, &State::SigningIn);
-    let State::SignedIn(signed_in) = &state else { panic!("{state:?}") };
-    assert_eq!(remembered(&storage).as_ref(), Some(&**signed_in));
-    assert!(!storage.get(STORAGE_KEY).unwrap().contains("cookie"));
-    remember(&mut storage, &State::SignedOut);
-    assert!(remembered(&storage).is_none());
-    assert!(!format!("{state:?}").contains("Example"));
+fn a_cancel_and_an_answer_never_both_win() {
+    let memory = Memory::default();
+    let (apple, account) = account(&memory);
+    apple.password_check(200, json!({}));
+    apple.session(&[]);
+    let other = account.clone();
+    // The answer is there and the session on its way to the Keychain.
+    *memory.meanwhile.lock().unwrap() = Some(Box::new(move || {
+        other.cancel_sign_in();
+        assert_eq!(name(&other.state()), "SignedIn(..)", "a cancel that comes too late takes nothing back");
+    }));
+    assert_eq!((account.sign_in("dev@example.com", password()), name(&account.state())), (Ok(()), "SignedIn(..)".into()));
+
+    let (_, account) = self::account(&Memory::default());
+    account.shared().publish(State::SigningIn);
+    let attempt = account.shared().attempt;
+    account.cancel_sign_in();
+    let state = account.state();
+    assert_eq!((account.advance(attempt, State::SigningIn), account.state()), (Err(Failure::Canceled), state));
 }
 
 /// Without a window, before the state was read, for an expired session, and when Apple does not answer.

@@ -805,8 +805,15 @@ impl Workbench {
         }
     }
 
-    pub(super) fn password_focused(&self, window: &Window) -> bool {
-        self.focused_input(window).is_some_and(|id| self.is_password_input(id))
+    /// Whether the keys go to a password or to a sign-in code: no keybinding, log or command of an extension gets them.
+    pub(super) fn keys_are_private(&self, window: &Window) -> bool {
+        self.focused_input(window).is_some_and(|id| {
+            #[cfg(target_os = "macos")]
+            if id == InputId::Account(super::settings_editor_view::AccountField::Code) {
+                return true;
+            }
+            self.is_password_input(id)
+        })
     }
 
     /// Any input element in an IME composition: the IME owns the keys.

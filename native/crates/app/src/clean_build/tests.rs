@@ -31,7 +31,7 @@ impl Folder {
     /// The commands of the plan for `file`, each with its folder inside the workspace.
     fn commands(&self, file: &str) -> Vec<(String, String)> {
         let plan = self.plan(file).unwrap();
-        plan.commands.iter().map(|command| (command.folder.strip_prefix(&self.0).unwrap().to_str().unwrap().replace('\\', "/"), command.line())).collect()
+        plan.commands.iter().map(|command| (command.folder.strip_prefix(&self.0).unwrap().to_str().unwrap().replace('\\', "/"), short(command))).collect()
     }
 
     fn removed(&self, plan: &Plan) -> Vec<String> {
@@ -39,11 +39,19 @@ impl Folder {
     }
 }
 
+/// The line of a command without the folders it is pinned to.
+fn short(command: &CleanCommand) -> String {
+    command.line().split(" --target-dir").next().unwrap().to_owned()
+}
+
 impl Drop for Folder {
     fn drop(&mut self) {
         let _ = fs::remove_dir_all(&self.0);
     }
 }
+
+/// `cargo metadata` reads it, so it has to be whole.
+const CARGO_TOML: &str = "[package]\nname = \"sample\"\nversion = \"0.1.0\"\n[lib]\npath = \"lib.rs\"\n[workspace]\n";
 
 fn command(folder: &str, line: &str) -> (String, String) {
     (folder.into(), line.into())
@@ -53,7 +61,7 @@ fn command(folder: &str, line: &str) -> (String, String) {
 fn each_marker_has_its_tools_clean() {
     let gradle = if cfg!(windows) { "gradlew.bat" } else { "gradlew" };
     for (marker, text, expected) in [
-        ("Cargo.toml", "", "cargo clean"),
+        ("Cargo.toml", CARGO_TOML, "cargo clean"),
         ("Package.swift", "", "swift package clean"),
         ("build.gradle", "", "gradle clean"),
         ("settings.gradle.kts", "", "gradle clean"),
@@ -79,7 +87,7 @@ fn each_marker_has_its_tools_clean() {
 fn markers_without_a_clean_are_passed_over() {
     for (marker, text) in [("Makefile", "all:\n\ttrue\n"), ("pubspec.yaml", "name: plain_dart\n"), ("CMakeLists.txt", "project(x)\n"), ("notes.txt", "")] {
         let folder = Folder::new("passed");
-        folder.write("Cargo.toml", "").write(&format!("sub/{marker}"), text).write("sub/a.txt", "");
+        folder.write("Cargo.toml", CARGO_TOML).write(&format!("sub/{marker}"), text).write("sub/a.txt", "");
         assert_eq!(folder.commands("sub/a.txt"), [command("", "cargo clean")], "{marker}");
         fs::remove_file(folder.0.join("Cargo.toml")).unwrap();
         assert_eq!(folder.plan("sub/a.txt"), None, "{marker}");
@@ -89,9 +97,9 @@ fn markers_without_a_clean_are_passed_over() {
 #[test]
 fn the_nearest_project_inside_the_workspace_wins_and_several_run_in_turn() {
     let outer = Folder::new("nearest");
-    outer.write("Cargo.toml", "").write("ws/go.mod", "").write("ws/web/Cargo.toml", "").write("ws/web/Makefile", "clean:\n").write("ws/web/src/a.rs", "").write("ws/docs/a.md", "").write("empty/a", "");
+    outer.write("Cargo.toml", CARGO_TOML).write("ws/go.mod", "").write("ws/web/Cargo.toml", CARGO_TOML).write("ws/web/Makefile", "clean:\n").write("ws/web/src/a.rs", "").write("ws/docs/a.md", "").write("empty/a", "");
     let root = outer.0.join("ws");
-    let lines = |file: Option<&str>| plan(&root, file.map(|file| root.join(file)).as_deref(), "git").unwrap().commands.iter().map(CleanCommand::line).collect::<Vec<_>>();
+    let lines = |file: Option<&str>| plan(&root, file.map(|file| root.join(file)).as_deref(), "git").unwrap().commands.iter().map(short).collect::<Vec<_>>();
     assert_eq!(lines(Some("web/src/a.rs")), ["cargo clean", "make clean"]);
     assert_eq!(lines(Some("docs/a.md")), ["go clean"]);
     assert_eq!(lines(None), ["go clean"]);
@@ -101,7 +109,7 @@ fn the_nearest_project_inside_the_workspace_wins_and_several_run_in_turn() {
 #[test]
 fn a_file_of_a_dependency_cleans_the_project_that_uses_it() {
     let folder = Folder::new("dependency");
-    folder.write("Cargo.toml", "").write("node_modules/x/go.mod", "").write("node_modules/x/a.js", "").write("env/pyvenv.cfg", "").write("env/lib/go.mod", "").write("env/lib/a.py", "");
+    folder.write("Cargo.toml", CARGO_TOML).write("node_modules/x/go.mod", "").write("node_modules/x/a.js", "").write("env/pyvenv.cfg", "").write("env/lib/go.mod", "").write("env/lib/a.py", "");
     for file in ["node_modules/x/a.js", "env/lib/a.py"] {
         assert_eq!(folder.commands(file), [command("", "cargo clean")], "{file}");
     }
@@ -234,7 +242,7 @@ fn links_are_never_followed() {
 
     let (folder, outside) = (Folder::new("links"), Folder::new("links-outside"));
     outside.write("kept/a", "").write("go.mod", "").write("a.go", "");
-    folder.write("package.json", "{}").write("Cargo.toml", "").write("out/a", "").git(&["init", "-q"]).write(".gitignore", "dist\nout\n");
+    folder.write("package.json", "{}").write("Cargo.toml", CARGO_TOML).write("out/a", "").git(&["init", "-q"]).write(".gitignore", "dist\nout\n");
     symlink(outside.0.join("kept"), folder.0.join("dist")).unwrap();
     symlink(outside.0.join("kept"), folder.0.join("out/link")).unwrap();
     symlink(&outside.0, folder.0.join("linked")).unwrap();
@@ -247,4 +255,134 @@ fn links_are_never_followed() {
     assert_eq!(remove(&late, "git"), [format!("{}: it changed and was kept", folder.0.join("dist").display())]);
     assert!(!folder.0.join("out").exists());
     assert!(outside.0.join("kept/a").exists() && folder.0.join("dist").symlink_metadata().is_ok());
+}
+
+#[cfg(unix)]
+#[test]
+fn cargo_deletes_what_was_checked_and_asks_about_all_but_its_own_target() {
+    use std::os::unix::fs::symlink;
+
+    let (folder, outside) = (Folder::new("cargo"), Folder::new("cargo-victim"));
+    let clean = |folder: &Folder| folder.plan("a.rs").unwrap().commands.remove(0);
+    let config = |text: String| { folder.write(".cargo/config.toml", &format!("[build]\n{text}\n")); };
+    folder.write("Cargo.toml", CARGO_TOML).write("lib.rs", "").write("src/kept.rs", "");
+    let target = folder.0.join("target");
+    let own = clean(&folder);
+    assert!(own.asks.is_empty(), "its own target, also a missing one");
+    assert_eq!(own.args[..3], ["clean", "--target-dir", target.to_str().unwrap()]);
+    fs::create_dir(&target).unwrap();
+    assert!(clean(&folder).asks.is_empty());
+
+    // The tag cargo writes can be planted.
+    outside.write("CACHEDIR.TAG", "Signature: 8a477f597d28d172789f06886806bc55").write("work.txt", "");
+    config(format!("target-dir = \"../{}\"", outside.0.file_name().unwrap().to_str().unwrap()));
+    let foreign = clean(&folder);
+    assert_eq!((&foreign.asks, foreign.args[2].as_str()), (&vec![outside.0.clone()], outside.0.to_str().unwrap()));
+    for inside in ["src", "."] {
+        config(format!("target-dir = \"{inside}\""));
+        assert_eq!(clean(&folder).asks.len(), 1, "{inside} holds the user's files");
+    }
+    config(String::new());
+    fs::remove_dir(&target).unwrap();
+    symlink(&outside.0, &target).unwrap();
+    assert_eq!(clean(&folder).asks, [outside.0.clone()], "a linked target");
+    fs::remove_file(&target).unwrap();
+
+    // The root of the cargo workspace is above the folder that is open.
+    folder.write("Cargo.toml", "[workspace]\nmembers = [\"member\"]\n").write("member/Cargo.toml", &CARGO_TOML.replace("[workspace]\n", "")).write("member/lib.rs", "");
+    let member = plan(&folder.0.join("member"), None, "git").unwrap().commands.remove(0);
+    assert_eq!(member.asks, [target.clone()]);
+
+    folder.write("Cargo.toml", "not a manifest");
+    let plan = folder.plan("a.rs").unwrap();
+    assert!(plan.commands.is_empty() && plan.kept[0].starts_with("cargo clean: cargo did not say which folder it would delete: "), "{plan:?}");
+}
+
+/// The folders win over the variables and files of a terminal, as real cargo sees the line of the task.
+#[cfg(unix)]
+#[test]
+fn the_terminals_own_settings_do_not_move_the_clean() {
+    let (folder, outside) = (Folder::new("cargo pin"), Folder::new("cargo-pin-victim"));
+    let tag = "Signature: 8a477f597d28d172789f06886806bc55";
+    folder.write("Cargo.toml", CARGO_TOML).write("lib.rs", "").write("target/CACHEDIR.TAG", tag).write("target/debug/a", "");
+    outside.write("t/CACHEDIR.TAG", tag).write("t/kept", "").write("b/CACHEDIR.TAG", tag).write("b/kept", "");
+    let clean = folder.plan("a.rs").unwrap().commands.remove(0);
+    assert_eq!(changed(&clean), None);
+    let execution = serde_json::json!({ "command": clean.program, "args": clean.args });
+    let line = crate::workbench::task_service::shell_command_line(&execution);
+    let ended = Command::new("/bin/sh").args(["-c", &line]).current_dir(&clean.folder).env("CARGO_TARGET_DIR", outside.0.join("t")).env("CARGO_BUILD_BUILD_DIR", outside.0.join("b")).output().unwrap();
+    assert!(ended.status.success(), "{line}: {}", String::from_utf8_lossy(&ended.stderr));
+    assert!(!folder.0.join("target/debug").exists() && outside.0.join("t/kept").exists() && outside.0.join("b/kept").exists());
+
+    // The folder became a link after the plan.
+    let _ = fs::remove_dir_all(folder.0.join("target"));
+    std::os::unix::fs::symlink(outside.0.join("t"), folder.0.join("target")).unwrap();
+    assert_eq!(changed(&clean), Some(format!("{} changed meanwhile", folder.0.join("target").display())));
+}
+
+#[cfg(unix)]
+#[test]
+fn a_build_directory_of_its_own_is_asked_about_and_pinned() {
+    let (folder, outside) = (Folder::new("cargo-build-dir"), Folder::new("cargo-build-victim"));
+    folder.write("Cargo.toml", CARGO_TOML).write("lib.rs", "").write(".cargo/config.toml", &format!("[build]\nbuild-dir = \"{}\"\n", outside.0.display()));
+    let clean = folder.plan("a.rs").unwrap().commands.remove(0);
+    assert_eq!(clean.asks, [outside.0.clone()]);
+    assert_eq!(clean.args[3..], ["--config".to_owned(), format!("'build.build-dir=\"{}\"'", outside.0.display())]);
+
+    let odd = Folder::new("cargo (odd)");
+    odd.write("Cargo.toml", CARGO_TOML).write("lib.rs", "");
+    let plan = odd.plan("a.rs").unwrap();
+    assert!(plan.commands.is_empty() && plan.kept[0].ends_with("cannot be passed to it safely"), "{plan:?}");
+}
+
+#[cfg(unix)]
+#[test]
+fn a_linked_output_folder_is_refused() {
+    use std::os::unix::fs::symlink;
+
+    for (marker, text, output, line) in [
+        ("Package.swift", "", ".build", "swift package clean"),
+        ("build.gradle", "", "build", "gradle clean"),
+        ("pom.xml", "", "target", "mvn clean"),
+        ("App.csproj", "", "obj", "dotnet clean App.csproj"),
+        ("pubspec.yaml", "  sdk: flutter\n", "build", "flutter clean"),
+        ("mix.exs", "", "_build", "mix clean"),
+    ] {
+        let (folder, outside) = (Folder::new("linked-output"), Folder::new("linked-victim"));
+        folder.write(marker, text);
+        symlink(&outside.0, folder.0.join(output)).unwrap();
+        let plan = folder.plan("a").unwrap();
+        assert!(plan.commands.is_empty(), "{line}");
+        assert_eq!(plan.kept, [format!("{line}: {output} is a link to {}", outside.0.display())]);
+    }
+    let (folder, outside) = (Folder::new("linked-module"), Folder::new("linked-victim"));
+    folder.write("settings.gradle", "").write("gradlew", "").write("app/build.gradle", "");
+    symlink(&outside.0, folder.0.join("app/build")).unwrap();
+    assert_eq!(folder.plan("a").unwrap().kept, [format!("./gradlew clean: app/build is a link to {}", outside.0.display())]);
+}
+
+#[test]
+fn a_folder_that_a_task_would_read_as_a_variable_is_refused() {
+    let folder = Folder::new("variable");
+    folder.write("a${config:x.y}/go.mod", "").write("a${config:x.y}/a.go", "");
+    let plan = folder.plan("a${config:x.y}/a.go").unwrap();
+    assert!(plan.commands.is_empty());
+    assert_eq!(plan.kept, ["go clean: the path of its folder has \"${\", which a task reads as a variable"]);
+}
+
+/// A repository names the program git asks for changed files.
+#[cfg(unix)]
+#[test]
+fn git_runs_no_program_of_the_repository() {
+    use std::os::unix::fs::PermissionsExt;
+
+    let folder = Folder::new("fsmonitor");
+    folder.write("package.json", "{}").write("dist/a", "").write(".gitignore", "dist\n").git(&["init", "-q"]).git(&["add", "-A"]);
+    let ran = folder.0.join("ran");
+    folder.write(".git/spy", &format!("#!/bin/sh\ntouch '{}'\n", ran.display()));
+    fs::set_permissions(folder.0.join(".git/spy"), fs::Permissions::from_mode(0o755)).unwrap();
+    folder.git(&["config", "core.fsmonitor", folder.0.join(".git/spy").to_str().unwrap()]);
+    let _ = fs::remove_file(&ran);
+    assert_eq!(folder.removed(&folder.plan("a").unwrap()), ["dist"]);
+    assert!(!ran.exists());
 }
