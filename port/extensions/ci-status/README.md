@@ -1,6 +1,6 @@
 # CI Status
 
-The GitHub Actions runs of the workspace's repository: a status bar item with the state of the chosen scope, the CI Runs view under Source Control with each run's jobs and steps, job and run logs in read-only editors, Re-run Failed Jobs and Cancel Run. GitHub is reached only through the GitHub CLI (`gh`), which keeps the token: the extension never reads, logs or stores one.
+The GitHub Actions runs of the workspace's repository: a status bar item with the state of the chosen scope, the CI Runs view under Source Control with each run's jobs and steps, why a failed job failed, job and run logs in read-only editors, Re-run Failed Jobs and Cancel Run. GitHub is reached only through the GitHub CLI (`gh`), which keeps the token: the extension never reads, logs or stores one.
 
 ## Scope
 
@@ -10,6 +10,16 @@ The GitHub Actions runs of the workspace's repository: a status bar item with th
 The choice is kept per workspace (`workspaceState`). The view's title buttons and CI Status: Select Scope switch it.
 
 The state of a scope is that of the latest run of each workflow, the most important first: Failing, In Progress, Queued, Passing, Cancelled, else No Runs. An old failure of a workflow that passed since does not count, and a cancelled run does not fail the branch.
+
+## Why It Failed
+
+Expanding a failed job in the view, or CI Status: Show CI Failure (also on the failure notification), reads that job's log and shows one to five causes: the message and `file:line`. A click opens the file at the line, carried from the run's commit to the working tree through `git diff`, and says so when the line changed, is gone, or the commit is not in this clone. Only files inside the workspace folder are opened.
+
+- Recognized: rustc, cargo and clippy (and tools printing the same `-->` form, such as ruff), Rust panics and nextest, tsc and tstyche, gcc, clang, swiftc, javac, Maven, kotlinc, go build, go test and golangci-lint, eslint, ruff, flake8, mypy, pytest, jest, vitest, XCTest, Swift Testing, Gradle and Surefire JUnit reports, and `##[error]` annotations. Without any of these, the last meaningful line before the exit, with progress, retries and group markers left out. Warnings are causes only when there is no error.
+- A row says "also fails on main" when the same job fails in the latest finished run of the default branch, "passed on rerun" or "passed on this commit" when the workflow's last 30 runs show the job likely flaky, and "new, passes on main" otherwise. A job is matched by its name, not by the error.
+- The causes of the checked-out commit show in Problems as `CI` (`rscode.ciStatus.problems`), and go when the branch or commit moves on or the run is re-run. The status bar tooltip names the first cause once the failure was read.
+- Copy Failure Summary writes Markdown with the job, step, errors, links to the files at the commit and, when the workflow step's `run:` is plain (no expressions, secrets or default working directory), the command to reproduce it. Send to Agents copies the same and opens Agents.
+- The log is streamed through `gh api` and never written to disk or to an output channel; only the found lines and a short tail stay in memory. Closing the job's row, or cancelling the notification, stops the download.
 
 ## Repository
 
@@ -31,6 +41,7 @@ The repository comes from `git config --get-regexp ^remote\.`: a repository the 
 | `rscode.ciStatus.maxRuns` | `20` | Runs listed |
 | `rscode.ciStatus.logMaxSizeMB` | `10` | The size cap of a log document |
 | `rscode.ciStatus.notifyOnFailure` | `true` | Notify when a run of the current branch that was in progress fails |
+| `rscode.ciStatus.problems` | `true` | List the errors of the checked-out commit's failed run in Problems |
 | `rscode.ciStatus.enterpriseHosts` | `[]` | GitHub Enterprise Server hosts |
 | `rscode.ciStatus.ghPath` | `""` | The gh program (machine setting) |
 
@@ -48,4 +59,4 @@ The view is a tree, not a webview: the workbench draws it natively with keyboard
 
 ## Tests
 
-`bun test port/extensions/ci-status`: recorded `gh` output with made-up repositories and runs in `test/fixtures`, a fake `spawn` for gh, fake timers for the poller, and an end-to-end run of the extension against a fake `vscode`, real git in a scratch repository and a gh script.
+`bun test port/extensions/ci-status`: recorded `gh` output with made-up repositories and runs in `test/fixtures`, a fake `spawn` for gh, fake timers for the poller, an end-to-end run of the extension against a fake `vscode`, real git in a scratch repository and a gh script, synthetic logs per tool, line mapping in real git, and the failure flow over a local fake GitHub API (403, 404, 410, a 100 MB log, ETags).

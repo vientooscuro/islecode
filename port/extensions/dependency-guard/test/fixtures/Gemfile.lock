@@ -1,0 +1,15 @@
+GIT
+  remote: https://github.com/acme/forked.git
+  revision: abc
+  specs:
+    forked (0.1.0)
+
+GEM
+  remote: https://rubygems.org/
+  specs:
+    rails (7.1.3)
+      actionpack (= 7.1.3)
+    actionpack (7.1.3)
+
+DEPENDENCIES
+  rails (~> 7.1)

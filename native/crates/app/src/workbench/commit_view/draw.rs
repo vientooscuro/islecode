@@ -7,6 +7,7 @@ use gpui::{AnyElement, Bounds, ClickEvent, Context, Div, KeyDownEvent, MouseButt
 
 use super::tree::{Check, Group, Row, RowId};
 use super::*;
+use crate::workbench::empty_state::{EmptyAction, EmptyState};
 use crate::workbench::hover::{HoverContent, HoverOptions};
 use crate::workbench::input_box_view::{InputId, InputLook};
 
@@ -303,23 +304,16 @@ impl Workbench {
     /// The rows, or what stands in their place.
     fn commit_tree(&self, window: &Window, cx: &mut Context<Self>) -> Div {
         let view = &self.commit;
-        let message = |text: &str| div().flex_1().min_h_0().flex().flex_col().justify_center().px(px(INSET)).text_center().text_color(self.color("descriptionForeground")).debug_selector(|| "commit-empty".into()).child(text.to_owned());
+        let message = |state: EmptyState, cx: &mut Context<Self>| div().flex_1().min_h_0().flex().flex_col().child(self.empty_state(state, cx));
         if !self.workspace_trust.is_trusted() {
-            let link = div()
-                .id("commit-trust")
-                .role(Role::Link)
-                .cursor_pointer()
-                .text_color(self.color("textLink.foreground"))
-                .child("Manage Workspace Trust")
-                .on_click(cx.listener(|workbench, _: &ClickEvent, _, cx| workbench.in_main_window(cx, |workbench, window, cx| drop(workbench.execute_command("workbench.trust.manage", Vec::new(), window, cx)))));
-            return message("Commits are not available in Restricted Mode.").child(link);
+            return message(EmptyState::new("commit-empty", "workspace-untrusted", "Restricted Mode", "Trust this workspace to commit in it.").action(EmptyAction::command("Manage Workspace Trust", "workbench.trust.manage")), cx);
         }
         if view.rows.is_empty() {
-            return message(match (view.answered, view.repositories.is_empty()) {
-                (false, _) => "Loading...",
-                (true, true) => "Open a folder with a Git repository to commit.",
-                (true, false) => "No Local Changes",
-            });
+            return match (view.answered, view.repositories.is_empty()) {
+                (false, _) => self.git_message("Loading..."),
+                (true, true) => message(self.no_repository_state("commit-empty", "Changes to commit show here."), cx),
+                (true, false) => message(EmptyState::new("commit-empty", "check", "No Local Changes", "Files you change show here, ready to commit."), cx),
+            };
         }
         let focused = view.tree_focus.is_focused(window);
         let rows = uniform_list(

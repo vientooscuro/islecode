@@ -183,3 +183,22 @@ test('My Mac uses a concrete host architecture without narrowing custom or unive
 	expect(calls[2].args[7]).toBe('platform=macOS');
 	expect(calls[2].args).toContain('ARCHS=arm64 x86_64');
 });
+
+test('a device build takes the API key, refuses a half of one, and without a key keeps its arguments', async () => {
+	state.config['sweetpad.build.destination'] = { type: 'iOSDevice', id: 'iosdevice-456', name: 'Personal Device' };
+	delete state.config['sweetpad.build.allowProvisioningUpdates'];
+	await commands.build(env);
+	const plain = calls.at(-1).args;
+	expect(plain).toContain('-allowProvisioningUpdates');
+	expect(plain.join(' ')).not.toMatch(/authenticationKey|xcconfig/);
+	expect(logs).toContain('Signing with the Xcode account.');
+	const key = 'rscode.xcode.distribution.';
+	Object.assign(state.config, { [key + 'apiKeyPath']: '/k/AuthKey.p8', [key + 'apiKeyId']: 'K1', [key + 'apiKeyIssuerId']: 'I1' });
+	await commands.build(env);
+	expect(calls.at(-1).args.filter((arg: string) => !plain.includes(arg))).toEqual(['-authenticationKeyPath', '/k/AuthKey.p8', '-authenticationKeyID', 'K1', '-authenticationKeyIssuerID', 'I1']);
+	expect(logs).toContain('Signing with the App Store Connect API key.');
+	delete state.config[key + 'apiKeyIssuerId'];
+	await commands.build(env);
+	expect(calls).toHaveLength(2);
+	expect(state.messages.at(-1)).toContain('apiKeyIssuerId');
+});

@@ -1,0 +1,150 @@
+{
+	"name": "dependency-guard",
+	"displayName": "Dependency Guard",
+	"description": "What the branch and the working tree add to manifests and lockfiles: likely typos, install scripts, sources outside a registry, and on request what the registries and OSV know.",
+	"version": "1.0.0",
+	"publisher": "rscode",
+	"license": "LicenseRef-IsleCode-1.1",
+	"engines": {
+		"vscode": "^1.151.0"
+	},
+	"categories": [
+		"Other"
+	],
+	"main": "./extension.js",
+	"activationEvents": [
+		"workspaceContains:.git",
+		"onView:rscode.newDependencies.view"
+	],
+	"capabilities": {
+		"untrustedWorkspaces": {
+			"supported": false,
+			"description": "Dependency Guard runs git in the workspace folder."
+		},
+		"virtualWorkspaces": false
+	},
+	"contributes": {
+		"commands": [
+			{
+				"command": "rscode.dependencyGuard.show",
+				"title": "Show New Dependencies",
+				"category": "Dependency Guard"
+			},
+			{
+				"command": "rscode.dependencyGuard.refresh",
+				"title": "Refresh",
+				"category": "Dependency Guard",
+				"icon": "$(refresh)"
+			},
+			{
+				"command": "rscode.dependencyGuard.checkOnline",
+				"title": "Check Online",
+				"category": "Dependency Guard",
+				"icon": "$(cloud)"
+			},
+			{
+				"command": "rscode.dependencyGuard.copyReport",
+				"title": "Copy Report",
+				"category": "Dependency Guard",
+				"icon": "$(copy)"
+			},
+			{
+				"command": "rscode.dependencyGuard.openManifest",
+				"title": "Open Manifest",
+				"category": "Dependency Guard",
+				"icon": "$(go-to-file)"
+			},
+			{
+				"command": "rscode.dependencyGuard.openRegistryPage",
+				"title": "Open Registry Page",
+				"category": "Dependency Guard",
+				"icon": "$(link-external)"
+			},
+			{
+				"command": "rscode.dependencyGuard.ignoreFinding",
+				"title": "Ignore This Finding",
+				"category": "Dependency Guard",
+				"icon": "$(eye-closed)"
+			},
+			{
+				"command": "rscode.dependencyGuard.restoreIgnored",
+				"title": "Restore Ignored Findings",
+				"category": "Dependency Guard"
+			}
+		],
+		"menus": {
+			"view/title": [
+				{
+					"command": "rscode.dependencyGuard.checkOnline",
+					"when": "view == rscode.newDependencies.view",
+					"group": "navigation@1"
+				},
+				{
+					"command": "rscode.dependencyGuard.copyReport",
+					"when": "view == rscode.newDependencies.view",
+					"group": "navigation@2"
+				},
+				{
+					"command": "rscode.dependencyGuard.refresh",
+					"when": "view == rscode.newDependencies.view",
+					"group": "navigation@3"
+				},
+				{
+					"command": "rscode.dependencyGuard.restoreIgnored",
+					"when": "view == rscode.newDependencies.view && rscode.dependencyGuard.hasIgnored",
+					"group": "1_ignored"
+				}
+			],
+			"view/item/context": [
+				{
+					"command": "rscode.dependencyGuard.openManifest",
+					"when": "view == rscode.newDependencies.view && viewItem =~ /^(dependency|package)/",
+					"group": "inline@1"
+				},
+				{
+					"command": "rscode.dependencyGuard.openRegistryPage",
+					"when": "view == rscode.newDependencies.view && viewItem =~ /-page$/",
+					"group": "inline@2"
+				},
+				{
+					"command": "rscode.dependencyGuard.openManifest",
+					"when": "view == rscode.newDependencies.view && viewItem =~ /^(dependency|package)/",
+					"group": "1_open@1"
+				},
+				{
+					"command": "rscode.dependencyGuard.openRegistryPage",
+					"when": "view == rscode.newDependencies.view && viewItem =~ /-page$/",
+					"group": "1_open@2"
+				},
+				{
+					"command": "rscode.dependencyGuard.ignoreFinding",
+					"when": "view == rscode.newDependencies.view && viewItem == finding",
+					"group": "inline@1"
+				},
+				{
+					"command": "rscode.dependencyGuard.ignoreFinding",
+					"when": "view == rscode.newDependencies.view && viewItem == finding",
+					"group": "2_ignore@1"
+				}
+			],
+			"commandPalette": [
+				{
+					"command": "rscode.dependencyGuard.openManifest",
+					"when": "false"
+				},
+				{
+					"command": "rscode.dependencyGuard.openRegistryPage",
+					"when": "false"
+				},
+				{
+					"command": "rscode.dependencyGuard.ignoreFinding",
+					"when": "false"
+				},
+				{
+					"command": "rscode.dependencyGuard.restoreIgnored",
+					"when": "rscode.dependencyGuard.hasIgnored"
+				}
+			]
+		}
+	}
+}

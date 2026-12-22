@@ -189,3 +189,9 @@ test('an install that keeps failing, or fails for the app itself, is an error', 
 	await expect(session(broken)).rejects.toThrow('Missing bundle ID');
 	expect(broken.calls.filter(call => call.args[1] === 'install').length).toBe(1);
 });
+
+test('a device session repeats the build arguments when they hold a key SweetPad does not know', () => {
+	const input = { selection: { scheme: 'S', configuration: 'Debug', destination: { id: 'U', type: 'iOSDevice' } }, container: { kind: 'project', path: '/w/A.xcodeproj' }, cwd: '/w', diagnostics: require('../lib/diagnostics').fromSettings(() => undefined), sourceMap: [], buildArgs: ['-allowProvisioningUpdates', '-authenticationKeyPath', '/k'] };
+	expect(d.deviceSessionConfig(input)).not.toHaveProperty('xcodebuildArgs');
+	expect(d.deviceSessionConfig({ ...input, ownArgs: true }).xcodebuildArgs).toEqual(input.buildArgs);
+});

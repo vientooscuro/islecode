@@ -62,10 +62,13 @@ async function catalog(t, options = {}) {
 		}
 	};
 	const dir = path.resolve(__dirname, '..');
-	const context = { extensionPath: path.join(dir, '../ozma'), subscriptions: [], workspaceState: { get: () => options.profile ? [options.profile] : [] } };
+	let saved = options.profile ? [options.profile] : [];
+	const workspaceState = { get: () => saved, async update(_, value) { saved = value; } };
+	const context = { extensionPath: path.join(dir, '../ozma'), subscriptions: [], workspaceState };
 	const extension = { exports: {} };
 	runInNewContext(readFileSync(path.join(dir, 'extension.js'), 'utf8'), {
-		module: extension, __dirname: dir, setTimeout, clearTimeout, process: { env: {} },
+		module: extension, __dirname: dir, clearTimeout, process: { env: {} },
+		setTimeout: options.setTimeout ?? setTimeout,
 		require(id) {
 			if (id === 'vscode') return vscode;
 			if (id === 'node:worker_threads') return { Worker };
@@ -86,11 +89,11 @@ async function catalog(t, options = {}) {
 		await settle();
 		return request.session;
 	};
-	return { open, close: () => close(), receive, documents, shown, worker, calls, replies, sent, messages, registrations, currentWorker: () => worker, deliver: message => receive(message) };
+	return { open, close: () => close(), saved: () => saved, vscode, receive, documents, shown, worker, calls, replies, sent, messages, registrations, currentWorker: () => worker, deliver: message => receive(message) };
 }
 
-test('two UserViews keep independent replies after the catalog panel closes until the last tab closes', async t => {
-	const { open, close, worker, calls, replies, sent } = await catalog(t);
+test('two UserViews keep independent replies and the session stays after the panel and the tabs close', async t => {
+	const { open, close, worker, calls, replies, sent, registrations, deliver, messages } = await catalog(t);
 	const first = await open(1);
 	const second = await open(2);
 	assert.notEqual(first, second);
@@ -107,7 +110,11 @@ test('two UserViews keep independent replies after the catalog panel closes unti
 	await settle();
 	replies.get(first)(null);
 	await settle();
-	assert.equal(worker.stopped, true);
+	assert.ok(!worker.stopped);
+	await registrations.get('rscode.ozma.open')();
+	messages.length = 0;
+	await deliver({ type: 'ready' });
+	assert.deepEqual(messages.map(m => m.type), ['catalog']);
 });
 
 test('a single disconnect veto keeps every UserView and the worker live', async t => {
@@ -234,7 +241,7 @@ test('openTab from draft FunQL isolates a named child and resumes the same paren
 	assert.ok(!worker.stopped);
 	replies.get(child.session)(null);
 	await settle();
-	assert.equal(worker.stopped, true);
+	assert.ok(!worker.stopped);
 });
 
 test('worker invalidation reaches unmonitored tabs after an uncertain write and revoked access without consuming their replies', async t => {
@@ -494,6 +501,7 @@ test('UserView source keeps the publish baseline tied to its object, editor and 
 		require(id) {
 			if (id === 'node:worker_threads') return { parentPort: port, workerData: { profile: { engine: 'ozma' } } };
 			if (id === './drivers') return { connect: async () => db };
+			if (id === './shared') return require('../shared');
 			return require(id);
 		},
 	});
@@ -651,4 +659,167 @@ test('deferred labels can finish after the same tab starts opening its FunQL sou
 	assert.equal(documents[0].getText(), 'select 1');
 	assert.equal(calls.at(-1).resume, true);
 	assert.deepEqual(await Promise.race([result, settle().then(() => 'lookup still pending')]), answer);
+});
+
+// Holds back only the idle timer, so that a test can expire it.
+function idleClock() {
+	let expire;
+	return {
+		setTimeout: (run, delay, ...args) => delay === 30 * 60 * 1000 ? (expire = run, setTimeout(() => {}, 0)) : setTimeout(run, delay, ...args),
+		expire: () => expire(),
+	};
+}
+
+test('a session ends after 30 minutes without a request, unless a UserView has unsaved changes', async t => {
+	const clock = idleClock();
+	const options = { setTimeout: clock.setTimeout, disconnect: false };
+	const { open, close, worker, calls, registrations, deliver, messages } = await catalog(t, options);
+	await open(1);
+	close();
+	await clock.expire();
+	assert.equal(calls.filter(data => data.disconnect).length, 1);
+	assert.ok(!worker.stopped, 'the veto keeps the session');
+	options.disconnect = true;
+	await clock.expire();
+	assert.equal(worker.stopped, true);
+	await registrations.get('rscode.ozma.open')();
+	messages.length = 0;
+	await deliver({ type: 'ready' });
+	assert.equal(messages[0].type, 'home');
+});
+
+test('closing the panel keeps the session and drops the reply it was waiting for', async t => {
+	const { close, worker, deliver, registrations, messages } = await catalog(t);
+	await deliver({ type: 'query', text: 'select 1' });
+	close();
+	await registrations.get('rscode.ozma.open')();
+	messages.length = 0;
+	await deliver({ type: 'ready' });
+	worker.emit('message', { result: { columns: ['secret'], rows: [] } });
+	await settle();
+	assert.ok(!worker.stopped);
+	assert.deepEqual(messages.map(m => m.type), ['catalog']);
+});
+
+test('a connection that fails after its panel closed leaves no worker behind', async t => {
+	const { receive, deliver, close, currentWorker, registrations, messages, worker } = await catalog(t, { disconnect: true });
+	await deliver({ type: 'disconnect' });
+	await deliver({ type: 'connect', profile: { engine: 'ozma', host: 'test' } });
+	close();
+	await registrations.get('rscode.ozma.open')();
+	messages.length = 0;
+	currentWorker().emit('message', { error: 'refused' });
+	await settle();
+	assert.notEqual(currentWorker(), worker);
+	assert.equal(currentWorker().stopped, true);
+	assert.equal(messages.at(-1).type, 'home');
+});
+
+test('saved connections are renamed, marked, ordered by use and forgotten after a confirmation', async t => {
+	const profile = { id: 'one', name: 'Old', engine: 'ozma', host: 'test' };
+	const { deliver, vscode, saved, messages, currentWorker, registrations } = await catalog(t, { profile, disconnect: true });
+	await deliver({ type: 'disconnect' });
+	await deliver({ type: 'production', id: 'one' });
+	assert.equal(saved()[0].production, true);
+	assert.equal(messages.at(-1).profiles[0].production, true);
+	vscode.window.showInputBox = async ({ value }) => value === 'Old' ? ' New ' : '';
+	await deliver({ type: 'rename', id: 'one' });
+	assert.equal(saved()[0].name, 'New');
+	await deliver({ type: 'connect', id: 'one' });
+	currentWorker().emit('message', { items: [] });
+	await settle();
+	assert.ok(saved()[0].used > 0);
+	assert.equal(messages.at(-1).production, true);
+	const { sources: [source] } = await registrations.get('_isle.databases.agent')({ type: 'sources' });
+	assert.equal(source.production, true);
+	await deliver({ type: 'disconnect' });
+	vscode.window.showWarningMessage = async () => undefined;
+	await deliver({ type: 'forget', id: 'one' });
+	assert.equal(saved().length, 1);
+	vscode.window.showWarningMessage = async () => 'Forget';
+	await deliver({ type: 'forget', id: 'one' });
+	assert.equal(saved().length, 0);
+});
+
+test('a write on a production connection asks first, a read does not', async t => {
+	const profile = { id: 'one', name: 'Shop', engine: 'sqlite', path: '/tmp/shop.db', production: true };
+	const registrations = new Map(), sent = [], messages = [], asked = [];
+	let receive, worker, answer;
+	class Worker extends EventEmitter {
+		constructor() { super(); worker = this; }
+		postMessage(message) { sent.push(message); }
+		terminate() {}
+	}
+	const vscode = {
+		ViewColumn: { Active: 1 },
+		workspace: { isTrusted: true, textDocuments: [], getConfiguration: () => ({ get() {} }), onDidChangeConfiguration() {} },
+		extensions: { getExtension: () => undefined },
+		window: {
+			createWebviewPanel: () => ({ reveal() {}, onDidDispose() {}, webview: {
+				postMessage(message) { messages.push(message); }, onDidReceiveMessage(callback) { receive = callback; } } }),
+			showWarningMessage: async (title, options) => { asked.push([title, options.detail]); return answer; },
+			showErrorMessage() {},
+		},
+		commands: {
+			registerCommand(name, fn) { registrations.set(name, fn); },
+			async getCommands() { return ['_isle.agents.askData']; },
+			async executeCommand(name, data) { if (name === '_isle.agents.askData') asked.push(data); },
+		},
+	};
+	const dir = path.resolve(__dirname, '..');
+	const context = { extensionPath: dir, subscriptions: [], workspaceState: { get: () => [profile], async update() {} } };
+	const module = { exports: {} };
+	runInNewContext(readFileSync(path.join(dir, 'extension.js'), 'utf8'), {
+		module, __dirname: dir, setTimeout, clearTimeout, process: { env: {} },
+		require: id => id === 'vscode' ? vscode : id === 'node:worker_threads' ? { Worker } : require(id),
+	});
+	module.exports.activate(context);
+	t.after(() => context.subscriptions.forEach(item => item?.dispose?.()));
+	await settle();
+	registrations.get('rscode.databases.open')();
+	await receive({ type: 'connect', id: 'one' });
+	worker.emit('message', { items: [{ name: 'orders', kind: 'Table' }] });
+	await settle();
+	await receive({ type: 'ready' });
+	await settle();
+	assert.ok(messages.some(m => m.type === 'askable'));
+	const reply = async message => {
+		const count = sent.length;
+		await receive(message);
+		if (sent.length === count) return false;
+		worker.emit('message', { result: { columns: [], rows: [] }, text: message.text });
+		await settle();
+		return true;
+	};
+	assert.equal(await reply({ type: 'query', text: 'select * from orders' }), true);
+	assert.equal(asked.length, 0);
+	assert.equal(await reply({ type: 'query', text: 'delete from orders' }), false);
+	assert.equal(messages.at(-1).type, 'cancelled');
+	assert.match(asked[0][0], /Shop/);
+	assert.match(asked[0][1], /delete from orders/);
+	// Reads run at once, whatever words they contain. A statement the check doubts asks.
+	const reads = ['select 1;', '-- pg_read_file\nselect \'delete\' as "update" from orders', 'with a as (select 1) select * from a',
+		'explain query plan select replace(note, \'a\', \'b\') from orders', 'select o.id, o.total from orders o where o.id in (1.5, .5)'];
+	const count = asked.length;
+	for (const text of reads) assert.equal(await reply({ type: 'query', text }), true, text);
+	assert.equal(asked.length, count);
+	for (const text of ['select 1.0into outfile', 'select readfile(\'x\') from orders', 'select :id', 'select 1; select 2']) {
+		assert.equal(await reply({ type: 'query', text }), false, text);
+		assert.match(asked.at(-1)[1], /select/);
+	}
+	answer = 'Run on Production';
+	assert.equal(await reply({ type: 'query', text: 'delete from orders' }), true);
+
+	await receive({ type: 'ask', text: 'Look at /tmp/shop.db' });
+	const { source, text } = asked.at(-1);
+	assert.deepEqual([source.name, source.engine, source.production], ['Shop', 'sqlite', true]);
+	assert.equal(text, 'Look at [hidden]');
+
+	const agent = registrations.get('_isle.databases.agent');
+	const check = async query => JSON.parse(JSON.stringify(await agent({ type: 'check', source: source.id, text: query })));
+	const before = sent.length;
+	assert.deepEqual(await check('select 1'), {});
+	assert.match((await check('drop table orders')).error, /Only a read query/);
+	assert.match((await agent({ type: 'check', source: 'gone', text: 'select 1' })).error, /no longer connected/);
+	assert.equal(sent.length, before, 'a check never reaches the database');
 });

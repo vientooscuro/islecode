@@ -73,15 +73,23 @@ pub fn show_message_box(window: &Window, in_tests: InTests, level: PromptLevel, 
 /// `dialogService.prompt` with `custom: true`: the workbench dialog even when `window.dialogStyle` is native.
 /// A long external link uses it because a native message box does not scroll (trustedDomainsValidator.ts).
 pub fn show_message_box_custom(window: &Window, in_tests: InTests, level: PromptLevel, message: &str, detail: Option<&str>, buttons: &[&str], cx: &App) -> oneshot::Receiver<(usize, bool)> {
-    show_message_box_inner(window, in_tests, level, message, detail, buttons, None, true, cx)
+    show_message_box_inner(window, in_tests, level, message, detail, buttons, None, true, false, cx)
 }
 
 /// `show_message_box` with the checkbox's label and its state when the box opens.
 pub fn show_message_box_with_checkbox(window: &Window, in_tests: InTests, level: PromptLevel, message: &str, detail: Option<&str>, buttons: &[&str], checkbox: Option<(&str, bool)>, cx: &App) -> oneshot::Receiver<(usize, bool)> {
-    show_message_box_inner(window, in_tests, level, message, detail, buttons, checkbox, false, cx)
+    show_message_box_inner(window, in_tests, level, message, detail, buttons, checkbox, false, false, cx)
 }
 
-fn show_message_box_inner(window: &Window, in_tests: InTests, level: PromptLevel, message: &str, detail: Option<&str>, buttons: &[&str], checkbox: Option<(&str, bool)>, force_custom: bool, cx: &App) -> oneshot::Receiver<(usize, bool)> {
+/// A question before a change that cannot be taken back: Return presses Cancel, and extension tests get no answer. True
+/// for `action`.
+#[cfg(target_os = "macos")]
+pub fn confirm_change(window: &Window, message: &str, detail: &str, action: &str, cx: &App) -> impl Future<Output = bool> + use<> {
+    let answer = show_message_box_inner(window, InTests::Refuse, PromptLevel::Warning, message, Some(detail), &[action, "Cancel"], None, false, true, cx);
+    async move { matches!(answer.await, Ok((0, _))) }
+}
+
+fn show_message_box_inner(window: &Window, in_tests: InTests, level: PromptLevel, message: &str, detail: Option<&str>, buttons: &[&str], checkbox: Option<(&str, bool)>, force_custom: bool, cancel_first: bool, cx: &App) -> oneshot::Receiver<(usize, bool)> {
     let (sender, receiver) = oneshot::channel();
     #[cfg(target_os = "macos")]
     let ns_window = app_kit_window(window);
@@ -111,7 +119,13 @@ fn show_message_box_inner(window: &Window, in_tests: InTests, level: PromptLevel
         }
         // Without GTK on X11 (a Wayland session) the custom dialog stands in for Electron's GTK message box.
         if let (true, Some(workbench)) = (custom || !native_box, workbench) {
-            let Ok(answer) = workbench.update(cx, |workbench, cx| workbench.show_custom_message_box(level, message, detail, buttons, checkbox, cx)) else { return };
+            let Ok(answer) = workbench.update(cx, |workbench, cx| {
+                let answer = workbench.show_custom_message_box(level, message, detail, buttons, checkbox, cx);
+                if cancel_first {
+                    workbench.focus_dialog_cancel();
+                }
+                answer
+            }) else { return };
             if let Ok(answer) = answer.await {
                 let _ = sender.send(answer);
             }
@@ -119,7 +133,7 @@ fn show_message_box_inner(window: &Window, in_tests: InTests, level: PromptLevel
         }
         #[cfg(target_os = "macos")]
         if let Some(ns_window) = ns_window {
-            begin_alert_sheet(&ns_window, level, &message, detail.as_deref(), &buttons, checkbox, sender);
+            begin_alert_sheet(&ns_window, level, &message, detail.as_deref(), &buttons, checkbox, cancel_first, sender);
         }
         #[cfg(target_os = "linux")]
         if let Some(x_window) = x_window {
@@ -173,7 +187,7 @@ fn task_dialog_texts<'a>(message: &'a str, detail: Option<&'a str>) -> (Option<&
 }
 
 #[cfg(target_os = "macos")]
-fn begin_alert_sheet(ns_window: &NSWindow, level: PromptLevel, message: &str, detail: Option<&str>, buttons: &[String], checkbox: Option<(String, bool)>, sender: oneshot::Sender<(usize, bool)>) {
+fn begin_alert_sheet(ns_window: &NSWindow, level: PromptLevel, message: &str, detail: Option<&str>, buttons: &[String], checkbox: Option<(String, bool)>, cancel_first: bool, sender: oneshot::Sender<(usize, bool)>) {
     let sender = Cell::new(Some((sender, OpenDialog::new())));
     let mtm = MainThreadMarker::new().expect("dialogs open on the main thread");
     let alert = NSAlert::new(mtm);
@@ -192,7 +206,9 @@ fn begin_alert_sheet(ns_window: &NSWindow, level: PromptLevel, message: &str, de
         let button = alert.addButtonWithTitle(&NSString::from_str(&crate::menus::mnemonic_menu_label(title)));
         button.setTag(index as isize);
         if index == buttons.len() - 1 && index > 0 {
-            button.setKeyEquivalent(&NSString::from_str("\u{1b}"));
+            button.setKeyEquivalent(&NSString::from_str(if cancel_first { "\r" } else { "\u{1b}" }));
+        } else if cancel_first {
+            button.setKeyEquivalent(&NSString::from_str(""));
         }
     }
     let suppression = checkbox.map(|(label, checked)| {

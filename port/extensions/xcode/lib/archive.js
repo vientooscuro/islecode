@@ -71,6 +71,19 @@ function exportArgs({ archivePath, exportPath, optionsPath, auth = [] }) {
 	return ['-exportArchive', '-archivePath', archivePath, '-exportPath', exportPath, '-exportOptionsPlist', optionsPath, ...auth];
 }
 
+const keySettings = config => ({ keyPath: config.get('apiKeyPath') || undefined, keyId: config.get('apiKeyId') || undefined, issuerId: config.get('apiKeyIssuerId') || undefined });
+
+/**
+ * The arguments of a build with the API key beside -allowProvisioningUpdates: { args, source } or { error }. A build that
+ * asks for no updates, or brings its own key, stays as it is and has no source to name.
+ */
+function withKey(args, key) {
+	const at = args.indexOf('-allowProvisioningUpdates');
+	if (at < 0 || args.includes('-authenticationKeyPath')) return { args };
+	const auth = authArgs({ ...key, provisioning: false });
+	return auth.error ? auth : { args: [...args.slice(0, at + 1), ...auth.args, ...args.slice(at + 1)], source: auth.source };
+}
+
 // The Xcode account signed in on this Mac is the default. An API key is the user's own setting: its path and ids go to
 // xcodebuild as given, and a half-set key is refused instead of falling back to another credential.
 function authArgs({ keyPath, keyId, issuerId, provisioning = true }) {
@@ -123,4 +136,4 @@ function parseIssue(line) {
 	return bare ? { severity: bare[1], message: bare[2] } : undefined;
 }
 
-module.exports = { METHODS, genericDestination, archiveArgs, archivePathFor, exportOptionsPlist, exportArgs, authArgs, exportMethods, summarize, uploadConfirmation, parseIssue };
+module.exports = { METHODS, genericDestination, archiveArgs, archivePathFor, exportOptionsPlist, exportArgs, authArgs, keySettings, withKey, exportMethods, summarize, uploadConfirmation, parseIssue };

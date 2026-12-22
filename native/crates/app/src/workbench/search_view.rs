@@ -13,6 +13,7 @@ use gpui::{ClickEvent, Context, Div, FocusHandle, MouseButton, MouseDownEvent, R
 use search::ripgrep::Cancellation;
 
 use super::Workbench;
+use super::empty_state::{EmptyAction, EmptyState};
 use super::input_box_view::{InputId, InputLook, InputView};
 use super::find_widget::HISTORY_LIMIT;
 use crate::file_icons::FolderIcon;
@@ -20,6 +21,12 @@ use crate::history::HistoryNavigator;
 use crate::input_box::InputBox;
 use crate::search_editor::SearchConfiguration;
 use crate::search_model::{MessageLink, PatternInfo, ReplacePattern, SearchResult, compare_paths};
+
+/// The islands design: the view's side padding, and the inputs' distance from it, which holds the carets.
+const ISLANDS_PADDING: f32 = 8.;
+const ISLANDS_FIELD_INSET: f32 = 20.;
+/// The tab stop of the File Filters line.
+const DETAILS_BAR: &str = "search-details";
 
 /// The view the side bar shows.
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
@@ -412,20 +419,38 @@ impl Workbench {
         super::view_panes::ViewPane { id: super::view_locations::SEARCH_VIEW, title: "Search".into(), description: None, actions: Some(self.search_title_actions(cx).into_any_element()), draws_more: false, show_actions: self.focused_movable_view(window) == Some(super::view_locations::SEARCH_VIEW), body }
     }
 
+    /// The islands design's Search before a search: the results' place says what it is for.
+    fn search_empty(&self, cx: &mut Context<Self>) -> Option<Div> {
+        let view = &self.search;
+        if !self.islands_design() || !view.result.is_empty() || view.message.is_some() || view.state != SearchUiState::Idle || !view.value(SearchField::Query).is_empty() {
+            return None;
+        }
+        let state = match self.folder {
+            Some(_) => EmptyState::new("search-empty", "search", "Search in Files", "Matches from every file of the project show here."),
+            None => EmptyState::new("search-empty", "search", "Search in Files", "Open a folder to search its files.").action(EmptyAction::command("Open Folder...", "workbench.action.files.openFolder")),
+        };
+        Some(div().track_focus(&view.focus).flex_1().min_h_0().flex().flex_col().child(self.empty_state(state, cx)))
+    }
+
     /// The Search view's content below the title: the widgets, the message line and the results tree.
     pub(super) fn search_view(&self, window: &Window, cx: &mut Context<Self>) -> Div {
         let view = &self.search;
         let foreground = self.foreground_or("sideBar.foreground");
-        // searchview.css: .toggle-replace-button spans both inputs, 16px wide at the container's left.
+        let islands = self.islands_design();
+        // searchview.css: .toggle-replace-button spans both inputs, 16px wide at the container's left. The islands
+        // design's belongs to the Search input's line.
         let toggle_replace = div()
             .id("search-toggle-replace")
             .track_focus(&view.toggle_replace_focus)
             .absolute()
             .top_0()
-            .bottom_0()
+            .map(|toggle| if islands { toggle.h(px(26.)) } else { toggle.bottom_0() })
             .left_0()
             .w(px(16.))
             .rounded(px(self.ui_radius(4.)))
+            .role(gpui::Role::Button)
+            .aria_label(crate::nls::localize_key(Some("vs/workbench/contrib/search/browser/searchWidget#search.replace.toggle.button.title"), "Toggle Replace").into_owned())
+            .aria_expanded(view.replace_active)
             .flex()
             .items_center()
             .justify_center()
@@ -446,6 +471,11 @@ impl Workbench {
         let replace = view.replace_active.then(|| {
             let preserve_case = self.search_toggle("preserve-case", view.preserve_case, true, cx.listener(|workbench, _: &ClickEvent, window, cx| workbench.toggle_search_option(SearchOption::PreserveCase, window, cx)));
             let replace_all = self.search_action("replace-all", "search.action.replaceAll", !view.result.is_empty(), cx);
+            if islands {
+                let controls = div().flex().items_center().gap(px(2.)).child(preserve_case).child(replace_all.size(px(20.)).role(gpui::Role::Button).aria_label("Replace All"));
+                let input = self.search_input_box(InputId::Search(SearchField::Replace), &crate::nls::localize_key(Some("vs/workbench/contrib/search/browser/searchWidget#search.replace.placeHolder"), "Replace"), 26., controls, window, cx);
+                return div().mt(px(6.)).child(input.debug_selector(|| "search-replace-box".into()));
+            }
             // searchWidget.ts `setWidth`: the replace input is 28px narrower than the query's at every width, which
             // holds the action bar: 4px before its 22px action and 2px after.
             div()
@@ -454,18 +484,27 @@ impl Workbench {
                 .child(div().debug_selector(|| "search-replace-box".into()).flex_1().min_w_0().child(self.search_input_box(InputId::Search(SearchField::Replace), &crate::nls::localize_key(Some("vs/workbench/contrib/search/browser/searchWidget#search.replace.placeHolder"), "Replace"), 26., div().child(preserve_case), window, cx)))
                 .child(div().flex_none().ml(px(4.)).mr(px(2.)).pt(px(1.5)).child(replace_all))
         });
-        let widget = div().relative().pl(px(18.)).child(toggle_replace).child(query).children(replace);
+        let inset = if islands { ISLANDS_FIELD_INSET } else { 18. };
+        let widget = div().relative().pl(px(inset)).child(toggle_replace).child(query).children(replace);
         let more = div()
             .id("search-details")
-            .absolute()
-            .top_0()
-            .right(px(-2.))
-            .w(px(25.))
-            .h(px(16.))
+            .debug_selector(|| "search-details".into())
+            .role(gpui::Role::Button)
+            .aria_label(crate::nls::localize_key(Some("vs/workbench/contrib/search/browser/searchView#moreSearch"), "Toggle Search Details").into_owned())
+            .aria_expanded(view.details_visible)
             .cursor_pointer()
             .flex()
-            .justify_center()
-            .child(self.icon("ellipsis", 16., 16., foreground))
+            .map(|more| match islands {
+                // A line of its own under the inputs, its caret below the Search input's.
+                true => {
+                    let hover = self.color("toolbar.hoverBackground");
+                    let label = div().min_w_0().truncate().text_size(px(12.)).text_color(self.color("descriptionForeground")).child("File Filters");
+                    more.ml(px(-ISLANDS_FIELD_INSET)).mt(px(4.)).h(px(22.)).items_center().gap(px(ISLANDS_FIELD_INSET - 16.)).rounded(px(self.ui_radius(4.))).hover(move |more| more.bg(hover))
+                        .child(self.icon(if view.details_visible { "chevron-down" } else { "chevron-right" }, 16., 16., foreground))
+                        .child(label)
+                }
+                false => more.absolute().top_0().right(px(-2.)).w(px(25.)).h(px(16.)).justify_center().child(self.icon("ellipsis", 16., 16., foreground)),
+            })
             .on_click(cx.listener(|workbench, _: &ClickEvent, window, cx| workbench.toggle_query_details(None, true, window, cx)));
         let details = view.details_visible.then(|| {
             // The changed files toggle needs source control, which the port does not have: disabled, as upstream draws
@@ -483,9 +522,13 @@ impl Workbench {
                 .child(heading(crate::nls::localize_key(Some("vs/workbench/contrib/search/browser/searchView#searchScope.excludes"), "files to exclude").into_owned()))
                 .child(self.search_input_box(InputId::Search(SearchField::Exclude), &crate::nls::localize_key(Some("vs/workbench/contrib/search/browser/searchView#placeholder.excludes"), "e.g. *.ts, src/**/exclude"), 25., div().child(excludes), window, cx))
         });
-        let query_details = div().relative().ml(px(18.)).min_h(px(13.)).child(more).children(details);
+        let more = match islands {
+            true => self.action_bar(DETAILS_BAR, false, div(), cx).child(self.action_bar_item(DETAILS_BAR, "toggle", more, cx)).into_any_element(),
+            false => more.into_any_element(),
+        };
+        let query_details = div().relative().ml(px(inset)).min_h(px(13.)).child(more).children(details);
         // searchview.css .search-widgets-container: margin 0 12px 0 2px inside the pane's 4px wider body.
-        let widgets = div().ml(px(2.)).mr(px(8.)).py(px(6.)).flex().flex_col().child(widget).child(query_details);
+        let widgets = div().ml(px(if islands { ISLANDS_PADDING } else { 2. })).mr(px(8.)).py(px(6.)).flex().flex_col().child(widget).child(query_details);
         div()
             .flex_1()
             .overflow_hidden()
@@ -493,8 +536,11 @@ impl Workbench {
             .flex_col()
             .child(widgets)
             .children(self.search_message(cx))
-            .children(view.warnings.iter().map(|warning| div().px(px(22.)).pb(px(8.)).text_color(self.color("search.resultsInfoForeground")).child(warning.clone())))
-            .child(self.search_results(window, cx))
+            .children(view.warnings.iter().map(|warning| div().map(|line| if islands { line.pl(px(ISLANDS_PADDING + ISLANDS_FIELD_INSET)).pr(px(ISLANDS_PADDING)) } else { line.px(px(22.)) }).pb(px(8.)).text_color(self.color("search.resultsInfoForeground")).child(warning.clone())))
+            .map(|content| match self.search_empty(cx) {
+                Some(empty) => content.child(empty),
+                None => content.child(self.search_results(window, cx)),
+            })
     }
 
     /// A pattern input (findInput.ts): the value with its toggles at the right, the focus border when focused, the
@@ -605,7 +651,7 @@ impl Workbench {
             }
         }
         // searchview.css: .messages pulls 5px up into the widgets' padding; .message has 22px at each side and 8px below.
-        Some(div().debug_selector(|| "search-message".into()).mt(px(-5.)).px(px(22.)).pb(px(8.)).flex_none().flex().flex_wrap().line_height(px(18.2)).text_color(self.color("search.resultsInfoForeground")).children(children))
+        Some(div().debug_selector(|| "search-message".into()).map(|message| if self.islands_design() { message.pl(px(ISLANDS_PADDING + ISLANDS_FIELD_INSET)).pr(px(ISLANDS_PADDING)) } else { message.mt(px(-5.)).px(px(22.)) }).pb(px(8.)).flex_none().flex().flex_wrap().line_height(px(18.2)).text_color(self.color("search.resultsInfoForeground")).children(children))
     }
 
     /// The results tree (searchResultsView.ts): 22px rows; a hovered or focused row shows its actions in place of its

@@ -190,13 +190,22 @@ async function resolveDevice(env, folder, chosen, signal) {
 		throw new Error(`${device.name}: ${state.note}.`);
 	}
 	const settings = vscode.workspace.getConfiguration('sweetpad.build');
+	const own = sweetpadBuildArgs({ args: settings.get('args'), derivedDataPath: ui.derivedDataPath(env), allowProvisioningUpdates: settings.get('allowProvisioningUpdates') });
+	// SweetPad adds the selection to these by itself.
+	const signed = await require('./signing-source').signBuild(env, own, {
+		// The session's own tool runs xcodebuild, in the environment it inherits.
+		fixedEnvironment: true,
+		selection: { container: env.container, ...chosen }, destination: chosen.destination, device: { name: chosen.destination.name, udid: device?.udid ?? chosen.destination.id }, signal,
+	});
+	signal.throwIfAborted();
 	const config = deviceSessionConfig({
 		selection: chosen,
 		container: env.container,
 		cwd: folder?.uri.fsPath ?? env.root,
 		diagnostics: require('./diagnostics-commands').current(),
 		sourceMap: aliasSourceMap({ roots: sourceRoots(env) }),
-		buildArgs: sweetpadBuildArgs({ args: settings.get('args'), derivedDataPath: ui.derivedDataPath(env), allowProvisioningUpdates: settings.get('allowProvisioningUpdates') }),
+		buildArgs: signed.args,
+		ownArgs: signed.args.join('\0') !== own.join('\0'),
 	});
 	await extension.activate();
 	signal.throwIfAborted();

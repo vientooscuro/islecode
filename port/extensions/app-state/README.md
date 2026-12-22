@@ -1,6 +1,6 @@
 # App State
 
-What an app on a booted iOS simulator holds right now, in a panel next to Output: its UserDefaults (edited live while it runs), its keychain items, the files of its data and app group containers with a read-only SQLite browser, and snapshots of all of it for QA. macOS only.
+What an app on a booted iOS simulator holds right now, in a panel next to Output: its UserDefaults (edited live while it runs), its keychain items, the files of its data and app group containers with a read-only SQLite browser, and snapshots of all of it for QA. macOS only. It shows in a workspace with an Xcode project or workspace, a Podfile or a Package.swift, and in any other once one of its commands runs.
 
 ## The app
 

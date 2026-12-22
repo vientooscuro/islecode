@@ -49,6 +49,9 @@ pub(super) enum ColorSlot {
 pub(super) enum Popup {
     Font { index: usize, items: Vec<FontItem>, highlighted: usize, monospaced_only: bool, scroll: UniformListScrollHandle },
     Color { slot: ColorSlot, picker: HoverColorPicker },
+    /// The choices, the details or the question of a control of the Xcode pages.
+    #[cfg(target_os = "macos")]
+    Xcode(super::xcode::XcodePopup),
 }
 
 /// The families of a CSS font list, unquoted.
@@ -136,7 +139,7 @@ impl Workbench {
         self.filter_settings_fonts(true);
     }
 
-    fn show_settings_popup(&mut self, popup: Popup, text: String, window: &mut Window, cx: &mut Context<Self>) {
+    pub(super) fn show_settings_popup(&mut self, popup: Popup, text: String, window: &mut Window, cx: &mut Context<Self>) {
         let editor = &mut self.settings_editor;
         editor.popup = Some(popup);
         editor.popup_input = InputBox::new(text);
@@ -186,6 +189,8 @@ impl Workbench {
                 picker.color = picker_color(color);
                 self.write_settings_color(slot, &hex, cx);
             }
+            #[cfg(target_os = "macos")]
+            Some(Popup::Xcode(popup)) => popup.error = None,
             None => {}
         }
     }
@@ -211,6 +216,13 @@ impl Workbench {
                     _ => (*highlighted + FONT_ROWS - 1).min(last),
                 };
                 scroll.scroll_to_item(*highlighted, ScrollStrategy::Nearest);
+                cx.notify();
+            }
+            #[cfg(target_os = "macos")]
+            (Popup::Xcode(_), "enter") => self.accept_xcode_popup(window, cx),
+            #[cfg(target_os = "macos")]
+            (Popup::Xcode(popup), key @ ("up" | "down")) => {
+                popup.step(key == "up");
                 cx.notify();
             }
             _ => return false,
@@ -275,7 +287,7 @@ impl Workbench {
             .text_color(self.color("settings.dropdownForeground"))
     }
 
-    fn popup_card(&self, width: f32, cx: &mut Context<Self>) -> Div {
+    pub(super) fn popup_card(&self, width: f32, cx: &mut Context<Self>) -> Div {
         div()
             .w(px(width))
             .flex()
@@ -295,7 +307,7 @@ impl Workbench {
             .on_mouse_down_out(cx.listener(|workbench, _, window, cx| workbench.close_settings_popup(window, cx)))
     }
 
-    fn popup_field(&self, placeholder: &str, icon: Option<&str>, cx: &mut Context<Self>) -> Div {
+    pub(super) fn popup_field(&self, placeholder: &str, icon: Option<&str>, cx: &mut Context<Self>) -> Div {
         div()
             .h(px(28.))
             .px(px(8.))

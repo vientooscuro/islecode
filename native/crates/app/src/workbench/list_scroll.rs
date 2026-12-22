@@ -37,6 +37,8 @@ const SCROLL_STEP: f32 = 10.;
 #[derive(Clone, Copy, PartialEq, Eq, Hash, Debug)]
 pub enum ListId {
     AgentChat,
+    /// The table of an agent's query card, inside the chat's list.
+    AgentCard(u64),
     Explorer,
     /// The Outline view's tree, a notebook's outline included.
     Outline,
@@ -164,6 +166,7 @@ impl Workbench {
             ListId::MarkerMessage => ListScroller::Div(self.marker_navigation.scroll.clone()),
             ListId::ParameterHints => ListScroller::Div(self.parameter_hints.body_scroll.clone()),
             ListId::AgentChat => ListScroller::List(self.agent_chat.list.clone()),
+            ListId::AgentCard(id) => ListScroller::Div(self.agent_chat.card_scroll(id)),
             ListId::QuickInput => ListScroller::List(self.quick_inputs.list.clone()),
             ListId::Suggest => self.suggest_list_scroller(),
             ListId::Scrollable(id) | ListId::Page(id) => ListScroller::Div(self.scrollable_handle(id)),
@@ -287,7 +290,7 @@ impl Workbench {
             ListId::AgentChat | ListId::KeybindingsTable | ListId::SettingsTree | ListId::CommentThread { .. } | ListId::ParameterHints | ListId::Page(_) | ListId::MultiDiff(_) => false,
             // multiDiffEditorFileList.ts creates its tree with `horizontalScrolling: false`.
             ListId::Scrollable("multi-diff-file-list") => false,
-            ListId::EditorTabs { .. } | ListId::MarkerMessage => true,
+            ListId::EditorTabs { .. } | ListId::MarkerMessage | ListId::AgentCard(_) => true,
             _ => self.setting("workbench.list.horizontalScrolling") == json!(true),
         }
     }
@@ -413,10 +416,12 @@ impl Workbench {
             ScrollDelta::Pixels(delta) => (f32::from(delta.x) / 40., f32::from(delta.y) / 40.),
             ScrollDelta::Lines(delta) | ScrollDelta::Pages(delta) => (delta.x, delta.y),
         };
-        let (_, delta_top) = wheel_scroll_delta(x, y, event.modifiers.alt, 1., 5.);
+        let (delta_left, delta_top) = wheel_scroll_delta(x, y, event.modifiers.alt, 1., 5.);
         let scroller = self.drawn_list_scroller(list);
-        let (position, max) = (scroller.position().y, scroller.max_position().y);
-        (delta_top < 0. && position > 0.) || (delta_top > 0. && position < max)
+        let (position, max) = (scroller.position(), scroller.max_position());
+        let moves = |delta: f32, position: f32, max: f32| (delta < 0. && position > 0.) || (delta > 0. && position < max);
+        // The card's table is the only one of these that also scrolls sideways on its own.
+        moves(delta_top, position.y, max.y) || (matches!(list, ListId::AgentCard(_)) && moves(delta_left, position.x, max.x))
     }
 
     fn tick_smooth_scroll(&mut self, list: ListId, cx: &mut Context<Self>) -> bool {
@@ -575,7 +580,7 @@ impl Workbench {
                         // ScrollableElement without `consumeMouseWheelIfScrollbarIsNeeded`: a wheel these cannot take goes
                         // on to what is under the pointer: the widget of the comments or the marker message, which
                         // scrolls the editor, or a code editor in a page or in the multi diff list (a sideways wheel).
-                        if matches!(list, ListId::CommentThread { .. } | ListId::MarkerMessage | ListId::Page(_) | ListId::MultiDiff(_)) && !workbench_wheel.read(cx).list_takes_wheel(list, event) {
+                        if matches!(list, ListId::AgentCard(_) | ListId::CommentThread { .. } | ListId::MarkerMessage | ListId::Page(_) | ListId::MultiDiff(_)) && !workbench_wheel.read(cx).list_takes_wheel(list, event) {
                             return;
                         }
                         cx.stop_propagation();

@@ -13,7 +13,20 @@ function icon(state) {
 
 const join = parts => parts.filter(Boolean).join(' \u00b7 ');
 
-/** The row of a node: `{ type: 'run', run }`, `{ type: 'job', run, job }` or `{ type: 'step', run, job, step }`. */
+const CAUSE_ICONS = { compile: 'error', test: 'beaker', lint: 'law', warning: 'warning', annotation: 'error', log: 'output' };
+
+const causeIcon = cause => new vscode.ThemeIcon(CAUSE_ICONS[cause.kind], new vscode.ThemeColor(cause.kind === 'warning' ? 'list.warningForeground' : COLORS.failure));
+
+/** `file:line` of a cause as the row shows it: where the line is in the working tree. */
+function causePlace(cause) {
+	const file = cause.location?.repoPath ?? cause.file?.replace(/^.*[/\\]/, '');
+	return file ? `${file.split('/').slice(-2).join('/')}:${cause.location?.line ?? cause.line}` : '';
+}
+
+/**
+ * The row of a node: `{ type: 'run', run }`, `{ type: 'job', run, job, label }`, `{ type: 'step', run, job, step }` or
+ * `{ type: 'cause', run, job, cause, index, label }`.
+ */
 function treeItem(node, now) {
 	const { Collapsed, None } = vscode.TreeItemCollapsibleState;
 	if (node.type === 'run') {
@@ -39,9 +52,22 @@ function treeItem(node, now) {
 		const { job } = node;
 		const item = new vscode.TreeItem(job.name, job.steps.length ? Collapsed : None);
 		item.id = `job:${job.id}`;
-		item.description = join([STATE_LABEL[job.state], spanDuration(job, now)]);
+		item.description = join([STATE_LABEL[job.state], spanDuration(job, now), node.label]);
 		item.iconPath = icon(job.state);
 		item.contextValue = `job-${job.state}`;
+		return item;
+	}
+	if (node.type === 'cause') {
+		const { job, cause } = node;
+		const item = new vscode.TreeItem(cause.message, None);
+		item.id = `cause:${job.id}:${node.index}`;
+		const gone = cause.location?.status === 'gone' ? 'line is gone' : cause.location?.status === 'changed' ? 'line changed' : '';
+		item.description = join([causePlace(cause), gone, node.label]);
+		// Plain text: the log is not Markdown.
+		item.tooltip = [cause.message, causePlace(cause) && `${cause.file}:${cause.line}`, cause.location?.note, node.label].filter(Boolean).join('\n');
+		item.iconPath = causeIcon(cause);
+		item.contextValue = 'cause';
+		item.command = { command: 'rscode.ciStatus.openCause', title: 'Open', arguments: [node] };
 		return item;
 	}
 	if (node.type === 'step') {
@@ -60,7 +86,9 @@ function treeItem(node, now) {
 }
 
 class RunsProvider {
-	constructor(controller, now = Date.now) {
+	/** `failures` explains a failed job: `get(jobId)`, and `analyze(repo, run, job)` when its row is opened. */
+	constructor(controller, now = Date.now, failures = undefined) {
+		this.failures = failures;
 		this.controller = controller;
 		this.now = now;
 		this.emitter = new vscode.EventEmitter();
@@ -96,16 +124,31 @@ class RunsProvider {
 		if (node.type === 'run') {
 			try {
 				const jobs = await controller.jobs(node.run);
-				return jobs.length ? jobs.map(job => ({ type: 'job', run: node.run, job })) : [{ type: 'message', label: 'No jobs.' }];
+				return jobs.length ? jobs.map(job => ({ type: 'job', run: node.run, job, label: this.failures?.get(job.id)?.label })) : [{ type: 'message', label: 'No jobs.' }];
 			} catch (error) {
 				return [{ type: 'message', label: `Could not load the jobs: ${error.message}`, icon: 'warning' }];
 			}
 		}
 		if (node.type === 'job') {
-			return node.job.steps.map(step => ({ type: 'step', run: node.run, job: node.job, step }));
+			const steps = node.job.steps.map(step => ({ type: 'step', run: node.run, job: node.job, step }));
+			return node.job.state === 'failure' && this.failures ? [...this.causes(node), ...steps] : steps;
 		}
 		return [];
 	}
+
+	/** The causes of a failed job; while its log is read, a row that says so, and a refresh follows. */
+	causes({ run, job }) {
+		const analysis = this.failures.get(job.id);
+		if (!analysis) {
+			// The store's onChange redraws; a cancelled read says nothing.
+			this.failures.analyze(this.controller.repo, run, job).catch(() => {});
+			return [{ type: 'message', label: 'Reading the log...', icon: 'loading~spin' }];
+		}
+		if (analysis.error) {
+			return [{ type: 'message', label: analysis.error, icon: 'warning' }];
+		}
+		return analysis.causes.map((cause, index) => ({ type: 'cause', run, job, cause, index, label: analysis.label }));
+	}
 }
 
-module.exports = { RunsProvider, treeItem };
+module.exports = { RunsProvider, treeItem, causePlace, causeIcon };

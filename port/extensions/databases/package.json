@@ -17,6 +17,7 @@
   "activationEvents": [
     "onCommand:rscode.databases.open",
     "onCommand:rscode.databases.ozmaEditor",
+    "onCommand:_isle.databases.agent",
     "onLanguage:funql"
   ],
   "contributes": {

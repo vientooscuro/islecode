@@ -24,8 +24,8 @@ function chooseDebugRoute({ destination }) {
 
 // The configuration SweetPad resolves for a device: it builds, installs, launches and attaches by itself. `lldb` is
 // passed to lldb-dap as written. xcodebuildArgs replaces what SweetPad derives from its settings, so it is set (with
-// the settings' own `buildArgs`) only when a sanitizer needs a flag.
-function deviceSessionConfig({ selection, container, cwd, diagnostics, sourceMap, buildArgs }) {
+// the settings' own `buildArgs`) only when a sanitizer needs a flag or, `ownArgs`, when they hold what SweetPad cannot know.
+function deviceSessionConfig({ selection, container, cwd, diagnostics, sourceMap, buildArgs, ownArgs }) {
 	const { scheme, configuration, destination } = selection;
 	const flags = diagnosticsLib.buildFlags(diagnostics);
 	const args = diagnosticsLib.launchArguments(diagnostics);
@@ -41,7 +41,7 @@ function deviceSessionConfig({ selection, container, cwd, diagnostics, sourceMap
 		cwd,
 		...(args.length > 0 ? { args } : {}),
 		...(Object.keys(env).length > 0 ? { env } : {}),
-		...(flags.length > 0 ? { xcodebuildArgs: [...buildArgs, ...flags] } : {}),
+		...(flags.length > 0 || ownArgs ? { xcodebuildArgs: [...buildArgs, ...flags] } : {}),
 		...(sourceMap.length > 0 ? { lldb: { sourceMap } } : {}),
 	};
 }
