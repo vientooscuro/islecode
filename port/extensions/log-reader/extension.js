@@ -1,17 +1,17 @@
 'use strict';
 // Readable Logs: structured and plain log files as one short line per event, with a filter, grouping, follow and a
 // trimmed copy for an agent. The files are read by lib/, the editor shows read-only documents.
-const vscode = require('vscode');
 const fs = require('fs/promises');
 const path = require('path');
 const { LogView, count } = require('./lib/view');
+const { READ } = require('./lib/reader');
 const { eventJson, localTime } = require('./lib/render');
 const { parseLine, TRACE_KEYS, REQUEST_KEYS, LEVELS } = require('./lib/parse');
 const { term } = require('./lib/filter');
 const { patternOf } = require('./lib/pattern');
 const { suggestions } = require('./lib/suggest');
 const { forAgent } = require('./lib/agent');
-const { findPaths, resolvePath, looksStructured } = require('./lib/links');
+const { findPaths, resolvePath, fileInside, looksStructured } = require('./lib/links');
 const { clean, clip } = require('./lib/clean');
 
 const SCHEME = 'rscode-log';
@@ -23,10 +23,15 @@ const SIZES = [2000, 8000, 20000];
 const MAX_LINKS = 2000;
 const MAX_LOOKUPS = 300;
 const FOLLOW_MS = 1000;
+const MAX_REMEMBERED = 30;
+const ENDED = 'The log session ended. Open the Log Again';
+const AGAIN = 'Open the Log Again';
 const INVISIBLE = /[\u200b-\u200f\u202a-\u202e\u2066-\u2069]/g;
 
-exports.activate = context => {
+exports.activate = (context, vscode = require('vscode')) => {
 	const views = new Map();
+	// Unique across restarts: a restored tab must not read another session's log.
+	const run = Date.now().toString(36);
 	let nextId = 1;
 	const changed = new vscode.EventEmitter();
 	const status = vscode.window.createStatusBarItem('rscode.logReader', vscode.StatusBarAlignment.Right, 100);
@@ -40,8 +45,12 @@ exports.activate = context => {
 	const uriOf = view => vscode.Uri.from({ scheme: SCHEME, path: `/${view.title()}`, query: `s=${view.id}` });
 	const editorsOf = view => vscode.window.visibleTextEditors.filter(editor => editor.document.uri.scheme === SCHEME && idOf(editor.document.uri) === view.id);
 	const register = view => {
-		view.id = String(nextId++);
+		view.id = `${run}-${nextId++}`;
 		views.set(view.id, view);
+		// What a restored tab needs to open the same files again; pasted text is not kept.
+		const sessions = (context.workspaceState.get('sessions') ?? []).slice(1 - MAX_REMEMBERED);
+		sessions.push({ id: view.id, paths: view.specs.flatMap(spec => (spec.path ? [spec.path] : [])), filter: view.filter });
+		void context.workspaceState.update('sessions', sessions);
 		return view;
 	};
 
@@ -165,13 +174,28 @@ exports.activate = context => {
 	}
 
 	async function openTerminalSelection() {
-		// The API has no terminal selection: copy it, read it, put the clipboard back.
-		const before = await vscode.env.clipboard.readText();
-		await vscode.env.clipboard.writeText('');
-		await vscode.commands.executeCommand('workbench.action.terminal.copySelection');
-		const text = await vscode.env.clipboard.readText();
-		await vscode.env.clipboard.writeText(before);
-		await openText('Terminal', text);
+		// Read from the terminal itself: a copy through the clipboard would destroy what it holds besides text.
+		const text = vscode.window.activeTerminal?.selection;
+		if (text) {
+			await openText('Terminal', text);
+			return;
+		}
+		const paste = 'Open Clipboard as Readable Log';
+		if ((await vscode.window.showInformationMessage('Copy the terminal selection, then open the clipboard as a log.', paste)) === paste) {
+			await vscode.commands.executeCommand(CMD('openClipboard'));
+		}
+	}
+
+	/** The files and filter of a session that ended with the window. */
+	async function reopen(id) {
+		const session = (context.workspaceState.get('sessions') ?? []).find(item => item.id === id);
+		const specs = session ? await specsOf(session.paths.map(file => vscode.Uri.file(file))) : [];
+		if (!specs.length) {
+			await open();
+			return;
+		}
+		const name = specs.length === 1 ? specs[0].name : `${specs.length} Logs`;
+		await show(register(new LogView({ specs, name, filter: session.filter, roots: roots() })));
 	}
 
 	const apply = async (view, filter) => {
@@ -244,7 +268,7 @@ exports.activate = context => {
 		if (!found) {
 			return;
 		}
-		const uri = vscode.Uri.from({ scheme: EVENT_SCHEME, path: '/Event.json', query: `s=${found.view.id}&o=${found.event.offset}&f=${found.event.file}` });
+		const uri = vscode.Uri.from({ scheme: EVENT_SCHEME, path: '/Event.json', query: `s=${found.view.id}&o=${found.event.offset}&f=${found.event.file}&r=${found.event.record ?? 0}` });
 		const document = await vscode.workspace.openTextDocument(uri);
 		changed.fire(uri);
 		// The json language is a built-in that may be disabled.
@@ -411,7 +435,11 @@ exports.activate = context => {
 		if (uri?.scheme !== 'file' || !LOG_FILE.test(uri.fsPath) || structured.has(uri.fsPath)) {
 			return;
 		}
-		const handle = await fs.open(uri.fsPath, 'r').catch(() => undefined);
+		// A workspace file that links out of the workspace is not read.
+		if (roots().some(root => uri.fsPath.startsWith(root + path.sep)) && !(await fileInside(uri.fsPath, roots()))) {
+			return;
+		}
+		const handle = await fs.open(uri.fsPath, READ).catch(() => undefined);
 		if (!handle) {
 			return;
 		}
@@ -431,7 +459,15 @@ exports.activate = context => {
 
 	async function links(document) {
 		const view = viewOf(document.uri);
-		if (!view?.window) {
+		if (!view) {
+			const at = document.lineAt(0).text.indexOf(AGAIN);
+			if (at < 0) {
+				return [];
+			}
+			const target = vscode.Uri.parse(`command:${CMD('reopen')}?${encodeURIComponent(JSON.stringify([idOf(document.uri)]))}`);
+			return [new vscode.DocumentLink(new vscode.Range(0, at, 0, at + AGAIN.length), target)];
+		}
+		if (!view.window) {
 			return [];
 		}
 		const folders = roots();
@@ -469,7 +505,7 @@ exports.activate = context => {
 			provideTextDocumentContent: async uri => {
 				const view = views.get(idOf(uri));
 				if (!view) {
-					return '# This log view is gone: open the file again.\n';
+					return `${ENDED}\n`;
 				}
 				if (!view.window) {
 					await load(view);
@@ -481,7 +517,7 @@ exports.activate = context => {
 			onDidChange: changed.event,
 			provideTextDocumentContent: uri => {
 				const query = new URLSearchParams(uri.query);
-				const event = views.get(query.get('s'))?.window?.events.find(item => String(item.offset) === query.get('o') && String(item.file) === query.get('f'));
+				const event = views.get(query.get('s'))?.window?.events.find(item => String(item.offset) === query.get('o') && String(item.file) === query.get('f') && String(item.record ?? 0) === query.get('r'));
 				return event ? eventJson(event).replace(INVISIBLE, '') : '// This event is no longer in the view.\n';
 			},
 		}),
@@ -538,6 +574,7 @@ exports.activate = context => {
 		vscode.commands.registerCommand(CMD('open'), open),
 		vscode.commands.registerCommand(CMD('openClipboard'), async () => openText('Clipboard', await vscode.env.clipboard.readText())),
 		vscode.commands.registerCommand(CMD('openTerminalSelection'), openTerminalSelection),
+		vscode.commands.registerCommand(CMD('reopen'), reopen),
 		vscode.commands.registerCommand(CMD('filter'), askFilter),
 		vscode.commands.registerCommand(CMD('clearFilter'), async () => {
 			const current = active();
