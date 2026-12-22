@@ -14,14 +14,31 @@ const sorted = (map, key = k => k) => Object.entries(map).map(([k, v]) => [key(k
 const canonical = config => [config.transport, config.command ?? '', config.args, config.cwd ?? '', config.url ?? '', sorted(config.env), sorted(config.headers, k => k.toLowerCase())];
 const hash = value => crypto.createHash('sha256').update(JSON.stringify(value)).digest('hex');
 
-/** What a person allows to run or to be sent: the same command with the same variables from any agent. */
-const approvalKey = entry => hash(canonical(entry.config));
+/** What a person allows: the exact command, arguments, variables and folder, or the address, headers and host. */
+const approvalKey = (entry, { root = '', host = '' } = {}) => {
+	const exact = canonical(entry.config);
+	// Which variables are expanded matters only where one is written.
+	const { refs } = entry.config;
+	return hash([exact, refs && JSON.stringify(exact).includes('${') ? [...refs].sort() : null, root, host]);
+};
 /** What a check's result belongs to. Codex starts a server with a bare environment, so its result is its own. */
 const checkKey = entry => hash([canonical(entry.config), entry.source.agent === 'codex' && entry.config.transport === 'stdio']);
 
-function endpoint(config) {
+/** What the client would request; an address it could not, or that reads two ways, is like no other. */
+function endpoint(config, unique) {
 	if (config.url) {
-		return `url ${config.url.replace(/^([a-z]+:\/\/)[^/@]*@/i, '$1').replace(/\/+(?=$|\?)/, '')}`;
+		try {
+			if (!secrets.isAmbiguousUrl(config.url)) {
+				const url = new URL(config.url);
+				return `url ${url.protocol}//${url.host}${url.pathname.replace(/\/+$/, '')}${url.search}`;
+			}
+		} catch {
+			// A variable stands where the parser wants an address.
+			if (config.url.includes('${')) {
+				return `url ${config.url.replace(/\/+$/, '')}`;
+			}
+		}
+		return `no ${unique}`;
 	}
 	return `run ${JSON.stringify([path.basename(config.command ?? ''), ...config.args])}`;
 }
@@ -35,7 +52,7 @@ function merge(entries) {
 	const groups = [];
 	const byEndpoint = new Map();
 	for (const group of byName.values()) {
-		const keys = group.map(entry => endpoint(entry.config));
+		const keys = group.map(entry => endpoint(entry.config, `${entry.source.id}/${entry.name}`));
 		const files = group.map(entry => entry.source.id);
 		const host = keys.map(key => byEndpoint.get(key)).find(other => other && !other.some(entry => files.includes(entry.source.id)));
 		const target = host ?? [];

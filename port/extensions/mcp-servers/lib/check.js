@@ -312,6 +312,9 @@ function events(stream, onEvent, onOverflow) {
 function address(server) {
 	let url;
 	try {
+		if (secrets.isAmbiguousUrl(server.url)) {
+			throw new Error('ambiguous');
+		}
 		url = new URL(server.url);
 	} catch {
 		throw failed('the URL is not valid');

@@ -271,6 +271,9 @@ function toTarget(config, target) {
 		}
 		return data;
 	}
+	if (secrets.isAmbiguousUrl(config.url)) {
+		throw new Error('its URL holds a backslash or a control character');
+	}
 	fill('url', convert(config.url, 'the URL'));
 	if (agent !== 'codex') {
 		fill('headers', mapValues(config.headers, value => convert(value, 'headers')));
@@ -339,8 +342,11 @@ function maskData(raw) {
 	};
 	const name = value => (typeof value === 'string' && !secrets.looksSecret(value) ? value : hideAll(value));
 	return mapValues(raw, (value, key) => {
-		if ((key === 'url' || key === 'command') && typeof value === 'string') {
+		if (key === 'url' && typeof value === 'string') {
 			return secrets.maskUrl(value);
+		}
+		if (key === 'command' && typeof value === 'string') {
+			return value.includes('://') ? secrets.maskUrl(value) : value;
 		}
 		if (key === 'args' && Array.isArray(value)) {
 			return secrets.maskArgs(value);

@@ -45,6 +45,9 @@ function maskValue(value) {
 const isLiteralSecretEnv = (name, value) => Boolean(literalPart(String(value))) && (SECRET_NAME.test(name) || looksSecret(String(value)));
 const isLiteralSecretHeader = (name, value) => Boolean(literalPart(String(value))) && !SAFE_HEADERS.has(name.toLowerCase());
 
+/** A URL the client and a reader could take for different addresses. */
+const isAmbiguousUrl = url => /[\\\u0000-\u001f\u007f-\u009f]/.test(url);
+
 /** The parts of a URL that are secret, as `{ start, end, kind, name }` over the raw string, which may hold references. */
 function urlSecrets(url) {
 	const found = [];
@@ -53,18 +56,17 @@ function urlSecrets(url) {
 			found.push({ start, end: start + raw.length, kind, name });
 		}
 	};
-	const authority = /^([a-z][a-z0-9+.-]*:\/\/)([^/?#]*)/i.exec(url);
-	if (!authority) {
-		return found;
-	}
-	const at = authority[2].lastIndexOf('@');
+	// Without a written authority, a "${BASE}/path" or a relative address, the rest is read all the same.
+	const authority = /^((?:[a-z][a-z0-9+.-]*|\$\{[^}]*\}):\/\/)([^/?#]*)/i.exec(url);
+	const at = authority ? authority[2].lastIndexOf('@') : -1;
 	if (at >= 0) {
 		add(authority[1].length, authority[2].slice(0, at), 'userinfo', 'userinfo');
 	}
-	const rest = url.slice(authority[0].length);
+	const from = authority ? authority[0].length : 0;
+	const rest = url.slice(from);
 	const part = /([?&#])([^?&#=]*)=([^&#]*)|\/([^/?#]+)/g;
 	for (let match; (match = part.exec(rest)); ) {
-		const offset = authority[0].length + match.index;
+		const offset = from + match.index;
 		if (match[4] !== undefined) {
 			if (looksSecret(match[4])) {
 				add(offset + 1, match[4], 'path', 'path');
@@ -78,6 +80,10 @@ function urlSecrets(url) {
 
 function maskUrl(url) {
 	let result = String(url);
+	// A drive letter is one character, a scheme more.
+	if (/^\s*[a-z][a-z0-9+.-]+:/i.test(result) && isAmbiguousUrl(result)) {
+		return 'not a valid address';
+	}
 	for (const { start, end } of urlSecrets(result).reverse()) {
 		result = result.slice(0, start) + HIDDEN + result.slice(end);
 	}
@@ -92,6 +98,14 @@ function argSecrets(args) {
 		const arg = String(raw);
 		const flag = /^(-{1,2}[A-Za-z0-9_.-]+|[A-Z][A-Z0-9_]*)=/.exec(arg);
 		const header = /^[A-Za-z0-9-]+:\s*(?=\S)/.exec(arg);
+		const joined = /^(?:--header|-H)=([A-Za-z0-9-]+:\s*)(?=\S)/.exec(arg);
+		if (joined) {
+			next = false;
+			if (literalPart(arg.slice(joined[0].length))) {
+				found.push({ index, start: joined[0].length });
+			}
+			return;
+		}
 		if (next && !arg.startsWith('-')) {
 			next = false;
 			if (/^[A-Za-z0-9-]+:\s/.test(arg)) {
@@ -162,4 +176,4 @@ function redactor(values) {
 	};
 }
 
-module.exports = { HIDDEN, SECRET_NAME, looksSecret, literalPart, maskValue, maskUrl, maskArgs, argSecrets, urlSecrets, isLiteralSecretEnv, isLiteralSecretHeader, redactor };
+module.exports = { KNOWN_PREFIX, looksRandom, isAmbiguousUrl, HIDDEN, SECRET_NAME, looksSecret, literalPart, maskValue, maskUrl, maskArgs, argSecrets, urlSecrets, isLiteralSecretEnv, isLiteralSecretHeader, redactor };
