@@ -1,0 +1,8 @@
+    1     0     0  12000   0.0 Tue Dec 22 08:00:00 2026     /sbin/launchd
+  500     1   501  90000   1.0 Tue Dec 22 09:00:00 2026     /Applications/Example.app/Contents/MacOS/example
+  510   500   501  50000   0.0 Tue Dec 22 09:00:01 2026     /Applications/Example.app/Contents/MacOS/bun host.js
+ 4000   500   501   3000   0.0 Tue Dec 22 09:01:00 2026     /bin/zsh -il
+ 4050  4000   501 200000   2.0 Tue Dec 22 09:02:00 2026     claude
+ 4090  4050   501   2000   0.0 Tue Dec 22 09:03:00 2026     /bin/zsh -c npm run dev
+ 4100  4090   501 245760  12,5 Tue Dec  8 09:03:01 2026     node /work/shop/node_modules/.bin/vite --port 5173
+ 4200     1   501  40000   0.0 Mon Dec 21 10:00:00 2026     /opt/homebrew/opt/postgresql/bin/postgres -D /opt/homebrew/var/postgresql
