@@ -46,3 +46,34 @@ The structured schema of `agent_runtime.rs` gains `tables` (text: filter), `desc
 1. `port/extensions/databases`, `port/extensions/ozma/driver.js`: the contract, with tests against SQLite and fakes for the rest.
 2. `native/crates/app/src/workbench/agent_runtime*`, `agent_chat*`: sources, actions, approval, cards, with tests.
 3. A live check in a separate user data folder with a synthetic SQLite database, with screenshots, then `port/notes.md`.
+
+## Iteration 2: a calm first screen (design)
+
+Found with background screenshots of a small Python project on 2026-12-22.
+
+- App Log, App State and Frame Budget are tools for Apple apps, yet their tabs show in every project and push Problems' filter off the panel. Show them only with an Xcode project or a Swift package in the workspace, or after their command was run.
+- Agents opens with two lines of small print. It needs a first screen that says what it can do here: four suggestions from the project's state (uncommitted changes to review, problems to explain, a connected database to ask, a worktree task), the provider and its sign-in state, and recent chats. A click fills the draft, it never sends.
+- Testing, Problems and an empty Search are a line of text or nothing. One shared empty state: an icon, one sentence, one action.
+- Search: Replace is shorter than Search, so the two fields do not line up.
+
+## Iteration 3: Databases as a data tool (design and function)
+
+- Results: sort by a header, filter in place, column types under the names, resizable columns, numbers right-aligned, a cell inspector for JSON and long text, copy as CSV, Markdown and JSON.
+- Object details: columns, keys and references of a table without writing a query, from the same `describe` the agent uses.
+- "Ask Agent" on a result, a table or a failed query opens Agents with the source attached and a draft.
+- Connections: a menu per connection instead of a Forget word, a visible production mark that a user sets, colored in the header, the chat chip and the approval.
+
+## Iteration 4: several sources in one question
+
+- More than one connection at a time, switched in the Databases header. Each has its own worker, so one slow server never blocks another.
+- The agent names each query's result. A `combine` action runs SQL over the named results in an in-memory SQLite on this machine: orders from PostgreSQL joined to people from Ozma, with neither server knowing about the other. In private mode the rows still never reach the provider.
+
+## Iteration 5: boards
+
+- "Pin to Board" on a card. A board is a file in the project, `.islecode/boards/<name>.json`, with queries, titles, views and source names, never rows or credentials, so it can be reviewed and shared in Git.
+- A board opens as an editor tab with a grid of the same cards, refreshes on open and by a button, and asks to connect a missing source.
+
+## Iteration 6: agent activity and turn checkpoints
+
+- One view of every agent on the machine that worked in this project (IsleCode chats, Claude Code and Codex logs): state, time, tokens, files changed.
+- A checkpoint before each turn that writes, "Show Changes of This Turn" and "Restore".
