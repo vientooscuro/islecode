@@ -1294,6 +1294,8 @@ impl Workbench {
         workbench.register_standalone_color_picker();
         workbench.register_inline_completions();
         workbench.register_language_detection();
+        #[cfg(target_os = "macos")]
+        workbench.register_proofread();
         workbench.register_rename();
         workbench.register_links();
         workbench.register_linked_editing();

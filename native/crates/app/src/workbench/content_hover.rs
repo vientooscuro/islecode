@@ -968,6 +968,8 @@ impl Workbench {
             Some(editor) => {
                 let mut parts = marker_parts(editor, anchor);
                 parts.extend(self.unicode_parts(editor, anchor));
+                #[cfg(target_os = "macos")]
+                parts.extend(self.proofread_part(editor, anchor));
                 parts.extend(self.link_hover_parts(editor, anchor));
                 parts.extend(self.definition_link_hover_parts(editor, anchor));
                 parts.extend(self.keybinding_mark_hover_parts(editor, anchor));
@@ -1057,6 +1059,14 @@ impl Workbench {
         cx.notify();
     }
 
+    /// The spelling or grammar mark under the anchor.
+    #[cfg(target_os = "macos")]
+    fn proofread_part(&self, editor: &OpenEditor, anchor: Anchor) -> Option<Part> {
+        let (columns, message) = self.proofread_hover(editor, anchor.line, anchor.start..anchor.end)?;
+        let content = PartContent::Markdown(vec![json!({ "value": message, "isTrusted": true })]);
+        Some(Part { participant: Participant::Unicode, ordinal: 290, start: Position::new(anchor.line, columns.start), end: Position::new(anchor.line, columns.end), content, source: None, copy_content: None })
+    }
+
     /// unicodeHighlighter.ts UnicodeHighlighterHoverParticipant `computeSync`: one part per reason.
     fn unicode_parts(&self, editor: &OpenEditor, anchor: Anchor) -> Vec<Part> {
         let Some((options, highlights)) = self.unicode_highlights(editor).filter(|(_, highlights)| !highlights.has_more) else { return Vec::new() };
@@ -1069,14 +1079,15 @@ impl Workbench {
                 continue;
             }
             let Some(c) = text.chars().nth(start.column) else { continue };
-            let Some(reason) = highlighter.reason(c, None) else { continue };
+            let Some(reason) = highlighter.reason_of_mark(c) else { continue };
             let reason_text = super::unicode_highlight::unicode_hover_reason(c, reason, &highlighter);
             if reasons.contains(&reason_text) {
                 continue;
             }
             let offset = text.char_indices().nth(start.column).map_or(text.len(), |(offset, _)| offset);
             let token = editor.document().tokens.token_type_at(&editor.document().lines, anchor.line, offset);
-            if token == textmate::StandardTokenType::String && highlights.is_cyrillic_lookalike(*start) {
+            let prose = highlights.is_cyrillic_prose(*start);
+            if token == textmate::StandardTokenType::String && (prose || highlights.is_cyrillic_lookalike(*start)) || token == textmate::StandardTokenType::Comment && prose {
                 continue;
             }
             reasons.push(reason_text.clone());
