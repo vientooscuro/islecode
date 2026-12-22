@@ -112,7 +112,7 @@ pub(super) struct ShownDialog {
     /// dialog.css `.show-mnemonics`: the access keys are underlined while Alt is held.
     show_mnemonics: bool,
     /// The focused element of the inputs followed by the buttons.
-    focused: usize,
+    pub(super) focused: usize,
     reply: oneshot::Sender<DialogResult>,
     pub(super) inputs: Vec<ShownInput>,
     /// The window whose focus the inputs take, and the element that has it back when the dialog closes.
@@ -159,6 +159,14 @@ impl Workbench {
         self.dialogs.push(ShownDialog { checked: dialog.checkbox_checked, dialog, mnemonics, show_mnemonics: false, focused: 0, reply, inputs, window: None });
         cx.notify();
         receiver
+    }
+
+    /// Return in the dialog that was just asked for presses its Cancel.
+    #[cfg_attr(not(target_os = "macos"), allow(dead_code, reason = "Only the signing of macOS asks this way"))]
+    pub(crate) fn focus_dialog_cancel(&mut self) {
+        if let Some(shown) = self.dialogs.last_mut() {
+            shown.focused = shown.dialog.cancel.unwrap_or(0);
+        }
     }
 
     /// `IDialogService.input`: a dialog whose inputs take the focus of `window` once it shows.

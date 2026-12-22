@@ -54,6 +54,8 @@ mod debug_view;
 mod debug_variables;
 mod xcode_breakpoints;
 mod xcode_navigation;
+#[cfg(target_os = "macos")]
+mod xcode_signing;
 mod disassembly_view;
 mod ozma;
 mod testing_continuous;
@@ -422,6 +424,8 @@ pub struct Workbench {
     /// The same one in every window.
     #[cfg(target_os = "macos")]
     pub(crate) apple_account: crate::apple_account::AppleAccount,
+    #[cfg(target_os = "macos")]
+    pub(crate) xcode_signing: crate::xcode_signing::Kit,
     /// The window's `--inspect[-brk]-extensions`, `--debugId` and `--extensionEnvironment`.
     pub extension_host_debug: exthost::extension_development::ExtensionHostDebug,
     /// Extension hosts started in this window: the exit of one that a restart replaced is not the window's.
@@ -945,6 +949,8 @@ impl Workbench {
             xcode_developer_dir: None,
             #[cfg(target_os = "macos")]
             apple_account: crate::apple_account::AppleAccount::of_app(),
+            #[cfg(target_os = "macos")]
+            xcode_signing: crate::xcode_signing::Kit::of_app(),
             extension_host_debug: Default::default(),
             extension_host_starts: 0,
             extension_locks: Default::default(),
@@ -1335,6 +1341,8 @@ impl Workbench {
         workbench.register_islands_commands();
         workbench.register_project_block_commands();
         workbench.register_xcode_navigation();
+        #[cfg(target_os = "macos")]
+        workbench.register_xcode_signing();
         workbench.register_tool_window_commands();
         workbench.register_keymap_commands();
         workbench.register_move_view_actions();
