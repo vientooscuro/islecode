@@ -11,7 +11,7 @@ pub(crate) const AUTH: &str = "https://idmsa.apple.com/appleauth/auth";
 pub(crate) const CONNECT: &str = "https://appstoreconnect.apple.com";
 
 /// The only hosts that get a request, and so a cookie.
-const HOSTS: [&str; 2] = ["idmsa.apple.com", "appstoreconnect.apple.com"];
+const HOSTS: [&str; 3] = ["idmsa.apple.com", "appstoreconnect.apple.com", "developer.apple.com"];
 
 /// The transport with the session's cookies. It follows no redirect.
 pub(crate) struct Client {

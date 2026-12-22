@@ -1,8 +1,11 @@
 use std::fmt;
 
+use crate::portal::Refusal;
+
 pub type Result<T> = std::result::Result<T, Error>;
 
-/// Why a step failed. `Display` is a sentence for the user. No variant carries a request or an answer's body.
+/// Why a step failed. `Display` is a sentence for the user. No variant carries a request or an answer's body, only the
+/// message that the portal wrote for the user.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum Error {
     WrongPassword,
@@ -28,6 +31,8 @@ pub enum Error {
     CannotManageKeys,
     /// The key may exist at Apple, but its private key did not arrive, and Apple serves it only once.
     KeyLost { key_id: Option<String> },
+    /// The developer portal said no.
+    Portal(Refusal),
     RateLimited,
     ServiceUnavailable { step: &'static str, status: u16 },
     ProtocolChanged { step: &'static str, status: Option<u16> },
@@ -58,6 +63,7 @@ impl fmt::Display for Error {
                 return write!(f, "Apple created the API key {id}, but its private key did not arrive and cannot be downloaded again. Revoke the key in App Store Connect, then create another.");
             }
             Error::KeyLost { key_id: None } => "The answer about the new API key did not arrive. Look for the key in App Store Connect and revoke it there, then create another.",
+            Error::Portal(refusal) => return refusal.fmt(f),
             Error::RateLimited => "Apple limits the requests of this account now. Try again later.",
             Error::ServiceUnavailable { step, status } => {
                 return write!(f, "Apple's service is not available now ({step}, HTTP {status}). Try again later.");
@@ -69,7 +75,7 @@ impl fmt::Display for Error {
                 return write!(f, "Apple answered in a way RSCode does not know ({step}). Apple may have changed its service.");
             }
             Error::Offline => "Apple cannot be reached. Check the network connection and the proxy.",
-            Error::Interrupted => "The connection to Apple broke off. Try again.",
+            Error::Interrupted => "The connection to Apple broke off before the answer came. The last step may have been done.",
         };
         f.write_str(text)
     }

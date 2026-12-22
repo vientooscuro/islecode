@@ -127,6 +127,18 @@ fn parse_date(text: &str) -> Option<i64> {
     Some(OffsetDateTime::new_utc(Date::from_calendar_date(year, month, day).ok()?, time).unix_timestamp())
 }
 
+/// `2026-04-28T15:57:11Z`, or the day alone.
+pub(crate) fn parse_iso(text: &str) -> Option<i64> {
+    let (date, time) = text.trim_end_matches('Z').split_once('T').unwrap_or((text, "00:00:00"));
+    let mut date = date.split('-');
+    let year = date.next()?.parse().ok()?;
+    let month = Month::try_from(date.next()?.parse::<u8>().ok()?).ok()?;
+    let date = Date::from_calendar_date(year, month, date.next()?.parse().ok()?).ok()?;
+    let mut time = time.split([':', '.']).map(|part| part.parse::<u8>().ok());
+    let time = Time::from_hms(time.next()??, time.next()??, time.next()??).ok()?;
+    Some(OffsetDateTime::new_utc(date, time).unix_timestamp())
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

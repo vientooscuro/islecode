@@ -36,6 +36,10 @@ impl Sent {
         serde_json::from_slice(&self.body).unwrap()
     }
 
+    pub(crate) fn text(&self) -> &str {
+        std::str::from_utf8(&self.body).unwrap()
+    }
+
     pub(crate) fn everything(&self) -> String {
         format!("{} {:?} {}", self.url, self.headers, String::from_utf8_lossy(&self.body))
     }
