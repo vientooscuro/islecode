@@ -118,7 +118,7 @@ impl Workbench {
     /// (testing.css `.coverage-summary-widget .action-label`).
     fn coverage_toolbar_action(&self, icon: &str, label: Option<&str>, tooltip: String, enabled: bool, cx: &mut Context<Self>, run: impl Fn(&mut Self, &mut Window, &mut Context<Self>) + 'static) -> AnyElement {
         let color = if enabled { self.color("editor.foreground") } else { self.color("disabledForeground") };
-        let mut item = div().id(gpui::SharedString::from(format!("coverage-toolbar-{icon}"))).mx(px(3.)).px(px(4.)).flex().items_center().rounded(px(5.)).text_size(px(13.)).whitespace_nowrap();
+        let mut item = div().id(gpui::SharedString::from(format!("coverage-toolbar-{icon}"))).mx(px(3.)).px(px(if label.is_some() { self.button_padding(4., 20.) } else { 4. })).flex().items_center().rounded(px(if label.is_some() { self.button_radius(5.) } else { 5. })).text_size(px(13.)).whitespace_nowrap();
         item = match label {
             Some(label) => item.child(self.icon(icon, 16., 16., color).mr(px(4.))).child(div().text_color(color).child(label.to_owned())),
             None => item.child(self.icon(icon, 16., 16., color)),

@@ -1649,9 +1649,9 @@ impl Workbench {
         let open_diff = sides.map(|(original, modified)| {
             div()
                 .id(("multi-diff-open-binary", index))
-                .px(px(8.))
+                .px(px(self.button_padding(8., 26.)))
                 .py(px(4.))
-                .rounded(px(4.))
+                .rounded(px(self.button_radius(4.)))
                 .cursor_pointer()
                 .bg(self.color("button.secondaryBackground"))
                 .text_color(self.color("button.secondaryForeground"))

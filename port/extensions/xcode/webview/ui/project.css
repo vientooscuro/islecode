@@ -96,7 +96,7 @@ button {
 	gap: 6px;
 	font-weight: 500;
 	justify-content: center;
-	padding-inline: 10px;
+	padding-inline: 15px;
 	line-height: 1.35;
 }
 button:enabled:active { filter: brightness(.93); }

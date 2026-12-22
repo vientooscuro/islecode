@@ -893,7 +893,7 @@ impl Workbench {
             let path = open.path.clone();
             page = page.child(
                 self.agent_board_strip("agents-board-unapproved", "shield", text).child(
-                    self.debug_chip("agents-board-review", "Review and Run", true, cx, move |wb, _, cx| {
+                    self.chip_button("agents-board-review", "Review and Run", true, cx, move |wb, _, cx| {
                         wb.refresh_board(&path, None, cx)
                     })
                     .role(Role::Button)
@@ -1107,14 +1107,14 @@ impl Workbench {
             );
         } else if approve && !indices.is_empty() {
             buttons = buttons.child(
-                self.debug_chip("agents-board-approve", "Run Queries", true, cx, move |wb, _, cx| wb.approve_board(&path, cx))
+                self.chip_button("agents-board-approve", "Run Queries", true, cx, move |wb, _, cx| wb.approve_board(&path, cx))
                     .role(Role::Button)
                     .aria_label("Run Queries"),
             );
         }
         let label = if approve { "Cancel" } else { "Back to Board" };
         buttons = buttons.child(
-            self.debug_chip("agents-board-review-close", label, !approve, cx, close)
+            self.chip_button("agents-board-review-close", label, !approve, cx, close)
                 .role(Role::Button)
                 .aria_label(label),
         );

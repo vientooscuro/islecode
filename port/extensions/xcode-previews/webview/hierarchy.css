@@ -10,7 +10,7 @@ h2 { padding: 12px 12px 4px; }
 .heading h2 { padding: 0; }
 .zoom { display: flex; align-items: center; gap: 2px; }
 .scale { min-width: 5ch; font-size: var(--small); text-align: center; font-variant-numeric: tabular-nums; }
-.heading button, .bar button { min-height: 25px; padding: 2px 8px; }
+.heading button, .bar button { min-height: 25px; padding: 2px 13px; }
 .zoom .quiet { font-size: 1.15em; color: var(--ink); }
 .bar label { white-space: nowrap; }
 input[type="search"], input[type="text"] { flex: 1 1 100px; }

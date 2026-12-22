@@ -190,7 +190,7 @@ impl Workbench {
             .flex()
             .max_w_full()
             .when(compact, |el| el.max_w(px(BUTTON_WIDTH)))
-            .when(matches!(button.source, Source::Cell(..)), |el| el.px(px(8.)))
+            .when(matches!(button.source, Source::Cell(..)), |el| el.px(px(self.button_padding(8., 28.))))
             .child(body)
             .when_some(tip, |el, tip| {
                 el.relative().child(self.hover_target("ozma-button-tip", HoverContent::Text(tip.to_owned()), HoverOptions::mouse()))

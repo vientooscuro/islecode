@@ -829,11 +829,11 @@ fn text_button(workbench: &Workbench, label: String, primary: bool) -> gpui::Div
     let hover_color = workbench.color(hover);
     div()
         .h(px(26.))
-        .px(px(8.))
+        .px(px(workbench.button_padding(8., 26.)))
         .flex()
         .flex_none()
         .items_center()
-        .rounded(px(4.))
+        .rounded(px(workbench.button_radius(4.)))
         .cursor_pointer()
         .bg(workbench.color(background))
         .text_color(workbench.color(foreground))

@@ -2,9 +2,9 @@
 
 html, body, #app { height: 100%; overflow: hidden; }
 #app { display: flex; flex-direction: column; }
-button:not(.primary, .quiet, .danger, .fold, [role="tab"]) { background: var(--panel); border-color: var(--edge); color: var(--ink); padding-inline: 9px; }
+button:not(.primary, .quiet, .danger, .fold, [role="tab"]) { background: var(--panel); border-color: var(--edge); color: var(--ink); }
 button:not(.primary, .quiet, .danger, .fold, [role="tab"]):hover:enabled { background: var(--inset); }
-button.icon { min-width: 24px; }
+button.icon { min-width: 24px; padding-inline: 5px; }
 input[type="color"] { width: 36px; height: 26px; cursor: pointer; }
 #toolbar, .tools, .cv-device, .cv-bar { display: flex; align-items: center; flex-wrap: wrap; gap: 6px; }
 #toolbar { padding: 9px 11px; border-bottom: 1px solid var(--edge); }
@@ -19,6 +19,7 @@ input[type="color"] { width: 36px; height: 26px; cursor: pointer; }
 #toolbar .pane-button { padding: 0; }
 #toolbar .pane-button[aria-pressed="true"] { color: var(--accent); background: var(--tint); border-color: transparent; }
 .launch-note { background: var(--inset); padding: 7px 12px; overflow-wrap: anywhere; max-height: 20%; overflow: auto; }
+.launch-note button, .fold, .link-summary, .library-items button { border-radius: var(--control-radius); }
 .launch-note button { color: var(--error); }
 #main {
 	display: grid;

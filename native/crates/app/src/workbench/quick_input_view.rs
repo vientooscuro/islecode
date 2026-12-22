@@ -38,6 +38,13 @@ const DETAIL_ROW_HEIGHT: f32 = 44.;
 const HEADER_HEIGHT: f32 = 30.;
 const RADIUS: f32 = 8.;
 const ISLANDS_ROW_EXTRA: f32 = 6.;
+/// The Islands header: its padding, which puts the check-all box over the rows' (the list's 6px and a row's 4px), the
+/// space between its controls, and the one height of the field and the buttons.
+const ISLANDS_INSET: f32 = 10.;
+const ISLANDS_CONTROL_GAP: f32 = 8.;
+const ISLANDS_CONTROL: f32 = 30.;
+/// Where the text of the field and of the message under it starts.
+const ISLANDS_TEXT_INSET: f32 = 9.;
 /// Whether `Window::paint_backdrop_blur` blurs: only GPUI's Metal renderer reads what is behind. Elsewhere it paints the
 /// tint alone, and at `frosted_glass_opacity` the text under a widget showed sharp through its own.
 const BLURS_BACKDROP: bool = cfg!(target_os = "macos");
@@ -460,7 +467,11 @@ impl Workbench {
             .when(interactive, |widget| widget.on_mouse_down_out(cx.listener(|workbench, _, window, cx| workbench.quick_input_focus_lost(window, cx))))
             .when(input.shows_title_bar(), |widget| widget.child(self.quick_input_title(&input, cx)))
             .when(input.description.as_ref().is_some_and(|description| !description.is_empty()), |widget| {
-                widget.child(div().mx(px(11.)).my(px(6.)).mr(px(6.)).child(input.description.clone().unwrap_or_default()))
+                let line = match islands {
+                    true => div().mx(px(ISLANDS_INSET)).mt(px(ISLANDS_CONTROL_GAP)),
+                    false => div().mx(px(11.)).my(px(6.)).mr(px(6.)),
+                };
+                widget.child(line.child(input.description.clone().unwrap_or_default()))
             })
             .when(input.kind != Kind::Widget, |widget| widget.child(self.quick_input_header(&input, interactive, window, cx)))
             .when(input.kind != Kind::Widget, |widget| widget.children(input.message().map(|message| self.quick_input_message(&input, message))))
@@ -654,21 +665,23 @@ impl Workbench {
     fn quick_input_title(&self, input: &QuickInput, cx: &mut Context<Self>) -> Div {
         let (left, right): (Vec<&Button>, Vec<&Button>) = input.buttons.iter().filter(|button| button.location.is_none_or(|location| location <= 1)).partition(|button| button.handle == -1);
         let title = input.title_text();
+        let islands = self.islands_layout();
+        let side = if islands { ISLANDS_INSET - 2. } else { 4. };
         div()
             .debug_selector(|| "quick-input-title".into())
             .relative()
             .flex()
             .items_center()
             .rounded_t(px(self.quick_radius()))
-            .pt(px(2.))
+            .pt(px(if islands { 6. } else { 2. }))
             .bg(self.color("quickInputTitle.background"))
             .cursor_grab()
             .on_mouse_down(MouseButton::Left, cx.listener(Self::quick_input_drag_start))
             // The action bars are not drag areas (excludeNodes); in the flex row the back button moves the title right.
-            .child(div().ml(px(4.)).occlude().flex().children(left.into_iter().map(|button| self.quick_input_button(button, 20., cx))))
+            .child(div().ml(px(side)).occlude().flex().children(left.into_iter().map(|button| self.quick_input_button(button, 20., cx))))
             // The widget's line-height, 1.4 of its 13px font.
             .child(div().flex_1().py(px(3.)).line_height(px(18.2)).text_center().child(if title.is_empty() { "\u{a0}".to_owned() } else { title }))
-            .child(div().mr(px(4.)).occlude().flex().gap(px(4.)).children(right.into_iter().map(|button| self.quick_input_button(button, 20., cx))))
+            .child(div().mr(px(side)).occlude().flex().gap(px(4.)).children(right.into_iter().map(|button| self.quick_input_button(button, 20., cx))))
     }
 
     /// A title, inline or input button: a 16px codicon in a `size` box, or the toggle's checked look.
@@ -723,24 +736,31 @@ impl Workbench {
         let pickable = input.rows.iter().filter(|row| row.item.pickable && !row.hidden).count();
         let all_checked = pickable > 0 && input.order.iter().filter(|row| input.rows[**row].item.pickable).all(|row| input.rows[*row].checked);
         let inline: Vec<&Button> = input.buttons.iter().filter(|button| button.location == Some(2)).collect();
+        let islands = self.islands_layout();
+        let check_all = input.can_select_many && !input.hide_check_all;
+        // quickInput.ts `ok: this.ok === 'default' ? this.canSelectMany : this.ok`.
+        let ok = input.ok.unwrap_or(input.can_select_many);
+        let bare = input.hide_input && !(islands && (check_all || ok || input.custom_label.is_some() || !inline.is_empty()));
         div()
+            .debug_selector(|| "quick-input-header".into())
             .flex()
-            .px(px(if self.islands_layout() { 8. } else { 6. }))
-            .pt(px(if self.islands_layout() { 8. } else { 6. }))
-            .pb(px(if self.islands_layout() { 6. } else { 4. }))
-            .when(input.hide_input, |header| header.p(px(0.)))
+            .map(|header| match islands {
+                true => header.items_center().gap(px(ISLANDS_CONTROL_GAP)).px(px(ISLANDS_INSET)).pt(px(ISLANDS_INSET)).pb(px(ISLANDS_CONTROL_GAP)),
+                false => header.px(px(6.)).pt(px(6.)).pb(px(4.)),
+            })
+            .when(bare, |header| header.p(px(0.)))
             // Only the header itself is a drag area, so its children occlude it.
             .cursor_grab()
             .on_mouse_down(MouseButton::Left, cx.listener(Self::quick_input_drag_start))
             // quickInput.ts `checkAll: this.canSelectMany && !this._hideCheckAll`, shown with the input hidden too.
-            .when(input.can_select_many && !input.hide_check_all, |header| {
+            .when(check_all, |header| {
                 header.child(
                     self.checkbox(all_checked, checked > 0 && !all_checked)
                         .id("quick-input-check-all")
                         .debug_selector(|| "quick-input-check-all".into())
                         .occlude()
                         .cursor_pointer()
-                        .mt(px(4.))
+                        .when(!islands, |check| check.mt(px(4.)))
                         .on_click(cx.listener(|workbench, event: &ClickEvent, window, cx| {
                             // quickInputController.ts: a mouse click on check all, not Space on it, focuses the input box.
                             let mouse = !event.is_keyboard();
@@ -752,10 +772,11 @@ impl Workbench {
                 )
             })
             .when(!input.hide_input, |header| header.child(self.quick_input_box(input, interactive, window, cx).occlude()))
+            // The buttons keep their place at the end.
+            .when(islands && input.hide_input && !bare, |header| header.child(div().flex_1()))
             // quickInput.css: 5px before the first inline action, 4px between, 2px from the top; actionbar.css pads the label 3px.
-            .children(inline.into_iter().enumerate().map(|(i, button)| div().ml(px(if i == 0 { 5. } else { 4. })).mt(px(2.)).occlude().child(self.quick_input_button(button, 22., cx))))
-            // quickInput.ts `ok: this.ok === 'default' ? this.canSelectMany : this.ok`.
-            .when(input.ok.unwrap_or(input.can_select_many), |header| {
+            .children(inline.into_iter().enumerate().map(|(i, button)| div().when(!islands, |button| button.ml(px(if i == 0 { 5. } else { 4. })).mt(px(2.))).occlude().child(self.quick_input_button(button, 22., cx))))
+            .when(ok, |header| {
                 let label = input.ok_label.clone().unwrap_or_else(|| crate::nls::localize_key(Some("vs/platform/quickinput/browser/quickInputController#ok"), "OK").into_owned());
                 header.child(self.quick_input_action_button("quick-input-ok", label, false).on_click(cx.listener(|workbench, _: &ClickEvent, window, cx| {
                     workbench.with_current_quick_input(window, cx, QuickInput::accept_from_ui);
@@ -781,12 +802,14 @@ impl Workbench {
             .debug_selector(move || id.into())
             .occlude()
             .cursor_pointer()
-            .ml(px(6.))
-            .h(px(26.))
-            .px(px(10.))
+            .map(|button| match self.islands_layout() {
+                true => button.flex_none().h(px(ISLANDS_CONTROL)),
+                false => button.ml(px(6.)).h(px(26.)),
+            })
+            .px(px(self.button_padding(10., ISLANDS_CONTROL)))
             .flex()
             .items_center()
-            .rounded(px(self.ui_radius(4.)))
+            .rounded(px(self.button_radius(4.)))
             .bg(self.color(background))
             .text_color(self.color(foreground))
             .border_1()
@@ -812,9 +835,13 @@ impl Workbench {
                 .flex_none()
                 // .quick-input-count inherits the header's grab cursor.
                 .cursor_grab()
+                .debug_selector(|| "quick-input-count".into())
                 .mr(px(4.))
-                .px(px(4.))
-                .py(px(2.))
+                // As far from the field's top and bottom as from its end.
+                .map(|badge| match islands {
+                    true => badge.h(px(ISLANDS_CONTROL - 2. - 2. * 4.)).px(px(8.)).flex().items_center(),
+                    false => badge.px(px(4.)).py(px(2.)),
+                })
                 // modernUI roundedCorners.css and fontRamp.css: a round badge in the 10px label ramp.
                 .rounded_full()
                 .text_size(px(10.))
@@ -824,10 +851,11 @@ impl Workbench {
                 .child(crate::nls::localize_args("vs/platform/quickinput/browser/quickInputController#quickInput.countSelected", "{0} Selected", &[&input.checked_count().to_string()]))
         });
         div()
+            .debug_selector(|| "quick-input-field".into())
             .flex_1()
             .cursor_text()
             // 1px borders, 4px padding and the 15px normal line height of 13px text, measured on 1.147.
-            .h(px(if islands { 32. } else { 25. }))
+            .h(px(if islands { ISLANDS_CONTROL } else { 25. }))
             .flex()
             .items_center()
             .rounded(px(if islands { popover::FIELD_RADIUS } else { self.ui_radius(4.) }))
@@ -835,11 +863,11 @@ impl Workbench {
             .border_color(border.unwrap_or(rgba(0x00000000)))
             .bg(self.color("input.background"))
             .text_color(self.foreground_or("input.foreground"))
-            .when(input.can_select_many, |input_box| input_box.ml(px(5.)))
+            .when(input.can_select_many && !islands, |input_box| input_box.ml(px(5.)))
             .when(islands && input.kind == Kind::QuickPick, |input_box| input_box.child(self.icon("search", 16., 14., self.color("descriptionForeground")).ml(px(8.))))
-            .child(div().flex_1().h_full().mx(px(6.)).flex().child(self.input_text(InputId::QuickInput, InputLook { password: input.password, placeholder: input.placeholder.clone(), focused }, cx)))
+            .child(div().flex_1().h_full().mx(px(if islands && input.kind == Kind::InputBox { ISLANDS_TEXT_INSET } else { 6. })).flex().child(self.input_text(InputId::QuickInput, InputLook { password: input.password, placeholder: input.placeholder.clone(), focused }, cx)))
             .children(count)
-            .children(input_buttons.into_iter().map(|button| div().mr(px(2.)).child(self.quick_input_button(button, 20., cx))))
+            .children(input_buttons.into_iter().map(|button| div().mr(px(if islands { 4. } else { 2. })).child(self.quick_input_button(button, 20., cx))))
     }
 
     /// `.quick-input-message`: the prompt, or the validation message in its severity's colors.
@@ -850,10 +878,18 @@ impl Workbench {
             Severity::Error => Some(("inputValidation.errorBackground", "inputValidation.errorForeground", "inputValidation.errorBorder")),
             Severity::Ignore => None,
         };
-        let message_box = div().mx(px(6.)).mt(px(-1.)).p(px(5.)).child(message);
+        let islands = self.islands_layout();
+        let message_box = match islands {
+            // Its text starts under the field's.
+            true => div().mx(px(if input.popover.is_some() { 8. } else { ISLANDS_INSET })).mt(px(-2.)).mb(px(6.)).px(px(ISLANDS_TEXT_INSET)).child(message),
+            false => div().mx(px(6.)).mt(px(-1.)).p(px(5.)).child(message),
+        };
         match colors {
             Some((background, foreground, border)) => message_box
-                .mb(px(-2.))
+                .map(|message_box| match islands {
+                    true => message_box.py(px(5.)).rounded(px(self.ui_radius(4.))),
+                    false => message_box.mb(px(-2.)),
+                })
                 .bg(self.color(background))
                 .when_some(self.theme.color(foreground), |message_box, color| message_box.text_color(color))
                 .when_some(self.theme.color(border), |message_box, border| message_box.border_1().border_color(border)),
@@ -1029,6 +1065,7 @@ impl Workbench {
                 entry.child(
                     self.checkbox(row.checked, false)
                         .id(("quick-input-row-check", row_index))
+                        .debug_selector(move || format!("quick-input-row-check-{position}"))
                         .mt(px(2. + self.quick_row_extra() / 2.))
                         .when(row.item.pickable, |checkbox| checkbox.cursor_pointer())
                         .when(!row.item.pickable, |checkbox| checkbox.opacity(0.4)),

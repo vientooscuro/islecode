@@ -422,7 +422,7 @@ impl Workbench {
                 .px(px(14.))
                 .flex()
                 .items_center()
-                .rounded(px(self.ui_radius(4.)))
+                .rounded(px(self.button_radius(4.)))
                 .bg(self.color("button.background"))
                 .text_color(self.color("button.foreground"))
                 .cursor_pointer()

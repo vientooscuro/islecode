@@ -507,7 +507,7 @@ impl Workbench {
             .flex()
             .items_center()
             .justify_center()
-            .rounded(px(2.))
+            .rounded(px(self.button_radius(2.)))
             .cursor_pointer()
             .bg(self.color("button.background"))
             .text_color(self.color("button.foreground"))

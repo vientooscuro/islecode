@@ -3,7 +3,7 @@ use std::sync::{Arc, Mutex};
 use config::registry::Registry;
 use config::service::{Settings, Target};
 use config::workspace::Workspace;
-use gpui::{Bounds, Modifiers, MouseButton, Pixels, TestAppContext, VisualTestContext, px};
+use gpui::{Bounds, Modifiers, MouseButton, Pixels, Refineable as _, Styled as _, TestAppContext, VisualTestContext, px};
 use serde_json::{Value, json};
 
 use super::super::list_scroll::ListId;
@@ -134,6 +134,29 @@ fn the_setting_switches_the_whole_window_without_a_restart(cx: &mut TestAppConte
 
     set(&workbench, "rscode.design", json!("islands"), cx);
     assert_eq!(height("titlebar", cx), Some(TITLE_BAR_HEIGHT));
+}
+
+#[gpui::test]
+fn a_button_is_a_capsule_in_islands_and_upstreams_in_classic(cx: &mut TestAppContext) {
+    let folder = Folder::new("capsule");
+    let (workbench, cx) = window(&folder, "islands", cx);
+    // The radii of a button, of the parts of a split one, and the text's inset at 26px and where it has more already.
+    let look = |cx: &mut VisualTestContext| {
+        workbench.read_with(cx, |wb, _| {
+            let radii = |mut part: gpui::Div| {
+                let bounds = gpui::size(px(80.), px(26.));
+                let mut style = gpui::Style::default();
+                style.refine(part.style());
+                let radii = style.corner_radii.to_pixels(px(16.)).clamp_radii_for_quad_size(bounds);
+                (f32::from(radii.top_left), f32::from(radii.bottom_right))
+            };
+            let button = gpui::div().rounded(px(wb.button_radius(4.)));
+            ([radii(button), radii(wb.button_part(gpui::div(), true, false)), radii(wb.button_part(gpui::div(), false, true))], wb.button_padding(8., 26.), wb.button_padding(16., 26.))
+        })
+    };
+    assert_eq!(look(cx), ([(13., 13.), (13., 0.), (0., 13.)], 13., 16.));
+    set(&workbench, "rscode.design", json!("classic"), cx);
+    assert_eq!(look(cx), ([(4., 4.), (0., 0.), (0., 0.)], 8., 16.));
 }
 
 #[gpui::test]

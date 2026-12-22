@@ -682,7 +682,7 @@ impl Workbench {
         let hover = self.color("button.secondaryHoverBackground");
         let button = div()
             .h(px(26.))
-            .px(px(12.))
+            .px(px(self.button_padding(12., 26.)))
             .flex()
             .items_center()
             // The Islands themes give a secondary button the color of the card.
@@ -690,7 +690,7 @@ impl Workbench {
             .bg(self.color("button.secondaryBackground"))
             .text_color(self.color("button.secondaryForeground"))
             .child(text);
-        self.xcode_control(control, label, button, framed, cx).hover(move |button| button.bg(hover))
+        self.xcode_control(control, label, button, framed, cx).rounded(px(self.button_radius(4.))).hover(move |button| button.bg(hover))
     }
 
     /// A control that is there and cannot be pressed now; `reason` says why.
@@ -704,10 +704,10 @@ impl Workbench {
             .when_some(reason, |button, reason| button.aria_description(reason))
             .flex_none()
             .h(px(26.))
-            .px(px(12.))
+            .px(px(self.button_padding(12., 26.)))
             .flex()
             .items_center()
-            .rounded(px(self.ui_radius(4.)))
+            .rounded(px(self.button_radius(4.)))
             .border_1()
             .border_color(self.settings_divider())
             .text_color(self.color("disabledForeground"))
@@ -719,14 +719,14 @@ impl Workbench {
         let hover = self.color("button.hoverBackground");
         let button = div()
             .h(px(26.))
-            .px(px(12.))
+            .px(px(self.button_padding(12., 26.)))
             .flex()
             .items_center()
             .border_color(self.theme.color("contrastBorder").unwrap_or(transparent()))
             .bg(self.color("button.background"))
             .text_color(self.color("button.foreground"))
             .child(text);
-        self.xcode_control(control, text, button, framed, cx).hover(move |button| button.bg(hover))
+        self.xcode_control(control, text, button, framed, cx).rounded(px(self.button_radius(4.))).hover(move |button| button.bg(hover))
     }
 
     fn xcode_popup(&self, popup: &XcodePopup, cx: &mut Context<Self>) -> AnyElement {

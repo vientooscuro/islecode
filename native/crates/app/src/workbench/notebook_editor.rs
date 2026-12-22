@@ -1277,11 +1277,11 @@ impl Workbench {
             div()
                 .id(id)
                 .h(px(22.))
-                .px(px(4.))
+                .px(px(self.button_padding(4., 22.)))
                 .flex()
                 .items_center()
                 .gap(px(4.))
-                .rounded(px(4.))
+                .rounded(px(self.button_radius(4.)))
                 .cursor_pointer()
                 .hover(|button| button.bg(self.color("toolbar.hoverBackground")))
                 .child(self.badge_icon(icon, 16., icon_color))
@@ -1311,7 +1311,7 @@ impl Workbench {
             let interrupt_label = crate::nls::localize_key(Some("vs/workbench/contrib/notebook/browser/controller/executeActions#notebookActions.interruptNotebook"), "Interrupt").into_owned();
             let interrupt = match running && interruptible {
                 true => button("notebook-interrupt", "primitive-square", interrupt_label, "notebook.interruptExecution", Vec::new(), cx),
-                false => div().id("notebook-interrupt").h(px(22.)).px(px(4.)).flex().items_center().gap(px(4.)).opacity(0.4).child(self.icon("primitive-square", 16., 16., icon_color)).child(interrupt_label),
+                false => div().id("notebook-interrupt").h(px(22.)).px(px(self.button_padding(4., 22.))).flex().items_center().gap(px(4.)).opacity(0.4).child(self.icon("primitive-square", 16., 16., icon_color)).child(interrupt_label),
             };
             let mut items: Vec<(String, f32, gpui::AnyElement)> = vec![("navigation/execute".into(), 0., interrupt.into_any_element())];
             if running && context.get("activeEditor") == Some(&json!("workbench.editor.interactive")) {
@@ -1608,11 +1608,11 @@ impl Workbench {
             div()
                 .id((id, handle as usize))
                 .h(px(layout::BOTTOM_TOOLBAR_HEIGHT + 2.))
-                .px(px(6.))
+                .px(px(self.button_padding(6., layout::BOTTOM_TOOLBAR_HEIGHT + 2.)))
                 .flex()
                 .items_center()
                 .gap(px(2.))
-                .rounded(px(3.))
+                .rounded(px(self.button_radius(3.)))
                 .border_1()
                 .border_color(self.color("notebook.cellToolbarSeparator"))
                 .bg(self.color("editor.background"))

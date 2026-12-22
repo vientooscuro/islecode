@@ -272,7 +272,7 @@ impl Workbench {
             .min_w_0()
             .h(px(height))
             .when(native, |d| {
-                d.px(px(7.)).gap(px(4.)).rounded(px(6.)).border_1().border_color(p.control)
+                d.px(px(self.button_padding(7., height))).gap(px(4.)).rounded(px(self.button_radius(6.))).border_1().border_color(p.control)
                     .bg(p.surface).text_color(p.text).text_size(px(13.)).font_weight(FontWeight::MEDIUM)
                     .child(self.icon("add", 16., 15., p.link))
                     .child(div().min_w_0().truncate().child(label(if empty { "Select…" } else { "Add" })))

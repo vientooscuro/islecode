@@ -911,7 +911,7 @@ impl Workbench {
     fn git_form_buttons(&self, accept: &'static str, run: fn(&mut Workbench, &mut Window, &mut Context<Workbench>), cx: &mut Context<Self>) -> Div {
         let button = |id: &'static str, label: &'static str, primary: bool| {
             let (background, foreground) = if primary { ("button.background", "button.foreground") } else { ("button.secondaryBackground", "button.secondaryForeground") };
-            div().id(id).debug_selector(move || id.to_owned()).role(Role::Button).aria_label(label).h(px(28.)).px(px(14.)).flex().items_center().rounded(px(4.)).cursor_pointer().bg(self.color(background)).text_color(self.foreground_or(foreground)).child(label)
+            div().id(id).debug_selector(move || id.to_owned()).role(Role::Button).aria_label(label).h(px(28.)).px(px(14.)).flex().items_center().rounded(px(self.button_radius(4.))).cursor_pointer().bg(self.color(background)).text_color(self.foreground_or(foreground)).child(label)
         };
         let accept = button("git-form-accept", accept, true).on_click(cx.listener(move |workbench, _: &ClickEvent, window, cx| run(workbench, window, cx)));
         let cancel = button("git-form-cancel", "Cancel", false).on_click(cx.listener(|workbench, _: &ClickEvent, window, cx| workbench.close_git_form(window, cx)));

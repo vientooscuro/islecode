@@ -7,7 +7,7 @@ header { margin-bottom: 22px; }
 header .dim { margin-top: 3px; font-variant-numeric: tabular-nums; }
 .controls { padding: 0 0 14px; border-bottom: 1px solid var(--edge); margin-bottom: 15px; }
 .filters { margin-right: auto; gap: 1px; background: var(--inset); padding: 3px; border-radius: 8px; }
-.filters button { background: transparent; color: var(--muted); min-height: 24px; padding: 2px 10px; }
+.filters button { background: transparent; color: var(--muted); min-height: 24px; padding: 2px 10px; border-radius: var(--control-radius); }
 .filters button:hover:enabled { color: var(--ink); background: var(--hover); }
 .filters button[aria-pressed="true"] { color: var(--ink); background: var(--surface); box-shadow: 0 1px 3px #0002; border-color: var(--edge); }
 .controls input { flex: 1 1 165px; min-width: 115px; max-width: 265px; }

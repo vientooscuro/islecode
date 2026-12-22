@@ -61,6 +61,7 @@ Before you write a helper, look for its home here. Each row is the one place the
 | Context keys and a `when` clause | `app/src/workbench/keyboard.rs::key_context`, `app/src/contextkey.rs::Expr` |
 | Menu items of a menu id | `app/src/menus.rs::menu_actions` |
 | Quick pick or input box | `app/src/quick_input.rs::QuickInput`, shown by `app/src/workbench/quick_input_view.rs::show_quick_input` |
+| Corners and side padding of a button, in both designs | `app/src/workbench/islands.rs::button_radius`, `button_padding`, and `button_part` for a split button |
 | Quick pick under a button, in the Islands design | `app/src/quick_input.rs::Popover`, drawn by `app/src/workbench/popover.rs::popover` |
 | Picture or initials of a commit's author | `app/src/workbench/avatars.rs::avatar_circle` |
 | Notification | `app/src/workbench/notifications_view.rs::notify`, `app/src/workbench/notifications_view.rs::notify_error`; Don't Show Again: `app/src/workbench/notifications_view.rs::NEVER_SHOW_AGAIN_COMMAND` |

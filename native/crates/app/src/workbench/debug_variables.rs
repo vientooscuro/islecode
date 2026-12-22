@@ -715,6 +715,13 @@ impl Workbench {
             })).child(text)
     }
 
+    /// `debug_chip` as a button, not a tab: the answers to an agent's request.
+    pub(super) fn chip_button(&self, key: &'static str, text: &'static str, primary: bool, cx: &mut Context<Self>,
+        clicked: impl Fn(&mut Self, &mut Window, &mut Context<Self>) + 'static) -> gpui::Stateful<Div> {
+        self.debug_chip(key, text, primary, cx, clicked).role(Role::Button).aria_label(text)
+            .px(px(self.button_padding(6., 21.))).rounded(px(self.button_radius(5.)))
+    }
+
     fn locals_header(&self, compact: bool, cx: &mut Context<Self>) -> Div {
         let state = &self.debug_view.variables;
         let muted = self.foreground_or("descriptionForeground");
@@ -883,7 +890,7 @@ impl Workbench {
                 .child(tree).when_some(empty, |items, (icon, label)| {
                 let color = self.foreground_or(if expressions { "textLink.foreground" } else { "descriptionForeground" });
                 let hint = div().id("isle-debug-empty").debug_selector(|| "isle-debug-empty".into()).flex().items_center().gap(px(5.))
-                    .rounded(px(self.ui_radius(6.))).px(px(7.)).py(px(4.)).text_color(color).text_size(px(12.))
+                    .rounded(px(self.button_radius(6.))).px(px(self.button_padding(7., 26.))).py(px(4.)).text_color(color).text_size(px(12.))
                     .when(expressions, |hint| hint.role(Role::Button).aria_label(label).cursor_pointer()
                         .hover(|style| style.bg(self.color("toolbar.hoverBackground")))
                         .on_click(cx.listener(|wb, _: &ClickEvent, window, cx| wb.start_debug_view_edit(Editing::NewWatch, window, cx))))

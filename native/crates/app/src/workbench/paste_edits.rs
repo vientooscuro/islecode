@@ -525,7 +525,7 @@ impl Workbench {
             .absolute()
             .left(px(left))
             .top(px(top))
-            .rounded(px(2.))
+            .rounded(px(self.button_radius(2.)))
             .bg(self.color("button.background"))
             .cursor_pointer()
             .hover(|button| button.bg(self.color("button.hoverBackground")))

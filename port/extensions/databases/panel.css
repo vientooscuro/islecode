@@ -63,6 +63,8 @@ body { margin:0; padding:0; background:var(--shell); color:var(--fg); font:var(-
 body>svg { position:absolute }
 svg { width:16px; height:16px; fill:none; stroke:currentColor; stroke-width:1.6; stroke-linejoin:round; flex:none }
 button,input,select,textarea { font:inherit; color:inherit; background:none; border:1px solid var(--vscode-contrastBorder,transparent); border-radius:var(--control-radius,4px); padding:2px 8px; min-width:0 }
+/* A capsule, as native button_radius. Rows, tabs, menu items and icons keep their corners. */
+body[data-isle-design="islands"] button:where(:not(.icon,.link,.connection,.sort,[role=tab],nav *,#menu *)) { border-radius:999px; padding-inline:14px }
 button,select { cursor:pointer; white-space:nowrap; min-height:24px }
 button:where(:enabled:hover) { background:var(--vscode-toolbar-hoverBackground,var(--hover)) }
 :focus-visible { outline:1px solid var(--accent); outline-offset:-1px }

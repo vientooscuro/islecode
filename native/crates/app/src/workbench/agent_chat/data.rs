@@ -10,7 +10,7 @@ use futures::{
     channel::oneshot,
     future::{Abortable, Either, select},
 };
-use gpui::{Div, FontWeight, MouseButton, Role, Task};
+use gpui::{Div, FontWeight, MouseButton, Task};
 use serde_json::{Value, json};
 use std::{sync::mpsc::Sender, time::Duration};
 
@@ -713,11 +713,9 @@ impl Workbench {
         let (key, id) = (self.agent_chat.active().key.clone(), permission.id);
         let mut button = |button_id: &'static str, label: &'static str, consent| {
             let key = key.clone();
-            self.debug_chip(button_id, label, consent == Consent::Show, cx, move |wb, _, cx| {
+            self.chip_button(button_id, label, consent == Consent::Show, cx, move |wb, _, cx| {
                 wb.answer_agent_query(&key, id, consent, cx)
             })
-            .role(Role::Button)
-            .aria_label(label)
         };
         let buttons = div()
             .flex()
@@ -732,11 +730,7 @@ impl Workbench {
             .when(!pending.production(), |buttons| {
                 buttons.child(button("agents-query-share-turn", "Share Rows This Turn", Consent::ShareTurn))
             })
-            .child(
-                self.debug_chip("agents-stop", "Stop", false, cx, |wb, _, cx| wb.stop_active_agent(cx))
-                    .role(Role::Button)
-                    .aria_label("Stop"),
-            );
+            .child(self.chip_button("agents-stop", "Stop", false, cx, |wb, _, cx| wb.stop_active_agent(cx)));
         let provider = provider_name(self.agent_chat.active().provider);
         div()
             .flex_1()

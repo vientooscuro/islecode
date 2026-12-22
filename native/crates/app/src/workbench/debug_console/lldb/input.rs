@@ -121,7 +121,7 @@ impl Workbench {
             let placeholder = if wide { "Command or expression  ·  Shift+Enter for a new line" } else { "Command or expression" };
             let look = InputLook { password: false, placeholder: Some(placeholder.into()), focused };
             let run = div().id("lldb-run").debug_selector(|| "lldb-run".into()).role(Role::Button).aria_label("Run Expression")
-                .flex_none().mt(px(2.)).ml(px(4.)).size(px(20.)).rounded(px(5.)).cursor_pointer()
+                .flex_none().mt(px(2.)).ml(px(4.)).size(px(20.)).rounded(px(self.button_radius(5.))).cursor_pointer()
                 .bg(self.color("button.background")).hover(|button| button.bg(self.color("button.hoverBackground")))
                 .child(self.icon("arrow-up", 20., 15., self.foreground_or("button.foreground")))
                 .child(self.hover_target("lldb-run-hover", HoverContent::Text("Run (Enter) · New Line (Shift+Enter)".into()), HoverOptions::mouse()))
