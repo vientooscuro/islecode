@@ -419,6 +419,9 @@ pub struct Workbench {
     /// Snapshot for terminals, kept in sync with this window's running extension host.
     #[cfg(target_os = "macos")]
     pub xcode_developer_dir: Option<String>,
+    /// The same one in every window.
+    #[cfg(target_os = "macos")]
+    pub(crate) apple_account: crate::apple_account::AppleAccount,
     /// The window's `--inspect[-brk]-extensions`, `--debugId` and `--extensionEnvironment`.
     pub extension_host_debug: exthost::extension_development::ExtensionHostDebug,
     /// Extension hosts started in this window: the exit of one that a restart replaced is not the window's.
@@ -940,6 +943,8 @@ impl Workbench {
             development: None,
             #[cfg(target_os = "macos")]
             xcode_developer_dir: None,
+            #[cfg(target_os = "macos")]
+            apple_account: crate::apple_account::AppleAccount::of_app(),
             extension_host_debug: Default::default(),
             extension_host_starts: 0,
             extension_locks: Default::default(),
