@@ -1,9 +1,10 @@
 //! Agent Activity: one editor tab with every coding agent that works or worked on this project on this machine. It
 //! reads the logs Claude Code and Codex keep and the chats of the Agents panel. A background thread follows the logs
-//! while the tab shows; nothing is stored, sent or logged.
+//! while the tab shows, or all the time where turn checkpoints are on; nothing of them is stored, sent or logged.
 use super::{
     Workbench,
     agent_chat::{ChatRow, log_directories, resume_command},
+    agent_checkpoints::TurnRef,
     agent_runtime::Provider,
     git_actions::MenuItem,
     list_scroll::ListId,
@@ -138,6 +139,7 @@ impl Workbench {
         self.editors_changed(cx);
         window.focus(&self.agent_activity.focus.clone(), cx);
         self.watch_agent_activity(cx);
+        self.refresh_agent_checkpoints(cx);
         cx.notify();
     }
 
@@ -167,9 +169,10 @@ impl Workbench {
         }
     }
 
-    /// Follows the logs until the tab is hidden or the project's access to them ends.
-    fn watch_agent_activity(&mut self, cx: &mut Context<Self>) {
-        if self.agent_activity.watching || !self.agent_activity_visible() {
+    /// Follows the logs until the tab is hidden or the project's access to them ends. With checkpoints on they are
+    /// followed without the tab too.
+    pub(crate) fn watch_agent_activity(&mut self, cx: &mut Context<Self>) {
+        if self.agent_activity.watching || !(self.agent_activity_visible() || self.records_agent_turns()) {
             return;
         }
         if self.agent_activity_blocked().is_some() {
@@ -181,15 +184,26 @@ impl Workbench {
         let made = || self.agent_activity.directories().map(|(codex, claude)| Scanner::new(codex, claude, folders, self.git_program()));
         let Some(mut scanner) = kept.or_else(made) else { return };
         self.agent_activity.watching = true;
+        self.prepare_scanner(&mut scanner);
         cx.spawn(async move |workbench, cx| {
             loop {
                 let read = cx.background_spawn(async move {
-                    let board = Board::new(scanner.refresh(SystemTime::now()));
-                    (scanner, board)
+                    let report = scanner.refresh(SystemTime::now());
+                    let recorded = scanner.record_turns(&report);
+                    (scanner, Board::new(report), recorded)
                 });
-                let (back, board) = read.await;
+                let (back, board, (recorded, problems)) = read.await;
                 let more = board.report.more;
-                match workbench.update(cx, |workbench, cx| workbench.agent_activity_read(back, board, cx)) {
+                let next = workbench.update(cx, |workbench, cx| {
+                    for problem in problems {
+                        workbench.notify_warning(problem);
+                    }
+                    if recorded {
+                        workbench.refresh_agent_checkpoints(cx);
+                    }
+                    workbench.agent_activity_read(back, board, cx)
+                });
+                match next {
                     Ok(Some(next)) => scanner = next,
                     _ => return,
                 }
@@ -199,6 +213,19 @@ impl Workbench {
             }
         })
         .detach();
+    }
+
+    #[cfg(test)]
+    pub(super) fn follow_agent_logs_in(&mut self, codex: PathBuf, claude: PathBuf) {
+        self.agent_activity.directories = Some((codex, claude));
+    }
+
+    fn prepare_scanner(&self, scanner: &mut Scanner) {
+        if self.agent_activity_visible() && !scanner.full {
+            scanner.full = true;
+            scanner.restart();
+        }
+        scanner.watcher = self.checkpoint_watcher(scanner.watcher.take());
     }
 
     /// Takes a report and gives the scanner back for the next one, or keeps it while nobody looks.
@@ -222,7 +249,8 @@ impl Workbench {
         if changed {
             self.notify_editor_view(cx);
         }
-        if !self.agent_activity_visible() {
+        if !self.agent_activity_visible() && !self.records_agent_turns() {
+            scanner.watcher = None;
             self.agent_activity.watching = false;
             self.agent_activity.scanner = Some(scanner);
             return None;
@@ -230,6 +258,7 @@ impl Workbench {
         if std::mem::take(&mut self.agent_activity.restart) {
             scanner.restart();
         }
+        self.prepare_scanner(&mut scanner);
         Some(scanner)
     }
 
@@ -311,6 +340,24 @@ impl Workbench {
         .detach();
     }
 
+    /// The last recorded turn of the row's session.
+    fn activity_checkpoint(&self, row: &RowId) -> Option<TurnRef> {
+        let (RowId::Chat(id) | RowId::Now(id) | RowId::Session(id)) = row;
+        self.session_checkpoint(id).cloned()
+    }
+
+    fn show_activity_turn(&mut self, row: &RowId, window: &mut Window, cx: &mut Context<Self>) {
+        if let Some(turn) = self.activity_checkpoint(row) {
+            self.show_turn_changes(turn, window, cx);
+        }
+    }
+
+    fn restore_activity_turn(&mut self, row: &RowId, window: &mut Window, cx: &mut Context<Self>) {
+        if let Some(turn) = self.activity_checkpoint(row) {
+            self.restore_turn(turn, window, cx);
+        }
+    }
+
     fn show_activity_menu(&mut self, row: RowId, position: Point<Pixels>, window: &mut Window, cx: &mut Context<Self>) {
         let Some(target) = self.activity_target(&row) else { return };
         let item = |title: &str, enabled: bool, run: fn(&mut Workbench, &RowId, &mut Window, &mut Context<Workbench>)| {
@@ -323,6 +370,9 @@ impl Workbench {
             None,
             item("Open Worktree in New Window", target.folder.is_some(), |workbench, row, window, cx| workbench.open_activity_folder(row, window, cx)),
             item("Show Changed Files...", !target.files.is_empty(), |workbench, row, window, cx| workbench.pick_activity_file(row, window, cx)),
+            None,
+            item("Show Changes of This Turn", self.activity_checkpoint(&row).is_some(), |workbench, row, window, cx| workbench.show_activity_turn(row, window, cx)),
+            item("Restore...", self.activity_checkpoint(&row).is_some(), |workbench, row, window, cx| workbench.restore_activity_turn(row, window, cx)),
         ];
         self.show_git_menu(items, gpui::Bounds::new(position, Default::default()), window, cx);
     }

@@ -287,6 +287,7 @@ impl Workbench {
             self.configuration_changed(&change, before, cx);
             // Before `$deltaExtensions` activates newly-enabled extensions (e.g. `vscode.git`), so `workspace.isTrusted`
             // is already `true` when their `activate()` runs.
+            self.watch_agent_activity(cx);
             self.host.send("ExtHostWorkspace", "$onDidGrantWorkspaceTrust", Vec::new());
             let running: Vec<String> = self.extensions.iter().map(|extension| extension.id.to_lowercase()).collect();
             let to_add: Vec<ScannedExtension> = self.extensions_to_run().into_iter().filter(|extension| !running.contains(&extension.id.to_lowercase())).collect();

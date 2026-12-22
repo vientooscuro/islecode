@@ -248,6 +248,31 @@ impl Registry {
             "section": { "id": "rscode.agentActivity", "title": "Agent Activity" },
         });
         registry.insert("rscode.agentActivity.prices".into(), Property { scope: Scope::Application, restricted: false, default: Value::Null, default_default: Some(json!({})), source: None, schema: Arc::new(schema) });
+        for (key, mut schema) in [
+            ("rscode.agentCheckpoints.enabled", json!({
+                "type": "boolean",
+                "default": false,
+                "markdownDescription": "Make a checkpoint of the project before and after each turn of Claude Code and Codex, also when they run in a terminal, so that Agent Activity can show what a turn changed and take it back. The app then follows the agents' logs all the time and stores the changed files in the project's Git repository. Worktree tasks of the Agents panel always make checkpoints.",
+            })),
+            ("rscode.agentCheckpoints.maxDays", json!({
+                "type": "integer",
+                "default": 7,
+                "minimum": 1,
+                "maximum": 90,
+                "description": "The days a turn checkpoint is kept.",
+            })),
+            ("rscode.agentCheckpoints.maxCount", json!({
+                "type": "integer",
+                "default": 50,
+                "minimum": 2,
+                "maximum": 1000,
+                "description": "The turn checkpoints kept per repository. A turn has two, one before it and one after it. The oldest turns go first.",
+            })),
+        ] {
+            schema["scope"] = json!(1);
+            schema["section"] = json!({ "id": "rscode.agentCheckpoints", "title": "Turn Checkpoints" });
+            registry.insert(key.into(), Property { scope: Scope::Application, restricted: false, default: Value::Null, default_default: Some(schema["default"].clone()), source: None, schema: Arc::new(schema) });
+        }
         registry.register_defaults(
             &json!({
                 "[plaintext]": { "editor.unicodeHighlight.ambiguousCharacters": false, "editor.unicodeHighlight.invisibleCharacters": false },

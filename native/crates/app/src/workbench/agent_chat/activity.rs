@@ -95,6 +95,27 @@ impl Workbench {
             .collect()
     }
 
+    /// The question of a recorded turn, while its chat is open.
+    pub(in crate::workbench) fn agent_turn_question(&self, session: &str, turn: &str) -> Option<String> {
+        let turns = &self.agent_chat.find(session)?.turns;
+        let turn = turns.iter().find(|known| known.checkpoint.as_ref().is_some_and(|checkpoint| checkpoint.id() == turn))?;
+        turn.question.lines().find(|line| !line.trim().is_empty()).map(|line| line.trim().chars().take(80).collect())
+    }
+
+    #[cfg(test)]
+    pub(in crate::workbench) fn fake_agent_turn(&mut self, checkpoint: Option<super::super::agent_checkpoints::TurnRef>) {
+        let mut turn = Turn { question: "Fix it".into(), answer: "Done.".into(), checkpoint, ..Default::default() };
+        turn.finish(true);
+        self.agent_chat.active_mut().turns.push(turn);
+        self.agent_chat.reset_view();
+    }
+
+    /// The worktree task that the panel shows.
+    pub(in crate::workbench) fn active_agent_task(&self) -> Option<String> {
+        let session = self.agent_chat.active();
+        session.root.as_ref().map(|_| session.key.clone())
+    }
+
     /// Whether the Agents panel may show the provider session that started in `root`.
     pub(in crate::workbench) fn can_open_provider_chat(&self, root: &Path) -> bool {
         self.agent_sync_enabled() && self.agent_root_trusted(root)

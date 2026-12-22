@@ -8,7 +8,8 @@ use crate::{
     git_command::GitRunner,
     git_log::Repository,
     workbench::{
-        agent_chat::log_files,
+        agent_chat::{log_files, provider_label},
+        agent_checkpoints::{Seen, Watcher},
         agent_runtime::{Provider, valid_id},
     },
 };
@@ -53,10 +54,16 @@ pub(super) struct Scanner {
     roots: Vec<PathBuf>,
     trees_read: Option<Instant>,
     listed: Option<Instant>,
+    /// The folders new logs appear in, with their times at the last list.
+    places: Vec<(PathBuf, Option<SystemTime>)>,
     sources: Vec<Source>,
     slots: HashMap<PathBuf, Slot>,
     line: Vec<u8>,
     entries: Arc<Vec<Entry>>,
+    /// The tab showed, so all of `DAYS` is read. For the checkpoints alone the logs of the last hour do.
+    pub full: bool,
+    /// Records the turns of the sessions, while the person asked for it.
+    pub watcher: Option<Watcher>,
 }
 
 impl Scanner {
@@ -70,10 +77,13 @@ impl Scanner {
             roots: Vec::new(),
             trees_read: None,
             listed: None,
+            places: Vec::new(),
             sources: Vec::new(),
             slots: HashMap::new(),
             line: Vec::new(),
             entries: Arc::default(),
+            full: false,
+            watcher: None,
         }
     }
 
@@ -97,8 +107,11 @@ impl Scanner {
         }
         let seconds = now.duration_since(UNIX_EPOCH).map_or(0, |time| time.as_secs() as i64);
         let today = local_day(seconds);
-        if due(self.listed, LIST_EVERY) {
-            self.list(UNIX_EPOCH + Duration::from_secs(day_start(today - DAYS + 1).max(0) as u64));
+        // A turn's first checkpoint cannot wait for the next list: a new session's log starts with its first turn.
+        let appeared = self.watcher.is_some() && self.places.iter().any(|(folder, time)| written(folder) != *time);
+        if appeared || due(self.listed, LIST_EVERY) {
+            let week = UNIX_EPOCH + Duration::from_secs(day_start(today - DAYS + 1).max(0) as u64);
+            self.list(if self.full { week } else { now.checked_sub(RECENT).unwrap_or(week) });
             self.listed = Some(Instant::now());
         } else {
             for source in self.sources.iter_mut().filter(|source| now.duration_since(source.modified).is_ok_and(|age| age < RECENT)) {
@@ -149,6 +162,17 @@ impl Scanner {
         Report { now: seconds, today, entries: self.entries.clone(), trees: self.trees.clone(), more }
     }
 
+    /// Hands the turns that `report` shows to the watcher. Whether it recorded one, and what went wrong.
+    pub fn record_turns(&mut self, report: &Report) -> (bool, Vec<String>) {
+        let Some(watcher) = &mut self.watcher else { return (false, Vec::new()) };
+        let seen = report.entries.iter().filter_map(|entry| {
+            let folder = &report.trees.get(entry.place?)?.path;
+            let log = &entry.log;
+            Some(Seen { session: &log.id, agent: provider_label(log.provider), title: log.title.as_deref().unwrap_or_default(), folder, started: log.turn_started, running: log.running })
+        });
+        (watcher.observe(seen), std::mem::take(&mut watcher.problems))
+    }
+
     /// The repositories of the project's folders with all their worktrees; a folder without a repository stands for itself.
     fn read_trees(&mut self) {
         let mut trees: Vec<Tree> = Vec::new();
@@ -184,6 +208,13 @@ impl Scanner {
 
     /// The logs written since `from`, newest first.
     fn list(&mut self, from: SystemTime) {
+        let today = chrono::Local::now().format("%Y/%m/%d").to_string();
+        // The parents too: a new day or a new project has no folder yet.
+        let codex = self.codex.join(today).ancestors().take(4).map(Path::to_owned).collect::<Vec<_>>();
+        self.places = codex.into_iter().chain([self.claude.clone()]).map(|folder| {
+            let time = written(&folder);
+            (folder, time)
+        }).collect();
         let mut sources = Vec::new();
         let mut push = |provider: Provider, parent: Option<&str>, files: Vec<(SystemTime, PathBuf, u64)>| {
             let fresh = files.into_iter().filter(|(modified, ..)| *modified >= from);
@@ -194,6 +225,7 @@ impl Scanner {
         let names: Vec<String> = self.roots.iter().map(|root| folder_name(root)).collect();
         let projects = std::fs::read_dir(&self.claude).into_iter().flatten().flatten();
         for project in projects.filter(|project| project.file_name().to_str().is_some_and(|name| names.iter().any(|root| may_hold(name, root)))) {
+            self.places.push((project.path(), written(&project.path())));
             let mut budget = MAX_ENTRIES;
             push(Provider::Claude, None, log_files(&project.path(), 0, &mut budget));
             for session in std::fs::read_dir(project.path()).into_iter().flatten().flatten() {
@@ -252,6 +284,10 @@ impl Scanner {
         let holds = |tree: &Tree| folder.starts_with(&tree.path) || folder.starts_with(&tree.real);
         self.trees.iter().enumerate().filter(|(_, tree)| holds(tree)).max_by_key(|(_, tree)| tree.path.as_os_str().len()).map(|(index, _)| index)
     }
+}
+
+fn written(folder: &Path) -> Option<SystemTime> {
+    folder.metadata().and_then(|meta| meta.modified()).ok()
 }
 
 /// The name of Claude Code's log folder for a session started in `path`.

@@ -69,6 +69,9 @@ pub(super) enum Event {
         output: u64,
     },
     Model(String),
+    /// The next step may write to the worktree. The handler runs before the write does.
+    Writing,
+    Checkpoint(super::agent_checkpoints::TurnRef),
 }
 
 #[derive(Copy, Clone, Eq, PartialEq, Debug, serde::Serialize, serde::Deserialize)]

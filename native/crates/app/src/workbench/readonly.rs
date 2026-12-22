@@ -124,7 +124,7 @@ impl Workbench {
         if scheme == "untitled" {
             return None;
         }
-        if scheme == crate::output::OUTPUT_SCHEME || scheme == crate::testing::TEST_DATA_SCHEME || scheme == super::commit_view::COMMIT_SCHEME || scheme == super::agent_activity::SCHEME || super::agent_chat::page_scheme(scheme) {
+        if scheme == crate::output::OUTPUT_SCHEME || scheme == crate::testing::TEST_DATA_SCHEME || scheme == super::commit_view::COMMIT_SCHEME || scheme == super::agent_activity::SCHEME || scheme == super::agent_checkpoints::SCHEME || super::agent_chat::page_scheme(scheme) {
             return Some(Readonly::Editor);
         }
         // The interactive window's and REPL editor's lists are read-only (`isReadOnly: true`), their input is not.

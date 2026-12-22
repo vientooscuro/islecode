@@ -297,6 +297,9 @@ impl Workbench {
         if affects(change, "window.appIcon") {
             self.sync_app_icon();
         }
+        if affects(change, super::agent_checkpoints::SETTINGS) {
+            self.watch_agent_activity(cx);
+        }
         if affects(change, "launch") {
             self.select_default_dynamic(cx);
         }

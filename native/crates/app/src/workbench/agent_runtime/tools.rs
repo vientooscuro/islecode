@@ -326,6 +326,7 @@ fn run_shell(script: &str, path: &Path, root: &File, started: Instant, cancel: &
         .checked_sub(started.elapsed())
         .ok_or("Agent request timed out.")?
         .min(Duration::from_secs(120));
+    emit(Event::Writing);
     emit(Event::Step(format!("Shell · {script}")));
     emit(Event::Status("Executing Worktree Command".into()));
     let (abort, _) = AbortHandle::new_pair();
@@ -409,6 +410,9 @@ pub(super) fn execute(
                 emit(Event::Step(action.title()));
             }
             emit(Event::Status(action.title()));
+            if !read_only {
+                emit(Event::Writing);
+            }
             action
                 .perform(root, cancel)
                 .unwrap_or_else(|| "Operation failed. Check path, size and exact text.".into())

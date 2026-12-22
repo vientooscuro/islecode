@@ -74,6 +74,8 @@ struct Turn {
     model: Option<String>,
     usage: Option<(u64, u64)>,
     actions: Vec<String>,
+    /// What the turn changed, where it wrote to a worktree. In memory only, as the cards.
+    checkpoint: Option<super::agent_checkpoints::TurnRef>,
     /// In memory only: `history.rs` stores the question and the answer.
     cards: Vec<card::Card>,
 }
@@ -287,6 +289,13 @@ impl Session {
                 .map(|s| s.trim().chars().take(60).collect())
                 .unwrap_or_else(|| if self.root.is_some() { "Worktree Task".into() } else { "New Chat".into() })
         })
+    }
+    /// The chat's name while its first question is on the way.
+    fn title_for(&self, question: &str) -> String {
+        match self.title.is_none() && self.turns.is_empty() {
+            true => question.lines().find(|line| !line.trim().is_empty()).unwrap_or_default().trim().chars().take(60).collect(),
+            false => self.label(),
+        }
     }
     fn stopped(&self) -> bool {
         self.job.as_ref().is_some_and(|job| job.cancel.load(Ordering::Acquire))
@@ -816,11 +825,16 @@ impl Workbench {
         };
         let root = session.root.clone();
         let tree_key = key.clone();
+        // The checkpoint is stored in the repository, a private chat's question is not.
+        let title = if chat.save { session.title_for(&question) } else { "Worktree Task".into() };
+        let seed = self.checkpoint_seed(&key, provider_name(session.provider), title);
         let (tx, mut rx) = mpsc::unbounded();
         let started = std::thread::Builder::new().name("agent-chat".into()).spawn(move || {
+            let mut recorder = None;
             let result = (|| {
                 if let Some(root) = root {
                     let tree = Tree::recover(&root, &tree_key)?;
+                    recorder = Some(seed.recorder(&tree.path));
                     request.worktree = Some(tree.path);
                 }
                 if cancel.load(Ordering::Acquire) {
@@ -842,6 +856,12 @@ impl Workbench {
                     link.check(request.resume.as_deref())?;
                 }
                 agent_runtime::run(request, cancel.clone(), |event| {
+                    if matches!(event, Event::Writing) {
+                        if let Some(Err(error)) = recorder.as_mut().map(super::agent_checkpoints::Recorder::before_write) {
+                            let _ = tx.unbounded_send(Message::Event(Event::Step(format!("No checkpoint of this turn · {error}"))));
+                        }
+                        return;
+                    }
                     if matches!(event, Event::CliOrigin(agent_runtime::Origin::Extension(_)))
                         && !claimed
                         && !extension.as_ref().is_some_and(ExtensionLaunch::claim)
@@ -851,6 +871,11 @@ impl Workbench {
                     let _ = tx.unbounded_send(Message::Event(event));
                 })
             })();
+            match recorder.map(super::agent_checkpoints::Recorder::finish) {
+                Some(Ok(Some(turn))) => drop(tx.unbounded_send(Message::Event(Event::Checkpoint(turn)))),
+                Some(Err(error)) => drop(tx.unbounded_send(Message::Event(Event::Step(format!("No checkpoint after this turn · {error}"))))),
+                _ => {}
+            }
             let _ = tx.unbounded_send(Message::Done(result));
         });
         if let Err(error) = started {
@@ -925,7 +950,7 @@ impl Workbench {
                 self.store_agent_sessions();
             }
             Message::Event(event) => {
-                if job.cancel.load(Ordering::Acquire) && !matches!(event, Event::SharedId(_)) {
+                if job.cancel.load(Ordering::Acquire) && !matches!(event, Event::SharedId(_) | Event::Checkpoint(_)) {
                     return;
                 }
                 match event {
@@ -952,6 +977,8 @@ impl Workbench {
                         }
                     }
                     Event::Model(model) => turn.model = Some(model),
+                    Event::Checkpoint(checkpoint) => turn.checkpoint = Some(checkpoint),
+                    Event::Writing => {}
                     Event::Status(label) => job.label = label,
                     Event::Step(label) => turn.actions.push(label),
                     Event::Usage { input, output } => turn.usage = Some((input, output)),

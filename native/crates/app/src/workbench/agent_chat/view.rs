@@ -423,6 +423,14 @@ impl Workbench {
         } else if !answer.is_empty() {
             row = row.child(div().child(answer));
         }
+        if let Some(checkpoint) = turn.checkpoint.as_ref().filter(|_| turn.finished.is_some()) {
+            let (shown, restored) = (checkpoint.clone(), checkpoint.clone());
+            let changes = self.chip_button("agents-turn-changes", "Show Changes of This Turn", false, cx, move |wb, window, cx| wb.show_turn_changes(shown.clone(), window, cx));
+            let restore = self.chip_button("agents-turn-restore", "Restore...", false, cx, move |wb, window, cx| wb.restore_turn(restored.clone(), window, cx));
+            let border = self.color("panel.border");
+            let row_id = ("agent-checkpoint", index);
+            row = row.child(div().id(row_id).flex().flex_wrap().gap_2().pt_1().children([changes, restore].map(|button| button.border_1().border_color(border))));
+        }
         if !turn.complete && turn.finished.is_some() {
             row = row.child(div().text_color(muted).text_size(px(11.)).child("Incomplete · Excluded From Follow-Ups"));
         }

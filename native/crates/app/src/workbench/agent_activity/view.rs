@@ -21,8 +21,8 @@ const SUM_ROW: f32 = 28.;
 const CHART: f32 = 148.;
 /// The bars' share of the chart; the values and the days take the rest.
 const BARS: f32 = 92.;
-/// The width of a row's four actions.
-const ACTIONS: f32 = 96.;
+/// The width of one of a row's actions, of which it has four, and two more for a recorded turn.
+const ACTION: f32 = 24.;
 const GAP: f32 = 10.;
 const GROUP: &str = "agent-activity-row";
 
@@ -433,6 +433,11 @@ impl Workbench {
             }))
     }
 
+    /// The width of the widest row of actions, the same for every row so that the columns line up.
+    fn activity_actions_width(&self) -> f32 {
+        ACTION * if self.any_session_checkpoint() { 6. } else { 4. }
+    }
+
     /// The row's last cells, which give their place to its actions under the pointer and on the focused row.
     fn activity_actions(&self, id: &RowId, entry: Option<&Entry>, cells: Div, cx: &mut Context<Self>) -> Div {
         let focused = self.agent_activity.focused.as_ref() == Some(id);
@@ -447,7 +452,10 @@ impl Workbench {
         };
         let has_files = entry.is_some_and(|entry| entry.log.days.values().any(|day| !day.files.is_empty()));
         type Run = fn(&mut Workbench, &RowId, &mut Window, &mut Context<Workbench>);
-        let actions: [(&str, &str, bool, Run); 4] = [
+        let turn = self.activity_checkpoint(id).is_some();
+        let actions: [(&str, &str, bool, Run); 6] = [
+            ("diff", "Show Changes of This Turn", turn, |workbench, row, window, cx| workbench.show_activity_turn(row, window, cx)),
+            ("discard", "Restore...", turn, |workbench, row, window, cx| workbench.restore_activity_turn(row, window, cx)),
             ("comment-discussion", "Open in Agents", self.can_open_activity(&target), |workbench, row, window, cx| workbench.open_activity(row, window, cx)),
             ("copy", "Copy Resume Command", target.session.is_some(), |workbench, row, _, cx| workbench.copy_activity_command(row, cx)),
             ("empty-window", "Open Worktree in New Window", target.folder.is_some(), |workbench, row, window, cx| workbench.open_activity_folder(row, window, cx)),
@@ -483,7 +491,7 @@ impl Workbench {
             true => cells.invisible(),
             false => cells.group_hover(GROUP, |cells| cells.invisible()),
         };
-        div().relative().flex_none().h_full().min_w(px(ACTIONS)).flex().items_center().justify_end().child(cells).child(bar)
+        div().relative().flex_none().h_full().min_w(px(self.activity_actions_width())).flex().items_center().justify_end().child(cells).child(bar)
     }
 
     /// Two lines: the title over who works where.
@@ -509,7 +517,7 @@ impl Workbench {
     /// Two lines at the right: the fresh tokens over the cached ones.
     fn activity_spent(&self, fresh: u64, details: String) -> Div {
         let muted = self.color("descriptionForeground");
-        div().w(px(ACTIONS)).flex_none().text_right().child(div().h(px(18.)).truncate().child(count_text(fresh))).child(div().h(px(18.)).truncate().text_size(px(11.)).text_color(muted).child(details))
+        div().w(px(self.activity_actions_width())).flex_none().text_right().child(div().h(px(18.)).truncate().child(count_text(fresh))).child(div().h(px(18.)).truncate().text_size(px(11.)).text_color(muted).child(details))
     }
 
     fn activity_chat_row(&self, chat: &ChatRow, window: &Window, cx: &mut Context<Self>) -> Div {
@@ -601,10 +609,10 @@ impl Workbench {
             cells.extend([cell(56., cached), cell(40., files)]);
         }
         cells.extend(cost.map(|cost| cell(72., cost)));
-        let mut covered = 0.;
+        let (mut covered, actions) = (0., self.activity_actions_width());
         let split = cells.iter().rposition(|(width, _)| {
             covered += width + GAP;
-            covered - GAP >= ACTIONS
+            covered - GAP >= actions
         });
         let line = || div().flex_none().h_full().flex().items_center().gap(px(GAP));
         let last = cells.split_off(split.unwrap_or_default());
