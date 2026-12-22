@@ -76,7 +76,14 @@ Found with background screenshots of a small Python project on 2026-12-22.
 ## Iteration 4: several sources in one question
 
 - More than one connection at a time, switched in the Databases header. Each has its own worker, so one slow server never blocks another.
-- The agent names each query's result. A `combine` action runs SQL over the named results in an in-memory SQLite on this machine: orders from PostgreSQL joined to people from Ozma, with neither server knowing about the other. In private mode the rows still never reach the provider.
+- A chat can hold up to four sources, each a chip. The agent names the source in every action.
+- A `combine` request answers a question that spans databases, with neither server knowing about the other: orders from PostgreSQL joined to people from Ozma. The rows meet in an in-memory SQLite on this machine. In private mode they never reach the provider.
+
+| Request | Answer |
+|---|---|
+| `{ type: 'combine', inputs: [{ name, source, text, item?, args? }], text, limit, id? }` | as `query`, plus `inputs: [{ name, rows, truncated }]` with the row counts |
+
+Two to six inputs, each a read-only query with the same checks as `query`, up to 50,000 rows and 32 MiB in all. `name` is an identifier and becomes a table; `text` is one SQLite SELECT over these tables. A truncated input is reported, because a total over it would be wrong. `check` takes the same shape without running anything.
 
 ## Iteration 5: boards
 
