@@ -8,7 +8,8 @@ Decisions of the director:
 
 - The sign-in is a native form over `idmsa.apple.com` with SRP, as fastlane's spaceship and Xcodes do. The password never leaves the process: Apple gets a proof. This replaces the first idea, Apple's page in a WKWebView. It is a private protocol, so Apple can break it, and the API key form stays as the documented way in.
 - Rejected: GrandSlam, Xcode's own sign-in, which also serves free personal teams. It needs device headers (anisette). macOS refuses them to an app without Apple's entitlement (AOSKit, error -45070, tried on 2026-12-22), and the other sources are a third party's server or an emulated Apple library.
-- `xcodebuild` takes an account of Xcode or an API key, so the session signs nothing by itself. After the sign-in RSCode offers to create a team API key through the session, and that key signs. A free personal team has no such keys, and the page says so.
+- Signing must work without an API key (owner, 2026-12-22): an invited member often may not create one. After the sign-in RSCode does what Xcode's automatic signing does, over the developer portal's web services as fastlane's cert and sigh do: certificate, app id, device, profile. `xcodebuild` then signs with them locally. The API key is the second way, for whoever may create one.
+- A free personal team is not on the portal and has no API keys. The page says so.
 - The pages are native GPUI, macOS only, and in the Islands design only. Every process and file read runs on the background executor, and starts when the page opens.
 - A value RSCode cannot read or change through a documented tool shows without a control. No button does nothing.
 
@@ -51,6 +52,20 @@ Files: new crate `native/crates/apple_id`, no `unsafe`, no GPUI, HTTP behind a t
 6. Secrets: the password and derived values are zeroized and never in `Debug`, logs, errors, arguments or files. Cookies serialize only for the Keychain. Requests go to `idmsa.apple.com` and `appstoreconnect.apple.com` over https only, and a redirect elsewhere fails. No automatic retry of a sign-in.
 
 Checks: SRP and derivation vectors from an independent implementation, hashcash vectors, every flow against a scripted transport, a test that no secret shows in `Debug` or errors. Against Apple's servers only the reads without an account.
+
+## Task 3c: signing without an API key
+
+Part 1, branch `xcode-accounts`, module `portal` of `apple_id`: over `https://developer.apple.com/services-account/QH65B2/` with the same session. Portal teams with the member's role and rights; list and create a development certificate from a CSR; list and register a device; list, find and create an explicit app id and its capabilities; list, create and download a development profile. A right the member lacks is its own error and names who can grant it. Never a revoke, a delete or a change of an existing object.
+
+Part 2, branch `xcode-settings`, after 2, 3a and part 1:
+
+1. The private key is made on this Mac and stays in the login Keychain, usable by `codesign`. An identity of the team that is already in the Keychain is used first.
+2. Before a build for a device, the app reads team, bundle id and entitlements of every signed target of the scheme, reuses an installed profile that fits (team, bundle id, device, certificate, entitlements, not expired) and creates only what is missing. The first creation of each kind asks and names it: certificate, device, app id.
+3. `xcodebuild` gets the result for this build only, by an xcconfig outside the project (`CODE_SIGN_STYLE = Manual`, team, identity, and a profile per target), so package and framework targets get no profile. The project files do not change.
+4. Order: a complete API key; else the signed-in account; else Xcode's own account as today. The build log names the one used. A project that is already on manual signing stays as it is.
+5. Distribution: Export and Upload keep the API key or Xcode's account. The page says so.
+
+Checks: scripted transport for each call and refusal; profile matching on synthetic profiles; an xcconfig test on a sample project with an app, an extension, a framework and a package through `-showBuildSettings`, no device or account needed.
 
 ## Task 3b: Apple Accounts page (branch `xcode-settings`, after 2 and 3a)
 
