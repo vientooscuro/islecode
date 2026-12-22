@@ -250,6 +250,7 @@ pub const OPTIONS: &[Opt] = &[
     string("screenshot"),
     string("screenshot-keys"),
     string("screenshot-input"),
+    boolean("screenshot-background"),
     strings("_"),
 ];
 

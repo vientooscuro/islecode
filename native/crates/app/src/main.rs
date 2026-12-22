@@ -1,6 +1,6 @@
 //! The native app: the workbench, themed from the built-in theme files, over the running extension host.
 //! Usage: rscode [folder or .code-workspace file [file]] [--theme <settings id>] [--user-data-dir <dir>] [--screenshot <png>]
-//! [--screenshot-keys "<keystroke> ..."] [--screenshot-input <steps>] [--node] [--export-default-keybindings [<folder>]]
+//! [--screenshot-background] [--screenshot-keys "<keystroke> ..."] [--screenshot-input <steps>] [--node] [--export-default-keybindings [<folder>]]
 //!   [--extensionDevelopmentPath=<dir> [--extensionTestsPath=<path>]]: the app exits with the test runner's code.
 // A GUI binary as Electron's, so a start from Explorer opens no console; cli::route_stdio_to_console finds the terminal's.
 #![cfg_attr(windows, windows_subsystem = "windows")]
@@ -264,6 +264,7 @@ fn main() -> anyhow::Result<()> {
     let listening = launches.is_some();
     let screenshot = flag_value("--screenshot").map(PathBuf::from);
     let screenshot_input = flag_value("--screenshot-input").unwrap_or_default();
+    let screenshot_background = screenshot_in_background(&args);
     // Typed before the capture, as port/tools/reference/ref-screenshot types KEYS into the reference.
     let screenshot_keys: Vec<Keystroke> = flag_value("--screenshot-keys").unwrap_or_default().split_whitespace().map(parse_keystroke).collect::<Result<_, _>>()?;
     // Before any scan: the display language decides the manifests' messages and the `--goto` error below
@@ -394,6 +395,8 @@ fn main() -> anyhow::Result<()> {
         // windowsMainService.ts `open`: an exact restore of a hidden app hides it again.
         if exact_restore.is_some_and(|exact| exact.hide_application) {
             cx.hide();
+        } else if screenshot_background {
+            cx.set_activation_policy(gpui::ActivationPolicy::Accessory);
         } else {
             cx.activate(true);
         }
@@ -653,7 +656,7 @@ pub(crate) fn open_window(request: WindowRequest, cx: &mut App) -> anyhow::Resul
     let (display_id, window_bounds) = ui.and_then(|ui| windows_state::window_bounds(ui, cx)).map_or((None, default_bounds), |(display, bounds)| (Some(display), bounds));
     // window.ts `WindowMinimumSize`.
     let window_min_size = Some(size(px(400.), px(270.)));
-    let options = WindowOptions { window_bounds: Some(window_bounds), display_id, titlebar: Some(titlebar), app_owns_titlebar_drag: true, window_min_size, app_id: crate::app_icon::window_app_id(), icon: crate::app_icon::window_icon(), focus: !minimized, window_decorations, ..Default::default() };
+    let options = WindowOptions { window_bounds: Some(window_bounds), display_id, titlebar: Some(titlebar), app_owns_titlebar_drag: true, window_min_size, app_id: crate::app_icon::window_app_id(), icon: crate::app_icon::window_icon(), focus: !minimized && !screenshot_in_background(&args), window_decorations, ..Default::default() };
     perf::mark("code/willOpenNewWindow");
     perf::mark("code/willCreateCodeWindow");
     let window = {
@@ -765,6 +768,7 @@ pub(crate) fn open_window(request: WindowRequest, cx: &mut App) -> anyhow::Resul
                 workbench.host_launch = Some(launch.clone());
                 let activated = workbench.spawn_extension_host(host_start, launch, development, window, cx);
                 if let Some(path) = screenshot {
+                    let in_background = screenshot_in_background(&args);
                     cx.spawn_in(window, async move |workbench, cx| {
                         if activated.await.is_err() {
                             return;
@@ -780,8 +784,38 @@ pub(crate) fn open_window(request: WindowRequest, cx: &mut App) -> anyhow::Resul
                             .ok();
                         }
                         for step in screenshot_input.split(';').filter(|step| !step.trim().is_empty()) {
-                            let input = screenshot_step(step).with_context(|| format!("--screenshot-input step {step:?}"));
-                            let dispatched = input.and_then(|input| cx.update(|window, cx| window.dispatch_event(input, cx)));
+                            if let Some(id) = step.trim().strip_prefix("command ") {
+                                let id = id.trim().to_owned();
+                                workbench.update_in(cx, |workbench, window, cx| drop(workbench.execute_command(&id, Vec::new(), window, cx))).ok();
+                                cx.background_executor().timer(Duration::from_millis(1000)).await;
+                                continue;
+                            }
+                            if let Some(text) = step.trim_start().strip_prefix("type ") {
+                                cx.update(|window, cx| {
+                                    for c in text.chars() {
+                                        let key = if c == ' ' { "space".into() } else { c.to_lowercase().to_string() };
+                                        window.dispatch_keystroke(Keystroke { key, key_char: Some(c.to_string()), ..Default::default() }, cx);
+                                    }
+                                })
+                                .ok();
+                                continue;
+                            }
+                            if let Some(wait) = step.trim().strip_prefix("wait ") {
+                                cx.background_executor().timer(Duration::from_millis(wait.trim().parse().unwrap_or(1000))).await;
+                                continue;
+                            }
+                            // A window that is not activated stops drawing: hit tests need a frame of the current state.
+                            if in_background {
+                                cx.update(|window, cx| window.draw(cx).clear(cx)).ok();
+                            }
+                            let inputs = screenshot_step(step).with_context(|| format!("--screenshot-input step {step:?}"));
+                            let dispatched = inputs.and_then(|inputs| {
+                                cx.update(|window, cx| {
+                                    for input in inputs {
+                                        window.dispatch_event(input, cx);
+                                    }
+                                })
+                            });
                             if let Err(error) = dispatched {
                                 eprintln!("{error:#}");
                                 std::process::exit(1);
@@ -795,6 +829,9 @@ pub(crate) fn open_window(request: WindowRequest, cx: &mut App) -> anyhow::Resul
                         workbench.update(cx, |workbench, _| workbench.input_carets_hidden = true).ok();
                         cx.update(|window, _| window.refresh()).ok();
                         cx.background_executor().timer(Duration::from_millis(100)).await;
+                        if in_background {
+                            cx.update(|window, cx| window.draw(cx).clear(cx)).ok();
+                        }
                         let saved = cx.update(|window, _| save_screenshot(window, &path)).and_then(|result| result);
                         if let Err(error) = saved {
                             eprintln!("screenshot failed: {error:#}");
@@ -866,15 +903,33 @@ fn parse_keystroke(source: &str) -> Result<Keystroke, gpui::InvalidKeystrokeErro
     Keystroke::parse_with_os(source, host_os())
 }
 
-/// A step of `--screenshot-input`: `right X Y` (a right click), `move X Y` or `key KEYSTROKE`, in window points.
-fn screenshot_step(step: &str) -> anyhow::Result<gpui::PlatformInput> {
+/// `--screenshot-background` captures without taking the focus from the person at the machine.
+fn screenshot_in_background(args: &[String]) -> bool {
+    args.iter().any(|arg| arg == "--screenshot") && args.iter().any(|arg| arg == "--screenshot-background")
+}
+
+/// A step of `--screenshot-input`, in window points: `click X Y`, `right X Y` (a right click), `move X Y`,
+/// `scroll X Y LINES` or `key KEYSTROKE`. The caller runs `type TEXT`,
+/// `command ID` and `wait MILLISECONDS`.
+fn screenshot_step(step: &str) -> anyhow::Result<Vec<gpui::PlatformInput>> {
     let parts: Vec<&str> = step.split_whitespace().collect();
     let position = || -> anyhow::Result<gpui::Point<gpui::Pixels>> { Ok(point(px(parts.get(1).context("no x")?.parse()?), px(parts.get(2).context("no y")?.parse()?))) };
     let modifiers = gpui::Modifiers::default();
+    let press = |button, position| gpui::PlatformInput::MouseDown(gpui::MouseDownEvent { button, position, modifiers, click_count: 1, first_mouse: false });
+    let key = |keystroke| gpui::PlatformInput::KeyDown(gpui::KeyDownEvent { keystroke, is_held: false, prefer_character_input: false });
     Ok(match parts[0] {
-        "right" => gpui::PlatformInput::MouseDown(gpui::MouseDownEvent { button: gpui::MouseButton::Right, position: position()?, modifiers, click_count: 1, first_mouse: false }),
-        "move" => gpui::PlatformInput::MouseMove(gpui::MouseMoveEvent { position: position()?, pressed_button: None, modifiers }),
-        "key" => gpui::PlatformInput::KeyDown(gpui::KeyDownEvent { keystroke: parse_keystroke(parts.get(1).context("no key")?)?, is_held: false, prefer_character_input: false }),
+        "click" => {
+            let (button, position) = (gpui::MouseButton::Left, position()?);
+            let release = gpui::PlatformInput::MouseUp(gpui::MouseUpEvent { button, position, modifiers, click_count: 1 });
+            vec![gpui::PlatformInput::MouseMove(gpui::MouseMoveEvent { position, pressed_button: None, modifiers }), press(button, position), release]
+        }
+        "right" => vec![press(gpui::MouseButton::Right, position()?)],
+        "move" => vec![gpui::PlatformInput::MouseMove(gpui::MouseMoveEvent { position: position()?, pressed_button: None, modifiers })],
+        "scroll" => {
+            let lines = parts.get(3).context("no lines")?.parse()?;
+            vec![gpui::PlatformInput::Scroll(gpui::ScrollEvent { position: position()?, delta: gpui::ScrollDelta::Lines(point(0., lines)), modifiers, ..Default::default() })]
+        }
+        "key" => vec![key(parse_keystroke(parts.get(1).context("no key")?)?)],
         other => anyhow::bail!("unknown step {other}"),
     })
 }
