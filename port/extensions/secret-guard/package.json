@@ -1,0 +1,60 @@
+{
+	"name": "secret-guard",
+	"displayName": "Secret Guard",
+	"description": "Warns when added lines hold a key, token or password, before they are committed or pushed.",
+	"version": "1.0.0",
+	"publisher": "rscode",
+	"license": "LicenseRef-IsleCode-1.1",
+	"engines": {
+		"vscode": "^1.151.0"
+	},
+	"categories": [
+		"Other"
+	],
+	"main": "./extension.js",
+	"activationEvents": [
+		"onLanguage"
+	],
+	"capabilities": {
+		"untrustedWorkspaces": {
+			"supported": false,
+			"description": "Secret Guard runs git in the workspace folder, whose configuration can name programs."
+		},
+		"virtualWorkspaces": false
+	},
+	"contributes": {
+		"configuration": {
+			"title": "Secret Guard",
+			"properties": {
+				"secretGuard.enabled": {
+					"type": "boolean",
+					"default": true,
+					"scope": "resource",
+					"description": "Check the added lines of the repository for keys, tokens and passwords."
+				}
+			}
+		},
+		"commands": [
+			{
+				"command": "rscode.secretGuard.scanChanges",
+				"title": "Scan Changes",
+				"category": "Secret Guard"
+			},
+			{
+				"command": "rscode.secretGuard.scanUnpushed",
+				"title": "Scan Commits Not Pushed",
+				"category": "Secret Guard"
+			},
+			{
+				"command": "rscode.secretGuard.show",
+				"title": "Show Secrets",
+				"category": "Secret Guard"
+			},
+			{
+				"command": "rscode.secretGuard.forget",
+				"title": "Forget \"Not a Secret\" Marks",
+				"category": "Secret Guard"
+			}
+		]
+	}
+}
