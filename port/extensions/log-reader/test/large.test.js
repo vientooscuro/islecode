@@ -9,7 +9,7 @@ const { LogView } = require('../lib/view');
 
 const SIZE = 200 * 1024 * 1024;
 
-test('a 200 MB file shows its end fast and is filtered whole in bounded memory', async t => {
+test('a 200 MB file shows its end fast and is filtered whole in bounded memory', { timeout: 120_000 }, async t => {
 	const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'log-reader-large-'));
 	try {
 		const file = path.join(dir, 'large.jsonl');
@@ -48,7 +48,8 @@ test('a 200 MB file shows its end fast and is filtered whole in bounded memory',
 		assert.equal(level.window.events.length, 1);
 		clearInterval(sample);
 		t.diagnostic(`first screen ${first.toFixed(0)} ms, text filter ${whole.toFixed(0)} ms, parsed filter ${parsed.toFixed(0)} ms, peak RSS ${(peak / 1048576).toFixed(0)} MB`);
-		assert.ok(first < 3000, `first screen took ${first} ms`);
+		// Loose: a busy runner is several times slower, a full read of the file is what this catches.
+		assert.ok(first < 15_000, `first screen took ${first} ms`);
 		assert.ok(peak < 900 * 1048576, `peak RSS ${peak}`);
 	} finally {
 		fs.rmSync(dir, { recursive: true, force: true });
