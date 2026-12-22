@@ -61,6 +61,13 @@ async function profileFor(input, engines) {
 const failure = message => ({ error: message, hint: message });
 const marked = production => production ? { production: true } : {};
 
+// A modal does not scroll: blank lines go, and what is left out is the middle, counted, never the end.
+function excerpt(text) {
+	const shown = text.split('\n').filter(line => line.trim()).join('\n');
+	if (shown.length <= 600) return shown;
+	return shown.slice(0, 300) + '\n… ' + (shown.length - 600) + ' characters are not shown, read them in the query tab …\n' + shown.slice(-300);
+}
+
 function activate(context, standalone = false) {
 	const ozma = standalone ? context.extensionPath : vscode.extensions.getExtension('rscode.ozma')?.extensionPath;
 	const engines = standalone ? ['ozma'] : ['postgres', 'mysql', 'mariadb', 'mongodb', 'sqlite'];
@@ -479,7 +486,7 @@ function activate(context, standalone = false) {
 		try {
 			const { text } = message;
 			const answer = await vscode.window.showWarningMessage('Run a write statement on ' + session.profile.name + '?',
-				{ modal: true, detail: 'This connection is marked as production.\n\n' + (text.length > 600 ? text.slice(0, 600) + '…' : text) }, 'Run on Production');
+				{ modal: true, detail: 'This connection is marked as production.\n\n' + excerpt(text) }, 'Run on Production');
 			if (!await canDispatch() || session.stopped || owner !== panelId) return;
 			if (answer === 'Run on Production') session.request(message, owner);
 			else send({ type: 'cancelled', session: session.id });

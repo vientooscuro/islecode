@@ -807,6 +807,11 @@ test('a write on a production connection asks first, a read does not', async t =
 		assert.equal(await reply({ type: 'query', text }), false, text);
 		assert.match(asked.at(-1)[1], /select/);
 	}
+	// What does not fit is counted, and neither blank lines nor a long comment push the end out of sight.
+	await reply({ type: 'query', text: `-- ${'a'.repeat(2000)}\ndelete from orders` });
+	assert.match(asked.at(-1)[1], /[\d]+ characters are not shown[^]*delete from orders$/);
+	await reply({ type: 'query', text: `select 1;${'\n'.repeat(300)}delete from orders` });
+	assert.match(asked.at(-1)[1], /select 1;\ndelete from orders$/);
 	answer = 'Run on Production';
 	assert.equal(await reply({ type: 'query', text: 'delete from orders' }), true);
 
