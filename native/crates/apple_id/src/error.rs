@@ -68,7 +68,7 @@ impl fmt::Display for Error {
             Error::TooManyCodesSent => "Apple sent too many verification codes. Enter the last one you received, or try again later.",
             Error::CodeNotSent => "Apple cannot send a verification code to this phone number now. Try another number, or try again later.",
             Error::SecurityKeyRequired => "This Apple Account signs in with a security key, which RSCode does not support. Add an API key instead.",
-            Error::UnsupportedVerification => "This Apple Account verifies sign-ins in a way RSCode does not support. Turn on two-factor authentication, or add an API key instead.",
+            Error::UnsupportedVerification => "This Apple Account verifies sign-ins in a way this app does not support. Turn on two-factor authentication, or add an API key instead.",
             Error::NoAppStoreConnectAccess => "This Apple Account has no access to App Store Connect. It needs a team of the Apple Developer Program.",
             Error::SessionExpired => "The session expired. Sign in again.",
             Error::UnknownTeam => "The session is not on this team now. Select the team again.",
@@ -90,10 +90,10 @@ impl fmt::Display for Error {
                 return write!(f, "Apple's service is not available now ({step}, HTTP {status}). Try again later.");
             }
             Error::ProtocolChanged { step, status: Some(status) } => {
-                return write!(f, "Apple answered in a way RSCode does not know ({step}, HTTP {status}). Apple may have changed its service.");
+                return write!(f, "Apple answered in a way this app does not know ({step}, HTTP {status}). Apple may have changed its service.");
             }
             Error::ProtocolChanged { step, status: None } => {
-                return write!(f, "Apple answered in a way RSCode does not know ({step}). Apple may have changed its service.");
+                return write!(f, "Apple answered in a way this app does not know ({step}). Apple may have changed its service.");
             }
             Error::Offline => "Apple cannot be reached. Check the network connection and the proxy.",
             Error::Interrupted => "The connection to Apple broke off before the answer came. The last step may have been done.",
