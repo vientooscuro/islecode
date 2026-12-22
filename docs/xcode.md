@@ -85,12 +85,14 @@ An account without a team of the Apple Developer Program, such as a free persona
 | Password, derived key, SRP secret | Memory only, wiped after use. |
 | Session: cookies, name, email, teams | The login Keychain, an item of its own that no extension can name. |
 | Name, email, teams | The profile's storage under `rscode.appleAccount`, to show before the Keychain answers. Sign Out deletes it. |
+| App-specific password for `altool` | The login Keychain, one for each Apple ID under a service of its own. Sign Out deletes them. |
+| A signing key | The login Keychain. Nobody can export it. |
 | A created API key | `~/.appstoreconnect/private_keys/AuthKey_<id>.p8`, folder 0700, file 0600. A taken name gets a number, never an overwrite. |
 | Path, key ID and issuer ID of the key in use | The user settings `rscode.xcode.distribution.apiKeyPath`, `apiKeyId` and `apiKeyIssuerId`. |
 
 **Invariant:** the password never leaves the process, and no secret is in an argument, a log, an error or a `Debug` text. `apple_id/src/secret.rs::Secret` and the hand-written `Debug` of requests, sessions and states keep that. curl gets the whole request, cookies included, on stdin, because other users of the machine can read a command line.
 
-Sign Out forgets the session here first and then ends it at Apple. API keys and certificates stay.
+Sign Out deletes the app-specific passwords, forgets the session here and then ends it at Apple. When the Keychain keeps a password, the account stays signed in and the page says why. API keys, signing keys, certificates and profiles stay.
 
 ## Host rules
 
@@ -111,11 +113,52 @@ Sign Out forgets the session here first and then ends it at Apple. API keys and 
 
 ## Signing, export and upload with the account
 
-<!-- PLACEHOLDER: signing, export and upload with the signed-in account. Write this section with the change that adds them. -->
+A build or an export takes the first of these: a complete API key, the signed-in Apple Account, Xcode's own account. An incomplete key stops with the names of the missing settings. The output channel names the one in use. Without a key and an account the arguments are the same as before, and a project on manual signing stays as it is.
+
+### A build for a device
+
+1. `port/extensions/xcode/signing-source.js::signBuild` prints the build settings of the scheme and of the targets it depends on, and picks the ones that need a profile (`port/extensions/xcode/lib/signing-build.js::signedTargets`).
+2. `app/src/workbench/xcode_signing.rs::Job::sign` looks at the identities of the Keychain and the installed profiles first (`apple_id/src/portal.rs::choose_profile`). When they fit, Apple is not asked.
+3. Only what is missing is made: a private key with its certificate, the device, the app ID, the profiles. Each has its own question. Nothing of a team is revoked, deleted or changed, so an app ID that lacks a capability ends with a sentence that names who can turn it on.
+4. The extension gets the team, the hash of the certificate and the profile UUIDs, and writes an xcconfig outside the project (`port/extensions/xcode/lib/signing-build.js::xcconfig`). Each target looks its profile up by its bundle ID, so frameworks and packages get none.
+
+After a failure one more question offers Xcode's account for this build.
+
+**Trap:** `xcodebuild` takes one `-xcconfig`. The user's own is included in ours.
+
+**Trap:** only a scheme takes `-derivedDataPath`. Any other call of `xcodebuild`, also one that prints settings, writes to the user's DerivedData. A test always uses a scheme and a temporary folder.
+
+### Export, validate and upload
+
+`_rscode.xcode.distribute` does all of it in the app. The extension names the archive and shows the progress.
+
+1. The archive is cloned into a folder of `app/src/xcode_signing/staging.rs::Staging`, mode 0700 with a random name. From then on only the copy is read. The folder goes with the request, and `sweep` removes what a crash left.
+2. The profiles are found or made as above, and `xcodebuild -exportArchive` signs with them. It exports the apps of iOS, tvOS, watchOS and visionOS. A Mac app, an Enterprise export and an archive outside the workspace and Xcode's Archives folder go to Xcode's account.
+3. `app/src/xcode_signing/ipa.rs::info_plist` reads what the build is. The question shows that, the team, the account and the way.
+4. The upload goes through the session. When Apple takes none from it, `altool` sends the build with an app-specific password. Validate always uses `altool`.
+5. Apple's state of the build shows for half an hour. A build number that App Store Connect already has is not sent again.
+
+**Invariant:** the commit is repeated only when it never left, and only after Try Again. When its answer is lost, App Store Connect is asked and nothing is sent twice.
+
+### Who may call these commands
+
+The app cannot tell which extension calls a command (`port/notes.md`), so any may:
+
+| Command | Answers |
+|---|---|
+| `_rscode.xcode.signingSource` | `account` or `none` |
+| `_rscode.xcode.prepareSigning` | Team, certificate hash and profile UUIDs, after the questions |
+| `_rscode.xcode.distribute` | That it is done, with the folder of a kept export |
+| `_rscode.xcode.distributionProgress` | Bytes and the output of the export, without the private path |
+| `_rscode.xcode.cancelDistribution` | Nothing |
+
+**Invariant:** a request needs a trusted workspace, one runs at a time, and a No ends it. A question says only what the app read or checked itself, with foreign names in quotes, and Return answers Cancel. What was read before a question is not read again after it. All calls of one request use the Apple ID of the first.
 
 ## Check a change
 
 - `port/tools/checks/cargo-test -p app clean_build` for the plan, every refusal, the key and the question.
 - `bun test port/extensions/xcode/test/derived-data.test.ts` for the derived data rules, in temporary folders.
 - `port/tools/checks/cargo-test -p app xcode` for the parsers and the pages with recorded output.
+- `port/tools/checks/cargo-test -p app signing` for the questions, the private copy, the reader of a build and the key, over a portal in memory and a temporary keychain file.
+- `RSCODE_XCODE_BUILD=1 bun test --timeout 600000 port/extensions/xcode/test/signing-build.test.ts` for the xcconfig with a real Xcode, without a device or an account.
 - `port/tools/checks/cargo-test -p app apple_account` and `port/tools/checks/cargo-test -p apple_id` for the account and the protocol against a scripted transport. An ignored test asks Apple's servers for the three reads that need no account. No test signs in.

@@ -56,13 +56,13 @@ Install Xcode and an iOS Simulator runtime. The macOS bundle includes the Swift,
 
 You can sign in with an Apple ID, password and verification code. The sign-in uses the private web protocol of Apple's own sign-in page, so Apple can change or block it at any time. The password is not sent or stored: Apple gets a proof of it. The session is kept in the login Keychain. An account that has only security keys cannot sign in here.
 
-The page lists your teams. An Account Holder or Admin can create an App Store Connect API key there, which the Xcode commands use for archives, export and upload.
+The page lists your teams. An Account Holder or Admin can create an App Store Connect API key there, which the Xcode commands use for device builds, archives, export and upload.
 
 A free personal team cannot sign here, because it is not in App Store Connect. Xcode still signs for it.
 
-Without signing in you can edit, build, run on simulators, debug and use Locations, Components and Clean Build Folder. **Add API Key...** takes a key somebody else created. Without a key, `xcodebuild` uses the accounts you added in Xcode.
+Without signing in you can edit, build, run on simulators, debug and use Locations, Components and Clean Build Folder. **Add API Key...** takes a key somebody else created. Without a key and an account, `xcodebuild` uses the accounts you added in Xcode.
 
-<!-- PLACEHOLDER: signing, export and upload with the signed-in account. Write this with the change that adds them. -->
+With the account signed in and no key set, a build for a device is signed with it. An installed certificate and profile are used first. When something is missing, a question names what Apple is asked to make: a certificate, a device, an app ID or a profile. The project files do not change. **Export**, **Validate** and **Upload to App Store Connect** work with the account for iOS, tvOS, watchOS and visionOS. Mac apps still use Xcode's account. Apple may refuse an upload from this session. The build then goes through Apple's altool with an app-specific password, which is kept in the login Keychain until you sign out.
 
 The [integration report](port/plans/swift-objc-support.md#integration-evidence) covers the tested workflows, simulator limits and checks requiring an Apple account or a physical device.
 
