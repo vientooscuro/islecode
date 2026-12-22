@@ -726,9 +726,10 @@ fn save_all_publishes_only_the_server_code_of_the_active_editor(cx: &mut TestApp
     workbench.update(vcx, |workbench, cx| {
         assert!(workbench.save_file_editors(true, cx).is_empty());
         let edited = workbench.editors.active_index().unwrap();
-        workbench.editors.activate(1 - edited);
+        workbench.editors.activate(edited - 1);
         assert!(workbench.save_all_editors(true, cx).is_empty());
         workbench.editors.activate(edited);
         assert_eq!(workbench.save_all_editors(true, cx).len(), 1);
     });
+    std::fs::remove_dir_all(&dir).unwrap();
 }
