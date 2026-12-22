@@ -11,6 +11,26 @@ function commandLine(step, root) {
 	return step.cwd ? `cd ${quote(step.cwd)} && ${line}` : line;
 }
 
+const MAX_SHOWN = 300;
+const visible = text => text.replace(/[\x00-\x1f\x7f\u2028\u2029\u202a-\u202e\u2066-\u2069]/g, '?');
+const clip = word => (word.length > 120 ? `${word.slice(0, 120)}...` : word);
+
+/** One step of the confirmation: tool, folder and program always, the arguments shortened and counted. */
+function confirmation(step, root) {
+	const [full, ...args] = step.argv;
+	const program = root && full.startsWith(`${root}/`) ? `./${full.slice(root.length + 1)}` : full;
+	let line = quote(clip(program));
+	let shown = 0;
+	while (shown < args.length && line.length + clip(args[shown]).length < MAX_SHOWN) {
+		line += ` ${quote(clip(args[shown++]))}`;
+	}
+	const rest = args.slice(shown);
+	if (rest.length) {
+		line += ` ... and ${rest.length} more ${rest.every(word => word.startsWith('./')) ? 'files' : 'arguments'}`;
+	}
+	return `${visible(`${step.tool} in ${step.cwd || 'the workspace root'}, program ${program}`)}\n${visible(line)}`;
+}
+
 const duration = ms => (ms < 60_000 ? `${(ms / 1000).toFixed(1)} s` : `${Math.floor(ms / 60_000)} min ${Math.round((ms % 60_000) / 1000)} s`);
 
 /** File names are untrusted: no backtick, line break or markup of theirs survives. */
@@ -32,6 +52,7 @@ function markdown(run, { outdated } = {}) {
 		`- Result: ${run.passed ? 'passed' : 'failed'}${outdated ? ' (outdated: the files changed since)' : ''}`,
 		`- State: ${state}`,
 		`- Scope: ${run.label}, ${run.changed} changed files`,
+		...(run.moved ? ['- HEAD or the files changed while the tests ran'] : []),
 		`- Ran: ${new Date(run.at).toISOString()}, ${duration(run.ms)}`,
 		'',
 		fenced(run.steps.map(step => `${step.command}${step.exit === 0 ? '' : ` # ${step.exit === undefined ? 'did not finish' : `exit ${step.exit}`}`}`).join('\n')),
@@ -48,4 +69,4 @@ function markdown(run, { outdated } = {}) {
 	return lines.join('\n');
 }
 
-module.exports = { quote, commandLine, duration, markdown };
+module.exports = { quote, commandLine, confirmation, duration, markdown };

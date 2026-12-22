@@ -37,12 +37,17 @@ async function plan(folder, { branch = false, signal, exec = repo.exec } = {}) {
 		result.covered.forEach(file => covered.add(file));
 		uncovered.push(...result.uncovered);
 	}
+	// A task resolves ${...} in its arguments and folder, so a file named so could read settings or run a command.
+	const runnable = steps.filter(step => ![step.cwd, ...step.argv].some(word => word.includes('${')));
+	for (const step of steps.filter(step => !runnable.includes(step))) {
+		uncovered.push(`${step.tool}${step.cwd ? ` in ${step.cwd}` : ''}: not run, its command holds "\${", which a task would replace`);
+	}
 	for (const { path: file } of project.changed) {
 		if (!covered.has(file) && !PROSE.test(file) && !uncovered.some(line => line.startsWith(`${file}:`))) {
 			uncovered.push(`${file}: no test tool claims it`);
 		}
 	}
-	return { root, head, base, label, branch, changed: project.changed.length, steps, uncovered };
+	return { root, head, base, label, branch, changed: project.changed.length, steps: runnable, uncovered };
 }
 
 module.exports = { plan, LIMITS };

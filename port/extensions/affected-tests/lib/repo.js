@@ -83,9 +83,19 @@ async function changedFiles(root, base, signal) {
 		changed.set(fields[i + 1], { path: fields[i + 1], deleted: fields[i] === 'D' });
 	}
 	for (const file of zList(await git(root, ['ls-files', '-z', '--others', '--exclude-standard'], signal))) {
-		changed.set(file, { path: file, deleted: false });
+		if (!RUN_LEFTOVERS.test(file)) {
+			changed.set(file, { path: file, deleted: false });
+		}
 	}
-	return [...changed.values()].filter(file => !RUN_LEFTOVERS.test(file.path)).sort((a, b) => (a.path < b.path ? -1 : 1));
+	return [...changed.values()].sort((a, b) => (a.path < b.path ? -1 : 1));
+}
+
+/** HEAD, whether anything but a run's own leftovers is uncommitted, and the fingerprint against `base`. */
+async function snapshot(root, base, signal) {
+	const head = await quiet(git(root, ['rev-parse', '--verify', '-q', 'HEAD^{commit}'], signal));
+	const status = zList(await git(root, ['status', '--porcelain', '-z', '--no-renames', '--untracked-files=all'], signal));
+	const dirty = status.some(entry => !(entry.startsWith('?? ') && RUN_LEFTOVERS.test(entry.slice(3))));
+	return { head, dirty, fingerprint: await fingerprint(root, base, signal) };
 }
 
 const listFiles = async (root, signal) => new Set(zList(await git(root, ['ls-files', '-z', '--cached', '--others', '--exclude-standard'], signal)));
@@ -125,4 +135,4 @@ async function fingerprint(root, base, signal) {
 	return digest.digest('hex');
 }
 
-module.exports = { exec, git, reader, repository, baseOf, changedFiles, listFiles, fingerprint };
+module.exports = { exec, git, reader, repository, baseOf, changedFiles, listFiles, fingerprint, snapshot };

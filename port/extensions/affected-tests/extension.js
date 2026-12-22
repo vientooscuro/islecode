@@ -1,8 +1,9 @@
 'use strict';
 // Affected Tests: runs the tests the current change can break, and says whether they passed for this state of the code.
+const path = require('node:path');
 const { plan, LIMITS } = require('./lib/select');
 const repo = require('./lib/repo');
-const { commandLine, duration, markdown } = require('./lib/evidence');
+const { commandLine, confirmation, duration, markdown } = require('./lib/evidence');
 
 const CMD = name => `rscode.affectedTests.${name}`;
 const LAST = 'last';
@@ -55,7 +56,7 @@ exports.activate = (context, vscode = require('vscode')) => {
 	}
 
 	function changed(uri) {
-		if (last && !running && !/[\\/](\.git|node_modules|target|__pycache__)[\\/]/.test(uri?.fsPath ?? '')) {
+		if (last && !running && !/[\\/](\.git|node_modules)[\\/]/.test(uri?.fsPath ?? '')) {
 			clearTimeout(timer);
 			timer = setTimeout(() => void check(), 500);
 		}
@@ -118,28 +119,46 @@ exports.activate = (context, vscode = require('vscode')) => {
 		return chosen.map(pick => pick.step);
 	}
 
-	/** Asked once per exact command shape in this workspace: these run the project's code. */
-	async function approve(steps, planned) {
-		const shape = step => `${step.tool}\0${step.cwd}\0${step.argv[0]}`;
+	const PAGE = 8;
+
+	/**
+	 * Asked once per tool, folder and program in this workspace: these run the project's code. Every new step is shown,
+	 * a page at a time, and only what was shown is remembered.
+	 */
+	async function approve(kind, steps, root, question, warning) {
+		const shape = step => `${kind}\0${step.tool}\0${step.cwd}\0${step.argv[0]}`;
 		const approved = new Set(context.workspaceState.get(APPROVED, []));
 		const fresh = steps.filter(step => !approved.has(shape(step)));
-		if (!fresh.length) {
-			return true;
+		for (let at = 0; at < fresh.length; at += PAGE) {
+			const page = fresh.slice(at, at + PAGE);
+			const more = fresh.length - at - page.length;
+			const detail = `${page.map(step => confirmation(step, root)).join('\n\n')}\n\n${more ? `${more} more are shown next. ` : ''}${warning}`;
+			if ((await vscode.window.showWarningMessage(question, { modal: true, detail }, 'Run')) !== 'Run') {
+				return false;
+			}
+			page.forEach(step => approved.add(shape(step)));
+			await context.workspaceState.update(APPROVED, [...approved]);
 		}
-		const detail = `${fresh.map(step => commandLine(step, planned.root)).join('\n\n')}\n\nThese commands run code from this folder. Later runs with the same tools start without asking.`;
-		const answer = await vscode.window.showWarningMessage('Run the affected tests?', { modal: true, detail: detail.slice(0, 4000) }, 'Run');
-		if (answer !== 'Run') {
-			return false;
-		}
-		await context.workspaceState.update(APPROVED, [...approved, ...fresh.map(shape)]);
 		return true;
+	}
+
+	/** cargo and go read the project for the plan, and its own configuration can make them start other programs. */
+	function reader(signal) {
+		return async (command, args, options) => {
+			const top = await repo.repository(root(), signal);
+			const step = { tool: command, cwd: path.relative(top, options.cwd).split(path.sep).join('/'), argv: [command, ...args] };
+			if (!(await approve('read', [step], top, 'Read the project to select tests?', "This folder's configuration can make the command run other programs. Later reads with the same tool start without asking."))) {
+				throw new Error('not allowed');
+			}
+			return repo.exec(command, args, options);
+		};
 	}
 
 	async function execute(branch, token) {
 		const controller = new AbortController();
 		token.onCancellationRequested(() => controller.abort());
 		await vscode.workspace.saveAll(false);
-		const planned = await plan(root(), { branch, signal: controller.signal });
+		const planned = await plan(root(), { branch, signal: controller.signal, exec: reader(controller.signal) });
 		if (!planned.changed) {
 			info(branch ? 'The branch has no changes.' : 'There are no uncommitted changes.');
 			return;
@@ -149,10 +168,10 @@ exports.activate = (context, vscode = require('vscode')) => {
 			return;
 		}
 		const steps = await choose(planned);
-		if (!steps.length || !(await approve(steps, planned))) {
+		if (!steps.length || !(await approve('run', steps, planned.root, 'Run the affected tests?', 'These commands run code from this folder. Later runs with the same tool, folder and program start without asking.'))) {
 			return;
 		}
-		const fingerprint = await repo.fingerprint(planned.root, planned.base, controller.signal);
+		const before = await repo.snapshot(planned.root, planned.base, controller.signal);
 		const at = Date.now();
 		show('running');
 		const results = [];
@@ -163,13 +182,15 @@ exports.activate = (context, vscode = require('vscode')) => {
 		if (token.isCancellationRequested) {
 			return;
 		}
-		const dirty = await repo.git(planned.root, ['status', '--porcelain', '-z']);
+		const after = await repo.snapshot(planned.root, planned.base);
+		const moved = after.head !== before.head || after.fingerprint !== before.fingerprint;
 		last = {
 			root: planned.root,
 			base: planned.base,
-			head: planned.head,
-			commit: dirty ? undefined : planned.head,
-			fingerprint,
+			head: before.head,
+			commit: before.dirty || after.dirty || moved ? undefined : before.head,
+			fingerprint: before.fingerprint,
+			moved,
 			label: planned.label,
 			changed: planned.changed,
 			uncovered: planned.uncovered,

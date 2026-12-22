@@ -52,7 +52,8 @@
 			{
 				"command": "rscode.affectedTests.run",
 				"key": "ctrl+; t",
-				"mac": "cmd+; t"
+				"mac": "cmd+; t",
+				"when": "config.rscode.keymap != 'idea'"
 			}
 		],
 		"menus": {

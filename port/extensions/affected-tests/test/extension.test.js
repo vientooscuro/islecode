@@ -5,7 +5,8 @@ const assert = require('node:assert');
 const { spawnSync } = require('node:child_process');
 const { repository } = require('./helpers');
 const repo = require('../lib/repo');
-const { quote, commandLine, markdown } = require('../lib/evidence');
+const { quote, commandLine, confirmation, markdown } = require('../lib/evidence');
+const { plan } = require('../lib/select');
 const { activate } = require('../extension');
 
 const files = {
@@ -119,7 +120,7 @@ test('asks once, runs only the affected test with node, binds the result to the 
 	assert.deepStrictEqual(seen.info, []);
 	assert.deepStrictEqual(seen.ran.map(step => [step.program, step.args, step.status]), [['node', ['--test', "./it's a cart.test.js"], 0]]);
 	assert.match(seen.status.text, /passed/);
-	assert.match(seen.asked[1], /node --test '\.\/it'\\''s a cart\.test\.js'/);
+	assert.match(seen.asked[1], /node in the workspace root, program node\nnode --test '\.\/it'\\''s a cart\.test\.js'/);
 
 	await seen.commands.get('rscode.affectedTests.copyEvidence')();
 	assert.match(seen.clipboard, /Result: passed\n/);
@@ -155,4 +156,73 @@ test('evidence escapes what a file name brings', () => {
 	assert.match(text, /````sh/);
 	assert.match(text, /\\`x\\` \\@someone/);
 	assert.match(text, /- a \\#\\# b/);
+});
+
+const commit = r => r.git('-c', 'user.name=t', '-c', 'user.email=t@example.invalid', 'commit', '-qam', 'more');
+
+test('a command holding ${ is not run but reported', async () => {
+	const r = repository({ 'package.json': files['package.json'], '${env:X}.js': '', 'a.test.js': "require('./${env:X}');\n", '${env:X}.test.js': '' });
+	r.write({ '${env:X}.test.js': '// edited\n' });
+	const planned = await plan(r.root);
+	assert.deepStrictEqual(planned.steps, []);
+	assert.match(planned.uncovered.at(-1), /node: not run, its command holds "\$\{"/);
+});
+
+test('a tracked file counts wherever it is; only untracked leftovers are ignored', async () => {
+	const r = repository({ 'coverage/kept.js': 'a\n' });
+	const base = r.git('rev-parse', 'HEAD').trim();
+	r.write({ 'coverage/new.js': '' });
+	const clean = await repo.snapshot(r.root, base);
+	assert.strictEqual(clean.dirty, false);
+	r.write({ 'coverage/kept.js': 'b\n' });
+	const edited = await repo.snapshot(r.root, base);
+	assert.deepStrictEqual([edited.dirty, edited.fingerprint === clean.fingerprint], [true, false]);
+});
+
+test('the confirmation counts what it leaves out, and shows every new step before remembering it', async () => {
+	const many = Array.from({ length: 80 }, (_, i) => `./test/case-${i}.test.js`);
+	assert.match(confirmation({ tool: 'jest', cwd: 'a\nb', argv: ['/r/node_modules/.bin/jest', ...many] }, '/r'), /^jest in a\?b, program \.\/node_modules\/\.bin\/jest\n.* \.\.\. and \d+ more files$/);
+	const many10 = Object.fromEntries(Array.from({ length: 10 }, (_, i) => [[`p${i}/package.json`, files['package.json']], [`p${i}/a.test.js`, '']]).flat());
+	const r = repository(many10);
+	r.write(Object.fromEntries(Array.from({ length: 10 }, (_, i) => [`p${i}/a.test.js`, '// e\n'])));
+	const { vscode, context, seen, state } = fake(r.root);
+	vscode.window.showQuickPick = async picks => picks;
+	let pages = 0;
+	vscode.window.showWarningMessage = async (text, options, button) => (seen.asked.push(options.detail), ++pages === 1 ? button : undefined);
+	activate(context, vscode);
+	await seen.commands.get('rscode.affectedTests.run')();
+	assert.deepStrictEqual(seen.asked.map(detail => detail.match(/^node in /gm).length), [8, 2]);
+	assert.strictEqual(state.get('approved').length, 8);
+	assert.strictEqual(seen.ran.length, 0);
+});
+
+test('the commit is named only when the tree was clean and nothing moved', async () => {
+	const r = repository(files);
+	r.git('checkout', '-q', '-b', 'topic');
+	r.write({ "it's a cart.js": 'module.exports = () => 1; // e\n' });
+	commit(r);
+	const { vscode, context, seen, state } = fake(r.root);
+	activate(context, vscode);
+	const run = () => seen.commands.get('rscode.affectedTests.runAgainstDefaultBranch')();
+	await run();
+	assert.strictEqual(state.get('last').commit, r.git('rev-parse', 'HEAD').trim());
+	const execute = vscode.tasks.executeTask;
+	vscode.tasks.executeTask = async task => {
+		r.write({ 'during.txt': '' });
+		return execute(task);
+	};
+	await run();
+	assert.deepStrictEqual([state.get('last').commit, state.get('last').moved], [undefined, true]);
+});
+
+test('cargo does not read the project before a person allows it', async () => {
+	const r = repository({ 'Cargo.toml': '[package]\nname = "a"\nversion = "0.1.0"\n', 'src/lib.rs': '' });
+	r.write({ 'src/lib.rs': '// e\n' });
+	const { vscode, context, seen, state } = fake(r.root);
+	seen.answer = 'Cancel';
+	activate(context, vscode);
+	await seen.commands.get('rscode.affectedTests.run')();
+	assert.match(seen.asked[0], /cargo metadata --format-version 1 --no-deps --offline/);
+	assert.match(seen.info[0], /not allowed/);
+	assert.strictEqual(state.get('approved'), undefined);
 });
