@@ -59,6 +59,9 @@ function parsePatch(patch) {
 
 const found = files => files.filter(({ lines }) => !lines.some(({ text }) => text.includes('\0'))).flatMap(({ commit, file, lines }) => scan(lines, file).map(finding => ({ ...finding, file, commit })));
 
+/** Marks a list that is not the whole answer. */
+const partly = list => Object.assign(list, { incomplete: true });
+
 /**
  * The secrets of a patch that `command` prints. The repository's attributes can call any file binary, which would hide
  * it from the patch: `--text` shows every file, and those that hold a NUL are left out here.
@@ -71,12 +74,8 @@ async function secretsOf(root, [command, ...args], options) {
 		if (error.code !== 'ERR_CHILD_PROCESS_STDIO_MAXBUFFER') {
 			throw error;
 		}
-		// Large binary files: what the rest holds still counts, but finding nothing there is no clean result.
-		const list = found(parsePatch(await patch([])));
-		if (!list.length) {
-			throw new Error('The change is too large to check.');
-		}
-		return list;
+		// Large binary files: what the rest holds still counts, but the caller must say that not all was read.
+		return partly(found(parsePatch(await patch([]))));
 	}
 }
 
@@ -164,7 +163,9 @@ async function proposed(root, tree, bases, signal) {
 	}
 	const place = one => `${one.file}\0${one.line}\0${one.start}`;
 	const others = lists.slice(1).map(list => new Set(list.map(place)));
-	return lists[0].filter(one => others.every(other => other.has(place(one))));
+	// A partly read parent proves nothing about a line it does not list.
+	const kept = lists[0].filter(one => others.every((other, i) => lists[i + 1].incomplete || other.has(place(one))));
+	return lists.some(list => list.incomplete) ? partly(kept) : kept;
 }
 
 /** Secrets that exactly these commits add. */

@@ -95,8 +95,12 @@ test('a change too large to read whole still tells its secrets, and is never cal
 	commit(root, 'readme.txt', 'one\n');
 	fs.writeFileSync(path.join(root, 'video.bin'), Buffer.alloc(70 * 1024 * 1024, 'x\0y'));
 	sh(root, 'add', '-A');
-	await assert.rejects(changes.staged(root), /too large/);
+	const parent = sh(root, 'rev-parse', 'HEAD').trim();
+	assert.deepEqual([...await changes.staged(root)], []);
+	assert.equal((await changes.staged(root)).incomplete, true);
 	write(root, 'config.js', `const key = "${f.awsKey()}";\n`);
 	sh(root, 'add', '-A');
-	assert.deepEqual(at(await changes.staged(root)), ['config.js:0']);
+	const list = await changes.proposed(root, sh(root, 'write-tree').trim(), [parent]);
+	assert.deepEqual(at(list), ['config.js:0']);
+	assert.equal(list.incomplete, true);
 });

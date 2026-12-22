@@ -30,7 +30,7 @@ const MESSAGE_CHARS: usize = 200;
 
 const LATE: &str = "Secrets were not checked: the check took too long.";
 const FAILED: &str = "Secrets were not checked: Secret Guard did not answer.";
-const PART: &str = "Secrets were not checked in every commit.";
+const PART: &str = "Secrets were not checked in all of it, because it is too large.";
 
 /// Why there is no commit or push.
 #[derive(Debug)]

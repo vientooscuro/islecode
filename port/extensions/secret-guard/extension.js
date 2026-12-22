@@ -91,8 +91,11 @@ exports.activate = (context, vscode = require('vscode')) => {
 		let nextFailed = unread;
 		for (const { root } of found) {
 			try {
-				nextStaged.push(...(await changes.staged(root, abort.signal)).map(finding => keep(root, finding)));
-				nextWorking.push(...(await changes.working(root, { signal: abort.signal, cache })).map(finding => keep(root, finding)));
+				const index = await changes.staged(root, abort.signal);
+				const tree = await changes.working(root, { signal: abort.signal, cache });
+				nextStaged.push(...index.map(finding => keep(root, finding)));
+				nextWorking.push(...tree.map(finding => keep(root, finding)));
+				nextFailed ||= Boolean(index.incomplete || tree.incomplete);
 			} catch (error) {
 				nextFailed = true;
 				// Git's message names paths and refs, never file contents.
@@ -318,6 +321,7 @@ exports.activate = (context, vscode = require('vscode')) => {
 			out.failed = failed;
 			for (const { root } of roots) {
 				const { commits, limit, found } = await changes.unpushed(root, controller.signal);
+				out.failed ||= Boolean(found.incomplete);
 				out.commits += commits;
 				out.truncated ||= commits > limit;
 				for (const finding of found) {
@@ -334,7 +338,7 @@ exports.activate = (context, vscode = require('vscode')) => {
 		});
 		const scanned = `${count(results.commits, 'commit')} not pushed${results.truncated ? ', the newest of them scanned' : ''}`;
 		if (results.failed) {
-			notify(vscode.window, 'Warning', 'Not every repository could be checked: Git could not read one.');
+			notify(vscode.window, 'Warning', 'Not everything could be checked: a change was too large or Git could not read a repository.');
 		}
 		if (!results.rows.length) {
 			if (!results.failed) {
@@ -382,7 +386,7 @@ exports.activate = (context, vscode = require('vscode')) => {
 				}
 			}
 			findings.sort((a, b) => (a.severity === 'warn') - (b.severity === 'warn'));
-			return { findings: findings.slice(0, MAX_FINDINGS) };
+			return { findings: findings.slice(0, MAX_FINDINGS), ...(found.incomplete && { incomplete: true }) };
 		} finally {
 			cancelled?.dispose?.();
 		}
