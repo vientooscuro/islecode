@@ -7,6 +7,7 @@ pub(crate) const COMMANDS: &[(&str, &str)] = &[
     ("islecode.agents.new", "New Chat"),
     ("islecode.agents.history", "Switch Chat..."),
     ("islecode.agents.context", "Add Context..."),
+    ("islecode.agents.source", "Add Data Source..."),
     ("islecode.agents.selection", "Add Selection to Chat"),
     ("islecode.agents.terminal", "Add Terminal Selection to Chat"),
     ("islecode.agents.model", "Select Model..."),
@@ -49,6 +50,16 @@ pub(super) enum Manage {
     Result,
 }
 
+/// How a picker looks beside its rows.
+pub(super) struct Pick<T> {
+    pub title: &'static str,
+    pub placeholder: &'static str,
+    /// More choices follow, which the progress bar shows.
+    pub loading: bool,
+    /// Adds the icon.
+    pub decorate: fn(&T, &mut Item),
+}
+
 pub(super) fn sidebar(provider: Provider) -> &'static str {
     match provider {
         Provider::Codex => "chatgpt.openSidebar",
@@ -58,6 +69,9 @@ pub(super) fn sidebar(provider: Provider) -> &'static str {
 
 impl Workbench {
     pub(super) fn register_agent_actions(&mut self) {
+        // For the Databases panel. A command without a menu item is absent from the palette.
+        self.commands
+            .register("_isle.agents.askData", |wb, args, window, cx| wb.ask_agent_data(args.first(), window, cx));
         // The panel registry provides the focus command.
         for &(id, _) in &COMMANDS[1..] {
             self.commands.register(id, move |wb, _, window, cx| {
@@ -76,6 +90,7 @@ impl Workbench {
                     "islecode.agents.new" => wb.new_agent_chat(window, cx),
                     "islecode.agents.history" => wb.pick_agent_session(window, cx),
                     "islecode.agents.context" => wb.pick_agent_context(window, cx),
+                    "islecode.agents.source" => wb.pick_agent_source(window, cx),
                     "islecode.agents.selection" => wb.attach_agent_selection(window, cx),
                     "islecode.agents.status" => wb.agent_provider_status(cx),
                     "islecode.agents.transfer" => wb.transfer_agent_answer(window, cx),
@@ -143,13 +158,41 @@ impl Workbench {
         cx: &mut Context<Self>,
         accept: impl FnOnce(&mut Self, T, &mut Window, &mut Context<Self>) + 'static,
     ) {
-        self.agent_pick_with(title, choices, std::future::ready(Vec::new()), window, cx, accept);
+        let input = Self::agent_pick_input(title, &choices);
+        self.agent_pick_from(input, |_, _| (), choices, std::future::ready(Vec::new()), window, cx, accept);
     }
 
     /// `agent_pick` that opens at once and puts the `later` choices first when they arrive.
     pub(super) fn agent_pick_with<T: 'static>(
         &mut self,
-        title: &str,
+        pick: Pick<T>,
+        choices: Vec<(String, String, T)>,
+        later: impl Future<Output = Vec<(String, String, T)>> + 'static,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+        accept: impl FnOnce(&mut Self, T, &mut Window, &mut Context<Self>) + 'static,
+    ) {
+        let mut input = Self::agent_pick_input(pick.title, &[] as &[(String, String, T)]);
+        input.placeholder = Some(pick.placeholder.into());
+        input.busy = pick.loading;
+        input.set_items(Self::decorated_entries(&choices, pick.decorate));
+        self.agent_pick_from(input, pick.decorate, choices, later, window, cx, accept);
+    }
+
+    fn decorated_entries<T>(choices: &[(String, String, T)], decorate: fn(&T, &mut Item)) -> Vec<Entry> {
+        let mut entries = Self::agent_pick_entries(choices);
+        for (entry, (_, _, choice)) in entries.iter_mut().zip(choices) {
+            if let Entry::Item(item) = entry {
+                decorate(choice, item);
+            }
+        }
+        entries
+    }
+
+    fn agent_pick_from<T: 'static>(
+        &mut self,
+        input: QuickInput,
+        decorate: fn(&T, &mut Item),
         mut choices: Vec<(String, String, T)>,
         later: impl Future<Output = Vec<(String, String, T)>> + 'static,
         window: &mut Window,
@@ -158,31 +201,33 @@ impl Workbench {
     ) {
         use futures::future::{Either, select};
         let origin = self.agent_chat.active().generation.clone();
-        let input = Self::agent_pick_input(title, &choices);
         let picked = self.choose(input, window, cx);
         let id = self.quick_inputs.current().map(|input| input.id);
         cx.spawn_in(window, async move |wb, cx| {
             let picked = match select(picked, Box::pin(later)).await {
                 Either::Left((picked, _)) => picked,
                 Either::Right((more, picked)) => {
-                    if !more.is_empty() {
-                        // A choice's handle is its index, so the new ones go last in the list and first in the picker.
-                        let count = more.len();
-                        choices.extend(more);
-                        let _ = wb.update_in(cx, |wb, _, cx| {
-                            let Some(input) = wb.quick_inputs.current_mut().filter(|input| Some(input.id) == id) else {
-                                return;
-                            };
+                    // A choice's handle is its index, so the new ones go last in the list and first in the picker.
+                    let count = more.len();
+                    choices.extend(more);
+                    let _ = wb.update_in(cx, |wb, window, cx| {
+                        let Some(input) = wb.quick_inputs.current_mut().filter(|input| Some(input.id) == id) else {
+                            return;
+                        };
+                        input.busy = false;
+                        if count > 0 {
+                            // The active row stays, so Enter never picks one that just came.
                             let active = input.active_handles();
-                            let mut entries = Self::agent_pick_entries(&choices);
+                            let mut entries = Self::decorated_entries(&choices, decorate);
                             entries.rotate_right(count);
                             input.set_items(entries);
                             if !active.is_empty() {
                                 input.set_active_items(&active);
                             }
-                            cx.notify();
-                        });
-                    }
+                            wb.flush_quick_input_events(window, cx);
+                        }
+                        cx.notify();
+                    });
                     picked.await
                 }
             };
@@ -265,6 +310,7 @@ impl Workbench {
         let provider = self.agent_chat.active().provider;
         if self.agent_chat.add(provider) {
             self.focus_agent_chat(window, cx);
+            self.refresh_agent_sources(cx);
         }
         cx.notify();
     }
@@ -274,6 +320,7 @@ impl Workbench {
         self.watch_shared_chat(cx);
         self.store_agent_sessions();
         self.focus_agent_chat(window, cx);
+        self.refresh_agent_sources(cx);
         cx.notify();
     }
 

@@ -13,6 +13,8 @@ pub(in crate::workbench) struct Source {
     pub id: String,
     pub name: String,
     pub engine: String,
+    /// Its rows are shared one query at a time only.
+    pub production: bool,
 }
 
 impl Source {
@@ -166,7 +168,7 @@ fn parse(action: &Action, engine: &str) -> Result<DataRequest, String> {
 }
 
 /// A character that would make the approval show something else than what runs.
-fn hidden(c: char) -> bool {
+pub(in crate::workbench) fn hidden(c: char) -> bool {
     (c.is_control() && !matches!(c, '\n' | '\t')) || matches!(c, '\u{200b}'..='\u{200f}' | '\u{202a}'..='\u{202e}' | '\u{2060}'..='\u{2069}' | '\u{feff}')
 }
 
@@ -320,6 +322,7 @@ mod tests {
             id: "login-1".into(),
             name: "shop at db.internal".into(),
             engine: engine.into(),
+            production: false,
         }
     }
 

@@ -1102,6 +1102,14 @@ impl Workbench {
             cx.stop_propagation();
             return;
         }
+        if id == InputId::AgentChat && self.input_view(id).marked.is_none() {
+            let shift_tab = keystroke.key == "tab" && modifiers == (Modifiers { shift: true, ..Modifiers::default() });
+            let up = keystroke.key == "up" && modifiers == Modifiers::default() && self.agent_chat.input().value.is_empty();
+            if (shift_tab || up) && self.focus_agent_start(up, window, cx) {
+                cx.stop_propagation();
+                return;
+            }
+        }
         if id == InputId::AgentChat && keystroke.key == "enter" && modifiers == Modifiers::default() && self.input_view(id).marked.is_none() {
             cx.stop_propagation();
             self.send_agent_message(cx);

@@ -19,7 +19,7 @@ pub(super) use media::ImageAttachment;
 mod capabilities;
 pub(super) use capabilities::provider_status;
 mod data;
-pub(super) use data::{DataRequest, Query, Source, ViewKind};
+pub(super) use data::{DataRequest, Query, Source, ViewKind, hidden};
 mod steps;
 #[cfg(unix)]
 mod tools;

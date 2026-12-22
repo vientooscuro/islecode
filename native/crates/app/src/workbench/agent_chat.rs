@@ -34,6 +34,8 @@ mod provider_log;
 mod teamwork;
 pub(super) use history::private_storage_key;
 mod selection;
+mod source;
+mod start;
 mod tasks;
 #[cfg(test)]
 mod tests;
@@ -120,7 +122,10 @@ struct Job {
     check_abort: Option<AbortHandle>,
     permission: Option<Approval>,
     allow_reads: bool,
-    share_rows: bool,
+    /// The id of the source this turn asks.
+    source: Option<String>,
+    /// The id of the source whose rows the user shares until the turn ends.
+    share_rows: Option<String>,
     extension: Option<ExtensionLaunch>,
     peer: Option<ExtensionLaunch>,
 }
@@ -132,10 +137,14 @@ impl Job {
             check_abort: None,
             permission: None,
             allow_reads: false,
-            share_rows: false,
+            source: None,
+            share_rows: None,
             extension: None,
             peer: None,
         }
+    }
+    fn shares(&self, source: &agent_runtime::Source) -> bool {
+        self.share_rows.as_ref() == Some(&source.id)
     }
     fn stop(&mut self) {
         self.cancel.store(true, Ordering::Release);
@@ -197,6 +206,9 @@ struct Session {
     attachments: Vec<ContextItem>,
     /// Stays for the following turns and is never stored.
     source: Option<agent_runtime::Source>,
+    connecting: Option<source::Connecting>,
+    reconnect: Option<source::Reconnect>,
+    suggested: Option<start::Suggested>,
     retry: Option<(String, Vec<ContextItem>)>,
     draft_roots: std::collections::BTreeMap<usize, Vec<PathBuf>>,
     job: Option<Job>,
@@ -234,6 +246,9 @@ impl Session {
             input: Default::default(),
             attachments: Vec::new(),
             source: None,
+            connecting: None,
+            reconnect: None,
+            suggested: None,
             retry: None,
             draft_roots: Default::default(),
             job: None,
@@ -381,6 +396,9 @@ pub(super) struct AgentChat {
     imports: import::Imports,
     detail_page: Option<(String, u64)>,
     models: [Option<(Cli, Vec<String>)>; 2],
+    /// The databases as last asked, for the first screen.
+    sources: source::Sources,
+    pub(super) start: start::Start,
     #[cfg(test)]
     drawn: std::cell::Cell<usize>,
     #[cfg(test)]
@@ -398,6 +416,8 @@ impl AgentChat {
             imports: Default::default(),
             detail_page: None,
             models: Default::default(),
+            sources: Default::default(),
+            start: start::Start::new(cx),
             #[cfg(test)]
             drawn: Default::default(),
             #[cfg(test)]
@@ -458,6 +478,7 @@ impl AgentChat {
     fn reset_view(&mut self) {
         self.input_view = InputView::default();
         self.active_mut().unread = false;
+        self.start.row = 0;
         self.list.reset(self.active().turns.len());
         self.list.scroll_to_end();
     }
@@ -566,6 +587,7 @@ impl Workbench {
         self.watch_shared_chat(cx);
         self.agent_chat.active_mut().unread = false;
         self.focus_agent_chat(window, cx);
+        self.refresh_agent_sources(cx);
     }
 
     pub(super) fn dismiss_agent_overlay(&mut self, window: &mut Window, cx: &mut Context<Self>) -> bool {
@@ -583,6 +605,11 @@ impl Workbench {
         true
     }
 
+    fn agent_part(&self) -> super::layout::Part {
+        let container = self.movable_view("islecode.agents").map(|view| self.view_container(&view)).unwrap_or(PANEL);
+        self.container_location(container)
+    }
+
     fn focus_agent_chat(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         window.focus(&self.agent_chat.input_focus, cx);
         self.blink_caret(InputId::AgentChat, window, cx);
@@ -595,6 +622,7 @@ impl Workbench {
                 job.stop();
             }
             session.detail = None;
+            session.connecting = None;
             session.review = Default::default();
         }
         if !self.agent_session_visible(self.agent_chat.active()) {
@@ -656,6 +684,12 @@ impl Workbench {
     }
 
     fn submit_agent_request(&mut self, collaborate: bool, autonomous: bool, cx: &mut Context<Self>) {
+        let session = self.agent_chat.active_mut();
+        if session.connecting.is_some() {
+            session.notice = Some("Wait until the data source is connected or remove it.".into());
+            cx.notify();
+            return;
+        }
         if !self.verify_agent_source(collaborate, autonomous, cx) {
             self.start_agent_request(collaborate, autonomous, cx);
         }
@@ -713,6 +747,7 @@ impl Workbench {
         });
         let shared = session.shared.clone();
         let source = session.source.clone();
+        job.source = source.as_ref().map(|source| source.id.clone());
         let mut request = Request {
             shared_root: shared.as_ref().map(|link| link.root.clone()),
             cli,
@@ -786,6 +821,7 @@ impl Workbench {
         session.notice = None;
         session.detail = None;
         session.input = InputBox::default();
+        session.suggested = None;
         let mut bytes = session
             .turns
             .iter()
@@ -907,8 +943,7 @@ impl Workbench {
                 }
                 let count = session.turns.len();
                 self.agent_chat.list.remeasure_items(count - 1..count);
-                let container = self.movable_view("islecode.agents").map(|view| self.view_container(&view)).unwrap_or(PANEL);
-                self.notify_parts(&[CachedPart::Grid(self.container_location(container))], cx);
+                self.notify_parts(&[CachedPart::Grid(self.agent_part())], cx);
                 return;
             }
         }

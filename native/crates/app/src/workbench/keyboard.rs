@@ -896,6 +896,9 @@ impl Workbench {
         }
         self.scm_key_context(window, &mut context);
         self.git_window_context(window, &mut context);
+        if self.agent_chat.start.focus.is_focused(window) {
+            context.insert("listFocus".into(), json!(true));
+        }
         self.debug_context(window, &mut context);
         self.testing_service_context(&mut context);
         self.testing_results_list_context(window, &mut context);

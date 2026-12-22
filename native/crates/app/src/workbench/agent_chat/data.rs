@@ -1,7 +1,7 @@
 //! A connected database in a chat: the attached source, the bridge to the extension that owns the connection,
 //! and the consent for each query. The worker only waits for a text, so every way out of here either answers
 //! or drops its sender.
-use super::super::{HoverContent, HoverOptions, editor_options::FONT_FAMILY, editor_view::font_info::resolve_family};
+use super::super::{editor_options::FONT_FAMILY, editor_view::font_info::resolve_family};
 use super::card::{Card, Loaded, MAX_ROWS, one_line, release};
 use super::view::DETAIL;
 use super::*;
@@ -14,12 +14,15 @@ use gpui::{Div, FontWeight, MouseButton, Role};
 use serde_json::{Value, json};
 use std::{sync::mpsc::Sender, time::Duration};
 
-/// The extension's hidden command. An extension that is not running has no sources.
-const COMMAND: &str = "_isle.databases.agent";
-const SOURCES_TIMEOUT: Duration = Duration::from_secs(5);
+/// The extension's hidden command.
+pub(super) const COMMAND: &str = "_isle.databases.agent";
+pub(super) const SOURCES_TIMEOUT: Duration = Duration::from_secs(5);
 /// Over the extension's own limit, whose error says more.
 const REQUEST_TIMEOUT: Duration = Duration::from_secs(60);
 const REMOVED: &str = "The user removed the data source. Answer now.";
+const GONE: &str = "The database connection is unavailable.";
+const LATE: &str = "The database did not answer in time.";
+const NO_HINT: &str = "The database reported an error. The user sees its text in the steps. It is hidden here because the rows are private.";
 const DENIED: &str = "Denied by user. Do not retry. Answer now.";
 const FEEDBACK: usize = 32 * 1024;
 const RECENT: usize = 4 * 1024;
@@ -40,19 +43,39 @@ pub(super) enum Consent {
     ShareTurn,
 }
 
-enum Failure {
+pub(super) enum Failure {
     /// Nobody waits for the answer any more, so the database should stop too.
     Abandoned,
-    Refused(String),
+    /// The text for the user, and the one a provider may read while the rows are private.
+    Refused { error: String, hint: String },
+}
+
+impl Failure {
+    /// A text of the workbench's own, which holds nothing from the database.
+    fn own(text: impl Into<String>) -> Self {
+        let error = text.into();
+        Self::Refused { hint: error.clone(), error }
+    }
+
+    pub(super) fn into_texts(self) -> (String, String) {
+        match self {
+            Self::Refused { error, hint } => (error, hint),
+            Self::Abandoned => (LATE.into(), LATE.into()),
+        }
+    }
 }
 
 type Reply = oneshot::Receiver<Result<Value, Value>>;
 
-async fn answer(reply: Reply, limit: impl Future<Output = ()> + Unpin) -> Result<Value, Failure> {
-    let gone = || Failure::Refused("The database connection is unavailable.".into());
+pub(super) async fn answer(reply: Reply, limit: impl Future<Output = ()> + Unpin) -> Result<Value, Failure> {
+    let gone = || Failure::own(GONE);
     match select(reply, limit).await {
         Either::Left((Ok(Ok(value)), _)) => match value["error"].as_str() {
-            Some(error) => Err(Failure::Refused(one_line(error, 1000))),
+            Some(error) => Err(Failure::Refused {
+                error: one_line(error, 1000),
+                // A database error can quote a value of a row, so without a hint its text stays with the user.
+                hint: value["hint"].as_str().map_or_else(|| NO_HINT.into(), |hint| one_line(hint, 1000)),
+            }),
             None if value.is_object() => Ok(value),
             None => Err(gone()),
         },
@@ -62,7 +85,7 @@ async fn answer(reply: Reply, limit: impl Future<Output = ()> + Unpin) -> Result
 }
 
 /// The source as it is connected now. A new login changes the id but not the name and the engine.
-fn resolve(sources: &[Source], wanted: &Source) -> Option<Source> {
+pub(super) fn resolve(sources: &[Source], wanted: &Source) -> Option<Source> {
     let mut same = sources.iter().filter(|source| source.name == wanted.name && source.engine == wanted.engine);
     let found = sources.iter().find(|source| source.id == wanted.id);
     found.or_else(|| same.next().filter(|_| same.next().is_none())).cloned()
@@ -131,48 +154,6 @@ fn object_columns(reply: &Value) -> String {
     if text.is_empty() { "Nothing to describe.".into() } else { text }
 }
 
-/// A database error can quote a value, as in `invalid input syntax for type integer: "…"`. Rows the user kept
-/// private must not leave that way, so only what the query itself says stays readable.
-fn without_values(error: &str, query: &str) -> String {
-    const QUOTES: [char; 3] = ['\'', '"', '`'];
-    // A whole word of the query, so that a value never passes for a part of one.
-    let known = |text: &str, after: &str| {
-        let ends = |c: Option<char>| !c.is_some_and(|c| c.is_alphanumeric() || c == '_');
-        let whole = |(at, _)| ends(query[..at].chars().next_back()) && ends(query[at + text.len()..].chars().next());
-        ends(after.chars().next()) && query.match_indices(text).any(whole)
-    };
-    let line = error.lines().next().unwrap_or_default();
-    let mut out = String::new();
-    let mut rest = line;
-    while let Some(open) = rest.find(QUOTES) {
-        let quote = rest[open..].chars().next().unwrap_or_default();
-        let inner = &rest[open + 1..];
-        match inner.find(quote).filter(|&close| known(&inner[..close], &inner[close + 1..])) {
-            Some(close) => {
-                out.push_str(&rest[..open + close + 2]);
-                rest = &inner[close + 1..];
-            }
-            None => {
-                // A value may hold quotes of its own: hide up to the last one.
-                out.push_str(&rest[..open]);
-                out.push('…');
-                rest = inner.rfind(QUOTES).map_or("", |last| &inner[last + 1..]);
-                break;
-            }
-        }
-    }
-    out.push_str(rest);
-    let mut safe = String::new();
-    let mut rest = out.as_str();
-    while let Some(start) = rest.find(|c: char| c.is_ascii_digit()) {
-        let end = rest[start..].find(|c: char| !c.is_ascii_digit()).map_or(rest.len(), |len| start + len);
-        safe.push_str(&rest[..start]);
-        safe.push_str(if known(&rest[start..end], &rest[end..]) { &rest[start..end] } else { "…" });
-        rest = &rest[end..];
-    }
-    safe + rest
-}
-
 impl Session {
     pub(super) fn cards_mut(&mut self) -> impl Iterator<Item = &mut Card> {
         self.turns.iter_mut().flat_map(|turn| &mut turn.cards)
@@ -205,7 +186,7 @@ impl Session {
 }
 
 impl Workbench {
-    fn call_agent_data(&self, request: Value) -> Reply {
+    pub(super) fn call_agent_data(&self, request: Value) -> Reply {
         self.host.call("ExtHostCommands", "$executeContributedCommand", vec![json!(COMMAND), request])
     }
 
@@ -218,34 +199,6 @@ impl Workbench {
 
     fn cancel_agent_query(&self, source: &Source, id: &str) {
         drop(self.call_agent_data(json!({ "type": "cancel", "source": source.id, "id": id })));
-    }
-
-    /// The connected databases, none when the extension does not answer.
-    pub(super) fn agent_sources(&self, cx: &Context<Self>) -> impl Future<Output = Vec<Source>> + use<> {
-        let reply = self.call_agent_data(json!({ "type": "sources" }));
-        let limit = cx.background_executor().timer(SOURCES_TIMEOUT);
-        async move {
-            let Ok(reply) = answer(reply, limit).await else { return Vec::new() };
-            let text = |value: &Value| value.as_str().filter(|text| !text.is_empty()).map(str::to_owned);
-            let source = |entry: &Value| {
-                Some(Source {
-                    id: text(&entry["id"])?,
-                    name: one_line(&text(&entry["name"])?, 80),
-                    engine: text(&entry["engine"])?,
-                })
-            };
-            reply["sources"].as_array().into_iter().flatten().filter_map(source).collect()
-        }
-    }
-
-    pub(super) fn attach_agent_source(&mut self, source: Source) {
-        let session = self.agent_chat.active_mut();
-        if session.shared.is_some() {
-            session.notice = Some("Shared chats cannot use a data source. Start a private chat with New Chat.".into());
-            return;
-        }
-        session.source = Some(source);
-        session.notice = None;
     }
 
     /// Asks whether the attached source is still connected, then sends. False when there is nothing to ask.
@@ -263,7 +216,7 @@ impl Workbench {
         session.notice = None;
         let origin = session.generation.clone();
         cx.spawn(async move |wb, cx| {
-            let found = resolve(&sources.await, &source);
+            let found = resolve(&sources.await.connected, &source);
             let _ = wb.update(cx, |wb, cx| {
                 let active = Arc::ptr_eq(&origin, &wb.agent_chat.active().generation);
                 let Some(session) = wb.agent_chat.chats.iter_mut().find(|s| Arc::ptr_eq(&s.generation, &origin)) else {
@@ -276,7 +229,7 @@ impl Workbench {
                     session.source = Some(found);
                     wb.start_agent_request(collaborate, autonomous, cx);
                 } else {
-                    session.notice = Some(format!("Reconnect {} or remove it.", source.name));
+                    session.offer_reconnect(format!("Reconnect {} or remove it.", source.name), source, None);
                 }
                 cx.notify();
             });
@@ -292,7 +245,7 @@ impl Workbench {
         let (Some(job), Some(turn)) = (session.job.as_mut(), session.turns.last_mut()) else {
             return;
         };
-        let Some(source) = session.source.clone() else {
+        let Some(source) = session.source.clone().filter(|source| job.source.as_ref() == Some(&source.id)) else {
             let _ = reply.send(REMOVED.into());
             return;
         };
@@ -330,12 +283,25 @@ impl Workbench {
         let answered = self.call_agent_data(request);
         let limit = cx.background_executor().timer(REQUEST_TIMEOUT);
         cx.notify();
+        let (key, worker) = (key.to_owned(), worker.clone());
         // The worker leaves on its own after a stop and then ignores this answer.
-        cx.background_spawn(async move {
-            let _ = reply.send(match answer(answered, limit).await {
-                Ok(value) => format(&value),
-                Err(Failure::Refused(error)) => format!("Failed: {error}"),
-                Err(Failure::Abandoned) => "Failed: the database did not answer in time.".into(),
+        cx.spawn(async move |wb, cx| {
+            let (error, hint) = match answer(answered, limit).await {
+                Ok(value) => {
+                    let _ = reply.send(cx.background_spawn(async move { format(&value) }).await);
+                    return;
+                }
+                Err(failure) => failure.into_texts(),
+            };
+            let _ = reply.send(format!("Failed: {hint}"));
+            let _ = wb.update(cx, |wb, cx| {
+                let Some(session) = wb.agent_chat.find_mut(&key) else { return };
+                if session.job.as_ref().is_some_and(|job| Arc::ptr_eq(&job.cancel, &worker))
+                    && let Some(turn) = session.turns.last_mut()
+                {
+                    turn.actions.push(format!("Failed · {error}"));
+                    cx.notify();
+                }
             });
         })
         .detach();
@@ -350,9 +316,8 @@ impl Workbench {
             let refusal = match answer(answered, limit).await {
                 Ok(_) => None,
                 // An older extension checks only when it runs the query.
-                Err(Failure::Refused(error)) if error.starts_with("Unknown request") => None,
-                Err(Failure::Refused(error)) => Some(error),
-                Err(Failure::Abandoned) => Some("The database did not answer in time.".into()),
+                Err(Failure::Refused { error, .. }) if error.starts_with("Unknown request") => None,
+                Err(failure) => Some(failure.into_texts()),
             };
             let _ = wb.update(cx, |wb, cx| {
                 let permitted = wb.agent_chat.find(&key).is_some_and(|s| wb.agent_can_run(s) && !s.stopped());
@@ -368,10 +333,11 @@ impl Workbench {
                 }
                 if !attached {
                     let _ = pending.reply.send(REMOVED.into());
-                } else if let Some(error) = refusal {
+                } else if let Some((error, hint)) = refusal {
+                    let shared = job.shares(&pending.source);
                     turn.actions.push(format!("Blocked · Query · {error}"));
-                    let _ = pending.reply.send(format!("Query refused: {error}"));
-                } else if job.share_rows {
+                    let _ = pending.reply.send(format!("Query refused: {}", if shared { error } else { hint }));
+                } else if job.shares(&pending.source) {
                     wb.run_agent_query(&key, &worker, pending, true, cx);
                 } else {
                     job.permission = Some(Approval {
@@ -398,6 +364,11 @@ impl Workbench {
         };
         let Answer::Query(pending) = permission.reply else { return };
         cx.notify();
+        // An approval belongs to the source it named.
+        if !session.source.as_ref().is_some_and(|source| source.id == pending.source.id) {
+            let _ = pending.reply.send(REMOVED.into());
+            return;
+        }
         if !permitted || consent == Consent::Deny {
             if let Some(turn) = session.turns.last_mut() {
                 turn.actions.push(format!("Denied · Query · {}", permission.title));
@@ -405,7 +376,9 @@ impl Workbench {
             let _ = pending.reply.send(DENIED.into());
             return;
         }
-        job.share_rows |= consent == Consent::ShareTurn;
+        if consent == Consent::ShareTurn && !pending.source.production {
+            job.share_rows = Some(pending.source.id.clone());
+        }
         let worker = job.cancel.clone();
         self.run_agent_query(key, &worker, pending, consent != Consent::Show, cx);
     }
@@ -438,7 +411,7 @@ impl Workbench {
                         Ok((Arc::new(loaded), feedback))
                     })
                     .await
-                    .map_err(Failure::Refused),
+                    .map_err(|error: String| Failure::own(error)),
                 Err(failure) => Err(failure),
             };
             let _ = wb.update(cx, |wb, cx| {
@@ -477,12 +450,9 @@ impl Workbench {
                 feedback
             }
             Err(failure) => {
-                let error = match failure {
-                    Failure::Refused(error) => error,
-                    Failure::Abandoned => "The database did not answer in time.".into(),
-                };
+                let (error, hint) = failure.into_texts();
                 turn.actions.push(format!("Query Failed · {error}"));
-                format!("Query failed: {}", if share { error } else { without_values(&error, &pending.query.text) })
+                format!("Query failed: {}", if share { error } else { hint })
             }
         };
         let _ = pending.reply.send(feedback);
@@ -525,8 +495,8 @@ impl Workbench {
         let sources = self.agent_sources(cx);
         cx.notify();
         cx.spawn(async move |wb, cx| {
-            let result = match resolve(&sources.await, &wanted) {
-                None => Err(format!("Reconnect {} to run this query again.", wanted.name)),
+            let result = match resolve(&sources.await.connected, &wanted) {
+                None => Err(None),
                 Some(source) => {
                     let request = new_key();
                     let Ok((answered, limit)) = wb.update(cx, |wb, cx| {
@@ -538,11 +508,13 @@ impl Workbench {
                         Ok(value) => cx
                             .background_spawn(async move { Loaded::new(value, &query) })
                             .await
-                            .map(|loaded| (source, Arc::new(loaded))),
-                        Err(Failure::Refused(error)) => Err(error),
-                        Err(Failure::Abandoned) => {
-                            let _ = wb.update(cx, |wb, _| wb.cancel_agent_query(&source, &request));
-                            Err("The database did not answer in time.".into())
+                            .map(|loaded| (source, Arc::new(loaded)))
+                            .map_err(Some),
+                        Err(failure) => {
+                            if matches!(failure, Failure::Abandoned) {
+                                let _ = wb.update(cx, |wb, _| wb.cancel_agent_query(&source, &request));
+                            }
+                            Err(Some(failure.into_texts().0))
                         }
                     }
                 }
@@ -552,73 +524,30 @@ impl Workbench {
                 let Some((key, card)) = wb.agent_card_mut(id) else { return };
                 let key = key.to_owned();
                 card.running = false;
+                let mut missing = None;
                 let notice = match result {
                     Ok(_) if !trusted => Some("Workspace trust changed. The rows were discarded.".into()),
                     Ok((source, loaded)) => {
                         card.replace(source, loaded);
                         None
                     }
-                    Err(error) => Some(error),
+                    Err(None) => {
+                        missing = Some(card.source.clone());
+                        None
+                    }
+                    Err(error) => error,
                 };
                 if let Some(session) = wb.agent_chat.find_mut(&key) {
                     release(session.cards_mut());
-                    session.notice = notice;
+                    match missing {
+                        Some(source) => session.offer_reconnect(format!("Reconnect {} to run this query again.", source.name), source, Some(id)),
+                        None => session.notice = notice,
+                    }
                 }
                 wb.agent_cards_changed(&key, cx);
             });
         })
         .detach();
-    }
-
-    pub(super) fn agent_source_chip(&self, source: &Source, cx: &mut Context<Self>) -> Div {
-        let foreground = self.foreground_or("foreground");
-        let hover = self.color("toolbar.hoverBackground");
-        let label: SharedString = format!("{} · {}", source.name, source.engine_label()).into();
-        let help = format!("{label}\nThe agent can read table names and columns. It asks before each query.");
-        div()
-            .flex()
-            .flex_none()
-            .max_w_full()
-            .items_center()
-            .rounded(px(6.))
-            .pl_1()
-            .bg(hover)
-            .when_some(self.theme.color("contrastBorder"), |chip, border| chip.border_1().border_color(border))
-            .child(
-                div()
-                    .id("agents-source")
-                    .debug_selector(|| "agents-source".into())
-                    .role(Role::Label)
-                    .aria_label(format!("Data Source · {label}"))
-                    .flex()
-                    .items_center()
-                    .min_w_0()
-                    .max_w(px(200.))
-                    .text_size(px(11.))
-                    .text_color(foreground)
-                    .child(self.icon("database", 22., 14., self.foreground_or("textLink.foreground")))
-                    .child(div().min_w_0().truncate().child(label))
-                    .child(self.hover_target("agents-source", HoverContent::Text(help), HoverOptions::element())),
-            )
-            .child(
-                div()
-                    .id("agents-source-remove")
-                    .debug_selector(|| "agents-source-remove".into())
-                    .role(Role::Button)
-                    .aria_label("Remove Data Source")
-                    .flex_none()
-                    .cursor_pointer()
-                    .rounded(px(5.))
-                    .hover(move |button| button.bg(hover))
-                    .child(self.icon("close", 22., 12., foreground))
-                    .child(self.hover_target("agents-source-remove", HoverContent::Text("Remove Data Source".into()), HoverOptions::element()))
-                    .on_click(cx.listener(|wb, _, _, cx| {
-                        let session = wb.agent_chat.active_mut();
-                        session.source = None;
-                        session.notice = None;
-                        cx.notify();
-                    })),
-            )
     }
 
     pub(super) fn agent_query_permission(&self, permission: &Approval, pending: &Pending, window: &Window, cx: &mut Context<Self>) -> Div {
@@ -661,7 +590,9 @@ impl Workbench {
             .child(button("agents-deny", "Deny", Consent::Deny))
             .child(button("agents-query-show", "Run and Show Me", Consent::Show))
             .child(button("agents-query-share", "Run and Share Rows", Consent::Share))
-            .child(button("agents-query-share-turn", "Share Rows This Turn", Consent::ShareTurn))
+            .when(!pending.source.production, |buttons| {
+                buttons.child(button("agents-query-share-turn", "Share Rows This Turn", Consent::ShareTurn))
+            })
             .child(
                 self.debug_chip("agents-stop", "Stop", false, cx, |wb, _, cx| wb.stop_active_agent(cx))
                     .role(Role::Button)
@@ -685,10 +616,19 @@ impl Workbench {
                             .font_weight(FontWeight::SEMIBOLD)
                             .child(format!("Run Query · {}", permission.title)),
                     )
-                    .child(div().truncate().text_size(px(12.)).text_color(muted).child(match &pending.query.item {
-                        Some(item) => format!("{} · {item}", pending.source.name),
-                        None => format!("{} · {} · Read-Only", pending.source.name, pending.source.engine_label()),
-                    })),
+                    .child(
+                        div()
+                            .flex()
+                            .items_center()
+                            .gap_2()
+                            .text_size(px(12.))
+                            .text_color(muted)
+                            .child(div().min_w_0().truncate().child(match &pending.query.item {
+                                Some(item) => format!("{} · {item}", pending.source.name),
+                                None => format!("{} · {} · Read-Only", pending.source.name, pending.source.engine_label()),
+                            }))
+                            .children(pending.source.production.then(|| self.agent_production_label("agents-query-production"))),
+                    ),
             )
             .child(self.scrollable(DETAIL, None, div().id("agents-query-scroll").child(query), cx).flex_1())
             .child(
@@ -711,25 +651,12 @@ impl Workbench {
 mod tests;
 
 #[test]
-fn database_errors_lose_the_values_they_quote() {
-    let query = "select total::int, 'x' from orders where id > 40";
-    let hide = |error| without_values(error, query);
-    assert_eq!(hide("column \"total\" does not exist"), "column \"total\" does not exist");
-    assert_eq!(
-        hide("invalid input syntax for type integer: \"ann@example.com\"\nsecond line"),
-        "invalid input syntax for type integer: …"
-    );
-    assert_eq!(hide("Incorrect value: 'a'secret'b' for column 'c' at row 7"), "Incorrect value: … at row …");
-    assert_eq!(hide("value 5551234 is out of range, limit 40"), "value … is out of range, limit 40");
-    assert_eq!(hide("bad 'secret"), "bad …");
-}
-
-#[test]
 fn a_reconnected_source_is_found_by_name_only_when_it_is_the_only_one() {
     let source = |id: &str, name: &str| Source {
         id: id.into(),
         name: name.into(),
         engine: "sqlite".into(),
+        production: false,
     };
     let wanted = source("1", "Shop");
     assert_eq!(resolve(&[source("2", "Shop"), source("1", "Shop")], &wanted), Some(wanted.clone()));

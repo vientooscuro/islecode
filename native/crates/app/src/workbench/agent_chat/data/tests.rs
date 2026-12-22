@@ -12,6 +12,7 @@ fn source() -> Source {
         id: "login-1".into(),
         name: "Shop".into(),
         engine: "sqlite".into(),
+        production: false,
     }
 }
 
@@ -35,7 +36,8 @@ fn working(wb: &Entity<Workbench>, cx: &mut VisualTestContext) -> (String, Arc<A
             question: "How many orders?".into(),
             ..Default::default()
         });
-        let job = Job::new("Running");
+        let mut job = Job::new("Running");
+        job.source = Some(source().id);
         let worker = job.cancel.clone();
         session.job = Some(job);
         let key = session.key.clone();
@@ -150,25 +152,331 @@ fn each_consent_decides_what_the_agent_reads(cx: &mut TestAppContext) {
 }
 
 #[gpui::test]
-fn a_refused_query_never_asks_and_a_private_error_quotes_no_value(cx: &mut TestAppContext) {
+fn a_private_failure_gives_the_agent_only_the_hint(cx: &mut TestAppContext) {
     let folder = Folder::new("agent-data-refused");
     let (wb, host, cx) = chat(&folder, cx);
     let turn = working(&wb, cx);
     let waiting = |cx: &mut VisualTestContext| wb.read_with(cx, |wb, _| wb.agent_chat.active().job.as_ref().unwrap().permission.is_some());
+    let steps = |cx: &mut VisualTestContext| wb.read_with(cx, |wb, _| wb.agent_chat.active().turns[0].actions.join("\n"));
 
     let refused = send(&wb, &turn, query(json!({})), cx);
-    respond(&host, "check", json!({ "error": "Only SELECT is allowed." }), cx);
-    assert!(refused.try_recv().unwrap().contains("Only SELECT is allowed."));
-    assert!(!waiting(cx));
+    respond(
+        &host,
+        "check",
+        json!({ "error": "Only SELECT is allowed near 'secret-check'.", "hint": "Only SELECT is allowed." }),
+        cx,
+    );
+    assert_eq!(refused.try_recv().unwrap(), "Query refused: Only SELECT is allowed.");
+    assert!(!waiting(cx) && steps(cx).contains("secret-check"));
 
     let older = send(&wb, &turn, query(json!({})), cx);
     respond(&host, "check", json!({ "error": "Unknown request." }), cx);
     assert!(waiting(cx), "an extension without the check still asks the user");
     click("agents-query-show", cx);
-    respond(&host, "query", json!({ "error": "invalid input syntax for type integer: \"secret-ann\"" }), cx);
-    let feedback = older.try_recv().unwrap();
-    assert!(feedback.contains("invalid input syntax") && !feedback.contains("secret"), "{feedback}");
+    let error = "invalid input syntax for type integer: \"secret-ann\"";
+    respond(&host, "query", json!({ "error": error }), cx);
+    assert_eq!(older.try_recv().unwrap(), format!("Query failed: {NO_HINT}"));
+    assert!(steps(cx).contains(error), "the user sees the whole error");
+
+    let hinted = propose(&wb, &host, &turn, query(json!({})), cx);
+    click("agents-query-show", cx);
+    respond(&host, "query", json!({ "error": error, "hint": "PostgreSQL error 22P02" }), cx);
+    assert_eq!(hinted.try_recv().unwrap(), "Query failed: PostgreSQL error 22P02");
+
+    let shared = propose(&wb, &host, &turn, query(json!({})), cx);
+    click("agents-query-share", cx);
+    respond(&host, "query", json!({ "error": error, "hint": "PostgreSQL error 22P02" }), cx);
+    assert!(shared.try_recv().unwrap().contains("secret-ann"));
+
+    let (reply, listed) = channel();
+    let event = Event::Data {
+        request: DataRequest::Tables(String::new()),
+        reply,
+    };
+    wb.update(cx, |wb, cx| wb.agent_message(&turn.0, &turn.1, Message::Event(event), cx));
+    respond(&host, "schema", json!({ "error": "secret-list" }), cx);
+    assert_eq!(listed.try_recv().unwrap(), format!("Failed: {NO_HINT}"));
+    assert!(steps(cx).contains("Failed · secret-list"));
     assert_eq!(cards(&wb, cx), 0);
+}
+
+#[gpui::test]
+fn the_consent_and_the_turn_belong_to_one_source(cx: &mut TestAppContext) {
+    let folder = Folder::new("agent-data-swap");
+    let (wb, host, cx) = chat(&folder, cx);
+    let turn = working(&wb, cx);
+    let other = Source {
+        id: "login-2".into(),
+        name: "Payroll".into(),
+        ..source()
+    };
+    let shared = propose(&wb, &host, &turn, query(json!({})), cx);
+    click("agents-query-share-turn", cx);
+    respond(&host, "query", rows(), cx);
+    shared.try_recv().unwrap();
+
+    // Neither the chip nor a picker changes the source while the agent works.
+    click("agents-source-remove", cx);
+    wb.update(cx, |wb, _| {
+        assert_eq!(wb.agent_chat.active().source, Some(source()));
+        assert!(wb.agent_chat.active_mut().notice.take().unwrap().contains("Stop the request"));
+        wb.attach_agent_source(other.clone());
+        assert_eq!(wb.agent_chat.active().source, Some(source()));
+        assert!(wb.agent_chat.active_mut().notice.take().is_some());
+    });
+
+    // And if it changed all the same, the consent and the turn do not follow.
+    wb.update(cx, |wb, _| {
+        let session = wb.agent_chat.active_mut();
+        session.source = Some(other.clone());
+        assert!(!session.job.as_ref().unwrap().shares(&other));
+    });
+    let swapped = send(&wb, &turn, query(json!({})), cx);
+    assert_eq!(swapped.try_recv().unwrap(), REMOVED);
+    wb.update(cx, |wb, _| wb.agent_chat.active_mut().source = Some(source()));
+
+    wb.update(cx, |wb, _| wb.agent_chat.active_mut().job.as_mut().unwrap().share_rows = None);
+    let pending = propose(&wb, &host, &turn, query(json!({})), cx);
+    wb.update(cx, |wb, _| wb.agent_chat.active_mut().source = Some(other));
+    click("agents-query-share", cx);
+    assert_eq!(pending.try_recv().unwrap(), REMOVED);
+    assert!(asked(&host).is_none(), "nothing runs");
+}
+
+#[gpui::test]
+fn a_production_source_shares_one_query_at_a_time(cx: &mut TestAppContext) {
+    let folder = Folder::new("agent-data-production");
+    let (wb, host, cx) = chat(&folder, cx);
+    let turn = working(&wb, cx);
+    wb.update(cx, |wb, cx| {
+        wb.agent_chat.active_mut().source.as_mut().unwrap().production = true;
+        cx.notify();
+    });
+    cx.run_until_parked();
+    assert!(shown(cx, "agents-source-production").is_some());
+    let answer = propose(&wb, &host, &turn, query(json!({})), cx);
+    assert!(shown(cx, "agents-query-production").is_some() && shown(cx, "agents-query-share").is_some());
+    assert!(shown(cx, "agents-query-share-turn").is_none());
+    // Not even when something else gives that answer.
+    wb.update(cx, |wb, cx| {
+        let id = wb.agent_chat.active().job.as_ref().unwrap().permission.as_ref().unwrap().id;
+        wb.answer_agent_query(&turn.0, id, Consent::ShareTurn, cx);
+    });
+    respond(&host, "query", rows(), cx);
+    assert!(answer.try_recv().unwrap().contains("secret-ann"));
+    let _next = propose(&wb, &host, &turn, query(json!({})), cx);
+    assert!(shown(cx, "agents-query-share").is_some(), "the next query asks again");
+}
+
+/// `Workbench::databases_available` as the extension's activation events say.
+fn installed(wb: &Entity<Workbench>, cx: &mut VisualTestContext) {
+    wb.update(cx, |wb, _| {
+        wb.commands.register("rscode.databases.open", |wb, _, _, _| {
+            wb.agent_chat.active_mut().notice = Some("Databases opened".into());
+            Outcome::done()
+        })
+    });
+}
+
+fn state(wb: &Entity<Workbench>, cx: &mut VisualTestContext) -> (Option<String>, bool, Option<String>) {
+    wb.read_with(cx, |wb, _| {
+        let session = wb.agent_chat.active();
+        (session.source.as_ref().map(|s| s.id.clone()), session.connecting.is_some(), session.notice.clone())
+    })
+}
+
+#[gpui::test]
+fn a_saved_source_connects_from_the_picker(cx: &mut TestAppContext) {
+    let folder = Folder::new("agent-data-connect");
+    let (wb, host, cx) = chat(&folder, cx);
+    installed(&wb, cx);
+    let saved = json!({ "sources": [], "saved": [{ "id": "s1", "name": "Shop", "engine": "postgres", "production": true }] });
+    let pick = |cx: &mut VisualTestContext| {
+        run(&wb, "islecode.agents.source", cx);
+        // Opening the panel asks for the first screen, the picker for itself.
+        respond(&host, "sources", saved.clone(), cx);
+        while let Some((_, reply)) = asked(&host) {
+            let _ = reply.send(Ok(saved.clone()));
+            cx.run_until_parked();
+        }
+        cx.simulate_input("Connect and Add · PostgreSQL");
+        cx.simulate_keystrokes("enter");
+        cx.run_until_parked();
+        assert!(shown(cx, "agents-connecting").is_some());
+        let (request, reply) = asked(&host).unwrap();
+        assert_eq!(request, json!({ "type": "connect", "saved": "s1" }));
+        reply
+    };
+    let settle = |cx: &mut VisualTestContext| {
+        cx.run_until_parked();
+        while let Some((_, reply)) = asked(&host) {
+            let _ = reply.send(Ok(json!({ "sources": [] })));
+            cx.run_until_parked();
+        }
+    };
+
+    let reply = pick(cx);
+    wb.update(cx, |wb, cx| {
+        wb.agent_chat.edit_input(|input| input.set_value("Early".into()));
+        wb.send_agent_message(cx);
+        assert!(wb.agent_chat.active().job.is_none(), "a message waits for its source");
+        wb.agent_chat.edit_input(|input| input.set_value(String::new()));
+        wb.agent_chat.active_mut().notice = None;
+    });
+    let _ = reply.send(Ok(json!({ "cancelled": true })));
+    settle(cx);
+    assert_eq!(state(&wb, cx), (None, false, None), "cancel leaves no trace");
+
+    let _ = pick(cx).send(Ok(json!({ "error": "The password is wrong." })));
+    settle(cx);
+    assert_eq!(state(&wb, cx), (None, false, Some("The password is wrong.".into())));
+
+    let late = pick(cx);
+    click("agents-connecting-remove", cx);
+    let _ = late.send(Ok(json!({ "source": { "id": "login-8", "name": "Shop", "engine": "postgres" } })));
+    settle(cx);
+    assert_eq!(state(&wb, cx).0, None, "an answer nobody waits for changes nothing");
+
+    let _ = pick(cx).send(Ok(json!({ "source": { "id": "login-9", "name": "Shop", "engine": "postgres", "production": true } })));
+    settle(cx);
+    assert_eq!(state(&wb, cx), (Some("login-9".into()), false, None));
+    assert!(shown(cx, "agents-source-production").is_some() && shown(cx, "agents-connecting").is_none());
+}
+
+#[gpui::test]
+fn the_extension_starts_before_it_is_asked(cx: &mut TestAppContext) {
+    let folder = Folder::new("agent-data-activate");
+    let (wb, host, cx) = chat(&folder, cx);
+    installed(&wb, cx);
+    wb.update(cx, |wb, _| wb.host.activation_events.insert(format!("onCommand:{COMMAND}")));
+    run(&wb, "islecode.agents.new", cx);
+    let messages: Vec<_> = host.try_iter().collect();
+    assert!(messages.iter().all(|m| m.method != "$executeContributedCommand"), "not before it runs");
+    let start = messages.into_iter().find(|m| m.method == "$activateByEvent" && m.args[0] == json!(format!("onCommand:{COMMAND}")));
+    let _ = start.unwrap().reply.unwrap().send(Ok(Value::Null));
+    respond(
+        &host,
+        "sources",
+        json!({ "sources": [], "saved": [{ "id": "s1", "name": "Shop", "engine": "sqlite" }] }),
+        cx,
+    );
+    assert!(shown(cx, "agents-start-0").is_some(), "the saved database is a suggestion");
+}
+
+#[gpui::test]
+fn without_any_database_the_picker_leads_to_the_panel(cx: &mut TestAppContext) {
+    let folder = Folder::new("agent-data-none");
+    let (wb, host, cx) = chat(&folder, cx);
+    run(&wb, "islecode.agents.source", cx);
+    assert!(state(&wb, cx).2.unwrap().contains("not available"), "there is no extension to ask");
+    installed(&wb, cx);
+    run(&wb, "islecode.agents.source", cx);
+    // An older extension answers without `saved`.
+    while let Some((_, reply)) = asked(&host) {
+        let _ = reply.send(Ok(json!({ "sources": [] })));
+        cx.run_until_parked();
+    }
+    cx.simulate_input("Connect a Database");
+    cx.simulate_keystrokes("enter");
+    cx.run_until_parked();
+    assert_eq!(state(&wb, cx).2.as_deref(), Some("Databases opened"));
+}
+
+#[gpui::test]
+fn a_missing_source_reconnects_from_its_notice(cx: &mut TestAppContext) {
+    let folder = Folder::new("agent-data-reconnect");
+    let (wb, host, cx) = chat(&folder, cx);
+    wb.update(cx, |wb, cx| {
+        let session = wb.agent_chat.active_mut();
+        session.source = Some(source());
+        session.input.insert(None, "How many orders?");
+        wb.send_agent_message(cx);
+    });
+    let saved = json!({ "sources": [], "saved": [{ "id": "s1", "name": "Shop", "engine": "sqlite" }] });
+    respond(&host, "sources", saved.clone(), cx);
+    click("agents-reconnect", cx);
+    respond(&host, "sources", saved.clone(), cx);
+    respond(
+        &host,
+        "connect",
+        json!({ "source": { "id": "login-2", "name": "Shop", "engine": "sqlite" } }),
+        cx,
+    );
+    assert_eq!(state(&wb, cx), (Some("login-2".into()), false, None));
+    assert_eq!(wb.read_with(cx, |wb, _| wb.agent_chat.input().value.clone()), "How many orders?");
+
+    // A card reads its rows again once its source is back.
+    let turn = working(&wb, cx);
+    let _answer = propose(&wb, &host, &turn, query(json!({})), cx);
+    click("agents-query-show", cx);
+    respond(&host, "query", rows(), cx);
+    click("agents-card-run", cx);
+    respond(&host, "sources", saved, cx);
+    assert!(shown(cx, "agents-reconnect").is_some());
+    click("agents-reconnect", cx);
+    let connected = json!({ "sources": [{ "id": "login-3", "name": "Shop", "engine": "sqlite" }] });
+    respond(&host, "sources", connected.clone(), cx);
+    respond(&host, "sources", connected, cx);
+    assert_eq!(respond(&host, "query", rows(), cx)["source"], "login-3");
+    assert_eq!(state(&wb, cx).0.as_deref(), Some("login-1"), "a card's connection is not the chat's");
+    wb.update(cx, |wb, cx| {
+        wb.agent_chat.active_mut().notice = Some("Something else".into());
+        cx.notify();
+    });
+    cx.run_until_parked();
+    assert!(shown(cx, "agents-reconnect").is_none());
+}
+
+#[gpui::test]
+fn a_question_from_the_databases_panel_only_fills_a_draft(cx: &mut TestAppContext) {
+    let folder = Folder::new("agent-data-ask");
+    let (wb, host, cx) = chat(&folder, cx);
+    let ask = |request: Value, cx: &mut VisualTestContext| {
+        let outcome = wb.update_in(cx, |wb, window, cx| wb.execute_command("_isle.agents.askData", vec![request], window, cx));
+        cx.run_until_parked();
+        matches!(outcome, Outcome::Ready(Ok(_)))
+    };
+    let named = json!({ "id": "login-1", "name": "Shop", "engine": "sqlite", "production": true });
+    for bad in [
+        json!(null),
+        json!({ "source": named }),
+        json!({ "source": named, "text": 5 }),
+        json!({ "source": named, "text": "x".repeat(20_000) }),
+        json!({ "source": { "id": "1", "name": "Shop" }, "text": "x" }),
+        json!({ "source": { "id": "1", "name": "Sh\u{202e}op", "engine": "sqlite" }, "text": "x" }),
+        json!({ "source": { "id": "1", "name": "Shop", "engine": "sqlite", "production": "yes" }, "text": "x" }),
+        json!({ "source": { "id": "1", "name": "Shop", "engine": "x".repeat(50) }, "text": "x" }),
+    ] {
+        assert!(!ask(bad.clone(), cx), "{bad}");
+    }
+    let chats = |cx: &mut VisualTestContext| wb.read_with(cx, |wb, _| wb.agent_chat.chats.len());
+    assert_eq!((chats(cx), state(&wb, cx).0), (1, None));
+
+    assert!(ask(json!({ "source": named, "text": "Why so few\u{200b} orders?" }), cx));
+    wb.read_with(cx, |wb, _| {
+        let session = wb.agent_chat.active();
+        assert_eq!(session.input.value, "Why so few orders?");
+        assert_eq!(session.input.selection, (18, 18), "the caret is at the end");
+        assert!(session.source.as_ref().unwrap().production);
+        assert!(session.job.is_none() && !session.loading && session.turns.is_empty());
+    });
+    assert_eq!(chats(cx), 1, "an empty chat is used");
+    assert!(asked(&host).is_none(), "nothing is asked of the database");
+
+    // A busy chat keeps its draft, its turn and its approval.
+    let turn = working(&wb, cx);
+    let pending = propose(&wb, &host, &turn, query(json!({})), cx);
+    assert!(ask(json!({ "source": named, "text": "Next" }), cx));
+    wb.read_with(cx, |wb, _| {
+        assert_eq!(wb.agent_chat.chats.len(), 2);
+        assert_eq!(wb.agent_chat.active().input.value, "Next");
+        let busy = wb.agent_chat.find(&turn.0).unwrap();
+        assert_eq!(busy.input.value, "Why so few orders?");
+        assert!(busy.job.as_ref().unwrap().permission.is_some() && !busy.stopped());
+    });
+    assert_eq!(pending.try_recv(), Err(TryRecvError::Empty));
+    let palette = crate::command_palette::menu(&[]);
+    assert!(palette.iter().any(|item| item.id == "islecode.agents.source") && palette.iter().all(|item| !item.id.starts_with("_isle.")));
 }
 
 #[gpui::test]
@@ -281,7 +589,7 @@ fn add_context_lists_the_connected_databases(cx: &mut TestAppContext) {
         json!({ "sources": [{ "id": "login-1", "name": "Shop", "engine": "sqlite" }] }),
         cx,
     );
-    cx.simulate_input("Add Data Source");
+    cx.simulate_input("Add Data Source · SQLite");
     cx.simulate_keystrokes("enter");
     cx.run_until_parked();
     assert_eq!(wb.read_with(cx, |wb, _| wb.agent_chat.active().source.clone()), Some(source()));

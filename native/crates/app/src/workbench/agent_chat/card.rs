@@ -542,6 +542,7 @@ mod tests {
             id: "1".into(),
             name: "Shop".into(),
             engine: "sqlite".into(),
+            production: false,
         }
     }
 
