@@ -81,7 +81,13 @@ impl Task {
     /// `TaskDTO.to`: a task an extension provided or passed to `executeTask`.
     pub fn from_dto(dto: &Value, definition: Option<&TaskDefinition>, workspace_folder: Option<&Path>) -> Option<Task> {
         let name = dto["name"].as_str()?;
-        let execution = dto["execution"].clone();
+        let mut execution = dto["execution"].clone();
+        // `ShellExecutionOptionsDTO.to` reads the quoting only beside an executable.
+        if let Some(options) = execution.get_mut("options").and_then(Value::as_object_mut)
+            && options.get("executable").and_then(Value::as_str).is_none_or(str::is_empty)
+        {
+            options.remove("shellQuoting");
+        }
         let custom = execution["customExecution"] == "customExecution";
         if !custom && execution["commandLine"].is_null() && execution["command"].is_null() && execution["process"].is_null() {
             return None;
@@ -179,7 +185,7 @@ pub fn parse_tasks_json(config: &Value, folder: &Path, folder_uri: &Value, defin
                 errors.push(crate::nls::localize_args("vs/workbench/contrib/tasks/common/taskConfiguration#ConfigurationParser.noTaskName", "Error: a task must provide a label property. The task will be ignored.\n{0}\n", &[&pretty(external)]));
                 continue;
             };
-            let Some(execution) = command_execution(external, task_type.unwrap_or("process")) else {
+            let Some(execution) = command_execution(external, task_type.unwrap_or("process"), &mut errors) else {
                 if external["dependsOn"].is_null() {
                     errors.push(crate::nls::localize_args("vs/workbench/contrib/tasks/common/taskConfiguration#taskConfiguration.noCommand", "Error: the task '{0}' doesn't define a command. The task will be ignored. Its definition is:\n{1}", &[label, &pretty(external)]));
                     continue;
@@ -278,22 +284,51 @@ fn common_properties(external: &Value, globals: &Map<String, Value>) -> Task {
     }
 }
 
-/// `CommandConfiguration.from` for a custom task: a `shell` command line (or command and args) or a `process`.
-fn command_execution(external: &Value, task_type: &str) -> Option<Value> {
-    let command = &external["command"];
-    if command.is_null() {
-        return None;
+/// `ShellString.from`: a string, strings joined with spaces, or a `{ value, quoting }` with the quoting as
+/// `ShellQuoting` numbers it.
+fn shell_string(value: &Value) -> Option<Value> {
+    let joined = |value: &Value| match value {
+        Value::String(text) => Some(text.clone()),
+        Value::Array(items) => items.iter().map(Value::as_str).collect::<Option<Vec<_>>>().map(|items| items.join(" ")),
+        _ => None,
+    };
+    if !value.is_object() {
+        return joined(value).map(Value::String);
     }
-    let args = external["args"].as_array().cloned().unwrap_or_default();
+    let text = joined(&value["value"]).filter(|text| !text.is_empty())?;
+    let quoting = match value["quoting"].as_str().map(str::to_lowercase).as_deref() {
+        Some("escape") => 1,
+        Some("weak") => 3,
+        _ => 2,
+    };
+    Some(json!({ "value": text, "quoting": quoting }))
+}
+
+/// `CommandConfiguration.from` for a custom task: a `shell` command line (or command and args) or a `process`.
+fn command_execution(external: &Value, task_type: &str, errors: &mut Vec<String>) -> Option<Value> {
+    let command = shell_string(&external["command"])?;
+    let mut args = Vec::new();
+    for arg in external["args"].as_array().into_iter().flatten() {
+        match shell_string(arg) {
+            Some(arg) => args.push(arg),
+            None => errors.push(crate::nls::localize_args("vs/workbench/contrib/tasks/common/taskConfiguration#ConfigurationParser.inValidArg", "Error: command argument must either be a string or a quoted string. Provided value is:\n{0}", &[&pretty(arg)])),
+        }
+    }
     let mut options = external["options"].clone();
     if let Some(shell) = options.get("shell").cloned() {
         options["executable"] = shell["executable"].clone();
         options["shellArgs"] = shell["args"].clone();
+        // `ShellConfiguration.is`: a shell with neither is none.
+        let is_shell = shell["executable"].is_string() || shell["args"].as_array().is_some_and(|args| args.iter().all(Value::is_string));
+        if is_shell && shell["quoting"].is_object() {
+            options["shellQuoting"] = shell["quoting"].clone();
+        }
         options.as_object_mut().expect("options is an object").remove("shell");
     }
     let options = Some(options).filter(|options| !options.is_null());
+    let text = |value: Value| if value.is_object() { value["value"].clone() } else { value };
     Some(match task_type {
-        "process" => json!({ "process": command, "args": args.iter().map(|arg| arg.as_str().map_or_else(|| arg["value"].clone(), |text| json!(text))).collect::<Vec<_>>(), "options": options }),
+        "process" => json!({ "process": text(command), "args": args.into_iter().map(text).collect::<Vec<_>>(), "options": options }),
         _ if args.is_empty() && command.is_string() => json!({ "commandLine": command, "options": options }),
         _ => json!({ "command": command, "args": args, "options": options }),
     })
@@ -331,6 +366,25 @@ fn pretty(value: &Value) -> String {
 mod tests {
     use super::super::definitions::definitions;
     use super::*;
+
+    /// taskConfiguration.ts `ShellString.from` and `ShellConfiguration.from`.
+    #[test]
+    fn quoted_strings_and_the_shells_quoting_reach_the_execution() {
+        let config = json!({ "tasks": [
+            { "label": "a", "type": "shell", "command": { "value": "a b", "quoting": "Escape" }, "args": ["c", ["d", "e"], { "value": ["f", "g"], "quoting": "weak" }, { "value": "h" }, 5],
+              "options": { "shell": { "executable": "zsh", "quoting": { "strong": "|" } } } },
+            { "label": "b", "type": "process", "command": { "value": "ls", "quoting": "strong" }, "args": [{ "value": "a b", "quoting": "strong" }] },
+            { "label": "c", "type": "shell", "command": "x", "options": { "shell": { "quoting": { "strong": "|" } } } }
+        ] });
+        let (tasks, errors) = parse_tasks_json(&config, Path::new("/w"), &Value::Null, &[], &mut str::to_owned);
+        assert_eq!(errors, ["Error: command argument must either be a string or a quoted string. Provided value is:\n5"]);
+        let execution = tasks[0].execution.as_ref().unwrap();
+        assert_eq!(execution["command"], json!({ "value": "a b", "quoting": 1 }));
+        assert_eq!(execution["args"], json!(["c", "d e", { "value": "f g", "quoting": 3 }, { "value": "h", "quoting": 2 }]));
+        assert_eq!(execution["options"]["shellQuoting"], json!({ "strong": "|" }));
+        assert_eq!(tasks[1].execution, Some(json!({ "process": "ls", "args": ["a b"], "options": null })));
+        assert_eq!(tasks[2].execution.as_ref().unwrap()["options"].get("shellQuoting"), None);
+    }
 
     #[test]
     fn tasks_json_gives_custom_tasks_and_configurations() {

@@ -370,7 +370,7 @@ impl Workbench {
                 if execution.get("process").is_some() || execution["options"].as_object().is_some_and(|o| !o.is_empty()) {
                     continue;
                 }
-                let line = super::super::task_service::shell_command_line(&execution);
+                let line = super::super::task_service::shell_command_line(&execution, &execution, Path::new("/bin/sh"), false);
                 if !available_command(&line) || line.contains("${") {
                     continue;
                 }

@@ -13,6 +13,7 @@ use gpui::{AsyncWindowContext, Context, WeakEntity, Window};
 use serde_json::{Value, json};
 
 use self::build_progress::BuildProgress;
+pub(crate) use self::shell_command_line::shell_command_line;
 use super::Workbench;
 use super::problems_view::MARKERS_VIEW_ID;
 use crate::commands::Outcome;
@@ -23,6 +24,7 @@ use crate::tasks::problem_matcher::{Registry, SEVERITY_ERROR, SEVERITY_INFO, SEV
 use crate::terminal::{ShellLaunchConfig, TerminalStatus, format_message_for_terminal};
 
 mod build_progress;
+mod shell_command_line;
 
 /// taskTerminalStatus.ts `TASK_TERMINAL_STATUS_ID`; its statuses' severities as `Severity` counts them.
 const TASK_STATUS: &str = "task_terminal_status";
@@ -892,7 +894,6 @@ impl Workbench {
                 (PathBuf::from(process), args, echo, None)
             }
             None => {
-                let command_line = shell_command_line(execution);
                 let (executable, mut args) = match options["executable"].as_str() {
                     Some(shell) => (PathBuf::from(shell), options["shellArgs"].as_array().into_iter().flatten().filter_map(|arg| arg.as_str().map(str::to_owned)).collect()),
                     None => {
@@ -902,6 +903,7 @@ impl Workbench {
                         (profile.path, args)
                     }
                 };
+                let command_line = shell_command_line(execution, task.execution.as_ref().unwrap_or(execution), &executable, cfg!(windows));
                 args.push(command_line.clone());
                 let info = format!("{};{nonce}", crate::terminal::shell_integration::serialize_message(&command_line));
                 (executable, args, command_line, Some(info))
@@ -1256,19 +1258,6 @@ fn merge_tasks(configured: Vec<Task>, provided: Vec<Task>) -> Vec<Task> {
 
 fn is_custom_execution(execution: &Value) -> bool {
     execution["customExecution"] == "customExecution"
-}
-
-/// `_buildShellCommandLine` for a POSIX shell: the command line, or the command and its arguments quoted where
-/// they hold spaces.
-pub(crate) fn shell_command_line(execution: &Value) -> String {
-    if let Some(command_line) = execution["commandLine"].as_str() {
-        return command_line.to_owned();
-    }
-    let text = |value: &Value| value.as_str().map(str::to_owned).unwrap_or_else(|| value["value"].as_str().unwrap_or_default().to_owned());
-    let quote = |value: String| if value.contains(' ') && !value.starts_with('\'') && !value.starts_with('"') { format!("'{value}'") } else { value };
-    let mut parts = vec![quote(text(&execution["command"]))];
-    parts.extend(execution["args"].as_array().into_iter().flatten().map(|arg| quote(text(arg))));
-    parts.join(" ")
 }
 
 #[cfg(test)]

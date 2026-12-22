@@ -309,7 +309,7 @@ fn the_terminals_own_settings_do_not_move_the_clean() {
     let clean = folder.plan("a.rs").unwrap().commands.remove(0);
     assert_eq!(changed(&clean), None);
     let execution = serde_json::json!({ "command": clean.program, "args": clean.args });
-    let line = crate::workbench::task_service::shell_command_line(&execution);
+    let line = crate::workbench::task_service::shell_command_line(&execution, &execution, Path::new("/bin/sh"), false);
     let ended = Command::new("/bin/sh").args(["-c", &line]).current_dir(&clean.folder).env("CARGO_TARGET_DIR", outside.0.join("t")).env("CARGO_BUILD_BUILD_DIR", outside.0.join("b")).output().unwrap();
     assert!(ended.status.success(), "{line}: {}", String::from_utf8_lossy(&ended.stderr));
     assert!(!folder.0.join("target/debug").exists() && outside.0.join("t/kept").exists() && outside.0.join("b/kept").exists());
