@@ -46,6 +46,18 @@ fn a_higher_version_is_an_update_and_a_lower_one_never() {
     assert!(parse_feed(FEED, 200, &release("cccc", "next", 4_000), &on("1.148.0", 2_000)).is_err());
 }
 
+/// 1.151.0.7 takes 2.0.0: the numbers decide, the shown version is only the text.
+#[test]
+fn the_shown_version_names_the_update_and_does_not_decide() {
+    let build = Build { version: semver::Version::parse("1.151.0").unwrap(), release: 7, commit: "aaaa".into(), timestamp: 1_000 };
+    let offered = |release: u64, shown: &str| {
+        let feed = json!({ "version": "bbbb", "productVersion": "1.151.0", "release": release, "displayVersion": shown, "timestamp": 500, "url": "a.zip", "sha256hash": "ab".repeat(32) });
+        parse_feed(FEED, 200, feed.to_string().as_bytes(), &build).unwrap().map(|update| update.product_version)
+    };
+    assert_eq!(offered(8, "2.0.0").as_deref(), Some("2.0.0"));
+    assert_eq!(offered(6, "3.0.0"), None);
+}
+
 #[test]
 fn the_vscode_version_then_the_release_then_the_timestamp_decide() {
     let on = |version: &str, release: u64, timestamp: i64| Build { version: semver::Version::parse(version).unwrap(), release, commit: "aaaa".into(), timestamp };

@@ -50,11 +50,15 @@ fn embed_windows_resources(vscode: &Path) {
     }
     let product: serde_json::Value = serde_json::from_slice(&std::fs::read(port.join("product.json")).unwrap()).unwrap();
     let package: serde_json::Value = serde_json::from_slice(&std::fs::read(&upstream_package).unwrap()).unwrap();
-    let version = format!("{}.{}", package["version"].as_str().unwrap(), product["release"]);
+    let version = product["displayVersion"].as_str().map_or_else(|| format!("{}.{}", package["version"].as_str().unwrap(), product["release"]), str::to_owned);
     let name = product["nameLong"].as_str().unwrap();
     let executable = product["applicationName"].as_str().unwrap();
     let icon = port.join("AppIcon.ico").display().to_string().replace('\\', "/");
-    let numbers = version.replace('.', ",");
+    // VERSIONINFO stores four words even when the display version has three components.
+    let mut numbers = version.replace('.', ",");
+    if version.split('.').count() == 3 {
+        numbers.push_str(",0");
+    }
     let rc = format!(
         "1 ICON \"{icon}\"\n1 VERSIONINFO\nFILEVERSION {numbers}\nPRODUCTVERSION {numbers}\nBEGIN\n  BLOCK \"StringFileInfo\"\n  BEGIN\n    BLOCK \"040904B0\"\n    BEGIN\n      VALUE \"CompanyName\", \"{name}\"\n      VALUE \"FileDescription\", \"{name}\"\n      VALUE \"FileVersion\", \"{version}\"\n      VALUE \"InternalName\", \"{executable}\"\n      VALUE \"OriginalFilename\", \"{executable}.exe\"\n      VALUE \"ProductName\", \"{name}\"\n      VALUE \"ProductVersion\", \"{version}\"\n    END\n  END\n  BLOCK \"VarFileInfo\"\n  BEGIN\n    VALUE \"Translation\", 0x409, 1200\n  END\nEND\n"
     );

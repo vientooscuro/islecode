@@ -2131,6 +2131,22 @@ The owner of this fork asked for PyCharm's look and behavior. This is a delibera
 - The scheme button had no app icon in a large app: `port/extensions/xcode/lib/app-icon-picker.js::appIcon` looked at the first eight asset catalogs of the target, and a large app has one per feature. It now looks only at catalogs that hold the icon set. `port/extensions/xcode-catalogs/catalog-index.js::imageFor` takes the smallest slot of at least 64 pixels for an app icon, not the 20 pixel one.
 - The terminal looks like one, at the owner's request. `port/extensions/islands/package.json` sets Menlo at 13 px with a line height of 1.1 and turns the initial hint off. The Glass themes give it a neutral background, a neutral cursor and saturated ANSI colors, where red, green and yellow were close pastels. A user's own `terminal.integrated` settings win.
 
+### Own version number
+
+- IsleCode shows its own version from 2.0.0 on (`displayVersion` in `port/product.json`), by the owner's request. Until 1.151.0.7 the number was VS Code's version with the port's `release` as a fourth part, as in RSCode, which reads as a build of VS Code.
+- Only the shown number changed. Extensions still see 1.151.0, because `engines.vscode` and the gallery are checked against it. Updates still compare VS Code's version and `release`, so 1.151.0.7 (release 7) takes 2.0.0 (release 8). The feed has `displayVersion` for the update's text (`app/src/product.rs::shown_version`); 1.151.0.7 does not know the field and calls that update 1.151.0.8.
+- `engines.rscode` of an extension compares with 1.151.0 and `release`, not with 2.0.0 (`exthost/src/stores/static_registry.rs::product_version`).
+
+### Form Designer
+
+- `port/extensions/form-designer` (IsleCode addition) is one custom text editor for six toolkits, by the owner's request. Upstream has none. `lib/open.js::openForm` picks the format, each a subclass of `lib/form.js::Form` that reads the text and answers a change with text edits. The canvas, palette, tree and inspector know only what `lib/view.js::describe` and `inspect` return, so a toolkit is a reader and a catalog.
+- A file is never written again from a model. Qt Designer, Scene Builder and Visual Studio rewrite the whole file and lose what they do not know. Here an edit touches the lines of its component, so an unknown property or a component of another vendor stays byte for byte.
+- The formats were read from their own tools: Free Pascal's `rtl/objpas/classes/parser.inc` for the text form of a `.dfm`, Qt's `uic` and Designer examples, Gluon Scene Builder's built-in library, IntelliJ IDEA's GUI Designer forms, the designer output in `dotnet/winforms` and Avalonia's ControlCatalog. Their files were read and edited in memory for the check. None is in this repository; the tests use forms from `lib/templates.js`.
+- The page draws controls in HTML, not with the toolkits. A true picture needs Visual Studio's or RAD Studio's designer process on Windows, a JVM or the project's own build. The estimate opens at once on every system. `lib/looks.js::lookFor` draws an unknown class by the user's choice, then by its base class in the code, then by its name.
+- `.Designer.cs` and `.axaml` open as text (`priority: option`): the first is code, and the second is also the type of themes and styles.
+- Code changes stay within the class's own files (`lib/code`). They find a declaration and a handler by masking comments and strings, without a compiler, so a use in another class is not renamed.
+- Not checked in RAD Studio, Visual Studio or on Windows.
+
 ### Documentation card, External Libraries and Scratches
 
 - The hover card follows IntelliJ IDEA's quick documentation. VS Code and Zed show the server's text alone. The card costs one definition request per hover, asked beside the hover providers and never waited for. It shows only over an extension's text, so a problem or a color keeps upstream's hover.
