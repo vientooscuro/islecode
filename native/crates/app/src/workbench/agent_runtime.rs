@@ -18,6 +18,9 @@ mod media;
 pub(super) use media::ImageAttachment;
 mod capabilities;
 pub(super) use capabilities::provider_status;
+mod data;
+pub(super) use data::{DataRequest, Query, Source, ViewKind};
+mod steps;
 #[cfg(unix)]
 mod tools;
 #[cfg(unix)]
@@ -37,6 +40,8 @@ pub(super) struct Request {
     pub worktree: Option<PathBuf>,
     pub session_key: String,
     pub replay: Option<String>,
+    /// The connected database whose actions this request offers.
+    pub source: Option<Source>,
 }
 
 pub(super) enum Event {
@@ -51,6 +56,11 @@ pub(super) enum Event {
         title: String,
         detail: String,
         reply: mpsc::Sender<bool>,
+    },
+    /// The workbench answers with the text the provider reads. Dropping the sender dismisses the request.
+    Data {
+        request: DataRequest,
+        reply: mpsc::Sender<String>,
     },
     Usage {
         input: u64,
@@ -122,10 +132,15 @@ impl Cli {
 }
 
 impl Request {
+    /// The provider answers with schema actions that IsleCode runs.
+    fn structured(&self) -> bool {
+        self.worktree.is_some() || self.source.is_some()
+    }
+
     fn prepare_shared(&mut self) -> Result<(), String> {
         if let Some(root) = &self.shared_root {
-            if !root.is_absolute() || !root.is_dir() || self.worktree.is_some() || self.autonomous {
-                return Err("Shared chats require a local project without worktree tools.".into());
+            if !root.is_absolute() || !root.is_dir() || self.structured() || self.autonomous {
+                return Err("Shared chats require a local project without worktree tools or data sources.".into());
             }
             self.persist = true;
             self.replay = None;
@@ -383,7 +398,7 @@ fn command(launch: &Launch<'_>, resume: Option<&str>, images: bool) -> Result<Co
             if !request.persist {
                 cmd.arg("--ephemeral");
             }
-            if request.worktree.is_some() {
+            if request.structured() {
                 cmd.arg("--output-schema").arg(&schema);
             }
             if let Some(model) = &request.model {
@@ -431,23 +446,35 @@ fn command(launch: &Launch<'_>, resume: Option<&str>, images: bool) -> Result<Co
             if let Some(model) = &request.model {
                 cmd.args(["--model", model]);
             }
-            if request.worktree.is_some() {
-                cmd.args(["--json-schema", response_schema(request.autonomous).as_ref()]);
+            if request.structured() {
+                cmd.args(["--json-schema", &response_schema(request)]);
             }
         }
     }
     Ok(cmd)
 }
 
-fn response_schema(autonomous: bool) -> std::borrow::Cow<'static, str> {
-    if autonomous {
-        std::borrow::Cow::Owned(SCHEMA.replace("\"create\",", "\"create\",\"shell\","))
-    } else {
-        std::borrow::Cow::Borrowed(SCHEMA)
+fn response_schema(request: &Request) -> String {
+    let mut actions = Vec::new();
+    if request.worktree.is_some() {
+        actions.extend(["list", "read", "search", "edit", "create"]);
+        if request.autonomous {
+            actions.push("shell");
+        }
     }
+    if request.source.is_some() {
+        actions.extend(["tables", "describe", "query"]);
+    }
+    actions.push("answer");
+    let text = serde_json::json!({ "type": "string" });
+    serde_json::json!({
+        "type": "object",
+        "properties": { "action": { "type": "string", "enum": actions }, "path": text, "text": text, "replacement": text },
+        "required": ["action", "path", "text", "replacement"],
+        "additionalProperties": false
+    })
+    .to_string()
 }
-
-const SCHEMA: &str = r#"{"type":"object","properties":{"action":{"type":"string","enum":["list","read","search","edit","create","answer"]},"path":{"type":"string"},"text":{"type":"string"},"replacement":{"type":"string"}},"required":["action","path","text","replacement"],"additionalProperties":false}"#;
 
 struct Turn {
     reply: String,
@@ -514,7 +541,7 @@ fn turn(launch: &Launch<'_>, prompt: String, resume: Option<&str>, cancel: &Atom
         })
         .map_err(|e| e.to_string())?;
 
-    let structured = request.worktree.is_some();
+    let structured = request.structured();
     let mut turn = Turn {
         reply: String::new(),
         session: None,
@@ -648,14 +675,8 @@ pub(super) fn run(mut request: Request, cancel: Arc<AtomicBool>, mut emit: impl 
         modified,
         started: Instant::now(),
     };
-    if let Some(root) = &request.worktree {
-        #[cfg(unix)]
-        return tools::run(&launch, root, &cancel, &mut emit);
-        #[cfg(not(unix))]
-        {
-            let _ = root;
-            return Err("Worktree tools require Unix file descriptors.".into());
-        }
+    if request.structured() {
+        return steps::run(&launch, &cancel, &mut emit);
     }
     let result = turn(&launch, request.prompt.clone(), request.resume.as_deref(), &cancel, &mut emit)?;
     emit(Event::Usage {
@@ -690,6 +711,7 @@ mod tests {
             shared_root: None,
             worktree: None,
             replay: Some("local context".into()),
+            source: None,
         };
         let mut rotated = None;
         let scratch = Scratch::for_request(&mut request, &mut |event| {
@@ -750,6 +772,7 @@ mod tests {
                 shared_root: Some(project.0.clone()),
                 worktree: None,
                 replay: Some("old messages".into()),
+                source: None,
             };
             request.prepare_shared().unwrap();
             request.bind_origin(&Origin::Extension("extension".into())).unwrap();
@@ -795,6 +818,7 @@ mod tests {
             shared_root: None,
             worktree: None,
             replay: Some("local transcript".into()),
+            source: None,
         };
         request.bind_origin(&Origin::Standalone(0)).unwrap();
         assert!(request.resume.is_some());
@@ -854,6 +878,7 @@ fn live_cancellation_stops_both_provider_processes() {
             persist: false,
             resume: None,
             replay: None,
+            source: None,
             shared_root: None,
             worktree: None,
         };

@@ -2,7 +2,7 @@ use super::super::{HoverContent, HoverOptions, list_scroll::ListId, markdown_vie
 use super::*;
 use gpui::{AnyElement, Div, FontWeight, MouseButton, Role, Stateful, list};
 
-const DETAIL: &str = "isle-agent-detail";
+pub(super) const DETAIL: &str = "isle-agent-detail";
 const MAX_INLINE: usize = 16 * 1024;
 
 impl Workbench {
@@ -205,7 +205,7 @@ impl Workbench {
         header
     }
 
-    fn agent_row(&self, index: usize, cx: &mut Context<Self>) -> AnyElement {
+    fn agent_row(&self, index: usize, window: &Window, cx: &mut Context<Self>) -> AnyElement {
         let session = self.agent_chat.active();
         let Some(turn) = session.turns.get(index) else {
             return div().into_any_element();
@@ -318,6 +318,9 @@ impl Workbench {
             );
         }
         let mut row = div().w_full().min_w_0().px_3().py_2().flex().flex_col().gap_1().child(prompt).child(heading);
+        for card in &turn.cards {
+            row = row.child(self.agent_card(card, window, cx));
+        }
         if turn.complete && answer.len() <= MAX_INLINE {
             let blocks = turn.markdown.get_or_init(|| {
                 crate::markdown::parse_labeling_images(&crate::markdown::MarkdownString {
@@ -421,7 +424,7 @@ impl Workbench {
         }
         let rows = list(
             chat.list.clone(),
-            cx.processor(|wb: &mut Workbench, index: usize, _, cx| wb.agent_row(index, cx)),
+            cx.processor(|wb: &mut Workbench, index: usize, window, cx| wb.agent_row(index, window, cx)),
         )
         .size_full();
         div()
@@ -538,7 +541,7 @@ impl Workbench {
         let outline = self.color("contrastActiveBorder");
         let foreground = self.foreground_or("foreground");
         // As in chatInputPart.ts, attachments belong above the editor.
-        if !session.attachments.is_empty() {
+        if !session.attachments.is_empty() || session.source.is_some() {
             let mut files = div()
                 .id("agents-attachments")
                 .overflow_x_scroll()
@@ -546,7 +549,8 @@ impl Workbench {
                 .flex()
                 .flex_none()
                 .items_center()
-                .gap_1();
+                .gap_1()
+                .children(session.source.as_ref().map(|source| self.agent_source_chip(source, cx)));
             let contrast = self.theme.color("contrastBorder");
             for (index, item) in session.attachments.iter().enumerate() {
                 let label: SharedString = match item.path {
@@ -649,7 +653,11 @@ impl Workbench {
         } else {
             chat.input_view.agent_draft_layout()
         };
-        let placeholder = if session.root.is_some() { "Describe a change" } else { "Ask a question" };
+        let placeholder = match (&session.root, &session.source) {
+            (Some(_), _) => "Describe a change",
+            (None, Some(_)) => "Ask about your data",
+            (None, None) => "Ask a question",
+        };
         let input = div()
             .id("agents-input")
             .debug_selector(|| "agents-input".into())
@@ -801,7 +809,10 @@ impl Workbench {
             .line_height(px(19.))
             .child(self.agent_header(cx));
         if let Some(request) = session.job.as_ref().and_then(|j| j.permission.as_ref()) {
-            return panel.child(self.agent_permission(request, cx));
+            return panel.child(match &request.reply {
+                Answer::File(_) => self.agent_permission(request, cx),
+                Answer::Query(pending) => self.agent_query_permission(request, pending, window, cx),
+            });
         }
         if let Some(detail) = &session.detail {
             let text = detail.text.clone();

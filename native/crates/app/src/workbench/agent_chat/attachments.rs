@@ -22,6 +22,7 @@ enum Source {
     Report,
     #[cfg(unix)]
     File,
+    Data(agent_runtime::Source),
 }
 
 pub(super) fn tail(text: &str, limit: usize) -> String {
@@ -379,7 +380,18 @@ impl Workbench {
                 ));
             }
         }
-        self.agent_pick("Add Context", rows, window, cx, |wb, source, window, cx| {
+        let sources = self.agent_sources(cx);
+        let sources = async move {
+            let row = |source: agent_runtime::Source| {
+                (
+                    format!("Add Data Source · {}", source.name),
+                    source.engine_label().to_owned(),
+                    Source::Data(source),
+                )
+            };
+            sources.await.into_iter().map(row).collect()
+        };
+        self.agent_pick_with("Add Context", rows, sources, window, cx, |wb, source, window, cx| {
             if !wb.workspace_trust.is_trusted() {
                 return;
             }
@@ -420,6 +432,7 @@ impl Workbench {
                     let label = if staged { "Git Staged Changes" } else { "Git Changes" };
                     wb.attach_agent_disk(root, label.into(), move |folder| git_diff(folder, staged), cx);
                 }
+                Source::Data(source) => wb.attach_agent_source(source),
                 Source::Report => {
                     let session = wb.agent_chat.active_mut();
                     if let Some(report) = &session.report {
