@@ -1,0 +1,334 @@
+use std::collections::VecDeque;
+use std::io::Read;
+use std::sync::atomic::{AtomicBool, Ordering};
+
+use apple_id::{Delivery, Request, Response, TransportError};
+use base64::Engine;
+use base64::prelude::BASE64_STANDARD;
+use serde_json::{Value, json};
+
+use super::*;
+
+pub(crate) const PASSWORD: &str = "correct horse";
+const AUTH: &str = "https://idmsa.apple.com/appleauth/auth";
+const CONNECT: &str = "https://appstoreconnect.apple.com";
+
+/// Apple as a list of answers. After the last one the network is gone.
+#[derive(Default)]
+pub(crate) struct Apple {
+    answers: Mutex<VecDeque<(String, Response)>>,
+    sent: Mutex<Vec<String>>,
+    /// Runs before the next answer, as something that happens meanwhile.
+    pub(crate) meanwhile: Mutex<Option<Box<dyn FnOnce() + Send>>>,
+}
+
+impl Apple {
+    pub(crate) fn answer(&self, call: &str, status: u16, body: Value, headers: &[(&str, &str)]) {
+        let headers = headers.iter().map(|(name, value)| ((*name).to_owned(), (*value).to_owned())).collect();
+        self.answers.lock().unwrap().push_back((call.to_owned(), Response { status, headers, body: body.to_string().into_bytes().into() }));
+    }
+
+    /// The start of a sign-in, up to the check of the password. The server's value is any number: no answer proves it.
+    pub(crate) fn password_check(&self, status: u16, body: Value) {
+        self.answer(&format!("HEAD {CONNECT}/logout"), 302, json!({}), &[("Location", "https://idmsa.apple.com/appleauth/signout?widgetKey=key1")]);
+        self.answer(&format!("GET {AUTH}/signin?widgetKey=key1"), 200, json!({}), &[("X-Apple-HC-Bits", "4"), ("X-Apple-HC-Challenge", "4d74fb15")]);
+        let start = json!({ "iteration": 1000, "salt": BASE64_STANDARD.encode([7; 16]), "b": BASE64_STANDARD.encode([5; 256]), "c": "c1", "protocol": "s2k" });
+        self.answer(&format!("POST {AUTH}/signin/init"), 200, start, &[]);
+        self.answer(&format!("POST {AUTH}/signin/complete?isRememberMeEnabled=false"), status, body, &[("scnt", "s1"), ("X-Apple-ID-Session-Id", "id1")]);
+    }
+
+    /// A sign-in that needs a code from a trusted device or one of two numbers.
+    pub(crate) fn asks_for_code(&self) {
+        self.password_check(409, json!({}));
+        let phones = json!([{ "id": 1, "numberWithDialCode": "+49 •••• •••••85", "pushMode": "sms" }, { "id": 3, "numberWithDialCode": "+49 ••••• •••••80", "pushMode": "voice" }]);
+        self.answer(&format!("GET {AUTH}"), 200, json!({ "trustedPhoneNumbers": phones, "securityCode": { "length": 6 } }), &[]);
+    }
+
+    pub(crate) fn code_check(&self, kind: &str, status: u16) {
+        self.answer(&format!("POST {AUTH}/verify/{kind}/securitycode"), status, json!({}), &[]);
+        if status < 300 {
+            self.answer(&format!("GET {AUTH}/2sv/trust"), 204, json!({}), &[]);
+        }
+    }
+
+    pub(crate) fn sends_code(&self, call: &str) {
+        self.answer(&format!("PUT {AUTH}/verify/{call}"), 200, json!({}), &[]);
+    }
+
+    pub(crate) fn session(&self, roles: &[&str]) {
+        let teams = json!([{ "providerId": 4321, "name": "Example Team" }, { "providerId": 99, "name": "Other Team" }]);
+        let provider = json!({ "providerId": 4321, "publicProviderId": "12345678-1234-1234-1234-123456789012", "name": "Example Team" });
+        let body = json!({ "user": { "fullName": "Dev Example", "emailAddress": "dev@example.com" }, "provider": provider, "availableProviders": teams, "roles": roles });
+        self.answer(&format!("GET {CONNECT}/olympus/v1/session"), 200, body, &[("Set-Cookie", "itctx=renewed; Path=/; Secure")]);
+    }
+
+    pub(crate) fn session_refused(&self) {
+        self.answer(&format!("GET {CONNECT}/olympus/v1/session"), 401, json!({}), &[]);
+    }
+
+    /// The calls since the last time; every answer must have been asked for.
+    pub(crate) fn finish(&self) -> Vec<String> {
+        assert!(self.answers.lock().unwrap().is_empty(), "answers were not asked for");
+        std::mem::take(&mut self.sent.lock().unwrap())
+    }
+}
+
+impl Transport for Apple {
+    fn send(&self, request: &Request) -> Result<Response, TransportError> {
+        if let Some(meanwhile) = self.meanwhile.lock().unwrap().take() {
+            meanwhile();
+        }
+        let call = format!("{} {}", request.method, request.url);
+        let everything = format!("{call} {:?} {}", request.headers, String::from_utf8_lossy(request.body.as_deref().map_or(&[][..], |body| body)));
+        assert!(!everything.contains(PASSWORD), "the password leaves the process");
+        let (expected, answer) = self.answers.lock().unwrap().pop_front().ok_or(TransportError::Unreachable)?;
+        assert_eq!(call, expected);
+        self.sent.lock().unwrap().push(call);
+        Ok(answer)
+    }
+
+    fn send_part(&self, _: &Request, _: &mut (dyn Read + Send), _: u64, _: &AtomicBool) -> Result<Response, TransportError> {
+        Err(TransportError::Unreachable)
+    }
+}
+
+/// A Keychain in memory, whose clones are the same one.
+#[derive(Clone, Default)]
+pub(crate) struct Memory {
+    pub(crate) saved: Arc<Mutex<Option<String>>>,
+    pub(crate) broken: Arc<AtomicBool>,
+}
+
+impl Memory {
+    fn check(&self) -> Result<(), String> {
+        if self.broken.load(Ordering::Relaxed) { Err("locked".into()) } else { Ok(()) }
+    }
+
+    /// A session of an earlier start of the app.
+    pub(crate) fn with_session(roles: &[&str]) -> Self {
+        let teams = json!([
+            { "id": 4321, "name": "Example Team", "public_id": "12345678-1234-1234-1234-123456789012", "selected": true, "roles": roles },
+            { "id": 99, "name": "Other Team", "public_id": null, "selected": false, "roles": [] },
+        ]);
+        let saved = json!({ "version": 1, "account": { "name": "Dev Example", "email": "dev@example.com", "teams": teams }, "cookies": [] });
+        Memory { saved: Arc::new(Mutex::new(Some(saved.to_string()))), broken: Arc::default() }
+    }
+}
+
+impl Vault for Memory {
+    fn read(&self) -> Result<Option<Secret>, String> {
+        self.check()?;
+        Ok(self.saved.lock().unwrap().clone().map(Secret::new))
+    }
+
+    fn write(&self, session: &Secret) -> Result<(), String> {
+        self.check()?;
+        *self.saved.lock().unwrap() = Some(session.expose().to_owned());
+        Ok(())
+    }
+
+    fn delete(&self) -> Result<(), String> {
+        self.check()?;
+        *self.saved.lock().unwrap() = None;
+        Ok(())
+    }
+}
+
+pub(crate) fn nobody() -> AppleAccount {
+    AppleAccount::new(Arc::new(Apple::default()), Box::new(Memory::default()))
+}
+
+pub(crate) fn account(memory: &Memory) -> (Arc<Apple>, AppleAccount) {
+    let apple = Arc::new(Apple::default());
+    (apple.clone(), AppleAccount::new(apple, Box::new(memory.clone())))
+}
+
+fn password() -> Secret {
+    Secret::new(PASSWORD.to_owned())
+}
+
+fn name(state: &State) -> String {
+    format!("{state:?}")
+}
+
+#[test]
+fn a_sign_in_with_a_code_ends_in_the_keychain() {
+    let memory = Memory::default();
+    let (apple, account) = account(&memory);
+    let mut changes = account.changes();
+    assert_eq!(account.state(), State::Unread);
+    apple.asks_for_code();
+    account.sign_in("dev@example.com", password()).unwrap();
+    let State::NeedsCode(request) = account.state() else { panic!("{:?}", account.state()) };
+    assert_eq!((request.length, request.phones.len(), request.target), (6, 2, Some(CodeTarget::TrustedDevices)));
+
+    let call = CodeTarget::Phone { id: 3, delivery: Delivery::Call };
+    apple.sends_code("phone");
+    account.send_code(call).unwrap();
+    assert!(matches!(account.state(), State::NeedsCode(request) if request.target == Some(call)));
+    apple.code_check("phone", 401);
+    assert_eq!(account.submit_code("000000"), Err(Error::WrongCode.into()));
+    assert_eq!(name(&account.state()), "NeedsCode(..)", "another code can be typed");
+    assert!(memory.saved.lock().unwrap().is_none());
+    apple.code_check("phone", 204);
+    apple.session(&["ADMIN"]);
+    account.submit_code("123456").unwrap();
+    let State::SignedIn(signed_in) = account.state() else { panic!("{:?}", account.state()) };
+    assert_eq!((signed_in.name.as_str(), signed_in.teams.len()), ("Dev Example", 2));
+    assert!(memory.saved.lock().unwrap().as_ref().unwrap().contains("renewed"));
+    assert!(changes.try_recv().is_ok());
+    apple.finish();
+
+    // The next start of the app, without a sign-in.
+    let (_, next) = self::account(&memory);
+    assert_eq!(next.load().unwrap(), State::SignedIn(signed_in));
+}
+
+#[test]
+fn a_wrong_password_is_checked_once_and_the_form_goes_on() {
+    let (apple, account) = account(&Memory::default());
+    apple.password_check(401, json!({ "serviceErrors": [{ "code": "-20101" }] }));
+    assert_eq!(account.sign_in("dev@example.com", password()), Err(Error::WrongPassword.into()));
+    assert_eq!((account.state(), apple.finish().len()), (State::SignedOut, 4));
+    apple.password_check(200, json!({}));
+    apple.session(&[]);
+    account.sign_in("dev@example.com", password()).unwrap();
+    assert_eq!(name(&account.state()), "SignedIn(..)");
+    assert_eq!(account.sign_in("dev@example.com", password()), Err(Failure::Busy), "signed in already");
+    apple.finish();
+}
+
+/// The state is there while Apple is asked, and a canceled sign-in leaves nothing.
+#[test]
+fn a_cancel_counts_while_apple_is_asked() {
+    let memory = Memory::default();
+    let (apple, account) = account(&memory);
+    apple.password_check(200, json!({}));
+    apple.session(&[]);
+    let other = account.clone();
+    *apple.meanwhile.lock().unwrap() = Some(Box::new(move || {
+        assert_eq!(other.state(), State::SigningIn);
+        assert_eq!(other.sign_in("dev@example.com", password()), Err(Failure::Busy));
+        other.cancel_sign_in();
+        assert_eq!(other.state(), State::SignedOut);
+    }));
+    assert_eq!(account.sign_in("dev@example.com", password()), Err(Failure::Canceled));
+    assert_eq!(account.state(), State::SignedOut);
+    assert!(memory.saved.lock().unwrap().is_none());
+
+    apple.asks_for_code();
+    account.sign_in("dev@example.com", password()).unwrap();
+    account.cancel_sign_in();
+    assert_eq!((account.state(), account.submit_code("123456")), (State::SignedOut, Err(Failure::Canceled)));
+    apple.finish();
+}
+
+#[test]
+fn three_wrong_codes_end_the_sign_in() {
+    let (apple, account) = account(&Memory::default());
+    apple.asks_for_code();
+    account.sign_in("dev@example.com", password()).unwrap();
+    (0..3).for_each(|_| apple.code_check("trusteddevice", 401));
+    let errors = [0; 3].map(|_| account.submit_code("000000").unwrap_err());
+    assert_eq!(errors, [Error::WrongCode, Error::WrongCode, Error::TooManyWrongCodes].map(Failure::from));
+    assert_eq!(account.state(), State::SignedOut);
+}
+
+#[test]
+fn a_refused_session_expires_until_the_next_sign_in() {
+    let memory = Memory::with_session(&["ADMIN"]);
+    let (apple, account) = account(&memory);
+    apple.session(&["DEVELOPER"]);
+    account.with_session(|session| session.check()).unwrap();
+    assert!(matches!(account.state(), State::SignedIn(account) if account.teams[0].roles == ["DEVELOPER"]), "the new account shows");
+    assert!(memory.saved.lock().unwrap().as_ref().unwrap().contains("renewed"), "renewed cookies are kept");
+    apple.session_refused();
+    assert_eq!(account.with_session(|session| session.check()), Err(Error::SessionExpired.into()));
+    assert!(matches!(account.state(), State::Expired(account) if account.name == "Dev Example"));
+    assert_eq!(account.with_session(|_| -> apple_id::Result<()> { panic!("no call without a session") }), Err(Error::SessionExpired.into()));
+    account.cancel_sign_in();
+    apple.finish();
+
+    apple.password_check(200, json!({}));
+    apple.session(&["ADMIN"]);
+    account.sign_in("dev@example.com", password()).unwrap();
+    assert_eq!(name(&account.state()), "SignedIn(..)");
+}
+
+#[test]
+fn calls_run_one_at_a_time() {
+    let (_, account) = account(&Memory::with_session(&[]));
+    let running = Arc::new(AtomicBool::new(false));
+    std::thread::scope(|scope| {
+        for _ in 0..4 {
+            scope.spawn(|| {
+                account.with_session(|_| {
+                    assert!(!running.swap(true, Ordering::SeqCst));
+                    assert_eq!(name(&account.state()), "SignedIn(..)", "the state does not wait");
+                    std::thread::sleep(std::time::Duration::from_millis(5));
+                    running.store(false, Ordering::SeqCst);
+                    Ok(())
+                })
+            });
+        }
+    });
+}
+
+#[test]
+fn a_sign_out_forgets_the_account_also_offline() {
+    let memory = Memory::with_session(&[]);
+    let (_, account) = account(&memory);
+    account.load().unwrap();
+    memory.broken.store(true, Ordering::Relaxed);
+    assert_eq!(account.sign_out(), Err(Failure::Keychain("locked".into())));
+    assert_eq!(name(&account.state()), "SignedIn(..)", "a session that stays in the Keychain is not signed out");
+    memory.broken.store(false, Ordering::Relaxed);
+    assert_eq!(account.sign_out(), Err(Error::Offline.into()));
+    assert_eq!((account.state(), memory.saved.lock().unwrap().is_none()), (State::SignedOut, true));
+    assert_eq!(account.with_session(|session| session.check()), Err(Failure::SignedOut));
+}
+
+#[test]
+fn a_keychain_that_refuses_is_named() {
+    let memory = Memory::default();
+    memory.broken.store(true, Ordering::Relaxed);
+    let (apple, account) = account(&memory);
+    assert_eq!(account.load(), Err(Failure::Keychain("locked".into())));
+    assert_eq!(account.state(), State::Unread, "the next call tries again");
+    memory.broken.store(false, Ordering::Relaxed);
+    account.load().unwrap();
+    memory.broken.store(true, Ordering::Relaxed);
+    apple.password_check(200, json!({}));
+    apple.session(&[]);
+    account.sign_in("dev@example.com", password()).unwrap();
+    assert_eq!((name(&account.state()), account.keychain_error()), ("SignedIn(..)".into(), Some("locked".into())));
+}
+
+/// An item of the test's own, removed with it.
+#[test]
+fn the_keychain_keeps_and_forgets_a_session() {
+    let keychain = Keychain { service: format!("RSCode Test Apple Account {}", std::process::id()) };
+    assert!(keychain.read().unwrap().is_none());
+    keychain.write(&Secret::new("first".into())).unwrap();
+    keychain.write(&Secret::new("second".into())).unwrap();
+    let read = keychain.read();
+    keychain.delete().unwrap();
+    assert_eq!(read.unwrap().unwrap().expose(), "second");
+    assert!(keychain.read().unwrap().is_none());
+    keychain.delete().unwrap();
+}
+
+#[test]
+fn the_profile_keeps_who_and_nothing_of_the_session() {
+    let (_, account) = account(&Memory::with_session(&["ADMIN"]));
+    let state = account.load().unwrap();
+    let mut storage = Storage::in_memory();
+    remember(&mut storage, &state);
+    remember(&mut storage, &State::SigningIn);
+    let State::SignedIn(signed_in) = &state else { panic!("{state:?}") };
+    assert_eq!(remembered(&storage).as_ref(), Some(&**signed_in));
+    assert!(!storage.get(STORAGE_KEY).unwrap().contains("cookie"));
+    remember(&mut storage, &State::SignedOut);
+    assert!(remembered(&storage).is_none());
+    assert!(!format!("{state:?}").contains("Example"));
+}

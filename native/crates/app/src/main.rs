@@ -10,6 +10,8 @@ mod action_list;
 mod app_icon;
 mod accessibility_signals;
 mod anything_quick_access;
+#[cfg(target_os = "macos")]
+mod apple_account;
 mod argv;
 mod cli;
 mod cli_process;
