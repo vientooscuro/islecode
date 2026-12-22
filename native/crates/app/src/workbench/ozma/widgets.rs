@@ -289,7 +289,7 @@ impl Workbench {
             content = content
                 .tab_index(0)
                 .cursor_pointer()
-                .hover(|el| el.bg(if note { p.surface } else if native && !form { p.selected } else { p.hover }).border_color(p.accent))
+                .hover(|el| el.bg(if note { p.surface } else if native && !form { around.selected.unwrap_or(p.selected) } else { p.hover }).border_color(p.accent))
                 .when(form, |el| el.focus_visible(move |s| s.border_1().border_color(p.focus)))
                 .on_click(self.ozma_listener(cx, move |wb, event: &ClickEvent, w, cx| {
                     if form || !wb.ozma.as_ref().is_some_and(|view| view.extending_range(scope, event)) {
@@ -391,7 +391,8 @@ impl Workbench {
                 content = content.child(caption_text(text, display));
             }
             _ if form && empty && !placeholder.is_empty() || native && !form && value.is_null() => {
-                content = content.child(text.text_color(p.muted).child(placeholder.to_owned()));
+                let ink = if around.fill.is_some() { around.ink.unwrap_or(p.text) } else { p.muted };
+                content = content.child(text.text_color(ink).child(placeholder.to_owned()));
             }
             "bool" if !form && value.is_null() => {
                 content = content.min_h(px(18.));

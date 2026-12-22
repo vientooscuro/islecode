@@ -446,7 +446,8 @@ impl Workbench {
         if model.required_but_empty(row, col) {
             static NAMES: std::sync::LazyLock<[Value; 2]> = std::sync::LazyLock::new(|| ["required-empty".into(), "warning".into()]);
             let tint = self.ozma_tint(Rule::Variant, &NAMES[0]);
-            return if tint.fill.is_some() { tint } else { self.ozma_tint(Rule::Variant, &NAMES[1]) };
+            // A general warning is too loud for a cell that waits for a value.
+            return if tint.fill.is_some() { tint } else { self.ozma_cached(Rule::Variant, &NAMES[1], None, |raw, p, _, _| finish(raw, p, false), 2) };
         }
         let variant = model.attr(row, col, "cell_variant");
         if variant.is_object() || variant.as_str().is_some_and(|s| !s.is_empty()) {
