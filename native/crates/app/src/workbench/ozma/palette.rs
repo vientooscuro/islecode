@@ -170,8 +170,9 @@ impl Workbench {
                 link: self.foreground_or("textLink.foreground"),
                 on_accent: self.foreground_or("button.foreground"),
                 selected: self.color("list.inactiveSelectionBackground"),
-                check: self.color("button.background"),
-                on_check: self.foreground_or("button.foreground"),
+                // A button of a high contrast theme has the color of the page.
+                check: if hc { control } else { self.color("button.background") },
+                on_check: if hc { surface } else { self.foreground_or("button.foreground") },
             };
         }
         let light = self.theme.kind.is_light();

@@ -1091,7 +1091,7 @@ impl Workbench {
             .group("ozma-row")
             .debug_selector(move || selector.clone())
             .role(Role::Row)
-            .when(hoverable, |d| d.hover(|d| d.bg(hover)))
+            .when(hoverable, |d| d.when(tint.fill.is_some(), |d| d.bg(bg)).hover(|d| d.bg(hover)))
             .child(line)
             .into_any_element()
     }
