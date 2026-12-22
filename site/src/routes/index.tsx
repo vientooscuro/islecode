@@ -184,9 +184,9 @@ function Page() {
             .
           </p>
           <p>
-            IsleCode adds native chats with Codex and Claude Code. In releases after 1.151.0.7 they
+            IsleCode adds native chats with Codex and Claude Code. From version 2.0.0 on they
             can query your databases: you approve each query and decide whether the rows are shared.
-            Agent Workspace, new in the same releases, helps you review changes, clean up worktrees
+            Agent Workspace, new in the same version, helps you review changes, clean up worktrees
             and check what agents may do.{" "}
             <a
               href="https://github.com/vientooscuro/islecode/blob/main/docs/agent-workspace.md"

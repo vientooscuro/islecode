@@ -43,7 +43,7 @@ Use the buttons on the left or the default macOS shortcuts. **Project** (Cmd+1) 
 
 ### Work with agents and data
 
-The [guide to agents and data](docs/agent-workspace.md) covers each tool with an example, its limits and what leaves your computer. These tools arrive in the first release after 1.151.0.7. Until then, [build from source](#build).
+The [guide to agents and data](docs/agent-workspace.md) covers each tool with an example, its limits and what leaves your computer. These tools arrive in IsleCode 2.0.0. Until then, [build from source](#build).
 
 - **Agents** (Cmd+8) answers questions about PostgreSQL, MySQL, MariaDB, MongoDB, SQLite and Ozma. You approve each query and choose whether the provider gets the rows. A question can join several databases on your computer. Open a result in a tab or pin it to a board that you can keep in Git.
 - **Agent Workspace** orders a change for review, tracks Markdown plans, and shows which worktrees are safe to remove and which would conflict. It also lists running services, setup problems, new dependencies and each agent's permissions, MCP servers and instructions.

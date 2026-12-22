@@ -2123,6 +2123,12 @@ The owner of this fork asked for PyCharm's look and behavior. This is a delibera
 - Xcode Project dependencies in `port/extensions/xcode/lib/tree-data.js::createTree` use Swift Package Manager's `ResolvedPackagesStore` formats V1 through V3 and match package identities case-insensitively as in Tuist's `SwiftPackageManagerGraphLoader`. The shared workspace lockfile takes precedence over the embedded project lockfile. With multiple projects the full list belongs to the workspace, since pins carry no target ownership. Only PBX references have editing actions. Names fall back to repository names without running package manifests or fetching checkouts.
 - Expanding a Swift package in `port/extensions/xcode/tree.js::readPackage` reads one directory at a time. Local references use the project directory. For remote packages `port/extensions/xcode/lib/package-sources.js::packageRoot` follows SwiftPM workspace state and Tuist's use of package identities, checking the pinned revision before using a checkout. Without workspace state only a repository folder name is available. Browsing never runs a manifest or resolves dependencies.
 
+### Own version number
+
+- IsleCode shows its own version from 2.0.0 on (`displayVersion` in `port/product.json`), by the owner's request. Until 1.151.0.7 the number was VS Code's version with the port's `release` as a fourth part, as in RSCode, which reads as a build of VS Code.
+- Only the shown number changed. Extensions still see 1.151.0, because `engines.vscode` and the gallery are checked against it. Updates still compare VS Code's version and `release`, so 1.151.0.7 (release 7) takes 2.0.0 (release 8). The feed has `displayVersion` for the update's text (`app/src/product.rs::shown_version`); 1.151.0.7 does not know the field and calls that update 1.151.0.8.
+- `engines.rscode` of an extension compares with 1.151.0 and `release`, not with 2.0.0 (`exthost/src/stores/static_registry.rs::product_version`).
+
 ### Form Designer
 
 - `port/extensions/form-designer` (IsleCode addition) is one custom text editor for six toolkits, by the owner's request. Upstream has none. `lib/open.js::openForm` picks the format, each a subclass of `lib/form.js::Form` that reads the text and answers a change with text edits. The canvas, palette, tree and inspector know only what `lib/view.js::describe` and `inspect` return, so a toolkit is a reader and a catalog.

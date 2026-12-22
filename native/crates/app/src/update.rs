@@ -73,7 +73,7 @@ pub enum DisablementReason {
 pub struct Update {
     /// The build's commit.
     pub version: String,
-    /// The display version, `productVersion` with the feed's `release` (`product::with_release`).
+    /// The feed's display version (`product::shown_version`).
     pub product_version: String,
     /// When the build was packaged, in ms since the epoch: a later build is newer.
     pub timestamp: i64,
@@ -145,7 +145,7 @@ pub fn parse_feed(feed_url: &str, status: u16, body: &[u8], build: &Build) -> an
     if (&candidate, release, timestamp) <= (&build.version, build.release, build.timestamp) {
         return Ok(None);
     }
-    Ok(Some(Update { version: version.into(), product_version: crate::product::with_release(product_version, release), timestamp, url: url.into(), sha256hash: sha256hash.to_ascii_lowercase() }))
+    Ok(Some(Update { version: version.into(), product_version: crate::product::shown_version(text("displayVersion"), product_version, release), timestamp, url: url.into(), sha256hash: sha256hash.to_ascii_lowercase() }))
 }
 
 /// GETs the feed through curl (redirects followed, as a GitHub `releases/latest/download` URL needs): status and body.

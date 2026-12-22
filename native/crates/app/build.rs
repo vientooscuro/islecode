@@ -50,7 +50,7 @@ fn embed_windows_resources(vscode: &Path) {
     }
     let product: serde_json::Value = serde_json::from_slice(&std::fs::read(port.join("product.json")).unwrap()).unwrap();
     let package: serde_json::Value = serde_json::from_slice(&std::fs::read(&upstream_package).unwrap()).unwrap();
-    let version = format!("{}.{}", package["version"].as_str().unwrap(), product["release"]);
+    let version = product["displayVersion"].as_str().map_or_else(|| format!("{}.{}", package["version"].as_str().unwrap(), product["release"]), str::to_owned);
     let name = product["nameLong"].as_str().unwrap();
     let executable = product["applicationName"].as_str().unwrap();
     let icon = port.join("AppIcon.ico").display().to_string().replace('\\', "/");

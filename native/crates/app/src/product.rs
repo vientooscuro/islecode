@@ -92,14 +92,21 @@ pub mod test_quality {
     }
 }
 
-/// The port's version users see: VS Code's `version` with product.json `release` (port/product.json, the port's build
-/// of that VS Code version) as a fourth number, `1.151.0.1` or `1.151.0.1-insider`. Extensions see `crate::VERSION`.
+/// The version users see: product.json `displayVersion`, IsleCode's own number. Extensions see `crate::VERSION`, and
+/// updates compare `version` and `release`.
 pub fn display_version() -> String {
-    with_release(get("version").as_str().unwrap_or_default(), get("release").as_u64().unwrap_or(0))
+    shown_version(get("displayVersion").as_str(), get("version").as_str().unwrap_or_default(), get("release").as_u64().unwrap_or(0))
+}
+
+/// `own` with the quality of `version`, `2.0.0` or `2.0.0-insider`; without it `version` with `release` as a fourth
+/// number, as RSCode and feed entries from before 2.0.0 have it.
+pub fn shown_version(own: Option<&str>, version: &str, release: u64) -> String {
+    let Some(own) = own.filter(|own| !own.is_empty()) else { return with_release(version, release) };
+    version.split_once('-').map_or_else(|| own.to_owned(), |(_, quality)| format!("{own}-{quality}"))
 }
 
 /// `version` with `release` after its patch number; release 0 (a build or feed entry from before releases) adds none.
-pub fn with_release(version: &str, release: u64) -> String {
+fn with_release(version: &str, release: u64) -> String {
     if release == 0 || version.is_empty() {
         return version.to_owned();
     }
@@ -152,7 +159,14 @@ mod tests {
         super::load(std::path::Path::new(env!("VSCODE_SRC")), false);
         let release = super::get("release").as_u64().expect("port/product.json has release");
         assert!(release > 0);
-        assert_eq!(super::display_version(), format!("1.151.0.{release}"));
+        assert_eq!(super::display_version(), super::get("displayVersion"));
+    }
+
+    #[test]
+    fn an_own_version_replaces_the_number_and_keeps_the_quality() {
+        assert_eq!(super::shown_version(Some("2.0.0"), "1.151.0", 8), "2.0.0");
+        assert_eq!(super::shown_version(Some("2.0.0"), "1.151.0-insider", 8), "2.0.0-insider");
+        assert_eq!(super::shown_version(None, "1.151.0", 7), "1.151.0.7");
     }
 
     /// The release is the port's: extensions (init data, gallery and engines checks) keep VS Code's version.

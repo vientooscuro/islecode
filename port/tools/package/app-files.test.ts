@@ -3,7 +3,7 @@ import { existsSync, lstatSync, mkdirSync, mkdtempSync, readdirSync, readFileSyn
 import { createRequire } from 'node:module';
 import { tmpdir } from 'node:os';
 import { dirname, join, relative } from 'node:path';
-import { copyHoisted, rebuildNativeModule, writeDistEntry, writeFeedEntries } from './app-files.ts';
+import { copyHoisted, displayVersion, rebuildNativeModule, writeDistEntry, writeFeedEntries } from './app-files.ts';
 
 test('a product without an update URL publishes no feed for a portable archive', async () => {
 	const dir = mkdtempSync(join(tmpdir(), 'portable-feed-'));
@@ -12,6 +12,21 @@ test('a product without an update URL publishes no feed for a portable archive',
 		writeFileSync(archive, 'fixture');
 		await writeFeedEntries(archive, { version: '1.2.3', release: 1, commit: 'abc', date: '2026-01-01', quality: 'stable' }, 'win32', 'x64');
 		expect(readdirSync(dir)).toEqual(['editor.zip']);
+	} finally {
+		rmSync(dir, { recursive: true, force: true });
+	}
+});
+
+test('the own version names the archive and the tag, and the feed keeps the numbers updates compare', async () => {
+	const dir = mkdtempSync(join(tmpdir(), 'own-version-'));
+	try {
+		const product = { version: '1.151.0', release: 8, displayVersion: '2.0.0', commit: 'abc', date: '2026-01-01', quality: 'stable', updateUrl: 'https://example.com/releases' };
+		expect(displayVersion(product)).toBe('2.0.0');
+		expect(displayVersion({ ...product, version: '1.151.0-insider' })).toBe('2.0.0-insider');
+		expect(displayVersion({ version: '1.151.0', release: 7 })).toBe('1.151.0.7');
+		writeFileSync(join(dir, 'a.zip'), 'fixture');
+		await writeFeedEntries(join(dir, 'a.zip'), product, 'darwin', 'arm64');
+		expect(JSON.parse(readFileSync(join(dir, 'darwin-arm64.json'), 'utf8'))).toMatchObject({ productVersion: '1.151.0', release: 8, displayVersion: '2.0.0', url: `https://example.com/releases/download/${process.env.TAG ?? 'v2.0.0'}/a.zip` });
 	} finally {
 		rmSync(dir, { recursive: true, force: true });
 	}
