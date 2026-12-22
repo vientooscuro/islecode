@@ -269,7 +269,10 @@ mod tests {
                 "select $q$ from x $q$"
             ]
         );
-        assert_eq!(shown(r"select 'it\'s from here', a_rather_long_column_name, another_one from t", "mysql").len(), 2);
+        assert_eq!(
+            shown(r"select 'it\'s from here', a_rather_long_column_name, another_one from t", "mysql").len(),
+            2
+        );
     }
 
     #[test]

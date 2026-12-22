@@ -1484,6 +1484,9 @@ impl Workbench {
         if path.to_string_lossy().ends_with(crate::search_editor::SEARCH_EDITOR_EXT) {
             return self.open_search_editor_file(path, pinned, window, cx);
         }
+        if self.open_board_file(scheme, &path, window, cx) {
+            return;
+        }
         if self.custom_editor_for(scheme, &path).is_some() {
             let options = serde_json::json!({ "pinned": pinned, "preserveFocus": !pinned });
             drop(self.open_with_resolver(&crate::editor::uri_value(scheme, &path), None, options, window, cx));
@@ -1533,6 +1536,7 @@ impl Workbench {
             self.remember_closed_editor(closed);
         }
         self.release_closed_wait_files();
+        self.release_agent_pages();
         self.record_navigation(None);
         self.editors.panel_editor_shown = self.output_view_visible() && self.output_editor().is_some();
         self.open_editors_focused_row = None;

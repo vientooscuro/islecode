@@ -201,7 +201,11 @@ impl Workbench {
     /// The active editor's resource, without the schemes that have no timeline.
     fn timeline_target(&self) -> Option<Value> {
         let editor = self.editors.active()?;
-        let excluded = ["vscode-settings", "webview-panel", "walkThrough"];
+        // A board is its file.
+        if editor.document().scheme == super::agent_chat::BOARD_SCHEME {
+            return Some(crate::editor::uri_value("file", &editor.document().path));
+        }
+        let excluded = ["vscode-settings", "webview-panel", "walkThrough", super::agent_chat::RESULT_SCHEME];
         (!excluded.contains(&editor.document().scheme.as_str())).then(|| crate::editor::uri_value(&editor.document().scheme, &editor.document().path))
     }
 

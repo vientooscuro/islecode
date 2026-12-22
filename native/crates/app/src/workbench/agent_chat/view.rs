@@ -9,7 +9,7 @@ const ROW_PADDING: f32 = 8.;
 const MAX_INLINE: usize = 16 * 1024;
 
 impl Workbench {
-    fn agent_icon(
+    pub(super) fn agent_icon(
         &self,
         id: &'static str,
         icon: &str,
@@ -379,7 +379,7 @@ impl Workbench {
             row = self.agent_card_reveal(row, index, card + 2);
         }
         for card in &turn.cards {
-            row = row.child(self.agent_card(card, window, cx));
+            row = row.child(self.agent_card(card, super::card_view::Look::Chat, window, cx));
         }
         if turn.complete && answer.len() <= MAX_INLINE {
             let blocks = turn.markdown.get_or_init(|| {
@@ -477,7 +477,7 @@ impl Workbench {
             let selection = self.selectable_text(DETAIL, content.layout(), text.clone(), "");
             div().relative().child(selection).child(content)
         } else {
-            self.agent_query_blocks(query, window)
+            self.agent_query_blocks(DETAIL, query, window)
         };
         let preview = self
             .agent_chat

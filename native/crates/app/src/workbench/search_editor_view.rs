@@ -141,6 +141,7 @@ impl Workbench {
             None if editor.document().scheme == super::local_history_actions::LOCAL_HISTORY_SCHEME => {
                 self.local_history_labels.get(&editor.document().path).cloned().unwrap_or_else(|| editor.document().name())
             }
+            None if super::agent_chat::page_scheme(&editor.document().scheme) => self.agent_page_name(editor).unwrap_or_default(),
             None if editor.document().scheme == super::extension_editor::EXTENSION_EDITOR_SCHEME => self.extension_editor_name(&editor.document().path),
             None if editor.document().scheme == super::welcome_page::WALKTHROUGH_SCHEME => self.walkthrough_editor_name(&editor.document().path),
             None if editor.document().scheme == super::ozma::SCHEME => super::ozma::TabId::of(editor).map_or_else(|| "UserView".into(), |tab| self.ozma_tab_name(tab)),

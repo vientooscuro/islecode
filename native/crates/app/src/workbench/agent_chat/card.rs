@@ -79,6 +79,8 @@ pub(super) enum State {
     Ready(Arc<Loaded>),
     /// Older than the session's budget: Run Again reads the rows anew.
     Released,
+    /// A board's card nobody has refreshed yet.
+    Unread,
 }
 
 pub(super) struct Card {
@@ -90,6 +92,12 @@ pub(super) struct Card {
     pub shared: bool,
     pub figure: bool,
     pub running: bool,
+    /// Why the last read failed, where no chat can say it.
+    pub problem: Option<String>,
+    /// The first of its databases that is not connected.
+    pub missing: Option<Source>,
+    /// Names the connection it waits for.
+    pub connecting: Option<u64>,
     /// The order of the reads, not of the turns: a card run again is the newest.
     stamp: u64,
     pub scroll: UniformListScrollHandle,
@@ -433,7 +441,9 @@ impl Loaded {
     /// Why the numbers may be too small: an input that reached its limit.
     pub fn warning(&self) -> Option<String> {
         let cut = self.inputs.iter().filter(|input| input.truncated);
-        let cut: Vec<_> = cut.map(|input| format!("{} cut at {} rows", input.name, grouped(&input.count.to_string()))).collect();
+        let cut: Vec<_> = cut
+            .map(|input| format!("{} cut at {} rows", input.name, grouped(&input.count.to_string())))
+            .collect();
         (!cut.is_empty()).then(|| format!("{}, totals may be wrong", cut.join(", ")))
     }
 
@@ -505,15 +515,26 @@ impl Loaded {
 
 impl Card {
     pub fn new(query: Arc<Query>, sources: Vec<Source>, loaded: Arc<Loaded>, shared: bool) -> Self {
+        let mut card = Self::unread(query, sources);
+        card.figure = loaded.figure.is_some();
+        card.state = State::Ready(loaded);
+        card.shared = shared;
+        card
+    }
+
+    pub fn unread(query: Arc<Query>, sources: Vec<Source>) -> Self {
         let id = next_id();
         Self {
             id,
             query,
             sources,
-            figure: loaded.figure.is_some(),
-            state: State::Ready(loaded),
-            shared,
+            figure: true,
+            state: State::Unread,
+            shared: false,
             running: false,
+            problem: None,
+            missing: None,
+            connecting: None,
             stamp: id,
             scroll: Default::default(),
             edges: Default::default(),
@@ -521,10 +542,25 @@ impl Card {
         }
     }
 
+    /// The same rows on their own, for a tab.
+    pub fn copy(&self) -> Self {
+        let mut card = Self::unread(self.query.clone(), self.sources.clone());
+        if let Some(loaded) = self.loaded() {
+            card.state = State::Ready(loaded.clone());
+        }
+        card.figure = self.figure;
+        card.shared = self.shared;
+        card
+    }
+
+    pub fn production(&self) -> bool {
+        self.sources.iter().any(|source| source.production)
+    }
+
     pub fn loaded(&self) -> Option<&Arc<Loaded>> {
         match &self.state {
             State::Ready(loaded) => Some(loaded),
-            State::Released => None,
+            State::Released | State::Unread => None,
         }
     }
 
@@ -537,6 +573,8 @@ impl Card {
         self.figure = loaded.figure.is_some() && (self.figure || self.loaded().is_none_or(|old| old.figure.is_none()));
         self.state = State::Ready(loaded);
         self.shared = false;
+        self.problem = None;
+        self.missing = None;
         self.stamp = next_id();
         self.scroll = Default::default();
         self.edges = Default::default();
@@ -546,12 +584,17 @@ impl Card {
 
 /// Releases the rows over the session's budget, the oldest read first.
 pub(super) fn release<'a>(cards: impl Iterator<Item = &'a mut Card>) {
+    release_over(cards, MAX_CARDS);
+}
+
+/// `release` for a page that shows up to `most` cards at once.
+pub(super) fn release_over<'a>(cards: impl Iterator<Item = &'a mut Card>, most: usize) {
     let mut cards: Vec<_> = cards.filter(|card| card.loaded().is_some()).collect();
     cards.sort_unstable_by_key(|card| std::cmp::Reverse(card.stamp));
     let mut bytes = 0;
     for (index, card) in cards.into_iter().enumerate() {
         bytes += card.loaded().map_or(0, |loaded| loaded.bytes());
-        if index >= MAX_CARDS || bytes > MAX_SESSION {
+        if index >= most || bytes > MAX_SESSION {
             card.state = State::Released;
             card.edges = Default::default();
         }

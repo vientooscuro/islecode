@@ -264,8 +264,7 @@ struct CombineInput {
 }
 
 fn combine(action: &Action, sources: &[Source]) -> Result<DataRequest, String> {
-    let request: Combine = serde_json::from_str(&action.text)
-        .map_err(|_| r#"text must be a JSON object {"inputs":[{"name","source","query"}],"query"}."#)?;
+    let request: Combine = serde_json::from_str(&action.text).map_err(|_| r#"text must be a JSON object {"inputs":[{"name","source","query"}],"query"}."#)?;
     // Only the databases the inputs read, in their order: a card depends on no other.
     let mut used: Vec<Source> = Vec::new();
     let mut inputs = Vec::new();
@@ -449,7 +448,10 @@ mod tests {
     #[test]
     fn the_schema_offers_data_only_with_a_source() {
         let tree = Some(PathBuf::from("/tree"));
-        assert_eq!(actions(&request(vec![source("sqlite")], None)), ["tables", "describe", "query", "combine", "answer"]);
+        assert_eq!(
+            actions(&request(vec![source("sqlite")], None)),
+            ["tables", "describe", "query", "combine", "answer"]
+        );
         let files = actions(&request(Vec::new(), tree.clone()));
         assert_eq!(files, ["list", "read", "search", "edit", "create", "answer"]);
         let mut autonomous = request(Vec::new(), tree.clone());
@@ -617,13 +619,20 @@ mod tests {
         let text = instructions(&sources);
         assert!(text.contains("db1 is PostgreSQL.") && text.contains("db2 is MongoDB."));
         assert!(!text.contains("internal") && !text.contains("login"), "neither a name nor an id");
-        let Ok(DataRequest::Tables { source, .. }) = parse(&action("tables", "db2:", "ord"), &sources) else { panic!() };
+        let Ok(DataRequest::Tables { source, .. }) = parse(&action("tables", "db2:", "ord"), &sources) else {
+            panic!()
+        };
         assert_eq!(source, "login-2");
         let Ok(DataRequest::Describe { source, items }) = parse(&action("describe", "db1:crm.orders, db1:people", ""), &sources) else {
             panic!()
         };
-        assert_eq!((source.as_str(), items), ("login-1", vec![json!({"schema":"crm","name":"orders"}), json!({"name":"people"})]));
-        let Ok(DataRequest::Query { query, sources: ids }) = parse(&action("query", "db2:orders", "{}"), &sources) else { panic!() };
+        assert_eq!(
+            (source.as_str(), items),
+            ("login-1", vec![json!({"schema":"crm","name":"orders"}), json!({"name":"people"})])
+        );
+        let Ok(DataRequest::Query { query, sources: ids }) = parse(&action("query", "db2:orders", "{}"), &sources) else {
+            panic!()
+        };
         assert_eq!((query.item.as_deref(), ids), (Some("orders"), vec!["login-2".to_owned()]));
         for path in ["", "orders", "db3:"] {
             assert!(parse(&action("tables", path, ""), &sources).unwrap_err().contains("db1, db2"), "{path}");
@@ -638,7 +647,8 @@ mod tests {
         let people = json!({ "name": "people", "source": "db2", "query": "select id, name from crm.people" });
         let orders = json!({ "name": "orders", "source": "db1:", "query": "select person, total from orders" });
         let events = json!({ "name": "events", "source": "db3", "query": "{}", "collection": "events" });
-        let Ok(DataRequest::Query { query, sources: ids }) = run(json!([people, orders, people_again(&people), events]), "select * from people join orders") else {
+        let Ok(DataRequest::Query { query, sources: ids }) = run(json!([people, orders, people_again(&people), events]), "select * from people join orders")
+        else {
             panic!()
         };
         assert_eq!(ids, ["login-2", "login-1", "login-3"], "only once each, in the order of the inputs");

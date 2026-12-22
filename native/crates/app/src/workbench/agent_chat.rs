@@ -23,6 +23,8 @@ use std::{
 mod actions;
 pub(crate) use actions::COMMANDS;
 mod attachments;
+mod board;
+mod board_view;
 mod card;
 mod card_view;
 mod data;
@@ -32,6 +34,8 @@ mod import;
 mod media;
 mod provider_log;
 mod query_view;
+mod tab;
+pub(super) use tab::{BOARD_SCHEME, RESULT_SCHEME, page_scheme};
 mod teamwork;
 pub(super) use history::private_storage_key;
 mod selection;
@@ -404,6 +408,15 @@ pub(super) struct AgentChat {
     detail_page: Option<(String, u64)>,
     models: [Option<(Cli, Vec<String>)>; 2],
     queries: query_view::Queries,
+    /// The results open in editor tabs, by the card's id.
+    tabs: Vec<card::Card>,
+    boards: Vec<board_view::OpenBoard>,
+    /// The project's boards as last listed, for the first screen.
+    listed: Vec<board::Listed>,
+    /// The focus of a result or a board, which have no text to type in.
+    pub(super) page_focus: FocusHandle,
+    page_width: std::rc::Rc<std::cell::Cell<f32>>,
+    query_hidden: bool,
     /// The databases as last asked, for the first screen.
     sources: source::Sources,
     pub(super) start: start::Start,
@@ -427,6 +440,12 @@ impl AgentChat {
             detail_page: None,
             models: Default::default(),
             queries: Default::default(),
+            tabs: Vec::new(),
+            boards: Vec::new(),
+            listed: Vec::new(),
+            page_focus: cx.focus_handle(),
+            page_width: Default::default(),
+            query_hidden: false,
             sources: Default::default(),
             start: start::Start::new(cx),
             reveal: Default::default(),
@@ -447,8 +466,10 @@ impl AgentChat {
     }
     /// The scroll state of a card's table, for its scrollbars.
     pub(super) fn card_scroll(&self, id: u64) -> gpui::ScrollHandle {
-        let mut cards = self.chats.iter().flat_map(|s| &s.turns).flat_map(|turn| &turn.cards);
+        let cards = self.chats.iter().flat_map(|s| &s.turns).flat_map(|turn| &turn.cards);
         cards
+            .chain(&self.tabs)
+            .chain(self.boards.iter().flat_map(|board| &board.cards))
             .find(|card| card.id == id)
             .map(|card| card.scroll.0.borrow().base_handle.clone())
             .unwrap_or_default()
@@ -604,6 +625,7 @@ impl Workbench {
         self.agent_chat.active_mut().unread = false;
         self.focus_agent_chat(window, cx);
         self.refresh_agent_sources(cx);
+        self.list_agent_boards(cx);
     }
 
     pub(super) fn dismiss_agent_overlay(&mut self, window: &mut Window, cx: &mut Context<Self>) -> bool {
@@ -655,9 +677,12 @@ impl Workbench {
     pub(super) fn agent_root_trusted(&self, root: &Path) -> bool {
         self.workspace_trust.is_trusted()
             && provider_log::plain(root)
-            && self
-                .workspace()
-                .is_some_and(|workspace| workspace.folders.iter().any(|folder| folder.local_path().is_some_and(|folder| root.starts_with(folder))))
+            && self.workspace().is_some_and(|workspace| {
+                workspace
+                    .folders
+                    .iter()
+                    .any(|folder| folder.local_path().is_some_and(|folder| root.starts_with(folder)))
+            })
             && self.workspace_trust.file_trust_info(root).0
     }
 
@@ -778,11 +803,7 @@ impl Workbench {
             worktree: None,
             persist: (chat.save && plain) || shared.is_some(),
             session_key: session.scratch.clone().unwrap_or_else(|| key.clone()),
-            replay: session
-                .remote
-                .as_ref()
-                .filter(|_| shared.is_none() && plain)
-                .map(|_| session.replay(&question)),
+            replay: session.remote.as_ref().filter(|_| shared.is_none() && plain).map(|_| session.replay(&question)),
             sources,
         };
         let root = session.root.clone();

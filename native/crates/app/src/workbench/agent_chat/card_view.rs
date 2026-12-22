@@ -2,6 +2,7 @@
 //! The outer list measures a turn once, so a card's height follows from its data alone.
 use super::super::{HoverContent, HoverOptions, list_scroll::ListId, panel::text_width};
 use super::card::{Card, Figure, Loaded, Plot, State, compact, grouped, one_line};
+use super::data::Place;
 use super::query_view::{blocks, query_text};
 use super::*;
 use crate::menus::MenuAction;
@@ -25,11 +26,28 @@ fn digits() -> FontFeatures {
 }
 
 fn seconds(elapsed: f64) -> String {
-    if elapsed < 100. { "<0.1 s".into() } else { format!("{:.1} s", elapsed / 1000.) }
+    if elapsed < 100. {
+        "<0.1 s".into()
+    } else {
+        format!("{:.1} s", elapsed / 1000.)
+    }
 }
 
-#[derive(Clone, Copy)]
+/// Where a card stands. In a chat its height follows from its rows, elsewhere it fills its box.
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(super) enum Look {
+    Chat,
+    Board,
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
 pub(super) enum Command {
+    Tab,
+    Pin,
+    Rename,
+    Earlier,
+    Later,
+    Remove,
     Csv,
     Markdown,
     Query,
@@ -38,7 +56,7 @@ pub(super) enum Command {
 }
 
 impl Workbench {
-    fn agent_card_button(
+    pub(super) fn agent_card_button(
         &self,
         card: &Card,
         name: &'static str,
@@ -69,18 +87,28 @@ impl Workbench {
     }
 
     pub(super) fn agent_card_command(&mut self, id: u64, command: Command, window: &mut Window, cx: &mut Context<Self>) {
-        if let Command::Run = command {
-            self.run_agent_card(id, cx);
-            return;
+        match command {
+            Command::Run => return self.refresh_agent_card(id, cx),
+            Command::Tab => return self.open_agent_card(id, window, cx),
+            Command::Pin => return self.pin_agent_card(id, window, cx),
+            Command::Rename => return self.rename_board_card(id, window, cx),
+            Command::Earlier => return self.move_board_card(id, false, cx),
+            Command::Later => return self.move_board_card(id, true, cx),
+            Command::Remove => return self.remove_board_card(id, cx),
+            _ => (),
         }
-        let Some((_, card)) = self.agent_card_mut(id) else { return };
+        let Some((place, card)) = self.agent_card_mut(id) else { return };
         if let Command::Query = command {
             let detail = Attachment {
                 label: format!("Query · {}", card.query.show.title),
                 text: query_text(&card.query, &card.sources).into(),
                 query: blocks(&card.query, &card.sources),
             };
-            self.agent_chat.active_mut().detail = Some(detail);
+            match place {
+                Place::Chat(_) => self.agent_chat.active_mut().detail = Some(detail),
+                Place::Board(path) => self.review_board_card(&path, id),
+                Place::Tab => (),
+            }
             cx.notify();
             return;
         }
@@ -89,28 +117,43 @@ impl Workbench {
             Command::Csv => cx.write_to_clipboard(gpui::ClipboardItem::new_string(loaded.rows.csv())),
             Command::Markdown => cx.write_to_clipboard(gpui::ClipboardItem::new_string(loaded.rows.markdown())),
             Command::Editor => self.open_untitled_with_contents(&loaded.rows.csv(), window, cx),
-            Command::Query | Command::Run => (),
+            _ => (),
         }
     }
 
-    fn agent_card_menu(&mut self, id: u64, event: &ClickEvent, window: &mut Window, cx: &mut Context<Self>) {
-        let Some((_, card)) = self.agent_card_mut(id) else { return };
+    pub(super) fn agent_card_menu(&mut self, id: u64, event: &ClickEvent, window: &mut Window, cx: &mut Context<Self>) {
+        let Some((place, card)) = self.agent_card_mut(id) else { return };
         let (rows, idle) = (card.loaded().is_some(), !card.running);
+        let board = matches!(place, Place::Board(_));
+        // The groups between separators.
         let items = [
-            ("agents.card.csv", "Copy as CSV", rows, Command::Csv),
-            ("agents.card.markdown", "Copy as Markdown", rows, Command::Markdown),
-            ("agents.card.editor", "Open in Editor", rows, Command::Editor),
-            ("agents.card.query", "Show Query", true, Command::Query),
-            ("agents.card.run", "Run Again", idle, Command::Run),
+            (0, "agents.card.tab", "Open in Tab", place != Place::Tab, true, Command::Tab),
+            (0, "agents.card.pin", "Pin to Board...", !board, true, Command::Pin),
+            (0, "agents.card.query", "Show Query", place != Place::Tab, true, Command::Query),
+            (0, "agents.card.run", if board { "Refresh" } else { "Run Again" }, true, idle, Command::Run),
+            (1, "agents.card.csv", "Copy as CSV", true, rows, Command::Csv),
+            (1, "agents.card.markdown", "Copy as Markdown", true, rows, Command::Markdown),
+            (1, "agents.card.editor", "Open Rows in Editor", true, rows, Command::Editor),
+            (2, "agents.card.rename", "Rename...", board, true, Command::Rename),
+            (2, "agents.card.earlier", "Move Earlier", board, true, Command::Earlier),
+            (2, "agents.card.later", "Move Later", board, true, Command::Later),
+            (3, "agents.card.remove", "Remove from Board", board, true, Command::Remove),
         ];
-        let action = |&(id, title, enabled, _): &(&str, &str, bool, Command)| MenuAction::Command {
-            id: id.into(),
-            title: title.into(),
-            enabled,
-            checked: false,
-            alt: None,
-        };
-        let actions = items.iter().map(action).collect();
+        let mut actions = Vec::new();
+        let mut last = 0;
+        for &(group, id, title, _, enabled, _) in items.iter().filter(|item| item.3) {
+            if group != last {
+                actions.push(MenuAction::Separator);
+                last = group;
+            }
+            actions.push(MenuAction::Command {
+                id: id.into(),
+                title: title.into(),
+                enabled,
+                checked: false,
+                alt: None,
+            });
+        }
         self.show_context_menu_actions(
             actions,
             &Default::default(),
@@ -120,18 +163,18 @@ impl Workbench {
             cx,
         );
         if let Some(menu) = &mut self.context_menu {
-            for (name, _, _, command) in items {
+            for (_, name, _, _, _, command) in items {
                 menu.item_runs
                     .insert(name.into(), Rc::new(move |wb, window, cx| wb.agent_card_command(id, command, window, cx)));
             }
         }
     }
 
-    pub(super) fn agent_card(&self, card: &Card, window: &Window, cx: &mut Context<Self>) -> Stateful<Div> {
-        let muted = self.foreground_or("descriptionForeground");
-        let title: SharedString = card.query.show.title.clone().into();
-        let summary = match &card.state {
+    /// The second line of a card. Only a chat says what its agent saw.
+    pub(super) fn agent_card_summary(&self, card: &Card, chat: bool) -> String {
+        match &card.state {
             _ if card.running => format!("{} · Running…", card.source_names()),
+            State::Unread => card.source_names(),
             State::Released => format!("{} · Rows released to save memory", card.source_names()),
             State::Ready(loaded) => {
                 let rows = &loaded.rows;
@@ -141,16 +184,38 @@ impl Workbench {
                     (false, 1) => "1 row".into(),
                     (false, _) => format!("{count} rows"),
                 };
-                let access = if card.shared { "Shared" } else { "Private" };
-                format!("{} · {count} · {} · {access}", card.source_names(), seconds(rows.elapsed))
+                let access = match (chat, card.shared) {
+                    (false, _) => "",
+                    (true, true) => " · Shared",
+                    (true, false) => " · Private",
+                };
+                format!("{} · {count} · {}{access}", card.source_names(), seconds(rows.elapsed))
             }
-        };
+        }
+    }
+
+    pub(super) fn agent_card(&self, card: &Card, look: Look, window: &Window, cx: &mut Context<Self>) -> Stateful<Div> {
+        let muted = self.foreground_or("descriptionForeground");
+        let title: SharedString = card.query.show.title.clone().into();
+        let fill = look == Look::Board;
+        let summary = self.agent_card_summary(card, !fill);
+        let name = div().id(("agents-card-title", card.id as usize)).debug_selector(|| "agents-card-title".into());
+        let name = if fill { self.draggable_card_title(card, name) } else { name };
         let mut header = div().flex().flex_none().items_center().gap(px(2.)).pl(px(10.)).pr(px(4.)).py(px(5.)).child(
-            div()
-                .flex_1()
+            name.flex_1()
                 .min_w_0()
                 .child(div().truncate().font_weight(FontWeight::SEMIBOLD).line_height(px(17.)).child(title.clone()))
-                .child(div().truncate().text_size(px(11.)).line_height(px(15.)).text_color(muted).child(summary)),
+                .child(
+                    div()
+                        .flex()
+                        .items_center()
+                        .gap_1()
+                        .text_size(px(11.))
+                        .line_height(px(15.))
+                        .text_color(muted)
+                        .child(div().min_w_0().truncate().child(summary))
+                        .children((fill && card.production()).then(|| self.agent_production_label("agents-card-production"))),
+                ),
         );
         if let Some(loaded) = card.loaded() {
             if loaded.figure.is_some() {
@@ -161,12 +226,18 @@ impl Workbench {
                 };
                 let (icon, label) = if card.figure { ("table", "Show Table") } else { ("graph", chart) };
                 header = header.child(self.agent_card_button(card, "agents-card-view", icon, label, cx, |wb, id, _, _, cx| {
-                    let Some((key, card)) = wb.agent_card_mut(id) else { return };
+                    let Some((place, card)) = wb.agent_card_mut(id) else { return };
                     card.figure = !card.figure;
-                    let key = key.to_owned();
-                    wb.agent_cards_changed(&key, cx);
+                    wb.agent_place_changed(&place, cx);
                 }));
             }
+            header = header.child(
+                self.agent_card_button(card, "agents-card-tab", "screen-full", "Open in Tab", cx, |wb, id, _, window, cx| {
+                    wb.agent_card_command(id, Command::Tab, window, cx)
+                }),
+            );
+        }
+        if card.loaded().is_some() && !fill {
             header = header.child(
                 self.agent_card_button(card, "agents-card-copy", "copy", "Copy as CSV", cx, |wb, id, _, window, cx| {
                     wb.agent_card_command(id, Command::Csv, window, cx)
@@ -174,11 +245,14 @@ impl Workbench {
             );
         }
         if !card.running {
-            header = header.child(
-                self.agent_card_button(card, "agents-card-run", "refresh", "Run Again", cx, |wb, id, _, window, cx| {
-                    wb.agent_card_command(id, Command::Run, window, cx)
-                }),
-            );
+            header = header.child(self.agent_card_button(
+                card,
+                "agents-card-run",
+                "refresh",
+                if fill { "Refresh" } else { "Run Again" },
+                cx,
+                |wb, id, _, window, cx| wb.agent_card_command(id, Command::Run, window, cx),
+            ));
         }
         header = header.child(
             self.agent_card_button(card, "agents-card-more", "ellipsis", "More", cx, |wb, id, event, window, cx| {
@@ -186,9 +260,38 @@ impl Workbench {
             }),
         );
         let body = card.loaded().map(|loaded| match &loaded.figure {
-            Some(Figure::Plot(plot)) if card.figure => self.agent_card_chart(card, loaded, plot).into_any_element(),
-            Some(Figure::Stat(entries)) if card.figure => self.agent_card_numbers(entries).into_any_element(),
-            _ => self.agent_card_table(card, loaded, window, cx).into_any_element(),
+            Some(Figure::Plot(plot)) if card.figure => self.agent_card_chart(card, loaded, plot, fill).into_any_element(),
+            Some(Figure::Stat(entries)) if card.figure => {
+                let numbers = self.agent_card_numbers(entries);
+                numbers
+                    .when(fill, |numbers| numbers.flex_1().items_center().content_center().justify_center().pb(px(28.)))
+                    .into_any_element()
+            }
+            _ => self.agent_card_table(card, loaded, fill, window, cx).into_any_element(),
+        });
+        let bare = fill && body.is_none();
+        let empty = (bare && card.problem.is_none()).then(|| {
+            let middle = div()
+                .flex_1()
+                .flex()
+                .flex_col()
+                .items_center()
+                .justify_center()
+                .gap_2()
+                .pb(px(24.))
+                .text_size(px(TEXT))
+                .text_color(muted);
+            match &card.missing {
+                Some(missing) => {
+                    let text = if card.connecting.is_some() {
+                        format!("Connecting to {}…", missing.name)
+                    } else {
+                        format!("{} is not connected.", missing.name)
+                    };
+                    middle.child(text).child(self.agent_connect_button(card, missing, cx))
+                }
+                None => middle.child(if card.running { "Reading…" } else { "Refresh to read the rows." }),
+            }
         });
         div()
             .id(("agents-card", card.id as usize))
@@ -197,18 +300,88 @@ impl Workbench {
             .aria_label(title)
             .w_full()
             .min_w_0()
-            .my_1()
+            .map(|card| if fill { card.h_full().flex().flex_col() } else { card.my_1() })
             .overflow_hidden()
             .rounded(px(self.ui_radius(6.)))
             .border_1()
             .border_color(self.color("editorWidget.border"))
             .bg(self.color("editorWidget.background"))
             .child(header)
-            .children(card.loaded().and_then(|loaded| loaded.warning()).map(|warning| self.agent_card_warning(warning)))
+            .children(
+                card.loaded()
+                    .and_then(|loaded| loaded.warning())
+                    .map(|warning| self.agent_card_warning(warning)),
+            )
+            .children((!bare || card.problem.is_some()).then(|| self.agent_card_trouble(card, cx)).flatten())
             .children(body)
+            .children(empty)
     }
 
-    fn agent_card_warning(&self, warning: String) -> Div {
+    /// Why a card outside a chat has no fresh rows, with the way out.
+    pub(super) fn agent_card_trouble(&self, card: &Card, cx: &mut Context<Self>) -> Option<Div> {
+        let row = div()
+            .flex()
+            .flex_none()
+            .items_center()
+            .gap_2()
+            .px(px(10.))
+            .pb(px(6.))
+            .text_size(px(TEXT))
+            .line_height(px(16.));
+        if let Some(missing) = &card.missing {
+            let color = self.foreground_or("descriptionForeground");
+            let text = if card.connecting.is_some() {
+                format!("Connecting to {}…", missing.name)
+            } else {
+                format!("{} is not connected.", missing.name)
+            };
+            return Some(
+                row.text_color(color)
+                    .child(self.icon("debug-disconnect", 16., 13., color))
+                    .child(div().flex_1().min_w_0().truncate().child(text))
+                    .child(self.agent_connect_button(card, missing, cx)),
+            );
+        }
+        let problem = card.problem.clone()?;
+        let color = self.foreground_or("errorForeground");
+        Some(
+            row.debug_selector(|| "agents-card-problem".into())
+                .text_color(color)
+                .child(self.icon("error", 16., 13., color))
+                .child(div().min_w_0().max_h(px(64.)).overflow_hidden().child(problem)),
+        )
+    }
+
+    fn agent_connect_button(&self, card: &Card, missing: &agent_runtime::Source, cx: &mut Context<Self>) -> Stateful<Div> {
+        let label: SharedString = match card.connecting {
+            Some(_) => "Stop Waiting".into(),
+            None => format!("Connect {}", missing.name).into(),
+        };
+        let (id, hover) = (card.id, self.color("toolbar.hoverBackground"));
+        div()
+            .id(("agents-card-connect", id as usize))
+            .debug_selector(|| "agents-card-connect".into())
+            .role(Role::Button)
+            .aria_label(label.clone())
+            .max_w(px(220.))
+            .h(px(22.))
+            .px(px(8.))
+            .rounded(px(self.ui_radius(5.)))
+            .bg(self.color("list.inactiveSelectionBackground"))
+            .cursor_pointer()
+            .hover(move |button| button.bg(hover))
+            .truncate()
+            .line_height(px(22.))
+            .font_weight(FontWeight::SEMIBOLD)
+            .text_color(self.foreground_or("foreground"))
+            .child(label)
+            .on_click(cx.listener(move |wb, _, window, cx| {
+                cx.stop_propagation();
+                wb.connect_card_source(id, window, cx)
+            }))
+    }
+
+    pub(super) fn agent_card_warning(&self, warning: String) -> Div {
         let color = self.foreground_or("editorWarning.foreground");
         div()
             .debug_selector(|| "agents-card-warning".into())
@@ -224,7 +397,7 @@ impl Workbench {
             .child(div().min_w_0().child(warning))
     }
 
-    fn agent_card_numbers(&self, entries: &[(SharedString, SharedString)]) -> Div {
+    pub(super) fn agent_card_numbers(&self, entries: &[(SharedString, SharedString)]) -> Div {
         let muted = self.foreground_or("descriptionForeground");
         let entry = |(label, value): &(SharedString, SharedString)| {
             div()
@@ -252,7 +425,7 @@ impl Workbench {
             .children(entries.iter().map(entry))
     }
 
-    fn agent_card_table(&self, card: &Card, loaded: &Arc<Loaded>, window: &Window, cx: &mut Context<Self>) -> Stateful<Div> {
+    pub(super) fn agent_card_table(&self, card: &Card, loaded: &Arc<Loaded>, fill: bool, window: &Window, cx: &mut Context<Self>) -> Stateful<Div> {
         let rows = &loaded.rows;
         let border = self.color("editorWidget.border");
         let muted = self.foreground_or("descriptionForeground");
@@ -261,7 +434,9 @@ impl Workbench {
             let mut edges = vec![0.];
             for column in &rows.columns {
                 // Two texts per column, however many rows there are.
-                let width = text_width(&column.name, TEXT, window).max(text_width(&column.sample, TEXT, window));
+                // The cells draw every digit as wide as a zero.
+                let sample: String = column.sample.chars().map(|c| if c.is_ascii_digit() { '0' } else { c }).collect();
+                let width = text_width(&column.name, TEXT, window).max(text_width(&sample, TEXT, window));
                 edge += (width.ceil() + 22.).clamp(48., 260.);
                 edges.push(edge);
             }
@@ -319,6 +494,7 @@ impl Workbench {
             .aria_column_count(rows.columns.len())
             .w_full()
             .min_w_0()
+            .when(fill, |table| table.flex_1().min_h_0().flex().flex_col())
             .text_size(px(TEXT))
             .line_height(px(ROW))
             .font_features(digits())
@@ -328,6 +504,7 @@ impl Workbench {
                 div()
                     .relative()
                     .overflow_hidden()
+                    .flex_none()
                     .h(px(ROW))
                     .border_b_1()
                     .border_color(border)
@@ -400,14 +577,14 @@ impl Workbench {
             div()
                 .relative()
                 .w_full()
-                .h(px(height))
+                .map(|rows| if fill { rows.flex_1().min_h_0() } else { rows.h(px(height)) })
                 .overflow_hidden()
                 .child(list)
                 .child(self.list_scroll_layer(ListId::AgentCard(card.id), cx)),
         )
     }
 
-    fn agent_card_chart(&self, card: &Card, loaded: &Arc<Loaded>, plot: &Plot) -> Div {
+    pub(super) fn agent_card_chart(&self, card: &Card, loaded: &Arc<Loaded>, plot: &Plot, fill: bool) -> Div {
         let muted = self.foreground_or("descriptionForeground");
         let colors: Vec<Rgba> = SERIES.iter().map(|key| self.color(key)).collect();
         let hovered = card.hovered.get().filter(|&index| index < plot.labels.len());
@@ -459,16 +636,20 @@ impl Workbench {
             baseline: self.color("charts.lines"),
             band: self.color("list.hoverBackground"),
         };
-        div().pb(px(4.)).child(legend).child(
-            div()
-                .id(("agents-card-chart", card.id as usize))
-                .debug_selector(|| "agents-card-chart".into())
-                .role(Role::Image)
-                .aria_label(label)
-                .w_full()
-                .h(px(CHART))
-                .child(canvas(|_, _, _| (), move |bounds, _, window, cx| paint.paint(bounds, window, cx)).size_full()),
-        )
+        div()
+            .pb(px(4.))
+            .when(fill, |chart| chart.flex_1().min_h_0().flex().flex_col())
+            .child(legend)
+            .child(
+                div()
+                    .id(("agents-card-chart", card.id as usize))
+                    .debug_selector(|| "agents-card-chart".into())
+                    .role(Role::Image)
+                    .aria_label(label)
+                    .w_full()
+                    .map(|chart| if fill { chart.flex_1().min_h_0() } else { chart.h(px(CHART)) })
+                    .child(canvas(|_, _, _| (), move |bounds, _, window, cx| paint.paint(bounds, window, cx)).size_full()),
+            )
     }
 }
 

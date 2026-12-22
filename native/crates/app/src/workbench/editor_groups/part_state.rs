@@ -5,7 +5,7 @@
 // Not ported yet: editors other than file, untitled text, webview panel, notebook, interactive and REPL editors
 // (upstream serializes every editor with a serializer), locked groups.
 
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 
 use serde_json::{Value, json};
 
@@ -20,6 +20,8 @@ const MEMENTO_KEY: &str = "memento/workbench.parts.editor";
 const STATE_KEY: &str = "editorpart.state";
 /// editorParts.ts `EDITOR_PARTS_UI_STATE_STORAGE_KEY`.
 const PARTS_STATE_KEY: &str = "editorparts.state";
+/// The port's own: a board of agent queries.
+const BOARD_INPUT: &str = "islecode.editors.board";
 const FILE_EDITOR_INPUT: &str = "workbench.editors.files.fileEditorInput";
 /// untitledTextEditorInput.ts `UntitledTextEditorInput.ID`.
 const UNTITLED_EDITOR_INPUT: &str = "workbench.editors.untitledEditorInput";
@@ -105,6 +107,7 @@ impl Workbench {
             scheme if crate::editor::on_disk(scheme) => Some(json!({ "id": FILE_EDITOR_INPUT, "value": json!({ "resourceJSON": document.uri() }).to_string() })),
             // `EditorWalkThroughInputSerializer.serialize` is ''.
             super::super::welcome_page::WALKTHROUGH_SCHEME if self.is_playground(editor) => Some(json!({ "id": PLAYGROUND_INPUT, "value": "" })),
+            super::super::agent_chat::BOARD_SCHEME => Some(json!({ "id": BOARD_INPUT, "value": json!({ "path": document.path }).to_string() })),
             TERMINAL_EDITOR_SCHEME => self.serialized_terminal_editor(editor),
             "untitled" if untitled => {
                 let resource = json!({ "$mid": 1, "scheme": "untitled", "path": document.path.to_string_lossy() });
@@ -181,6 +184,10 @@ impl Workbench {
                 },
                 // Its text comes from its backup (backup_tracker.rs `restore_backups`).
                 (Some(UNTITLED_EDITOR_INPUT), Some(path)) => crate::editor::TextDocument::untitled(&path, "", value["modeId"].as_str(), &self.languages, &self.settings.lock().unwrap()),
+                (Some(BOARD_INPUT), _) => match value["path"].as_str().and_then(|path| self.restored_board(Path::new(path))) {
+                    Some(document) => document,
+                    None => continue,
+                },
                 (Some(PLAYGROUND_INPUT), _) => self.new_playground_document(),
                 (Some(TERMINAL_EDITOR_INPUT), _) => match self.revive_terminal_editor(&value) {
                     Some(document) => document,

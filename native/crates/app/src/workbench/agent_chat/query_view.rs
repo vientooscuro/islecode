@@ -1,7 +1,6 @@
 //! A query as the user reads it: broken before its clauses, colored as the editor colors it, wrapped, and copied as
 //! it was written.
 use super::super::{HoverContent, HoverOptions, editor_options::FONT_FAMILY, editor_view::font_info::resolve_family};
-use super::view::DETAIL;
 use super::*;
 use agent_runtime::{Query, QueryLine, Source, query_lines};
 use gpui::{Div, ElementId, HighlightStyle, Role, StyledText};
@@ -51,7 +50,11 @@ pub(super) fn blocks(query: &Query, sources: &[Source]) -> Vec<Block> {
     let joined = !blocks.is_empty();
     blocks.push(Block {
         label: joined.then(|| "Final Query · SQLite on This Computer".into()),
-        engine: if joined { "sqlite".into() } else { sources.first().map(|source| source.engine.clone()).unwrap_or_default() },
+        engine: if joined {
+            "sqlite".into()
+        } else {
+            sources.first().map(|source| source.engine.clone()).unwrap_or_default()
+        },
         text: query.text.clone().into(),
     });
     blocks
@@ -107,8 +110,8 @@ impl Workbench {
         lines
     }
 
-    /// The boxes of `blocks`, whose texts are one selection of `DETAIL`. The caller began the surface.
-    pub(super) fn agent_query_blocks(&self, blocks: &[Block], window: &Window) -> Div {
+    /// The boxes of `blocks`, whose texts are one selection of `surface`. The caller began it.
+    pub(super) fn agent_query_blocks(&self, surface: &'static str, blocks: &[Block], window: &Window) -> Div {
         let muted = self.foreground_or("descriptionForeground");
         let hover = self.color("toolbar.hoverBackground");
         let family = resolve_family(&self.global_editor_option(&FONT_FAMILY), window);
@@ -128,7 +131,7 @@ impl Workbench {
             for (row, colored) in self.agent_query_lines(&block.text, &block.engine).iter().enumerate() {
                 let content = StyledText::new(colored.text.clone()).with_highlights(colored.styles.iter().cloned());
                 let gap = if row > 0 || index == 0 { colored.line.gap } else { "\n\n" };
-                let selection = self.selectable_text(DETAIL, content.layout(), colored.text.clone(), gap);
+                let selection = self.selectable_text(surface, content.layout(), colored.text.clone(), gap);
                 code = code.child(
                     div()
                         .relative()

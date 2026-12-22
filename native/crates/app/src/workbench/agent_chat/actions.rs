@@ -8,6 +8,7 @@ pub(crate) const COMMANDS: &[(&str, &str)] = &[
     ("islecode.agents.history", "Switch Chat..."),
     ("islecode.agents.context", "Add Context..."),
     ("islecode.agents.source", "Add Data Source..."),
+    ("islecode.agents.board", "Open Board..."),
     ("islecode.agents.selection", "Add Selection to Chat"),
     ("islecode.agents.terminal", "Add Terminal Selection to Chat"),
     ("islecode.agents.model", "Select Model..."),
@@ -77,6 +78,11 @@ impl Workbench {
             self.commands.register(id, move |wb, _, window, cx| {
                 if id == "islecode.agents.stop" {
                     wb.stop_active_agent(cx);
+                    return Outcome::done();
+                }
+                // It leads to an editor tab, not to the panel.
+                if id == "islecode.agents.board" {
+                    wb.pick_agent_board(window, cx);
                     return Outcome::done();
                 }
                 if id == "islecode.agents.terminal" {
@@ -759,7 +765,9 @@ impl Workbench {
             }
             Manage::CopyResume => {
                 let s = self.agent_chat.active();
-                if self.agent_sync_enabled() && self.agent_session_visible(s) && s.history_status().is_none()
+                if self.agent_sync_enabled()
+                    && self.agent_session_visible(s)
+                    && s.history_status().is_none()
                     && let Some(id) = s.remote.as_deref().filter(|id| agent_runtime::valid_id(id))
                 {
                     let command = match s.provider {

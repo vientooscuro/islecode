@@ -100,9 +100,7 @@ impl Session {
 
     /// The attached sources with these ids, `None` when one is gone.
     pub(super) fn attached(&self, ids: &[String]) -> Option<Vec<Source>> {
-        ids.iter()
-            .map(|id| self.sources.iter().find(|source| source.id == *id).cloned())
-            .collect()
+        ids.iter().map(|id| self.sources.iter().find(|source| source.id == *id).cloned()).collect()
     }
 
     /// A new chat nobody touched.
@@ -248,7 +246,9 @@ impl Workbench {
             loading: true,
             decorate: |_, item| item.icon = Some("database".into()),
         };
-        self.agent_pick_with(pick, Vec::new(), rows, window, cx, |wb, choice, window, cx| wb.choose_agent_data(choice, window, cx));
+        self.agent_pick_with(pick, Vec::new(), rows, window, cx, |wb, choice, window, cx| {
+            wb.choose_agent_data(choice, window, cx)
+        });
     }
 
     /// Connects `source` and attaches it, or runs the card that needs it. A `saved` one connects at once, another is
@@ -256,7 +256,11 @@ impl Workbench {
     pub(super) fn connect_agent_source(&mut self, source: Source, saved: bool, card: Option<u64>, window: &mut Window, cx: &mut Context<Self>) {
         let trusted = self.workspace_trust.is_trusted();
         let session = self.agent_chat.active_mut();
-        let refusal = if trusted { session.source_lock().filter(|_| card.is_none()) } else { Some(UNTRUSTED) };
+        let refusal = if trusted {
+            session.source_lock().filter(|_| card.is_none())
+        } else {
+            Some(UNTRUSTED)
+        };
         if let Some(reason) = refusal {
             session.notice = Some(reason.into());
             cx.notify();
@@ -296,7 +300,9 @@ impl Workbench {
             // It waits for a password, so only the person ends it.
             let result = match answer(reply, futures::future::pending()).await {
                 Ok(reply) if reply["cancelled"] == true => Ok(None),
-                Ok(reply) => parse(&reply["source"]).map(Some).ok_or_else(|| "The database connection is unavailable.".to_owned()),
+                Ok(reply) => parse(&reply["source"])
+                    .map(Some)
+                    .ok_or_else(|| "The database connection is unavailable.".to_owned()),
                 Err(failure) => Err(failure.into_texts().0),
             };
             let _ = wb.update_in(cx, |wb, window, cx| wb.agent_source_connected(&origin, id, result, card, window, cx));
@@ -326,7 +332,7 @@ impl Workbench {
             Ok(None) => session.forget_suggestion(),
             Ok(_) if !trusted => session.notice = Some(UNTRUSTED.into()),
             Ok(Some(source)) => match card {
-                Some(card) => self.run_agent_card(card, cx),
+                Some(card) => self.run_agent_card(card, cx).detach(),
                 None => match session.source_lock() {
                     Some(reason) => session.notice = Some(reason.into()),
                     None => session.notice = session.add_source(source).err(),

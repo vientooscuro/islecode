@@ -1,7 +1,7 @@
 //! Connected databases in a chat: the attached sources, the bridge to the extension that owns the connection,
 //! and the consent for each query. The worker only waits for a text, so every way out of here either answers
 //! or drops its sender.
-use super::card::{Card, Loaded, MAX_ROWS, one_line, release};
+use super::card::{Card, Loaded, MAX_ROWS, one_line, release, release_over};
 use super::query_view::{blocks, query_text, source_names};
 use super::view::DETAIL;
 use super::*;
@@ -10,7 +10,7 @@ use futures::{
     channel::oneshot,
     future::{Abortable, Either, select},
 };
-use gpui::{Div, FontWeight, MouseButton, Role};
+use gpui::{Div, FontWeight, MouseButton, Role, Task};
 use serde_json::{Value, json};
 use std::{sync::mpsc::Sender, time::Duration};
 
@@ -34,6 +34,14 @@ pub(super) struct Pending {
     pub query: Arc<Query>,
     pub sources: Vec<Source>,
     pub reply: Sender<String>,
+}
+
+/// What holds a card.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(super) enum Place {
+    Chat(String),
+    Tab,
+    Board(PathBuf),
 }
 
 impl Pending {
@@ -104,7 +112,14 @@ pub(super) fn resolve(sources: &[Source], wanted: &Source) -> Option<Source> {
 pub(super) fn resolve_all(sources: &[Source], wanted: &[Source]) -> Result<Vec<Source>, Source> {
     wanted
         .iter()
-        .map(|wanted| resolve(sources, wanted).map(|found| Source { alias: wanted.alias.clone(), ..found }).ok_or_else(|| wanted.clone()))
+        .map(|wanted| {
+            resolve(sources, wanted)
+                .map(|found| Source {
+                    alias: wanted.alias.clone(),
+                    ..found
+                })
+                .ok_or_else(|| wanted.clone())
+        })
         .collect()
 }
 
@@ -318,7 +333,11 @@ impl Workbench {
             return;
         };
         // The steps name the database once there is a choice.
-        let place = if session.sources.len() > 1 { format!(" · {}", source_names(&sources)) } else { String::new() };
+        let place = if session.sources.len() > 1 {
+            format!(" · {}", source_names(&sources))
+        } else {
+            String::new()
+        };
         let (label, request, format): (String, Value, fn(&Value) -> String) = match request {
             DataRequest::Query { query, .. } => {
                 self.check_agent_query(
@@ -428,10 +447,14 @@ impl Workbench {
     pub(super) fn answer_agent_query(&mut self, key: &str, id: u64, consent: Consent, cx: &mut Context<Self>) {
         let permitted = self.agent_chat.find(key).is_some_and(|s| self.agent_can_run(s) && !s.stopped());
         let Some(session) = self.agent_chat.find_mut(key) else { return };
-        let held = session.job.as_ref().and_then(|job| job.permission.as_ref()).is_some_and(|permission| match &permission.reply {
-            Answer::Query(pending) => session.holds(&pending.sources),
-            Answer::File(_) => false,
-        });
+        let held = session
+            .job
+            .as_ref()
+            .and_then(|job| job.permission.as_ref())
+            .is_some_and(|permission| match &permission.reply {
+                Answer::Query(pending) => session.holds(&pending.sources),
+                Answer::File(_) => false,
+            });
         let Some(job) = session.job.as_mut() else { return };
         let Some(permission) = job.permission.take_if(|p| p.id == id && matches!(p.reply, Answer::Query(_))) else {
             return;
@@ -471,8 +494,11 @@ impl Workbench {
         job.check_abort = Some(abort);
         job.label = format!("Running Query · {}", pending.query.show.title);
         let rows = if share { "Rows Shared" } else { "Rows Private" };
-        turn.actions
-            .push(format!("Query · {} · {rows}\n{}", pending.query.show.title, query_text(&pending.query, &pending.sources)));
+        turn.actions.push(format!(
+            "Query · {} · {rows}\n{}",
+            pending.query.show.title,
+            query_text(&pending.query, &pending.sources)
+        ));
         cx.notify();
         let (key, worker) = (key.to_owned(), worker.clone());
         cx.spawn(async move |wb, cx| {
@@ -547,28 +573,69 @@ impl Workbench {
         cx.notify();
     }
 
-    pub(super) fn agent_card_mut(&mut self, id: u64) -> Option<(&str, &mut Card)> {
-        self.agent_chat.chats.iter_mut().find_map(|session| {
+    pub(super) fn agent_card_mut(&mut self, id: u64) -> Option<(Place, &mut Card)> {
+        let AgentChat { chats, tabs, boards, .. } = &mut *self.agent_chat;
+        let chat = chats.iter_mut().find_map(|session| {
             let Session { key, turns, .. } = session;
-            turns
-                .iter_mut()
-                .flat_map(|turn| &mut turn.cards)
-                .find(|card| card.id == id)
-                .map(|card| (key.as_str(), card))
-        })
+            let card = turns.iter_mut().flat_map(|turn| &mut turn.cards).find(|card| card.id == id)?;
+            Some((Place::Chat(key.clone()), card))
+        });
+        chat.or_else(|| tabs.iter_mut().find(|card| card.id == id).map(|card| (Place::Tab, card)))
+            .or_else(|| {
+                boards.iter_mut().find_map(|board| {
+                    let card = board.cards.iter_mut().find(|card| card.id == id)?;
+                    Some((Place::Board(board.path.clone()), card))
+                })
+            })
+    }
+
+    /// After a card's rows came or went: draws what shows it and keeps its page within the budget.
+    pub(super) fn agent_place_changed(&mut self, place: &Place, cx: &mut Context<Self>) {
+        match place {
+            Place::Chat(key) => {
+                if let Some(session) = self.agent_chat.find_mut(key) {
+                    release(session.cards_mut());
+                }
+                self.agent_cards_changed(key, cx);
+            }
+            Place::Tab => {
+                release(self.agent_chat.tabs.iter_mut());
+                cx.notify();
+            }
+            Place::Board(path) => {
+                if let Some(board) = self.agent_chat.boards.iter_mut().find(|board| board.path == *path) {
+                    release_over(board.cards.iter_mut(), super::board::MAX_CARDS);
+                }
+                cx.notify();
+            }
+        }
+    }
+
+    /// The user's own refresh, which on a board needs its queries approved first.
+    pub(super) fn refresh_agent_card(&mut self, id: u64, cx: &mut Context<Self>) {
+        match self.agent_card_mut(id) {
+            Some((Place::Board(path), _)) => self.refresh_board(&path, Some(id), cx),
+            Some(_) => self.run_agent_card(id, cx).detach(),
+            None => (),
+        }
     }
 
     /// Reads a card's rows again. The press is the user's consent and the agent learns nothing of it.
-    pub(super) fn run_agent_card(&mut self, id: u64, cx: &mut Context<Self>) {
+    pub(super) fn run_agent_card(&mut self, id: u64, cx: &mut Context<Self>) -> Task<()> {
         let trusted = self.workspace_trust.is_trusted();
-        let Some((_, card)) = self.agent_card_mut(id) else { return };
-        if card.running {
-            return;
-        }
+        let Some((place, _)) = self.agent_card_mut(id) else { return Task::ready(()) };
+        let approved = self.card_approved(&place);
+        let Some((_, card)) = self.agent_card_mut(id).filter(|(_, card)| approved && !card.running) else {
+            return Task::ready(());
+        };
         if !trusted {
-            self.agent_chat.active_mut().notice = Some("Trust the workspace to run this query.".into());
+            let reason = Some("Trust the workspace to run this query.".to_owned());
+            match place {
+                Place::Chat(_) => self.agent_chat.active_mut().notice = reason,
+                _ => card.problem = reason,
+            }
             cx.notify();
-            return;
+            return Task::ready(());
         }
         card.running = true;
         let (query, wanted) = (card.query.clone(), card.sources.clone());
@@ -584,7 +651,10 @@ impl Workbench {
                 Ok(sources) => {
                     let request = new_key();
                     let Ok((answered, limit)) = wb.update(cx, |wb, cx| {
-                        (wb.call_agent_query(&sources, &query, &request), cx.background_executor().timer(query_timeout(&query)))
+                        (
+                            wb.call_agent_query(&sources, &query, &request),
+                            cx.background_executor().timer(query_timeout(&query)),
+                        )
                     }) else {
                         return;
                     };
@@ -605,8 +675,7 @@ impl Workbench {
             };
             let _ = wb.update(cx, |wb, cx| {
                 let trusted = wb.workspace_trust.is_trusted();
-                let Some((key, card)) = wb.agent_card_mut(id) else { return };
-                let key = key.to_owned();
+                let Some((place, card)) = wb.agent_card_mut(id) else { return };
                 card.running = false;
                 let notice = match result {
                     Ok(_) if !trusted => Some("Workspace trust changed. The rows were discarded.".into()),
@@ -616,17 +685,22 @@ impl Workbench {
                     }
                     Err(error) => error,
                 };
-                if let Some(session) = wb.agent_chat.find_mut(&key) {
-                    release(session.cards_mut());
-                    match missing {
-                        Some(source) => session.offer_reconnect(format!("Reconnect {} to run this query again.", source.name), source, Some(id)),
-                        None => session.notice = notice,
+                match &place {
+                    Place::Chat(key) => {
+                        let Some(session) = wb.agent_chat.find_mut(key) else { return };
+                        match missing {
+                            Some(source) => session.offer_reconnect(format!("Reconnect {} to run this query again.", source.name), source, Some(id)),
+                            None => session.notice = notice,
+                        }
+                    }
+                    _ => {
+                        card.missing = missing;
+                        card.problem = notice;
                     }
                 }
-                wb.agent_cards_changed(&key, cx);
+                wb.agent_place_changed(&place, cx);
             });
         })
-        .detach();
     }
 
     pub(super) fn agent_query_permission(&self, permission: &Approval, pending: &Pending, window: &Window, cx: &mut Context<Self>) -> Div {
@@ -636,7 +710,7 @@ impl Workbench {
             .id("agents-query-text")
             .mx_2()
             .on_mouse_down(MouseButton::Left, |_, window, cx| window.blur(cx))
-            .child(self.agent_query_blocks(&blocks(&pending.query, &pending.sources), window));
+            .child(self.agent_query_blocks(DETAIL, &blocks(&pending.query, &pending.sources), window));
         let query = self.text_selection_root(DETAIL, query, cx);
         let (key, id) = (self.agent_chat.active().key.clone(), permission.id);
         let mut button = |button_id: &'static str, label: &'static str, consent| {
@@ -718,7 +792,7 @@ impl Workbench {
 }
 
 #[cfg(test)]
-mod tests;
+pub(super) mod tests;
 
 #[test]
 fn a_reconnected_source_is_found_by_name_only_when_it_is_the_only_one() {

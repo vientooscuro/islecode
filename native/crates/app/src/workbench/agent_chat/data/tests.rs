@@ -5,9 +5,9 @@ use crate::host_sync::{HostMessage, HostSync};
 use gpui::{Entity, TestAppContext, VisualTestContext};
 use std::sync::mpsc::{Receiver, TryRecvError, channel};
 
-type Host = Receiver<HostMessage>;
+pub(in crate::workbench::agent_chat) type Host = Receiver<HostMessage>;
 
-fn source() -> Source {
+pub(in crate::workbench::agent_chat) fn source() -> Source {
     Source {
         id: "login-1".into(),
         name: "Shop".into(),
@@ -17,7 +17,7 @@ fn source() -> Source {
     }
 }
 
-fn chat<'a>(folder: &Folder, cx: &'a mut TestAppContext) -> (Entity<Workbench>, Host, &'a mut VisualTestContext) {
+pub(in crate::workbench::agent_chat) fn chat<'a>(folder: &Folder, cx: &'a mut TestAppContext) -> (Entity<Workbench>, Host, &'a mut VisualTestContext) {
     let (wb, cx) = window(folder, "islands", cx);
     let (sender, host) = channel();
     wb.update(cx, |wb, _| {
@@ -29,7 +29,7 @@ fn chat<'a>(folder: &Folder, cx: &'a mut TestAppContext) -> (Entity<Workbench>, 
 }
 
 /// A turn whose worker is the test.
-fn working(wb: &Entity<Workbench>, cx: &mut VisualTestContext) -> (String, Arc<AtomicBool>) {
+pub(in crate::workbench::agent_chat) fn working(wb: &Entity<Workbench>, cx: &mut VisualTestContext) -> (String, Arc<AtomicBool>) {
     wb.update(cx, |wb, _| {
         let session = wb.agent_chat.active_mut();
         session.sources = vec![source()];
@@ -48,14 +48,14 @@ fn working(wb: &Entity<Workbench>, cx: &mut VisualTestContext) -> (String, Arc<A
 }
 
 /// The next request to the extension, past the workbench's own messages.
-fn asked(host: &Host) -> Option<(Value, oneshot::Sender<Result<Value, Value>>)> {
+pub(in crate::workbench::agent_chat) fn asked(host: &Host) -> Option<(Value, oneshot::Sender<Result<Value, Value>>)> {
     host.try_iter()
         .filter(|message| message.method == "$executeContributedCommand" && message.args[0] == COMMAND)
         .map(|mut message| (message.args.remove(1), message.reply.unwrap()))
         .next()
 }
 
-fn respond(host: &Host, kind: &str, answer: Value, cx: &mut VisualTestContext) -> Value {
+pub(in crate::workbench::agent_chat) fn respond(host: &Host, kind: &str, answer: Value, cx: &mut VisualTestContext) -> Value {
     cx.run_until_parked();
     let (request, reply) = asked(host).unwrap_or_else(|| panic!("{kind} reaches the extension"));
     assert_eq!(request["type"], kind);
@@ -64,7 +64,7 @@ fn respond(host: &Host, kind: &str, answer: Value, cx: &mut VisualTestContext) -
     request
 }
 
-fn query(show: Value) -> Query {
+pub(in crate::workbench::agent_chat) fn query(show: Value) -> Query {
     Query {
         text: "select name, total from orders".into(),
         item: None,
@@ -73,7 +73,7 @@ fn query(show: Value) -> Query {
     }
 }
 
-fn rows() -> Value {
+pub(in crate::workbench::agent_chat) fn rows() -> Value {
     json!({ "columns": [{ "name": "Name", "type": "text" }, { "name": "Total" }], "rows": [["secret-ann", "1200"], ["secret-bob", "30"]], "truncated": false, "elapsed": 420 })
 }
 
@@ -91,7 +91,13 @@ fn send(wb: &Entity<Workbench>, turn: &(String, Arc<AtomicBool>), query: Query, 
 }
 
 /// `send`, past the extension's check.
-fn propose(wb: &Entity<Workbench>, host: &Host, turn: &(String, Arc<AtomicBool>), query: Query, cx: &mut VisualTestContext) -> Receiver<String> {
+pub(in crate::workbench::agent_chat) fn propose(
+    wb: &Entity<Workbench>,
+    host: &Host,
+    turn: &(String, Arc<AtomicBool>),
+    query: Query,
+    cx: &mut VisualTestContext,
+) -> Receiver<String> {
     let answer = send(wb, turn, query, cx);
     respond(host, "check", json!({}), cx);
     answer
@@ -277,7 +283,7 @@ fn a_production_source_shares_one_query_at_a_time(cx: &mut TestAppContext) {
 }
 
 /// `Workbench::databases_available` as the extension's activation events say.
-fn installed(wb: &Entity<Workbench>, cx: &mut VisualTestContext) {
+pub(in crate::workbench::agent_chat) fn installed(wb: &Entity<Workbench>, cx: &mut VisualTestContext) {
     wb.update(cx, |wb, _| {
         wb.commands.register("rscode.databases.open", |wb, _, _, _| {
             wb.agent_chat.active_mut().notice = Some("Databases opened".into());
@@ -289,7 +295,11 @@ fn installed(wb: &Entity<Workbench>, cx: &mut VisualTestContext) {
 fn state(wb: &Entity<Workbench>, cx: &mut VisualTestContext) -> (Option<String>, bool, Option<String>) {
     wb.read_with(cx, |wb, _| {
         let session = wb.agent_chat.active();
-        (session.sources.first().map(|s| s.id.clone()), session.connecting.is_some(), session.notice.clone())
+        (
+            session.sources.first().map(|s| s.id.clone()),
+            session.connecting.is_some(),
+            session.notice.clone(),
+        )
     })
 }
 
@@ -345,7 +355,9 @@ fn a_saved_source_connects_from_the_picker(cx: &mut TestAppContext) {
     settle(cx);
     assert_eq!(state(&wb, cx).0, None, "an answer nobody waits for changes nothing");
 
-    let _ = pick(cx).send(Ok(json!({ "source": { "id": "login-9", "name": "Shop", "engine": "postgres", "production": true } })));
+    let _ = pick(cx).send(Ok(
+        json!({ "source": { "id": "login-9", "name": "Shop", "engine": "postgres", "production": true } }),
+    ));
     settle(cx);
     assert_eq!(state(&wb, cx), (Some("login-9".into()), false, None));
     assert!(shown(cx, "agents-source-production").is_some() && shown(cx, "agents-connecting").is_none());
@@ -360,7 +372,9 @@ fn the_extension_starts_before_it_is_asked(cx: &mut TestAppContext) {
     run(&wb, "islecode.agents.new", cx);
     let messages: Vec<_> = host.try_iter().collect();
     assert!(messages.iter().all(|m| m.method != "$executeContributedCommand"), "not before it runs");
-    let start = messages.into_iter().find(|m| m.method == "$activateByEvent" && m.args[0] == json!(format!("onCommand:{COMMAND}")));
+    let start = messages
+        .into_iter()
+        .find(|m| m.method == "$activateByEvent" && m.args[0] == json!(format!("onCommand:{COMMAND}")));
     let _ = start.unwrap().reply.unwrap().send(Ok(Value::Null));
     respond(
         &host,
@@ -729,7 +743,11 @@ fn the_approval_and_the_cards_fit_a_narrow_panel(cx: &mut TestAppContext) {
     let position = shown(cx, "agents-card-table").unwrap().center();
     let wheel = |x: f32, y: f32, cx: &mut VisualTestContext| {
         let delta = gpui::ScrollDelta::Pixels(gpui::point(px(x), px(y)));
-        cx.simulate_event(gpui::ScrollEvent { position, delta, ..Default::default() });
+        cx.simulate_event(gpui::ScrollEvent {
+            position,
+            delta,
+            ..Default::default()
+        });
         cx.run_until_parked();
     };
     wheel(0., -100., cx);
@@ -740,7 +758,10 @@ fn the_approval_and_the_cards_fit_a_narrow_panel(cx: &mut TestAppContext) {
     let chart = shown(cx, "agents-card-chart").unwrap();
     cx.simulate_mouse_move(chart.center(), None, gpui::Modifiers::none());
     cx.run_until_parked();
-    assert!(wb.read_with(cx, |wb, _| wb.agent_chat.active().turns[0].cards[0].hovered.get()).is_some_and(|index| index > 50 && index < 150));
+    assert!(
+        wb.read_with(cx, |wb, _| wb.agent_chat.active().turns[0].cards[0].hovered.get())
+            .is_some_and(|index| index > 50 && index < 150)
+    );
 }
 
 #[gpui::test]
@@ -797,7 +818,8 @@ fn a_long_query_is_broken_for_the_eye_and_copied_as_it_was(cx: &mut TestAppConte
     let (wb, host, cx) = chat(&folder, cx);
     let turn = working(&wb, cx);
     let mut long = query(json!({}));
-    long.text = "select c.name, sum(o.total) as total from customers c join orders o on o.customer = c.id where o.state = 'paid from here' group by c.name".into();
+    long.text =
+        "select c.name, sum(o.total) as total from customers c join orders o on o.customer = c.id where o.state = 'paid from here' group by c.name".into();
     let text = long.text.clone();
     let _answer = propose(&wb, &host, &turn, long, cx);
     let query = shown(cx, "agents-query").unwrap();
@@ -880,7 +902,10 @@ fn a_chat_holds_four_sources_with_an_alias_each(cx: &mut TestAppContext) {
             wb.attach_agent_source(named(index));
         }
         let session = wb.agent_chat.active_mut();
-        assert_eq!(session.sources.iter().map(|s| s.alias.as_str()).collect::<Vec<_>>(), ["db1", "db2", "db3", "db4"]);
+        assert_eq!(
+            session.sources.iter().map(|s| s.alias.as_str()).collect::<Vec<_>>(),
+            ["db1", "db2", "db3", "db4"]
+        );
         assert!(session.notice.take().unwrap().contains("up to 4"));
         cx.notify();
     });
@@ -888,10 +913,17 @@ fn a_chat_holds_four_sources_with_an_alias_each(cx: &mut TestAppContext) {
     click("agents-source-remove-1", cx);
     wb.update(cx, |wb, _| {
         wb.attach_agent_source(named(6));
-        wb.attach_agent_source(Source { id: "again".into(), ..named(3) });
+        wb.attach_agent_source(Source {
+            id: "again".into(),
+            ..named(3)
+        });
         let session = wb.agent_chat.active();
         let kept: Vec<_> = session.sources.iter().map(|s| (s.id.as_str(), s.alias.as_str())).collect();
-        assert_eq!(kept, [("login-1", "db1"), ("again", "db3"), ("login-4", "db4"), ("login-6", "db5")], "an alias is never given twice");
+        assert_eq!(
+            kept,
+            [("login-1", "db1"), ("again", "db3"), ("login-4", "db4"), ("login-6", "db5")],
+            "an alias is never given twice"
+        );
     });
 }
 
@@ -902,7 +934,10 @@ fn a_join_is_one_approval_over_all_of_its_queries(cx: &mut TestAppContext) {
     let turn = working_with_two(&wb, cx);
     let private = join(&wb, &turn, cx);
     let checked = respond(&host, "check", json!({}), cx);
-    assert_eq!(checked["inputs"][1], json!({ "name": "people", "source": "login-2", "text": "select id, name from people" }));
+    assert_eq!(
+        checked["inputs"][1],
+        json!({ "name": "people", "source": "login-2", "text": "select id, name from people" })
+    );
     for block in ["agents-query", "agents-query-1", "agents-query-2"] {
         assert!(shown(cx, block).is_some(), "{block}");
     }
@@ -969,7 +1004,12 @@ fn a_join_may_take_longer_and_one_missing_source_stops_the_message(cx: &mut Test
         session.input.set_value("How many?".into());
         wb.send_agent_message(cx);
     });
-    respond(&host, "sources", json!({ "sources": [{ "id": "login-1", "name": "Shop", "engine": "sqlite" }] }), cx);
+    respond(
+        &host,
+        "sources",
+        json!({ "sources": [{ "id": "login-1", "name": "Shop", "engine": "sqlite" }] }),
+        cx,
+    );
     wb.read_with(cx, |wb, _| {
         let session = wb.agent_chat.active();
         assert!(session.job.is_none() && session.can_reconnect());
