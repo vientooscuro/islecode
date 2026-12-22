@@ -17,6 +17,10 @@ const { report } = require('./lib/report');
 
 const SECTION = 'rscode.frameBudget';
 const RUNNING = 'rscode.frameBudget.running';
+const SHOWN = 'rscode.frameBudget.shown';
+// Only macOS has rscode.xcode.active and rscode.environment.active.
+const PROJECTS = '{**/project.pbxproj,**/contents.xcworkspacedata,Package.swift}';
+const EXCLUDE = '**/{Pods,.build,Carthage,DerivedData,SourcePackages,node_modules}/**';
 const MAX_IMPORT = 512 * 1024 * 1024;
 const MAX_BASELINE = 64 * 1024 * 1024;
 
@@ -226,7 +230,7 @@ async function chooseImport(model, sources, mac) {
 }
 
 /** Subscribes to the simulator Runs and debug sessions of rscode.xcode when it is installed. */
-async function observeRuns(context, sources, model) {
+async function observeRuns(context, takeLine, model) {
 	const extension = vscode.extensions.getExtension('rscode.xcode');
 	if (!extension) return;
 	try {
@@ -234,7 +238,7 @@ async function observeRuns(context, sources, model) {
 		const subscription = api?.observeAppOutput?.(line => {
 			if (typeof line?.text !== 'string') return;
 			if (!model.source) model.setSource({ label: line.source === 'debug' ? 'Debug Session Output' : 'Run Output', device: line.udid ? `Simulator ${line.udid}` : undefined });
-			sources.line(line.text);
+			takeLine(line.text);
 		});
 		if (subscription) context.subscriptions.push(subscription);
 	} catch {}
@@ -243,6 +247,9 @@ async function observeRuns(context, sources, model) {
 exports.activate = (context, platform = process.platform) => {
 	const mac = platform === 'darwin';
 	let view;
+	// The view shows in an Apple project, and in any other once a command or a frame time needs it.
+	let shown;
+	const show = () => (shown ??= Promise.resolve(vscode.commands.executeCommand('setContext', SHOWN, true)));
 	const model = new FrameBudgetModel({ ...shape(), post: message => view?.post(message) });
 	const setRunning = label => {
 		void vscode.commands.executeCommand('setContext', RUNNING, !!label);
@@ -250,6 +257,9 @@ exports.activate = (context, platform = process.platform) => {
 		model.snapshot();
 	};
 	const sources = new Sources({ vscode, model, settings, setRunning, importTrace: (files, source) => importFiles(model, files, source) });
+	const takeLine = text => {
+		if (sources.line(text)) void show();
+	};
 	const actions = {
 		clear: () => model.clear(),
 		saveBaseline: () => saveBaseline(context, model),
@@ -270,7 +280,7 @@ exports.activate = (context, platform = process.platform) => {
 	const debugTracker = {
 		createDebugAdapterTracker: () => createTracker(text => {
 			if (!model.source) model.setSource({ label: 'Debug Session Output' });
-			sources.line(text);
+			takeLine(text);
 		}),
 	};
 	const command = (name, run) => vscode.commands.registerCommand(`${SECTION}.${name}`, run);
@@ -278,6 +288,7 @@ exports.activate = (context, platform = process.platform) => {
 		vscode.window.registerWebviewViewProvider(VIEW, view),
 		...(vscode.debug.registerDebugAdapterTrackerFactory ? DEBUG_TYPES.map(type => vscode.debug.registerDebugAdapterTrackerFactory(type, debugTracker)) : []),
 		...Object.entries(actions).filter(([name]) => name !== 'settings').map(([name, run]) => command(name, async () => {
+			await show();
 			if (['attachSimulator', 'launchOnDevice', 'recordDevice'].includes(name)) await vscode.commands.executeCommand(`${VIEW}.focus`);
 			return run();
 		})),
@@ -288,7 +299,8 @@ exports.activate = (context, platform = process.platform) => {
 		vscode.workspace.onDidGrantWorkspaceTrust?.(() => reportPatternErrors()) ?? { dispose() {} },
 		sources, view, model,
 	);
-	if (mac) void observeRuns(context, sources, model);
+	if (mac) void observeRuns(context, takeLine, model);
+	else void vscode.workspace.findFiles(PROJECTS, EXCLUDE, 1).then(files => files.length && show(), () => {});
 };
 
 exports.deactivate = () => {};

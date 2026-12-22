@@ -252,7 +252,7 @@ fn no_match_offers_to_clear_the_filters(cx: &mut TestAppContext) {
     workbench.update(cx, |workbench, cx| workbench.filter_pull_requests(|filters| filters.author = Some("nobody".into()), cx));
     settle(cx);
     assert!(numbers(&workbench, cx).is_empty() && cx.debug_bounds("pull-requests-message").is_some());
-    click("pull-requests-link", cx);
+    click(CLEAR_FILTERS, cx);
     workbench.read_with(cx, |workbench, _| assert_eq!(workbench.pull_requests.filters, Filters::default()));
     assert_eq!(numbers(&workbench, cx), [3, 2, 1]);
 }
@@ -274,7 +274,7 @@ fn signed_out_a_public_repository_lists_and_a_private_one_says_how_to_sign_in(cx
         assert!(workbench.pull_requests.list.items.is_empty());
     });
     workbench.update(cx, |workbench, _| workbench.pull_requests.connection = fake.clone());
-    click("pull-requests-link", cx);
+    click(REFRESH, cx);
     assert_eq!(numbers(&workbench, cx), [1205, 1040], "Try Again asks again");
 }
 

@@ -13,6 +13,7 @@ use gpui::{AnyElement, Bounds, ClickEvent, Context, Div, FocusHandle, KeyDownEve
 use serde_json::{Value, json};
 
 use super::Workbench;
+use super::empty_state::{EmptyAction, EmptyState};
 use super::git_actions::Form;
 use super::git_branches_view::{BranchesPane, Tree, TreeAction, TreeItem, TreeNavigation, tree};
 use super::hover::{HoverContent, HoverOptions};
@@ -35,7 +36,7 @@ mod working;
 pub(super) mod tests;
 
 pub(super) const GIT_CONTAINER: &str = "rscode.panel.git";
-const GIT_VIEW: &str = "rscode.git.log";
+pub(super) const GIT_VIEW: &str = "rscode.git.log";
 const REFRESH: &str = "rscode.git.refresh";
 pub(super) const LOG_ROW: f32 = 28.;
 pub(super) const TREE_ROW: f32 = 24.;
@@ -66,6 +67,8 @@ const OPTIONS_KEY: &str = "rscode.git.logOptions";
 
 pub(super) const TABS_BAR: &str = "git-window-tabs";
 const LOG_BAR: &str = "git-log-bar";
+/// The empty state and its action bar.
+const MESSAGE: &str = "git-window-message";
 const FILES_BAR: &str = "git-files-bar";
 const CONSOLE_BAR: &str = "git-console-bar";
 const WORKTREES_BAR: &str = "git-worktrees-bar";
@@ -1080,7 +1083,8 @@ impl Workbench {
         for tab in Tab::ALL {
             let active = self.git.tab == tab;
             let hover = self.color("toolbar.hoverBackground");
-            let accent = self.color("button.background");
+            let (border, fill) = self.island_pane_tab_colors();
+            let foreground = if active { "panelTitle.activeForeground" } else { "panelTitle.inactiveForeground" };
             let item = div()
                 .id(tab.label())
                 .debug_selector(move || format!("git-tab-{}", tab.label()))
@@ -1091,14 +1095,14 @@ impl Workbench {
                 .px(px(8.))
                 .flex()
                 .items_center()
-                .rounded(px(self.ui_radius(6.)))
+                .rounded(px(super::islands::CELL_RADIUS))
                 .border_1()
                 .border_color(gpui::transparent_black())
                 .text_size(px(13.))
-                .text_color(self.color("panelTitle.activeForeground"))
+                .text_color(self.foreground_or(foreground))
                 .cursor_pointer()
                 .map(|item| match active {
-                    true => item.bg(color_mix(accent, 0.3, self.color("panel.background"))).border_color(color_mix(accent, 0.55, self.color("panel.background"))),
+                    true => item.bg(fill).border_color(border),
                     false => item.hover(move |item| item.bg(hover)),
                 })
                 .child(tab.label())
@@ -1143,11 +1147,11 @@ impl Workbench {
             return body.child(self.git_console(cx)).into_any_element();
         }
         if !self.workspace_trust.is_trusted() {
-            let link = self.git_link(LOG_BAR, "git-manage-trust", "Manage Workspace Trust", cx, |workbench, window, cx| drop(workbench.execute_command("workbench.trust.manage", Vec::new(), window, cx)));
-            return body.child(self.git_message("Git is not available in Restricted Mode.").child(link)).into_any_element();
+            let state = EmptyState::new(MESSAGE, "workspace-untrusted", "Restricted Mode", "Trust this workspace to use Git in it.");
+            return body.child(self.empty_state(state.action(EmptyAction::command("Manage Workspace Trust", "workbench.trust.manage")), cx)).into_any_element();
         }
         if self.git.shown_root.is_none() {
-            return body.child(self.git_message("Open a folder with a Git repository to see its log.")).into_any_element();
+            return body.child(self.empty_state(self.no_repository_state(MESSAGE, "Commits, branches and worktrees show here."), cx)).into_any_element();
         }
         if self.git.tab == Tab::Worktrees {
             return body.child(self.git_worktrees(cx)).into_any_element();
@@ -1334,8 +1338,8 @@ impl Workbench {
         ];
         let search = self.git_search(GitField::Log, "Text or hash", toggles, window, cx).w(px(190.)).min_w(px(130.)).flex_shrink_1().debug_selector(|| "git-log-search".into());
         bar = bar.h(px(TOOLBAR_HEIGHT)).flex_none().flex().items_center().gap(px(2.)).px(px(4.)).child(search);
-        // The chips that do not fit are cut off; the buttons after them stay.
-        let mut chips = div().flex_1().min_w_0().overflow_hidden().flex().items_center().gap(px(2.));
+        // The chips that do not fit wrap to a line that does not show; the buttons after them stay.
+        let mut chips = div().flex_1().min_w_0().h(px(24.)).overflow_hidden().flex().flex_wrap().items_center().gap(px(2.));
         let roots = self.git_roots().len();
         for chip in [Chip::Root, Chip::Branch, Chip::User, Chip::Date, Chip::Paths].into_iter().filter(|chip| *chip != Chip::Root || roots > 1) {
             chips = chips.child(self.git_chip(chip, cx));
@@ -1567,13 +1571,13 @@ impl Workbench {
     fn git_log_rows(&self, window: &Window, cx: &mut Context<Self>) -> Div {
         let git = &self.git;
         if git.log.commits.is_empty() {
-            let text = match (&git.problem, git.query.is_none() || git.loading) {
-                (Some(problem), _) => return self.git_message(problem.clone()).child(self.git_link(LOG_BAR, "git-log-retry", "Try Again", cx, |workbench, _, cx| workbench.refresh_git_window(Reload::Log, cx))),
-                (None, true) => "Loading...",
-                _ if git.filter.narrows() => return self.git_message("No Commits Matching Filters").child(self.git_link(LOG_BAR, "git-log-clear", "Clear Filters", cx, |workbench, _, cx| workbench.clear_git_filters(cx))),
-                _ => "No Commits Yet",
+            let state = match (&git.problem, git.query.is_none() || git.loading) {
+                (Some(problem), _) => EmptyState::new(MESSAGE, "warning", "Log Not Loaded", problem.clone()).action(EmptyAction::new("git-log-retry", "Try Again", |workbench, _, cx| workbench.refresh_git_window(Reload::Log, cx))),
+                (None, true) => return self.git_message("Loading..."),
+                _ if git.filter.narrows() => EmptyState::new(MESSAGE, "filter", "No Matching Commits", "The filters hide every commit.").action(EmptyAction::new("git-log-clear", "Clear Filters", |workbench, _, cx| workbench.clear_git_filters(cx))),
+                _ => EmptyState::new(MESSAGE, "git-commit", "No Commits Yet", "The first commit of this repository will start its log."),
             };
-            return self.git_message(text);
+            return div().flex_1().min_h_0().min_w_0().flex().flex_col().child(self.empty_state(state, cx));
         }
         let focused = git.list_focus.is_focused(window);
         let notice = git.problem.clone().map(|problem| div().flex_none().px(px(10.)).py(px(4.)).text_color(self.color("errorForeground")).child(problem));

@@ -540,6 +540,9 @@ impl Workbench {
                 if !checked.is_empty() {
                     workbench.send_checkbox_states(&id, &checked);
                 }
+                // The new items can be expanded ones. The next draw would ask for their children, but a window that is
+                // not on screen does not draw.
+                workbench.fetch_missing_children(cx);
                 cx.notify();
             });
         }).shared();
