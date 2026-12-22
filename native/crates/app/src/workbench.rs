@@ -131,6 +131,7 @@ mod file_compare;
 mod file_dialogs;
 pub mod simple_file_dialog;
 mod file_participants;
+mod fields;
 mod find_options_widget;
 mod find_widget;
 mod folding_providers;
