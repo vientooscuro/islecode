@@ -72,6 +72,7 @@ const refusedSentences = {
 
 // The text of a failure that may leave the machine without the user's consent to share rows.
 function hintOf(error, message) {
+	if (error?.hint) return error.hint;
 	if (error?.safe) return message;
 	const sql = typeof error?.code === 'string' && /^[0-9A-Z]{5}$/.test(error.code) && error.code;
 	const number = Number.isInteger(error?.errno) && error.errno > 0 ? error.errno : Number.isInteger(error?.code) && error.code;

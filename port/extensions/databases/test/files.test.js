@@ -2,7 +2,7 @@
 
 const { test } = require('node:test');
 const assert = require('node:assert/strict');
-const { mkdtempSync, rmSync, writeFileSync, utimesSync, symlinkSync } = require('node:fs');
+const { mkdtempSync, rmSync, writeFileSync, utimesSync, symlinkSync, unlinkSync, renameSync, realpathSync } = require('node:fs');
 const { tmpdir } = require('node:os');
 const path = require('node:path');
 const { decode, records, delimiterOf, open, listed, share } = require('../files');
@@ -12,7 +12,7 @@ const combines = require('../combine');
 const parsed = (text, delimiter = ',') => [...records(text, delimiter)];
 
 function folder(t, files) {
-	const dir = mkdtempSync(path.join(tmpdir(), 'isle-files-'));
+	const dir = realpathSync(mkdtempSync(path.join(tmpdir(), 'isle-files-')));
 	t.after(() => rmSync(dir, { recursive: true, force: true }));
 	for (const [name, content] of Object.entries(files)) writeFileSync(path.join(dir, name), content);
 	return dir;
@@ -220,24 +220,23 @@ test('a 100 MB file loads within the time of a request and answers again from me
 	assert.ok(again < 2000, again + ' ms');
 });
 
-test('Open as Data connects the files, names the source after them and tells an agent they are SQLite', async t => {
-	const dir = folder(t, { 'sales.csv': 'a\n1\n' });
-	const registrations = new Map(), messages = [];
+// The real extension and worker; only the VS Code host is a fake.
+function editor(t, root, store, answer) {
+	const registrations = new Map(), offers = [];
 	let receive, shown;
 	const catalog = new Promise(resolve => { shown = resolve; });
 	const vscode = {
 		ViewColumn: { Active: 1 },
-		workspace: { isTrusted: true, textDocuments: [], getConfiguration: () => ({ get() {} }), onDidChangeConfiguration() {} },
+		workspace: { isTrusted: true, textDocuments: [], workspaceFolders: [{ uri: { fsPath: root } }],
+			getConfiguration: () => ({ get() {} }), onDidChangeConfiguration() {} },
 		extensions: { getExtension: () => undefined },
 		window: {
 			showErrorMessage() {},
+			async showInformationMessage(message, action) { offers.push(message); return answer && action; },
 			createWebviewPanel: () => ({
 				reveal() {}, onDidDispose() {}, dispose() {},
 				webview: {
-					postMessage(message) {
-						messages.push(message.type);
-						if (message.type === 'catalog') shown(message);
-					},
+					postMessage(message) { if (message.type === 'catalog') shown(message); },
 					onDidReceiveMessage(callback) { receive = callback; },
 				},
 			}),
@@ -250,7 +249,10 @@ test('Open as Data connects the files, names the source after them and tells an 
 		},
 	};
 	const extensionPath = path.resolve(__dirname, '..');
-	const context = { extensionPath, subscriptions: [], workspaceState: { get: () => [], async update() {} } };
+	const context = { extensionPath, subscriptions: [], workspaceState: {
+		get: (key, fallback) => store.get(key) ?? fallback,
+		async update(key, value) { store.set(key, JSON.parse(JSON.stringify(value))); },
+	} };
 	const module = { exports: {} };
 	require('node:vm').runInNewContext(require('node:fs').readFileSync(path.join(extensionPath, 'extension.js'), 'utf8'), {
 		module, __dirname: extensionPath, setTimeout, clearTimeout, process: { env: {} },
@@ -258,15 +260,108 @@ test('Open as Data connects the files, names the source after them and tells an 
 	});
 	module.exports.activate(context);
 	t.after(() => context.subscriptions.forEach(item => item?.dispose?.()));
-	registrations.get('rscode.databases.openData')({ scheme: 'file', fsPath: path.join(dir, 'sales.csv') });
-	while (!receive) await new Promise(setImmediate);
-	await receive({ type: 'ready' });
-	const message = await catalog;
+	const agent = async request => JSON.parse(JSON.stringify(await registrations.get('_isle.databases.agent')(request)));
+	return {
+		agent, offers, catalog,
+		async openData(file) {
+			registrations.get('rscode.databases.openData')({ scheme: 'file', fsPath: file });
+			while (!receive) await new Promise(setImmediate);
+			await receive({ type: 'ready' });
+			return catalog;
+		},
+	};
+}
+
+test('Open as Data names the source after the files, tells an agent it is SQLite and offers to save it once', async t => {
+	const dir = folder(t, { 'sales.csv': 'a\n1\n' });
+	const file = path.join(dir, 'sales.csv'), store = new Map();
+	const first = editor(t, dir, store, true);
+	const message = await first.openData(file);
 	assert.equal(message.engine, 'files');
 	assert.deepEqual(JSON.parse(JSON.stringify(message.items)), [{ name: 'sales', kind: 'Table' }]);
-	const { sources } = await registrations.get('_isle.databases.agent')({ type: 'sources' });
+	const { sources } = await first.agent({ type: 'sources' });
 	assert.equal(sources.length, 1);
 	assert.equal(sources[0].name + ' ' + sources[0].engine, 'sales.csv sqlite');
-	const reply = await registrations.get('_isle.databases.agent')({ type: 'query', source: sources[0].id, text: 'select a from sales', limit: 5 });
+	const reply = await first.agent({ type: 'query', source: sources[0].id, text: 'select a from sales', limit: 5 });
 	assert.equal(reply.rows[0][0], '1', reply.error);
+	while (!store.get('connections')) await new Promise(setImmediate);
+	assert.equal(first.offers.length, 1);
+	assert.deepEqual(store.get('connections').map(p => p.paths), [['sales.csv']]);
+
+	// The project moved: the saved source is found and connects again.
+	const moved = folder(t, { 'sales.csv': 'a\n2\n' });
+	const second = editor(t, moved, store, true);
+	const { saved } = await second.agent({ type: 'sources' });
+	assert.equal(saved[0].name + ' ' + saved[0].engine, 'sales.csv sqlite');
+	const { source } = await second.agent({ type: 'connect', saved: saved[0].id });
+	assert.equal((await second.agent({ type: 'query', source: source.id, text: 'select a from sales', limit: 5 })).rows[0][0], '2');
+	assert.equal(second.offers.length, 0);
+});
+
+test('a dismissed offer is not repeated, and a file outside the project keeps its whole path', async t => {
+	const dir = folder(t, { 'sales.csv': 'a\n1\n' }), elsewhere = folder(t, {});
+	const file = path.join(dir, 'sales.csv'), store = new Map();
+	const first = editor(t, elsewhere, store, false);
+	await first.openData(file);
+	while (!first.offers.length) await new Promise(setImmediate);
+	assert.equal(store.get('connections'), undefined);
+	const second = editor(t, elsewhere, store, true);
+	await second.openData(file);
+	await second.agent({ type: 'sources' });
+	await new Promise(resolve => setTimeout(resolve, 50));
+	assert.equal(second.offers.length, 0);
+});
+
+test('a load error reaches the user whole and a provider without the file or its content', async t => {
+	const dir = folder(t, { 'payroll.json': '[{"a":1}]' });
+	const file = path.join(dir, 'payroll.json');
+	const agent = agentHosts.create({ profile: profile([file]), display: r => r });
+	t.after(() => agent.close());
+	const ask = request => agent.handle({ agentId: 1, request });
+	writeFileSync(file, '[{"a": secret}]');
+	for (const request of [{ type: 'rows', text: 'select a from payroll' }, { type: 'describe', items: [{ name: 'payroll' }] },
+		{ type: 'query', text: 'select a from payroll', limit: 1 }]) {
+		const reply = await ask(request);
+		assert.equal(reply.error, 'payroll.json: the file is not valid JSON.');
+		assert.equal(reply.hint, 'The files could not be loaded.');
+	}
+});
+
+test('a file or folder swapped for a link between loads is not followed', async t => {
+	const outside = folder(t, { 'secret.csv': 'a\nsecret\n' });
+	const dir = folder(t, { 'one.csv': 'a\n1\n', 'two.csv': 'a\n2\n' });
+	const file = path.join(dir, 'one.csv');
+	const single = share(profile([file])), both = share(profile([dir]));
+	t.after(() => (single.close(), both.close()));
+	const ask = source => source.query({ text: 'select a from one', limit: 5 });
+	await ask(single);
+	await ask(both);
+	unlinkSync(file);
+	symlinkSync(path.join(outside, 'secret.csv'), file);
+	await assert.rejects(ask(single), /is now a link/);
+	await assert.rejects(ask(both), /no such table: one/);
+	assert.deepEqual(await both.catalog(), [{ name: 'two', kind: 'Table' }]);
+	// The folder above the file is replaced by a link to another one.
+	const moved = path.join(outside, 'moved');
+	renameSync(dir, moved);
+	symlinkSync(moved, dir);
+	await assert.rejects(both.catalog(), /is now a link/);
+});
+
+test('a request after a cancelled slow one gets its own reply', async t => {
+	const dir = folder(t, { 'n.csv': 'a\n1\n' });
+	const login = profile([dir]);
+	const panel = share(login), agent = share(login);
+	t.after(() => (panel.close(), agent.close()));
+	await agent.catalog();
+	for (const delay of [0, 1, 5, 200]) {
+		const slow = agent.query({ text: 'with recursive c(x) as (select 1 union all select x + 1 from c limit ' + (delay === 200 ? -1 : 300000) + ') select count(*) as private from c', limit: 1 });
+		const next = panel.query({ text: "select 'public' as mine from n", limit: 1 });
+		await new Promise(resolve => setTimeout(resolve, delay));
+		agent.cancel();
+		const [first, second] = await Promise.allSettled([slow, next]);
+		if (first.status === 'rejected') assert.match(first.reason.message, /Cancelled/);
+		assert.deepEqual(second.value?.rows, [['public']], second.reason?.message);
+		assert.equal(second.value.columns[0].name, 'mine');
+	}
 });

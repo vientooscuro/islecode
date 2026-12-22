@@ -5,7 +5,7 @@
 // and it stays for the session so that a file is loaded once.
 
 const { spawn } = require('node:child_process');
-const { statSync, readdirSync, readFileSync } = require('node:fs');
+const { lstatSync, fstatSync, realpathSync, readdirSync, openSync, readSync, closeSync, constants } = require('node:fs');
 const { Worker } = require('node:worker_threads');
 const path = require('node:path');
 const { own } = require('./shared');
@@ -380,21 +380,34 @@ function loadJson(db, table, data, name) {
 	return data.length;
 }
 
+// The paths were resolved when the person picked them. One that is a link now, or lies behind one,
+// would read something else.
+function entryOf(entry) {
+	let stat, real;
+	try {
+		stat = lstatSync(entry);
+		real = stat.isSymbolicLink() ? undefined : realpathSync(entry);
+	} catch { throw own(path.basename(entry) + ' no longer exists.'); }
+	if (real !== entry) throw own(path.basename(entry) + ' is now a link or leads elsewhere. Open it as data again.');
+	return stat;
+}
+
+const stamped = (file, { size, mtimeMs, dev, ino }) => ({ file, size, mtimeMs, dev, ino });
+
 // The files of a source with what tells that one of them changed. A folder gives its own files,
 // not those of folders inside it, and no links, which could lead anywhere.
 function listed(paths) {
 	const files = [];
 	for (const entry of paths) {
-		let stat;
-		try { stat = statSync(entry); } catch { throw own(path.basename(entry) + ' no longer exists.'); }
+		const stat = entryOf(entry);
 		if (stat.isDirectory()) {
 			for (const child of readdirSync(entry, { withFileTypes: true }).sort((a, b) => a.name.localeCompare(b.name))) {
-				if (!child.isFile() || !extension.test(child.name) || child.name.startsWith('.')) continue;
+				if (!extension.test(child.name) || child.name.startsWith('.')) continue;
 				const file = path.join(entry, child.name);
-				const { size, mtimeMs } = statSync(file);
-				files.push({ file, size, mtimeMs });
+				const found = lstatSync(file);
+				if (found.isFile()) files.push(stamped(file, found));
 			}
-		} else if (stat.isFile()) files.push({ file: entry, size: stat.size, mtimeMs: stat.mtimeMs });
+		} else if (stat.isFile()) files.push(stamped(entry, stat));
 		else throw own(path.basename(entry) + ' is not a file.');
 		if (files.length > limits.files) throw own('A source reads up to ' + limits.files + ' files.');
 	}
@@ -404,6 +417,26 @@ function listed(paths) {
 		throw own('The files are ' + Math.ceil(bytes / (1 << 20)) + ' MB. A source reads up to ' + (limits.bytes >> 20) + ' MB.');
 	}
 	return files;
+}
+
+// Reads the very file that was listed: one swapped since then is refused, a pipe cannot block,
+// and one that grows is read no further than its listed size.
+function content({ file, size, dev, ino }) {
+	const name = path.basename(file);
+	let descriptor;
+	try {
+		descriptor = openSync(file, constants.O_RDONLY | (constants.O_NOFOLLOW ?? 0) | (constants.O_NONBLOCK ?? 0));
+		const stat = fstatSync(descriptor);
+		if (!stat.isFile() || stat.dev !== dev || stat.ino !== ino) throw Error();
+		const buffer = Buffer.allocUnsafe(Math.min(size, stat.size));
+		let length = 0;
+		for (let read; length < buffer.length && (read = readSync(descriptor, buffer, length, buffer.length - length, null)); length += read);
+		return buffer.subarray(0, length);
+	} catch {
+		throw own(name + ' could not be read.');
+	} finally {
+		if (descriptor !== undefined) closeSync(descriptor);
+	}
 }
 
 function tableNames(files) {
@@ -422,10 +455,11 @@ function open(files) {
 	db.exec('begin');
 	const names = tableNames(files);
 	let room = limits.rows;
-	files.forEach(({ file }, i) => {
+	files.forEach((source, i) => {
+		const { file } = source;
 		const name = path.basename(file), table = names[i], type = extension.exec(file)?.[1].toLowerCase();
 		let text;
-		try { text = decode(readFileSync(file)); } catch { throw own(name + ' could not be read.'); }
+		try { text = decode(content(source)); } catch (error) { throw error.safe ? error : own(name + ' could not be decoded.'); }
 		let rows = 0;
 		if (type === 'json' || type === 'ndjson' || type === 'jsonl') {
 			// A .json file can hold one object per line.
@@ -468,7 +502,14 @@ function serve() {
 				throw own('Files are read only. ' + error.message);
 			}
 		}
-		const { db, names } = current(paths);
+		let loaded;
+		try {
+			loaded = current(paths);
+		} catch (error) {
+			// A load error names a file, which a provider must not learn when rows are private.
+			throw Object.assign(error, { hint: 'The files could not be loaded.' });
+		}
+		const { db, names } = loaded;
 		if (method === 'catalog') return [...names].sort((a, b) => a.localeCompare(b)).map(name => ({ name, kind: 'Table' }));
 		return sqliteReader(db)[method](argument);
 	}
@@ -481,10 +522,10 @@ function serve() {
 		try {
 			reply = { result: run(request) };
 		} catch (error) {
-			reply = { error: String(error.message).slice(0, 1000), safe: error.safe };
+			reply = { error: String(error.message).slice(0, 1000), safe: error.safe, hint: error.hint };
 		}
 		watchdog.postMessage(0);
-		process.stdout.write(JSON.stringify(reply) + '\n');
+		process.stdout.write(JSON.stringify({ id: request.id, ...reply }) + '\n');
 	};
 	process.stdin.setEncoding('utf8').on('data', chunk => {
 		let from = 0, end;
@@ -502,14 +543,32 @@ function serve() {
 // The worker's side. One process serves the panel and the agent, one request at a time, so the
 // files are in memory once. A cancel kills it only while it runs the canceller's own request.
 function connect({ id, paths }) {
-	let child, running, clients = 0, queue = Promise.resolve();
+	let child, running, clients = 0, asked = 0, queue = Promise.resolve();
+
+	// A killed process is heard no more: a reply already on its way must not reach the next request.
+	function kill() {
+		if (!child) return;
+		child.stdout.removeAllListeners('data');
+		child.stdout.destroy();
+		child.removeAllListeners('close');
+		child.kill('SIGKILL');
+		child = undefined;
+	}
+
+	// The running request, if this process was asked it.
+	function answered(process_, id) {
+		const task = running;
+		if (!task || task.process !== process_ || (id !== undefined && task.id !== id)) return;
+		running = undefined;
+		return task;
+	}
 
 	function start() {
 		const process_ = child = spawn(process.execPath, [__filename, '--files'], { stdio: ['pipe', 'pipe', 'ignore'] });
 		let parts = [];
 		const fail = () => {
 			if (child === process_) child = undefined;
-			if (running?.process === process_) running.reject(own(running.killed ? 'Cancelled.' : 'The files could not be loaded.'));
+			answered(process_)?.reject(own('The files could not be loaded.'));
 		};
 		process_.on('error', fail).on('close', fail);
 		process_.stdin.on('error', () => {});
@@ -520,8 +579,10 @@ function connect({ id, paths }) {
 			const line = parts.join('');
 			parts = [];
 			const reply = JSON.parse(line);
-			if (reply.error) running?.reject(Object.assign(Error(reply.error), { safe: reply.safe }));
-			else running?.resolve(reply.result);
+			const task = answered(process_, reply.id ?? null);
+			if (!task) return;
+			if (reply.error) task.reject(Object.assign(Error(reply.error), { safe: reply.safe, hint: reply.hint }));
+			else task.resolve(reply.result);
 		});
 	}
 
@@ -530,14 +591,14 @@ function connect({ id, paths }) {
 		let closed;
 		clients++;
 		const call = (method, argument) => {
-			const task = {};
+			const task = { id: ++asked };
 			mine.add(task);
 			const result = queue.then(() => new Promise((resolve, reject) => {
 				if (task.killed) return reject(own('Cancelled.'));
 				if (!child) start();
 				Object.assign(task, { resolve, reject, process: child });
 				running = task;
-				child.stdin.write(JSON.stringify({ paths, method, argument }) + '\n');
+				child.stdin.write(JSON.stringify({ id: task.id, paths, method, argument }) + '\n');
 			})).finally(() => {
 				mine.delete(task);
 				if (running === task) running = undefined;
@@ -549,8 +610,8 @@ function connect({ id, paths }) {
 			for (const task of mine) {
 				task.killed = true;
 				if (running === task) {
-					child?.kill('SIGKILL');
-					child = undefined;
+					running = undefined;
+					kill();
 					task.reject(own('Cancelled.'));
 				}
 			}
@@ -566,8 +627,7 @@ function connect({ id, paths }) {
 				if (closed) return;
 				closed = true;
 				if (--clients) return;
-				child?.kill('SIGKILL');
-				child = undefined;
+				kill();
 				sources.delete(id);
 			},
 		};
