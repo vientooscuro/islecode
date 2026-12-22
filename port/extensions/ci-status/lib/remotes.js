@@ -31,7 +31,7 @@ function parseRemoteUrl(url, hosts = [GITHUB]) {
 	if (!hosts.map(item => item.toLowerCase()).includes(host)) {
 		return undefined;
 	}
-	const parts = path.replace(/\/+$/, '').replace(/\.git$/, '').split('/');
+	const parts = path.replace(/(?<!\/)\/+$/, '').replace(/\.git$/, '').split('/');
 	const segment = /^[A-Za-z0-9._-]+$/;
 	if (parts.length !== 2 || !parts.every(part => segment.test(part) && part !== '.' && part !== '..')) {
 		return undefined;

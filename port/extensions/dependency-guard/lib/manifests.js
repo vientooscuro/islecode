@@ -268,22 +268,32 @@ function goMod(text) {
 }
 
 /** The identity SwiftPM derives from a repository URL. */
-const swiftIdentity = url => url.replace(/[/\\]+$/, '').split(/[/\\:]/).pop().replace(/\.git$/i, '').toLowerCase();
+const swiftIdentity = url => url.replace(/(?<![/\\])[/\\]+$/, '').split(/[/\\:]/).pop().replace(/\.git$/i, '').toLowerCase();
 
 function packageSwift(text) {
 	const out = [];
 	// Comments are blanked so their offsets and lines stay.
 	const code = text.replace(/\/\*[\s\S]*?\*\/|(^|[^:])\/\/.*$/gm, match => match.replace(/[^\n]/g, ' '));
+	let counted = 0;
+	let line = 0;
+	let depth = 0;
 	for (const match of code.matchAll(/\.package\s*\(/g)) {
+		if (depth) {
+			// The one before is never closed.
+			break;
+		}
 		let end = match.index + match[0].length;
-		for (let depth = 1; end < code.length && depth; end++) {
+		for (depth = 1; end < code.length && depth; end++) {
 			depth += code[end] === '(' ? 1 : code[end] === ')' ? -1 : 0;
 		}
 		const call = code.slice(match.index, end);
 		const url = /\burl:\s*"([^"]*)"/.exec(call)?.[1];
 		const local = /\bpath:\s*"([^"]*)"/.exec(call)?.[1];
 		const id = /\bid:\s*"([^"]*)"/.exec(call)?.[1];
-		const line = code.slice(0, match.index).split('\n').length - 1;
+		for (let at = code.indexOf('\n', counted); at >= 0 && at < match.index; at = code.indexOf('\n', at + 1)) {
+			line++;
+			counted = at + 1;
+		}
 		const version = /"(\d[\w.+-]*)"/.exec(call.replace(/\b(url|path|id|name):\s*"[^"]*"/g, ''))?.[1] ?? '';
 		const moving = /\bbranch\b/.test(call) ? 'branch' : /\brevision\b/.test(call) ? 'revision' : undefined;
 		const exact = /\bexact\b/.test(call);

@@ -30,12 +30,12 @@ function endpoint(config, unique) {
 		try {
 			if (!secrets.isAmbiguousUrl(config.url)) {
 				const url = new URL(config.url);
-				return `url ${url.protocol}//${url.host}${url.pathname.replace(/\/+$/, '')}${url.search}`;
+				return `url ${url.protocol}//${url.host}${url.pathname.replace(/(?<!\/)\/+$/, '')}${url.search}`;
 			}
 		} catch {
 			// A variable stands where the parser wants an address.
 			if (config.url.includes('${')) {
-				return `url ${config.url.replace(/\/+$/, '')}`;
+				return `url ${config.url.replace(/(?<!\/)\/+$/, '')}`;
 			}
 		}
 		return `no ${unique}`;
@@ -69,7 +69,7 @@ function merge(entries) {
 			const agents = [...new Set(group.map(entry => entry.source.agent))];
 			const effective = agents.map(agent => group.find(entry => entry.source.agent === agent));
 			// A trailing slash is not worth a warning.
-			const different = new Set(effective.map(({ config }) => JSON.stringify(canonical({ ...config, url: config.url?.replace(/\/+$/, '') })))).size > 1;
+			const different = new Set(effective.map(({ config }) => JSON.stringify(canonical({ ...config, url: config.url?.replace(/(?<!\/)\/+$/, '') })))).size > 1;
 			return { id: group.map(entry => `${entry.source.id}/${entry.name}`).join('+'), name: names[0], names, entries: group, agents, effective, different };
 		})
 		.sort((a, b) => a.name.localeCompare(b.name));

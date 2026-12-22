@@ -20,7 +20,8 @@ function placeholders(text) {
 		if (close < 0) {
 			return found;
 		}
-		const open = text.lastIndexOf('{{', close - 2);
+		// Only what is new is searched: a run of closing braces has no opening one before it.
+		const open = from + text.slice(from, close).lastIndexOf('{{');
 		if (open >= from) {
 			found.push({ start: open, end: close + 2, expression: text.slice(open + 2, close).trim() });
 		}

@@ -33,13 +33,36 @@ function frontmatter(lines) {
 
 const SHELL = new Set(['sh', 'bash', 'shell', 'zsh', 'console', 'shellsession']);
 
+// A run of backticks opens a span that the next run of the same length closes.
 function spansOf(line) {
+	const runs = [...line.matchAll(/`+/g)].map(match => ({ at: match.index, size: match[0].length }));
+	const next = new Map();
+	const closing = new Array(runs.length);
+	for (let i = runs.length - 1; i >= 0; i--) {
+		closing[i] = next.get(runs[i].size);
+		next.set(runs[i].size, i);
+	}
 	const spans = [];
-	for (const match of line.matchAll(/(`+)(.+?)(?<!`)\1(?!`)/g)) {
-		const start = match.index + match[1].length;
-		spans.push({ start, end: start + match[2].length, text: match[2] });
+	for (let i = 0; i < runs.length; i++) {
+		if (closing[i] !== undefined) {
+			const start = runs[i].at + runs[i].size;
+			const end = runs[closing[i]].at;
+			spans.push({ start, end, text: line.slice(start, end) });
+			i = closing[i];
+		}
 	}
 	return spans;
+}
+
+/** The line with the text of the spans, which are in order, as spaces. */
+function blank(line, spans) {
+	const parts = [];
+	let at = 0;
+	for (const { start, end } of spans) {
+		parts.push(line.slice(at, start), ' '.repeat(end - start));
+		at = end;
+	}
+	return parts.join('') + line.slice(at);
 }
 
 function parse(text) {
@@ -91,14 +114,14 @@ function parse(text) {
 		}
 		const code = spansOf(line);
 		spans.push(...code.map(span => ({ ...span, line: i, heading })));
-		const bare = code.reduce((rest, span) => rest.slice(0, span.start) + ' '.repeat(span.end - span.start) + rest.slice(span.end), line);
+		const bare = blank(line, code);
 		prose.push({ line: i, text: line });
 		for (const match of bare.matchAll(/\]\(\s*<?([^()<>\s]+)>?(?:\s+"[^"]*")?\s*\)/g)) {
 			const start = match.index + match[0].indexOf(match[1]);
 			links.push({ line: i, start, end: start + match[1].length, text: match[1], heading });
 		}
 		for (const match of bare.matchAll(/(^|[\s(])@((?:~\/|\.{0,2}\/)?[\w.-][^\s)\]`'",;:]*)/g)) {
-			const spec = match[2].replace(/\.+$/, '');
+			const spec = match[2].replace(/(?<!\.)\.+$/, '');
 			const start = match.index + match[1].length;
 			imports.push({ line: i, start, end: start + spec.length + 1, spec });
 		}

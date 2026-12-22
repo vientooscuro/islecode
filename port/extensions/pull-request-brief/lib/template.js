@@ -111,7 +111,7 @@ function headings(lines) {
  * is changed or removed. Returns the text and the keys that found a heading.
  */
 function fill(template, blocks) {
-	const lines = template.replace(/\r\n/g, '\n').replace(/\n+$/, '').split('\n');
+	const lines = template.replace(/\r\n/g, '\n').replace(/(?<!\n)\n+$/, '').split('\n');
 	const all = headings(lines);
 	const used = new Set();
 	const inserts = [];

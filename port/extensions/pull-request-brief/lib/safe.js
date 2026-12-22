@@ -3,7 +3,7 @@
 
 const MAX = 300;
 const HIDDEN = '[redacted]';
-const TOKENS = /AKIA[0-9A-Z]{16}|-----BEGIN [A-Z ]*PRIVATE KEY[^\n]*|\bgh[pousr]_[A-Za-z0-9]{20,}|\bgithub_pat_[A-Za-z0-9_]{40,}|\bsk-[A-Za-z0-9_-]{20,}|\bxox[abprs]-[A-Za-z0-9-]{10,}|\bAIza[0-9A-Za-z_-]{35}|\beyJ[A-Za-z0-9_-]{10,}\.[A-Za-z0-9_-]{10,}\.[A-Za-z0-9_-]{10,}|\bglpat-[A-Za-z0-9_-]{20,}|\bnpm_[A-Za-z0-9]{30,}/g;
+const TOKENS = /AKIA[0-9A-Z]{16}|-----BEGIN [A-Z ]{0,40}PRIVATE KEY[^\n]*|\bgh[pousr]_[A-Za-z0-9]{20,}|\bgithub_pat_[A-Za-z0-9_]{40,}|\bsk-[A-Za-z0-9_-]{20,}|\bxox[abprs]-[A-Za-z0-9-]{10,}|\bAIza[0-9A-Za-z_-]{35}|\beyJ[A-Za-z0-9_-]{10,}\.[A-Za-z0-9_-]{10,}\.[A-Za-z0-9_-]{10,}|\bglpat-[A-Za-z0-9_-]{20,}|\bnpm_[A-Za-z0-9]{30,}/g;
 const URL_USER = /(\b[a-z][a-z0-9+.-]{1,20}:\/\/)[^\s/@]{1,200}@/gi;
 const ASSIGNED = /((?:secret|passw(?:or)?d|token|api[_-]?key|access[_-]?key|client[_-]?secret|authorization)["']?\s{0,3}(?:=|:)\s{0,3}(?:bearer\s{1,3}|basic\s{1,3})?["']?)[^\s"'&,;]{6,200}/gi;
 

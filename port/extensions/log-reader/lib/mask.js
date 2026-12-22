@@ -25,12 +25,12 @@ function maskEvent(event) {
 	let inKey = false;
 	const lines = list =>
 		list.map(line => {
-			if (/BEGIN [A-Z ]*PRIVATE KEY/.test(line)) {
-				inKey = !/END [A-Z ]*PRIVATE KEY/.test(line);
+			if (/BEGIN [A-Z ]{0,40}PRIVATE KEY/.test(line)) {
+				inKey = !/END [A-Z ]{0,40}PRIVATE KEY/.test(line);
 				return '***';
 			}
 			if (inKey) {
-				inKey = !/END [A-Z ]*PRIVATE KEY/.test(line);
+				inKey = !/END [A-Z ]{0,40}PRIVATE KEY/.test(line);
 				return '***';
 			}
 			return maskText(line);

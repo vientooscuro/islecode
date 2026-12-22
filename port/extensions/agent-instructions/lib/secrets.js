@@ -8,7 +8,7 @@ const PATTERNS = [
 	['a Google API key', /\bAIza[0-9A-Za-z_-]{35}\b/],
 	['a private key', /-----BEGIN (RSA |EC |OPENSSH |DSA )?PRIVATE KEY-----/],
 	['a signed token', /\beyJ[A-Za-z0-9_-]{15,}\.eyJ[A-Za-z0-9_-]{15,}\.[A-Za-z0-9_-]{20,}\b/],
-	['a password in a URL', /\b[a-z][a-z0-9+.-]*:\/\/[^\s/:@'"`<>{}$]+:(?!password@|pass@|secret@|\*)[^\s/@'"`<>{}$*]{6,}@(?!localhost|127\.|example)/i],
+	['a password in a URL', /\b[a-z][a-z0-9+.-]{0,30}:\/\/[^\s/:@'"`<>{}$]+:(?!password@|pass@|secret@|\*)[^\s/@'"`<>{}$*]{6,}@(?!localhost|127\.|example)/i],
 ];
 
 const FAKE = /x{6,}|\.\.\.|…|example|dummy|placeholder|0{8,}|1234567/i;

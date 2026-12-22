@@ -169,7 +169,7 @@ function yarnLock(text) {
 
 /** JSON with trailing commas, as bun.lock is. */
 function parseLoose(text) {
-	return JSON.parse(text.replace(/("(?:\\.|[^"\\])*")|,(?=\s*[\]}])|\/\/[^\n]*/g, (match, string) => string ?? ''));
+	return JSON.parse(text.replace(/("(?:\\.|[^"\\])*"?)|,(?=\s*[\]}])|\/\/[^\n]*/g, (match, string) => string ?? ''));
 }
 
 function bunLock(text) {

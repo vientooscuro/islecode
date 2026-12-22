@@ -55,6 +55,9 @@ const SERVERS = /^(nginx|httpd|caddy|traefik|ollama|esbuild|air|nodemon|tsx|ts-n
  * `parent` is the parent's command line: `cargo run` and `go run` listen in a child.
  */
 function describe(command, parent = '', fallback = '') {
+	// A name is at the start; the patterns are quadratic on a line made to be long.
+	command = command.slice(0, 4000);
+	parent = parent.slice(0, 4000);
 	const program = programOf(command, fallback);
 	// A bundle path gives no clean end to the executable's name: the first word is tried too.
 	const database = DATABASES.find(([pattern]) => pattern.test(program.split(' ')[0]));
