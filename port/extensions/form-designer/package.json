@@ -1,0 +1,168 @@
+{
+	"name": "form-designer",
+	"displayName": "Form Designer",
+	"description": "A visual editor for the forms of C++Builder, Qt, JavaFX, Swing, Windows Forms and Avalonia: canvas, palette, properties and events, linked to the code.",
+	"version": "1.0.0",
+	"publisher": "rscode",
+	"license": "LicenseRef-IsleCode-1.1",
+	"homepage": "https://github.com/vientooscuro",
+	"engines": {
+		"vscode": "^1.148.0"
+	},
+	"categories": [
+		"Other"
+	],
+	"main": "./extension.js",
+	"activationEvents": [
+		"onCustomEditor:rscode.formDesigner",
+		"onCustomEditor:rscode.formDesigner.text",
+		"onCommand:rscode.formDesigner.open",
+		"onCommand:rscode.formDesigner.newForm"
+	],
+	"capabilities": {
+		"untrustedWorkspaces": {
+			"supported": true
+		}
+	},
+	"contributes": {
+		"configuration": {
+			"title": "Form Designer",
+			"properties": {
+				"rscode.formDesigner.standIns": {
+					"type": "object",
+					"default": {},
+					"scope": "application",
+					"additionalProperties": {
+						"type": "string",
+						"enum": [
+							"button",
+							"label",
+							"link",
+							"edit",
+							"memo",
+							"checkbox",
+							"radio",
+							"switch",
+							"combo",
+							"listbox",
+							"group",
+							"panel",
+							"tabs",
+							"image",
+							"progress",
+							"slider",
+							"scrollbar",
+							"grid",
+							"tree",
+							"menubar",
+							"toolbar",
+							"statusbar",
+							"splitter",
+							"date",
+							"spin",
+							"shape",
+							"line",
+							"web",
+							"chart",
+							"calendar",
+							"spacer"
+						]
+					},
+					"markdownDescription": "How the designer draws components of other vendors, by class name: `{ \"TcxButton\": \"button\" }`. The form keeps the real component."
+				}
+			}
+		},
+		"customEditors": [
+			{
+				"viewType": "rscode.formDesigner",
+				"displayName": "Form Designer",
+				"selector": [
+					{
+						"filenamePattern": "*.dfm"
+					},
+					{
+						"filenamePattern": "*.fmx"
+					},
+					{
+						"filenamePattern": "*.ui"
+					},
+					{
+						"filenamePattern": "*.fxml"
+					},
+					{
+						"filenamePattern": "*.form"
+					}
+				],
+				"priority": "default"
+			},
+			{
+				"viewType": "rscode.formDesigner.text",
+				"displayName": "Form Designer",
+				"selector": [
+					{
+						"filenamePattern": "*.axaml"
+					},
+					{
+						"filenamePattern": "*.Designer.cs"
+					}
+				],
+				"priority": "option"
+			}
+		],
+		"commands": [
+			{
+				"command": "rscode.formDesigner.reopenAsText",
+				"title": "Reopen as Text",
+				"category": "Form Designer",
+				"icon": "$(file-code)"
+			},
+			{
+				"command": "rscode.formDesigner.open",
+				"title": "Open Form Designer",
+				"category": "Form Designer",
+				"icon": "$(preview)"
+			},
+			{
+				"command": "rscode.formDesigner.newForm",
+				"title": "New Form...",
+				"category": "Form Designer"
+			}
+		],
+		"menus": {
+			"editor/title": [
+				{
+					"command": "rscode.formDesigner.reopenAsText",
+					"when": "activeCustomEditorId == rscode.formDesigner || activeCustomEditorId == rscode.formDesigner.text",
+					"group": "navigation"
+				},
+				{
+					"command": "rscode.formDesigner.open",
+					"when": "resourceFilename =~ /\\.(designer\\.cs|axaml)$/i && activeCustomEditorId != rscode.formDesigner && activeCustomEditorId != rscode.formDesigner.text",
+					"group": "navigation"
+				}
+			],
+			"commandPalette": [
+				{
+					"command": "rscode.formDesigner.reopenAsText",
+					"when": "activeCustomEditorId == rscode.formDesigner || activeCustomEditorId == rscode.formDesigner.text"
+				},
+				{
+					"command": "rscode.formDesigner.newForm",
+					"when": "workspaceFolderCount > 0"
+				}
+			],
+			"explorer/context": [
+				{
+					"command": "rscode.formDesigner.open",
+					"when": "resourceFilename =~ /\\.(designer\\.cs|axaml)$/i",
+					"group": "navigation@30"
+				},
+				{
+					"command": "rscode.formDesigner.newForm",
+					"when": "explorerResourceIsFolder && workspaceFolderCount > 0",
+					"group": "2_workspace@22"
+				}
+			]
+		}
+	}
+}
