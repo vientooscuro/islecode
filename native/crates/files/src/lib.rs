@@ -314,8 +314,14 @@ pub fn read_file_cancellable(fs: &mut impl FileSystem, resource: &Resource, canc
 
 /// `FileService.writeFile`: refuses a folder or a read-only file, creates the missing parent folders, then writes.
 pub fn write_file(fs: &mut impl FileSystem, resource: &Resource, content: &[u8]) -> Result<()> {
+    prepare_write(fs, resource)?;
+    fs.write_file(resource, content, true, true).map_err(|error| write_error(resource, error))
+}
+
+/// `write_file` up to the provider's own write, for a caller that does not wait for that one.
+pub fn prepare_write(fs: &mut impl FileSystem, resource: &Resource) -> Result<()> {
     with_write_provider(fs, resource)?;
-    let write = (|| {
+    let prepare = (|| {
         let existing = fs.stat(resource).ok();
         if let Some(stat) = &existing {
             if stat.file_type & DIRECTORY != 0 {
@@ -326,9 +332,13 @@ pub fn write_file(fs: &mut impl FileSystem, resource: &Resource, content: &[u8])
         if existing.is_none() {
             mkdirp(fs, &resource.dirname())?;
         }
-        fs.write_file(resource, content, true, true)
+        Ok(())
     })();
-    write.map_err(|error| operation_error(operation_result(&error), format!("Unable to write file '{}' ({error})", resource.for_error())))
+    prepare.map_err(|error| write_error(resource, error))
+}
+
+pub fn write_error(resource: &Resource, error: FileError) -> FileError {
+    operation_error(operation_result(&error), format!("Unable to write file '{}' ({error})", resource.for_error()))
 }
 
 /// `FileService.createFolder`.

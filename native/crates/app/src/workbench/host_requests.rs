@@ -432,16 +432,20 @@ impl Workbench {
             Some(model) if !model.is_dirty() => return Ok(json!(true)),
             Some(_) => self.run_save_participants(scheme, path, SaveReason::Explicit, super::text_input::SavePhase::All, cx),
         }
-        Ok(json!(self.editors.model(scheme, path).expect("participants keep the model").saved_bytes()))
+        let model = self.editors.model(scheme, path).expect("participants keep the model");
+        self.text_files.provider_saves.insert((scheme.to_owned(), path.clone()), model.alternative_version_id());
+        Ok(json!(model.saved_bytes()))
     }
 
-    /// Second half: the provider wrote the bytes, so the model is clean.
+    /// Second half: the provider wrote the bytes, so the model is clean up to the version they were taken from.
     pub(crate) fn provider_saved(&mut self, uri: &Value, cx: &mut Context<Self>) -> HostResult {
         let (scheme, ref path) = uri_parts(uri)?;
+        let version = self.text_files.provider_saves.remove(&(scheme.to_owned(), path.clone()));
         let Some(model) = self.editors.model_mut(scheme, path) else { return Ok(json!(false)) };
-        model.mark_saved();
+        let version = version.unwrap_or_else(|| model.alternative_version_id());
+        model.mark_saved_at(version);
         let model = self.editors.model(scheme, path).expect("just saved");
-        self.host.send_saved(&self.editors, model, true);
+        self.host.send_saved(&self.editors, model, !model.is_dirty());
         cx.notify();
         Ok(json!(true))
     }

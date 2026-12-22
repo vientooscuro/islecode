@@ -496,3 +496,62 @@ fn a_folder_registers_its_backups_by_its_uri(cx: &mut TestAppContext) {
     assert_eq!(home, user_data.join("Backups").join(exthost::session::workspace_id(&config::workspace::Workspace::open_uri(vfs))));
     std::fs::remove_dir_all(&dir).unwrap();
 }
+
+/// The code of an Ozma server, as an extension's file system provider gives it: clean when opened, never auto saved,
+/// reverted to the provider's text, and kept over a quit also while its provider is gone.
+#[gpui::test]
+fn a_document_of_a_file_system_provider_survives_a_quit_and_reverts(cx: &mut TestAppContext) {
+    let dir = scratch();
+    let settings = r#"{ "files.autoSave": "afterDelay" }"#;
+    let (workbench, vcx) = open(cx, &dir, settings);
+    let path = PathBuf::from("/CRM/Actions/crm/notify me.js");
+    let uri = crate::editor::uri_value("islecode-ozma", &path);
+    let (sender, receiver) = std::sync::mpsc::channel();
+    workbench.update_in(vcx, |workbench, window, cx| {
+        workbench.host = HostSync::new(sender);
+        workbench.file_system_providers.insert("islecode-ozma".into(), false);
+        workbench.track_provider_backups("islecode-ozma");
+        workbench.try_open_document(&uri, &Value::Null, &json!(b"a".to_vec()), false, cx).unwrap();
+        workbench.try_show_text_document(&uri, &json!({ "pinned": true }), window, cx).unwrap();
+    });
+    vcx.run_until_parked();
+    let state = |workbench: &gpui::Entity<Workbench>, cx: &mut VisualTestContext| {
+        workbench.read_with(cx, |workbench, _| {
+            let model = workbench.editors.model("islecode-ozma", &path).unwrap();
+            (model.is_dirty(), model.document().lines.join("\n"))
+        })
+    };
+    assert_eq!(state(&workbench, vcx), (false, "a".into()));
+    type_x(&workbench, vcx);
+    vcx.executor().advance_clock(Duration::from_secs(5));
+    vcx.run_until_parked();
+    assert_eq!(state(&workbench, vcx), (true, "xa".into()));
+    assert!(receiver.try_iter().all(|message| message.files.is_none()), "an auto save would publish");
+
+    // The provider cannot give the text: the edits stay.
+    workbench.update(vcx, |workbench, cx| workbench.revert_text_file("islecode-ozma", &path, cx).unwrap());
+    let read = next_message(&receiver, "resolveTextContent");
+    read.reply.unwrap().send(Err(json!({ "message": "Connect first" }))).unwrap();
+    vcx.run_until_parked();
+    assert_eq!(state(&workbench, vcx), (true, "xa".into()));
+
+    workbench.update(vcx, |workbench, cx| {
+        workbench.file_system_providers.clear();
+        cx.notify();
+    });
+    workbench.update_in(vcx, |workbench, window, cx| workbench.shutdown(ShutdownReason::Quit, window, cx, |_, _, _| {}));
+    vcx.run_until_parked();
+    assert_eq!(backups_of(&workbench, vcx).len(), 1);
+
+    let (restored, vcx) = open(cx, &dir, settings);
+    assert_eq!(state(&restored, vcx), (true, "xa".into()));
+    let (sender, receiver) = std::sync::mpsc::channel();
+    restored.update(vcx, |workbench, cx| {
+        workbench.host = HostSync::new(sender);
+        workbench.revert_text_file("islecode-ozma", &path, cx).unwrap();
+    });
+    let read = next_message(&receiver, "resolveTextContent");
+    answer(read, json!(b"b".to_vec()), vcx);
+    assert_eq!(state(&restored, vcx), (false, "b".into()));
+    std::fs::remove_dir_all(&dir).unwrap();
+}

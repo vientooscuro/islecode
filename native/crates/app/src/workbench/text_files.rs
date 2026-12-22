@@ -90,6 +90,8 @@ pub(super) struct TextFiles {
     /// textFileEditorModel.ts `preferredLanguageId`: models whose language was picked, which `files.associations`
     /// leaves alone.
     pub preferred_languages: HashSet<(String, PathBuf)>,
+    /// The version of each model a `$trySaveDocument` is writing through its provider.
+    pub(super) provider_saves: HashMap<(String, PathBuf), u32>,
     /// `TextFileEditorModelState.ORPHAN`: models whose file is gone.
     pub orphaned: HashSet<PathBuf>,
     /// textFileSaveErrorHandler.ts `messages`: the save error notification of each model by URI.
@@ -844,7 +846,9 @@ impl Workbench {
             return Ok(());
         }
         if !on_disk(scheme) {
-            if let Some(model) = self.editors.model_mut(scheme, path) {
+            if self.lifecycle.backups.provider_schemes.contains(scheme) {
+                self.revert_provider_model(scheme, path, cx);
+            } else if let Some(model) = self.editors.model_mut(scheme, path) {
                 model.mark_saved();
             }
             return Ok(());
@@ -871,6 +875,45 @@ impl Workbench {
         self.close_save_error(&uri_string(scheme, path), cx);
         cx.notify();
         Ok(())
+    }
+
+    /// `revert` of an extension's file system provider: clean at once, as a close goes on without waiting, with the
+    /// provider's text once it is read. A model whose text cannot be read keeps its edits and is dirty again.
+    fn revert_provider_model(&mut self, scheme: &str, path: &Path, cx: &mut Context<Self>) {
+        let Some(model) = self.editors.model_mut(scheme, path) else { return };
+        let was_dirty = model.is_dirty();
+        let before = model.saved_alternative_version_id();
+        let version = model.alternative_version_id();
+        model.mark_saved();
+        let (scheme, path) = (scheme.to_owned(), path.to_owned());
+        let read = self.host.call("workbench", "resolveTextContent", vec![crate::editor::uri_value(&scheme, &path)]);
+        cx.spawn(async move |workbench, cx| {
+            let content = match read.await {
+                Ok(content) => content,
+                Err(_) => Err(json!({ "message": "Canceled" })),
+            };
+            let _ = workbench.update(cx, |workbench, cx| {
+                let Some(model) = workbench.editors.model_mut(&scheme, &path).filter(|model| model.alternative_version_id() == version) else { return };
+                let bytes = content.and_then(|content| serde_json::from_value::<Vec<u8>>(content).map_err(|error| json!({ "message": error.to_string() })));
+                match bytes {
+                    Ok(bytes) => {
+                        let text = encoding::decode(&bytes, &model.document().encoding);
+                        let sent = workbench.update_model(&scheme, &path, &text, true, cx);
+                        if was_dirty && !sent {
+                            let model = workbench.editors.model(&scheme, &path).expect("found above");
+                            workbench.host.send_dirty_state(&workbench.editors, model, false);
+                        }
+                        workbench.close_save_error(&uri_string(&scheme, &path), cx);
+                    }
+                    Err(error) => {
+                        model.mark_saved_at(before);
+                        workbench.notify_error(error["message"].as_str().unwrap_or_default().to_owned());
+                    }
+                }
+                cx.notify();
+            });
+        })
+        .detach();
     }
 
     /// untitledTextEditorModel.ts `revert`: the text is emptied and the model disposed, also for the extension host;
