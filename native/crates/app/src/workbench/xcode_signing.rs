@@ -18,6 +18,7 @@ use crate::product::name_long;
 use crate::xcode_signing::keychain::Identity;
 use crate::xcode_signing::{self as signing, Busy, Kit, Need, Request, Signing, quoted};
 
+mod distribution;
 #[cfg(test)]
 mod tests;
 
@@ -56,7 +57,8 @@ pub(super) struct Job {
 }
 
 impl Workbench {
-    pub(super) fn register_xcode_signing(&mut self) {
+    pub(super) fn register_xcode_signing(&mut self, cx: &mut Context<Self>) {
+        self.register_xcode_distribution(cx);
         self.commands.register(SOURCE, |workbench, _, _, cx| {
             let account = workbench.apple_account.clone();
             let (reply, receiver) = oneshot::channel();
@@ -77,12 +79,7 @@ impl Workbench {
             workbench.run_signing_job(window, cx, async move |job, cx| {
                 match job.sign(cx, &request).await {
                     Ok(signing) => Ok(signing.json()),
-                    Err(Stop::Canceled) => Ok(json!({ "canceled": true })),
-                    Err(Stop::Failed(message)) => {
-                        let detail = format!("{message}\n\nXcode's own account can sign this build instead, if you are signed in there.");
-                        let xcode = job.ask(cx, "The Apple Account could not sign the build".into(), detail, "Use Xcode's Account").await;
-                        Ok(if xcode.is_ok() { json!({ "source": "xcode" }) } else { json!({ "canceled": true }) })
-                    }
+                    Err(stop) => job.go_on(cx, stop, "The Apple Account could not sign the build", "Xcode's own account can sign this build instead, if you are signed in there.").await,
                 }
             })
         });
@@ -270,7 +267,7 @@ impl Job {
         for (need, app_id) in app_ids {
             let (id, known, certificate, devices) = (team.id.clone(), request.clone(), certificate.clone(), devices.clone());
             let file = self.apple(cx, move |session| signing::new_profile(session, &id, &known, &app_id, &certificate, &devices)).await?;
-            let profile = signing::profile::decode(&file).ok_or_else(|| "Apple sent a provisioning profile that RSCode cannot read.".to_owned())?;
+            let profile = signing::profile::decode(&file).ok_or_else(|| "Apple sent a provisioning profile that cannot be read.".to_owned())?;
             if let Err(reasons) = request.choose(&[profile], &team.id, need, std::slice::from_ref(&identity.fingerprint)) {
                 let reasons: Vec<Mismatch> = reasons.into_iter().flatten().collect();
                 return Err(Stop::Failed(signing::unfit(&need.bundle_id, &reasons)));

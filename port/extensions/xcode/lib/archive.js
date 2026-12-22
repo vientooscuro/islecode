@@ -63,7 +63,7 @@ const UUID = /^[0-9A-Fa-f]{8}(?:-[0-9A-Fa-f]{4}){3}-[0-9A-Fa-f]{12}$/;
 
 /**
  * `manual` signs with an identity of the Keychain, by its SHA-1, and one profile for each bundle id of the archive:
- * { certificate, profiles: [{ bundleId, uuid }] }. Without it Xcode signs by itself.
+ * { certificate, cloudKit, profiles: [{ bundleId, uuid }] }. Without it Xcode signs by itself.
  */
 function exportOptionsPlist({ method, destination, teamId, manual }) {
 	if (!Object.hasOwn(METHODS, method)) {
@@ -76,7 +76,9 @@ function exportOptionsPlist({ method, destination, teamId, manual }) {
 		|| manual.profiles.some(({ bundleId, uuid }) => !BUNDLE.test(bundleId) || !UUID.test(uuid)))) {
 		throw new Error('The export needs the team, the signing certificate and a provisioning profile for each bundle id.');
 	}
-	const entries = [['method', method], ['destination', destination], ['signingStyle', manual ? 'manual' : 'automatic'], ...(teamId ? [['teamID', teamId]] : []), ...(manual ? [['signingCertificate', manual.certificate]] : [])];
+	const entries = [['method', method], ['destination', destination], ['signingStyle', manual ? 'manual' : 'automatic'], ...(teamId ? [['teamID', teamId]] : []), ...(manual ? [['signingCertificate', manual.certificate]] : []),
+		// Xcode asks for the environment of CloudKit when it does not sign by itself.
+		...(manual?.cloudKit ? [['iCloudContainerEnvironment', method === 'debugging' ? 'Development' : 'Production']] : [])];
 	const profiles = manual ? `\n\t<key>provisioningProfiles</key>\n\t<dict>\n${manual.profiles.map(({ bundleId, uuid }) => `\t\t<key>${bundleId}</key>\n\t\t<string>${uuid}</string>`).join('\n')}\n\t</dict>` : '';
 	return `<?xml version="1.0" encoding="UTF-8"?>\n<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">\n<plist version="1.0">\n<dict>\n${entries.map(([key, value]) => `\t<key>${key}</key>\n\t<string>${escapeXml(value)}</string>`).join('\n')}${profiles}\n</dict>\n</plist>\n`;
 }

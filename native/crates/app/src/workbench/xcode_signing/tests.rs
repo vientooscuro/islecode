@@ -9,29 +9,39 @@ use futures::FutureExt;
 use gpui::{Entity, TestAppContext, VisualTestContext};
 
 use super::*;
+use crate::apple_account::tests::Memory;
 use crate::workbench::part_grid::tests::{open, stores};
-use crate::xcode_signing::tests::{APP, Apple, Folder, Mac, TEAM, UDID, account, build, device, own, uuid};
+use crate::xcode_signing::tests::{APP, archive, info, Apple, Folder, Mac, TEAM, UDID, account, build, device, own, uuid};
 
 struct Fixture<'a> {
     folder: Folder,
     apple: Apple,
     mac: Mac,
+    password: Memory,
+    exports: Vec<std::path::PathBuf>,
     workbench: Entity<Workbench>,
     cx: &'a mut VisualTestContext,
 }
 
 fn fixture<'a>(name: &str, cx: &'a mut TestAppContext) -> Fixture<'a> {
     let folder = Folder::new(name);
-    let (apple, mac) = (Apple::default(), Mac::default());
+    let (apple, mac, password) = (Apple::default(), Mac::default(), Memory::default());
     let (workbench, cx) = open(Some(folder.0.join("ws")), &stores(), cx);
-    workbench.update(cx, |workbench, _| {
+    workbench.update(cx, |workbench, cx| {
         let mut settings = Settings::load(Registry::with_extensions(&[]), folder.0.join("User"), Some(Workspace::folder(folder.0.join("ws"))));
         settings.update_value("window.dialogStyle", Some(&json!("custom")), Target::User, None, &[]).unwrap();
         *workbench.settings.lock().unwrap() = settings;
         workbench.apple_account = account(&apple);
-        workbench.xcode_signing = Kit::new(Arc::new(mac.clone()), Arc::new(mac.clone()), folder.0.clone());
+        workbench.forget_password_at_sign_out(cx);
+        workbench.xcode_signing = Kit::new(Arc::new(mac.clone()), Arc::new(mac.clone()), folder.0.clone(), Arc::new(password.clone()), Arc::new(apple.clone()));
     });
-    Fixture { folder, apple, mac, workbench, cx }
+    Fixture { folder, apple, mac, password, exports: Vec::new(), workbench, cx }
+}
+
+impl Drop for Fixture<'_> {
+    fn drop(&mut self) {
+        self.exports.iter().for_each(|folder| drop(std::fs::remove_dir_all(folder)));
+    }
 }
 
 type Answer = oneshot::Receiver<Result<Value, Value>>;
@@ -212,4 +222,198 @@ fn without_an_account_the_source_is_none_and_apple_is_not_asked(cx: &mut TestApp
     fixture.workbench.update(fixture.cx, |workbench, _| workbench.apple_account = AppleAccount::of_app());
     let answer = fixture.start(SOURCE, Value::Null).unwrap();
     assert_eq!((done(answer), fixture.apple.0.lock().unwrap().calls), (json!("none"), 0));
+}
+
+const PASSWORD: &str = "abcd-efgh-ijkl-mnop";
+const UPLOAD: &str = "_rscode.xcode.uploadExport";
+
+impl Fixture<'_> {
+    /// A folder of the app with a build in it, as xcodebuild leaves one.
+    fn exported(&mut self) -> Value {
+        let folder = crate::xcode_signing::distribution::new_export_folder(&self.workbench.read_with(self.cx, |workbench, _| workbench.xcode_signing.clone())).unwrap();
+        let app = info(&[("CFBundleIdentifier", APP), ("CFBundleName", "Example"), ("CFBundleShortVersionString", "1.2"), ("CFBundleVersion", "7"), ("DTPlatformName", "iphoneos")]);
+        let watch = info(&[("CFBundleIdentifier", "com.example.other")]);
+        let files: [(&str, &[u8]); 2] = [("Payload/Ex[a]mple.app/Watch/W.app/Info.plist", &watch), ("Payload/Ex[a]mple.app/Info.plist", &app)];
+        std::fs::write(folder.join("App.ipa"), exthost::zip::write_stored(&files)).unwrap();
+        self.exports.push(folder.clone());
+        json!({ "exportPath": folder })
+    }
+
+    fn messages(&mut self) -> Vec<String> {
+        self.workbench.update(self.cx, |workbench, _| workbench.notifications.model.items.iter().map(|item| item.message.raw.clone()).collect())
+    }
+
+    fn try_again(&mut self) {
+        self.workbench.update_in(self.cx, |workbench, window, cx| {
+            let key = workbench.notifications.model.items[0].key;
+            workbench.run_notification_action(key, 0, window, cx);
+        });
+        self.cx.run_until_parked();
+    }
+
+    fn type_password(&mut self, password: &str) {
+        self.workbench.update(self.cx, |workbench, cx| {
+            let shown = &mut workbench.dialogs[0];
+            assert!(shown.dialog.inputs[0].password && shown.dialog.inputs[0].value.is_empty());
+            shown.inputs[0].input.set_value(password.to_owned());
+            workbench.close_custom_dialog(0, cx);
+        });
+        self.cx.run_until_parked();
+    }
+}
+
+fn failed(answer: Answer) -> String {
+    answer.now_or_never().expect("the command ended").unwrap().unwrap_err()["message"].as_str().unwrap().to_owned()
+}
+
+#[gpui::test]
+fn an_export_gets_a_distribution_certificate_and_a_profile_for_each_bundle(cx: &mut TestAppContext) {
+    let mut fixture = fixture("export", cx);
+    let path = archive(&fixture.folder.0.join("ws"), "iphoneos");
+    fixture.apple.0.lock().unwrap().app_ids = [APP, "com.example.app.share", "com.example.app.widget", "com.example.app.watch", "com.example.app.watch.face"].map(str::to_owned).into();
+    let answer = fixture.start("_rscode.xcode.prepareExport", json!({ "archive": path, "method": "app-store-connect" })).unwrap();
+    assert_eq!(fixture.answer(None), ["Create a private key and a distribution certificate?", "Create 5 provisioning profiles?"]);
+    let answer = done(answer);
+    assert_eq!((answer["targets"].as_array().unwrap().len(), &answer["cloudKit"], &answer["certificate"]), (5, &json!(true), &json!(own("ABC1").fingerprint)));
+    let folder = std::path::PathBuf::from(answer["exportPath"].as_str().unwrap());
+    assert_eq!(std::os::unix::fs::PermissionsExt::mode(&folder.metadata().unwrap().permissions()) & 0o777, 0o700);
+    drop(fixture.workbench.update_in(fixture.cx, |workbench, window, cx| workbench.execute_command("_rscode.xcode.forgetExport", vec![json!({ "exportPath": folder })], window, cx)));
+    fixture.cx.run_until_parked();
+    assert!(!folder.exists());
+}
+
+#[gpui::test]
+fn an_upload_is_named_by_its_own_file_and_its_state_follows(cx: &mut TestAppContext) {
+    let mut fixture = fixture("upload", cx);
+    let request = fixture.exported();
+    let answer = fixture.start(UPLOAD, request.clone()).unwrap();
+    let detail = fixture.detail();
+    for part in ["\"Example App\" (com.example.app)", "Version: 1.2\n", "Build: 7\n", "\"Example Team\"", "\"dev@example.com\"", "signed-in Apple Account"] {
+        assert!(detail.contains(part), "{part}: {detail}");
+    }
+    assert_eq!(fixture.answer(None), ["Upload this build to App Store Connect?"]);
+    assert_eq!(done(answer), json!({ "uploaded": true }));
+    let file = std::fs::read(std::path::Path::new(request["exportPath"].as_str().unwrap()).join("App.ipa")).unwrap();
+    {
+        let portal = fixture.apple.0.lock().unwrap();
+        assert_eq!((portal.parts == file, portal.commits), (true, 1));
+    }
+    let progress = fixture.workbench.update_in(fixture.cx, |workbench, window, cx| workbench.execute_command("_rscode.xcode.uploadProgress", Vec::new(), window, cx));
+    assert!(matches!(progress, Outcome::Ready(Ok(progress)) if progress == json!({ "sent": file.len(), "total": file.len() })));
+    assert!(fixture.messages()[0].contains("processes"));
+    fixture.cx.executor().advance_clock(std::time::Duration::from_secs(21));
+    fixture.cx.run_until_parked();
+    assert!(fixture.messages()[0].contains("finished") && fixture.messages()[0].contains("it is ready"));
+
+    // The same build again.
+    let answer = fixture.start(UPLOAD, request).unwrap();
+    assert!(failed(answer).contains("has version 1.2 build 7 already"));
+    assert_eq!((fixture.question(), fixture.apple.0.lock().unwrap().commits), (None, 1));
+}
+
+#[gpui::test]
+fn a_no_or_a_foreign_folder_uploads_nothing(cx: &mut TestAppContext) {
+    let mut fixture = fixture("no-upload", cx);
+    let request = fixture.exported();
+    let answer = fixture.start(UPLOAD, request.clone()).unwrap();
+    fixture.press(1);
+    assert_eq!(done(answer), json!({ "canceled": true }));
+    let copy = fixture.folder.0.join("ws/export");
+    std::fs::create_dir(&copy).unwrap();
+    std::fs::copy(std::path::Path::new(request["exportPath"].as_str().unwrap()).join("App.ipa"), copy.join("App.ipa")).unwrap();
+    let answer = fixture.start(UPLOAD, json!({ "exportPath": copy })).unwrap();
+    assert!(failed(answer).contains("not in a folder that the app made"));
+    assert_eq!(fixture.apple.0.lock().unwrap().parts, Vec::<u8>::new());
+}
+
+#[gpui::test]
+fn a_commit_that_never_left_waits_for_try_again(cx: &mut TestAppContext) {
+    let mut fixture = fixture("again", cx);
+    fixture.apple.0.lock().unwrap().expires_after_parts = true;
+    let request = fixture.exported();
+    let answer = fixture.start(UPLOAD, request).unwrap();
+    fixture.press(0);
+    assert!(fixture.messages()[0].contains("not finished: The session expired."), "{:?}", fixture.messages());
+    fixture.workbench.read_with(fixture.cx, |workbench, _| assert!(matches!(workbench.apple_account.state(), State::Expired(_))));
+    // Without a sign-in the build still waits, and is not sent again.
+    fixture.try_again();
+    assert!(fixture.messages()[0].contains("not finished"));
+    let portal = |fixture: &Fixture| {
+        let portal = fixture.apple.0.lock().unwrap();
+        (portal.parts.len(), portal.commits)
+    };
+    let sent = portal(&fixture);
+    assert!(sent.0 > 0 && sent.1 == 0);
+    fixture.workbench.update_in(fixture.cx, |workbench, window, cx| {
+        let key = workbench.notifications.model.items[0].key;
+        workbench.close_notification(key, window, cx);
+    });
+    fixture.cx.run_until_parked();
+    assert_eq!((done(answer), portal(&fixture)), (json!({ "canceled": true }), sent));
+}
+
+#[gpui::test]
+fn a_commit_without_an_answer_is_looked_up_and_never_repeated(cx: &mut TestAppContext) {
+    let mut fixture = fixture("unconfirmed", cx);
+    fixture.apple.0.lock().unwrap().breaks_at_commit = true;
+    let request = fixture.exported();
+    let answer = fixture.start(UPLOAD, request).unwrap();
+    fixture.press(0);
+    let message = failed(answer);
+    assert!(message.contains("did not confirm") && message.contains("App Store Connect lists the build: it is being processed"), "{message}");
+    assert_eq!(fixture.apple.0.lock().unwrap().commits, 1);
+}
+
+#[gpui::test]
+fn altool_takes_over_with_an_app_specific_password_that_sign_out_deletes(cx: &mut TestAppContext) {
+    let mut fixture = fixture("altool", cx);
+    fixture.apple.0.lock().unwrap().no_uploads = true;
+    let request = fixture.exported();
+    let answer = fixture.start(UPLOAD, request.clone()).unwrap();
+    fixture.press(0);
+    assert!(fixture.detail().contains("Way: altool"));
+    fixture.type_password("the real password");
+    assert!(fixture.detail().contains("no app-specific password") && fixture.password.saved.lock().unwrap().is_none());
+    fixture.type_password(PASSWORD);
+    assert_eq!(done(answer), json!({ "uploaded": true }));
+    let calls = fixture.mac.altool.lock().unwrap().clone();
+    assert_eq!((calls.len(), calls[0].args[1].as_str(), calls[0].input.as_str()), (1, "--upload-package", "abcd-efgh-ijkl-mnop\n"));
+    assert!(!calls[0].args.join(" ").contains(PASSWORD) && !fixture.messages().join(" ").contains(PASSWORD));
+
+    // A saved password still has its question, and one that Apple refuses is forgotten.
+    *fixture.mac.altool_error.lock().unwrap() = Some(format!("Unable to authenticate {PASSWORD}"));
+    let answer = fixture.start(UPLOAD, request.clone()).unwrap();
+    assert_eq!(fixture.answer(None), ["Upload this build to App Store Connect?", "Upload with an app-specific password?"]);
+    let message = failed(answer);
+    assert!(message.contains("Unable to authenticate") && !message.contains(PASSWORD));
+    assert!(fixture.password.saved.lock().unwrap().is_none());
+
+    *fixture.mac.altool_error.lock().unwrap() = None;
+    let answer = fixture.start("_rscode.xcode.validateExport", request).unwrap();
+    fixture.type_password(PASSWORD);
+    assert_eq!((done(answer), fixture.mac.altool.lock().unwrap().last().unwrap().args[1].clone()), (json!({ "valid": true }), "--validate-app".into()));
+    assert!(fixture.password.saved.lock().unwrap().is_some());
+    let account = fixture.workbench.read_with(fixture.cx, |workbench, _| workbench.apple_account.clone());
+    let _ = account.sign_out();
+    fixture.cx.run_until_parked();
+    assert!(fixture.password.saved.lock().unwrap().is_none());
+}
+
+#[gpui::test]
+fn try_again_sends_only_the_commit(cx: &mut TestAppContext) {
+    let mut fixture = fixture("commit", cx);
+    fixture.apple.0.lock().unwrap().down_after_parts = true;
+    let request = fixture.exported();
+    let answer = fixture.start(UPLOAD, request).unwrap();
+    fixture.press(0);
+    assert!(fixture.messages()[0].contains("not finished"));
+    let parts = {
+        let mut portal = fixture.apple.0.lock().unwrap();
+        portal.down_after_parts = false;
+        portal.parts.len()
+    };
+    fixture.try_again();
+    assert_eq!(done(answer), json!({ "uploaded": true }));
+    let portal = fixture.apple.0.lock().unwrap();
+    assert_eq!((portal.parts.len(), portal.commits), (parts, 1));
 }

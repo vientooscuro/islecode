@@ -33,6 +33,51 @@ pub(crate) struct Portal {
     pub(crate) refuse: Option<(&'static str, Value)>,
     pub(crate) entitlements: Vec<(&'static str, Value)>,
     pub(crate) calls: usize,
+    /// App Store Connect: the bytes it has, the commits it took, and the uploads it lists.
+    pub(crate) parts: Vec<u8>,
+    pub(crate) commits: usize,
+    pub(crate) uploads: Vec<Value>,
+    pub(crate) reservations: usize,
+    pub(crate) no_uploads: bool,
+    /// The session ends once the file is there.
+    pub(crate) expires_after_parts: bool,
+    /// App Store Connect is down once the file is there.
+    pub(crate) down_after_parts: bool,
+    /// The connection breaks at the commit.
+    pub(crate) breaks_at_commit: bool,
+}
+
+const CONNECT: &str = "https://appstoreconnect.apple.com";
+
+impl Portal {
+    fn connect(&mut self, method: &str, path: &str) -> Result<(u16, Value), TransportError> {
+        let upload = |state: &str| json!({ "type": "buildUploads", "id": "U1", "attributes": { "cfBundleShortVersionString": "1.2", "cfBundleVersion": "7", "state": { "state": state, "errors": [], "warnings": [] } } });
+        let operation = json!({ "method": "PUT", "url": "https://store.apple.com/part?sig=x", "offset": 0, "length": self.reservations, "requestHeaders": [] });
+        Ok(match (method, path) {
+            ("GET", "/olympus/v1/session") if self.expires_after_parts && !self.parts.is_empty() => (401, json!({})),
+            ("GET", "/olympus/v1/session") if self.down_after_parts && !self.parts.is_empty() => (503, json!({})),
+            ("GET", "/logout") => (500, json!({})),
+            ("GET", "/olympus/v1/session") => {
+                let team = json!({ "providerId": 4321, "publicProviderId": "12345678-1234-1234-1234-123456789012", "name": "Example Team" });
+                (200, json!({ "user": { "fullName": "Dev Example", "emailAddress": "dev@example.com" }, "provider": team, "availableProviders": [team], "roles": ["DEVELOPER"] }))
+            }
+            ("GET", path) if path.starts_with("/iris/v1/apps?") => (200, json!({ "data": [{ "type": "apps", "id": "1234", "attributes": { "name": "Example \"App\"", "bundleId": APP } }] })),
+            ("GET", path) if path.starts_with("/iris/v1/apps/1234/buildUploads") => (200, json!({ "data": self.uploads })),
+            ("POST", "/iris/v1/buildUploads") if self.no_uploads => (405, json!({ "errors": [{ "status": "405", "code": "METHOD_NOT_ALLOWED", "title": "", "detail": "" }] })),
+            ("POST", "/iris/v1/buildUploads") => (201, json!({ "data": upload("AWAITING_UPLOAD") })),
+            ("POST", "/iris/v1/buildUploadFiles") => (201, json!({ "data": { "type": "buildUploadFiles", "id": "F1", "attributes": { "uploadOperations": [operation] } } })),
+            ("PATCH", "/iris/v1/buildUploadFiles/F1") => {
+                self.commits += 1;
+                self.uploads = vec![upload("PROCESSING")];
+                if self.breaks_at_commit {
+                    return Err(TransportError::Interrupted);
+                }
+                (200, json!({ "data": {} }))
+            }
+            ("GET", "/iris/v1/buildUploads/U1") => (200, json!({ "data": upload("COMPLETE") })),
+            other => panic!("unexpected call {other:?}"),
+        })
+    }
 }
 
 #[derive(Clone, Default)]
@@ -123,6 +168,13 @@ impl Transport for Apple {
     fn send(&self, request: &apple_id::Request) -> Result<Response, TransportError> {
         let mut portal = self.0.lock().unwrap();
         portal.calls += 1;
+        if let Some(path) = request.url.strip_prefix(CONNECT) {
+            if path == "/iris/v1/buildUploadFiles" {
+                let body: Value = serde_json::from_slice(request.body.as_ref().unwrap()).unwrap();
+                portal.reservations = body["data"]["attributes"]["fileSize"].as_u64().unwrap() as usize;
+            }
+            return portal.connect(request.method, path).map(|(status, body)| Response { status, headers: Vec::new(), body: body.to_string().into_bytes().into() });
+        }
         let (path, query) = request.url.strip_prefix(BASE).expect("only the portal is asked").split_once('?').unwrap_or((&request.url[BASE.len()..], ""));
         let body = String::from_utf8(request.body.as_ref().map(|body| body.to_vec()).unwrap_or_default()).unwrap();
         let fields: Vec<(String, String)> = url::form_urlencoded::parse(format!("{query}&{body}").as_bytes()).into_owned().collect();
@@ -150,8 +202,10 @@ impl Transport for Apple {
         raw(portal.answer(path, &field).to_string().into_bytes())
     }
 
-    fn send_part(&self, _: &apple_id::Request, _: &mut (dyn Read + Send), _: u64, _: &AtomicBool) -> Result<Response, TransportError> {
-        panic!("signing uploads nothing")
+    fn send_part(&self, request: &apple_id::Request, body: &mut (dyn Read + Send), _: u64, _: &AtomicBool) -> Result<Response, TransportError> {
+        assert!(request.headers.is_empty(), "no cookie goes to the storage");
+        body.read_to_end(&mut self.0.lock().unwrap().parts).unwrap();
+        Ok(Response { status: 200, headers: Vec::new(), body: Vec::new().into() })
     }
 }
 
@@ -164,6 +218,9 @@ pub(crate) fn device(udid: &str, status: &str) -> Value {
 pub(crate) struct Mac {
     pub(crate) identities: Arc<Mutex<Vec<Identity>>>,
     pub(crate) discarded: Arc<Mutex<usize>>,
+    /// What altool was asked, and its answer when it fails.
+    pub(crate) altool: Arc<Mutex<Vec<Call>>>,
+    pub(crate) altool_error: Arc<Mutex<Option<String>>>,
 }
 
 pub(crate) fn own(serial: &str) -> Identity {
@@ -200,6 +257,17 @@ impl Keys for Mac {
 
 impl Tools for Mac {
     fn run(&self, call: &Call) -> Result<String, String> {
+        match call.program {
+            "/usr/bin/unzip" => return SystemTools.run(call),
+            "/usr/bin/defaults" => return Err("does not exist".into()),
+            // `entitlements.xml` beside the Info.plist of the bundle stands for its signature.
+            "/usr/bin/codesign" => return Ok(std::fs::read_to_string(Path::new(call.args.last().unwrap()).join("entitlements.xml")).unwrap_or_default()),
+            "/usr/bin/xcrun" => {
+                self.altool.lock().unwrap().push(call.clone());
+                return self.altool_error.lock().unwrap().clone().map_or(Ok(String::new()), Err);
+            }
+            _ => {}
+        }
         assert_eq!((call.program, call.args.join(" ").as_str()), ("/usr/bin/security", "find-identity -v -p codesigning"));
         Ok(self.identities.lock().unwrap().iter().map(|identity| format!("  1) {} \"Apple Development\"\n", identity.fingerprint)).collect())
     }
@@ -320,4 +388,72 @@ fn a_profile_with_a_path_for_a_uuid_is_not_written() {
     let file = String::from_utf8_lossy(&profile(1, APP, ProfileKind::Development, &[], &[], &[])).replace(&uuid(1), "../../../../../escape");
     assert!(install(&folder.0, file.as_bytes(), Platform::Ios).is_err());
     assert!(!folder.0.join("Library").exists());
+}
+
+pub(crate) fn info(entries: &[(&str, &str)]) -> Vec<u8> {
+    let entries: String = entries.iter().map(|(name, value)| format!("<key>{name}</key><string>{value}</string>")).collect();
+    format!("<?xml version=\"1.0\"?><plist version=\"1.0\"><dict>{entries}</dict></plist>").into_bytes()
+}
+
+/// An archive with a widget, a share extension and a watch app with an extension of its own.
+pub(crate) fn archive(folder: &Path, platform: &str) -> PathBuf {
+    let archive = folder.join("App.xcarchive");
+    let app = archive.join("Products/Applications/App.app");
+    for (bundle, id) in [("", APP), ("PlugIns/Share.appex", "com.example.app.share"), ("PlugIns/Widget.appex", "com.example.app.widget"), ("Watch/Watch.app", "com.example.app.watch"), ("Watch/Watch.app/PlugIns/Face.appex", "com.example.app.watch.face")] {
+        let bundle = app.join(bundle);
+        std::fs::create_dir_all(&bundle).unwrap();
+        std::fs::write(bundle.join("Info.plist"), info(&[("CFBundleIdentifier", id), ("DTPlatformName", platform)])).unwrap();
+    }
+    std::fs::write(app.join("entitlements.xml"), info(&[("application-identifier", "TEAM123456.com.example.app"), ("com.apple.developer.icloud-container-environment", "Development")])).unwrap();
+    let properties = String::from_utf8(info(&[("ApplicationPath", "Applications/App.app"), ("Team", TEAM)])).unwrap();
+    let properties = &properties[properties.find("<dict>").unwrap()..properties.find("</plist>").unwrap()];
+    std::fs::write(archive.join("Info.plist"), format!("<?xml version=\"1.0\"?><plist version=\"1.0\"><dict><key>ApplicationProperties</key>{properties}</dict></plist>")).unwrap();
+    archive
+}
+
+pub(crate) fn kit(folder: &Folder) -> Kit {
+    let mac = Mac::default();
+    Kit::new(Arc::new(mac.clone()), Arc::new(mac), folder.0.clone(), Arc::new(Memory::default()), Arc::new(Apple::default()))
+}
+
+#[test]
+fn an_archive_needs_a_profile_for_every_bundle_in_it() {
+    use distribution::Export;
+    let folder = Folder::new("archive");
+    let (kit, workspace) = (kit(&folder), [folder.0.join("ws")]);
+    let path = archive(&workspace[0], "iphoneos");
+    let export = Export::read(&kit, path.to_str().unwrap(), "app-store-connect", &workspace).unwrap();
+    let ids: Vec<&str> = export.request.targets.iter().map(|target| target.bundle_id.as_str()).collect();
+    assert_eq!(ids, [APP, "com.example.app.share", "com.example.app.widget", "com.example.app.watch", "com.example.app.watch.face"]);
+    assert_eq!((export.request.kind, export.request.team.as_deref(), export.cloud_kit), (ProfileKind::AppStore, Some(TEAM), true));
+    assert_eq!(export.request.targets[0].entitlements, Entitlements::Read(json!({ "application-identifier": "TEAM123456.com.example.app" }).as_object().unwrap().clone()));
+    let read = |path: &Path, method: &str| Export::read(&kit, path.to_str().unwrap(), method, &workspace).unwrap_err();
+    assert!(read(&path, "enterprise").contains("method"));
+    assert!(read(&path.join("Products"), "debugging").contains("neither"));
+    let outside = archive(&folder.0, "iphoneos");
+    assert!(read(&outside, "debugging").contains("neither"));
+    std::os::unix::fs::symlink(&outside, workspace[0].join("Link.xcarchive")).unwrap();
+    assert!(read(&workspace[0].join("Link.xcarchive"), "debugging").contains("neither"));
+    assert!(read(&archive(&workspace[0], "macosx"), "app-store-connect").contains("only"));
+    // Xcode's own folder counts without a workspace.
+    let xcode = folder.0.join("Library/Developer/Xcode/Archives/2026-12-22");
+    std::fs::create_dir_all(&xcode).unwrap();
+    assert!(Export::read(&kit, archive(&xcode, "iphoneos").to_str().unwrap(), "release-testing", &[]).is_ok());
+}
+
+#[test]
+fn altool_gets_the_password_only_on_its_input() {
+    use distribution::{Altool, altool, is_app_specific, save_password, saved_password};
+    let password = apple_id::Secret::new("abcd-efgh-ijkl-mnop".into());
+    let call = altool(Altool::Upload, Path::new("/e/App.ipa"), "dev@example.com", Some("P1"), &password);
+    assert_eq!((call.program, call.args.join(" ").as_str()), ("/usr/bin/xcrun", "altool --upload-package /e/App.ipa --username dev@example.com --provider-public-id P1"));
+    assert_eq!(call.input, "abcd-efgh-ijkl-mnop\n");
+    assert!(is_app_specific(password.expose()));
+    for other in ["correct horse", "abcd-efgh-ijkl", "ABCD-efgh-ijkl-mnop", "abcd-efgh-ijkl-mno1", ""] {
+        assert!(!is_app_specific(other), "{other}");
+    }
+    let vault = Memory::default();
+    save_password(&vault, "dev@example.com", &password).unwrap();
+    assert_eq!(saved_password(&vault, "DEV@example.com").unwrap().expose(), password.expose());
+    assert!(saved_password(&vault, "other@example.com").is_none(), "a password belongs to one Apple ID");
 }

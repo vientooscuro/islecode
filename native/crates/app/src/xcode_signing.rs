@@ -4,22 +4,24 @@
 //!
 //! The requests come from extensions, so every value is checked here. Blocking, apart from the parsing.
 
+pub mod distribution;
 pub mod keychain;
 pub mod profile;
 #[cfg(test)]
 pub(crate) mod tests;
 
 use std::path::{Path, PathBuf};
-use std::sync::Arc;
+use std::sync::{Arc, Mutex};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::{SystemTime, UNIX_EPOCH};
 
 use apple_id::portal::{AppId, Capability, Certificate, CertificateKind, Device, InstalledProfile, Mismatch, NewProfile, Platform, PortalTeam, Profile, ProfileKind, SigningNeed, choose_profile};
-use apple_id::{Error, Session};
+use apple_id::{Error, Session, Transport};
 use serde_json::{Map, Value, json};
 
-use crate::apple_account::Failure;
+use crate::apple_account::{Failure, Vault};
 use crate::xcode_settings::{Call, SystemTools, Tools};
+use distribution::{PasswordVault, UploadProgress};
 use keychain::{Identity, Keys, SystemKeys, serial};
 
 const MAX_TARGETS: usize = 64;
@@ -30,16 +32,25 @@ pub struct Kit {
     pub tools: Arc<dyn Tools>,
     pub keys: Arc<dyn Keys>,
     pub home: PathBuf,
+    /// The app-specific password for `altool`.
+    pub password: Arc<dyn Vault>,
+    /// For the parts of a build, which go to Apple's storage without the session.
+    pub transport: Arc<dyn Transport>,
+    pub upload: Arc<UploadProgress>,
+    exports: Arc<Mutex<Vec<PathBuf>>>,
     busy: Arc<AtomicBool>,
 }
 
 impl Kit {
-    pub fn new(tools: Arc<dyn Tools>, keys: Arc<dyn Keys>, home: PathBuf) -> Self {
-        Kit { tools, keys, home, busy: Arc::default() }
+    pub fn new(tools: Arc<dyn Tools>, keys: Arc<dyn Keys>, home: PathBuf, password: Arc<dyn Vault>, transport: Arc<dyn Transport>) -> Self {
+        Kit { tools, keys, home, password, transport, upload: Arc::default(), exports: Arc::default(), busy: Arc::default() }
     }
 
     pub fn of_app() -> Self {
-        static KIT: std::sync::LazyLock<Kit> = std::sync::LazyLock::new(|| Kit::new(Arc::new(SystemTools), Arc::new(SystemKeys::default()), crate::home_dir().unwrap_or_default()));
+        static KIT: std::sync::LazyLock<Kit> = std::sync::LazyLock::new(|| {
+            let transport = apple_id::CurlTransport::new(|url| apple_id::Proxy { pac: exthost::request::resolve_proxy(url), authorization: exthost::request::proxy_authorization() });
+            Kit::new(Arc::new(SystemTools), Arc::new(SystemKeys::default()), crate::home_dir().unwrap_or_default(), Arc::new(PasswordVault), Arc::new(transport))
+        });
         KIT.clone()
     }
 
@@ -299,7 +310,7 @@ pub fn new_profile(session: &mut Session, team: &str, request: &Request, app_id:
 
 /// Puts a profile where Xcode looks for it. One with the same UUID is the same profile.
 pub fn install(home: &Path, file: &[u8], platform: Platform) -> Result<InstalledProfile, String> {
-    let profile = profile::decode(file).ok_or("Apple sent a provisioning profile that RSCode cannot read.")?;
+    let profile = profile::decode(file).ok_or("Apple sent a provisioning profile that cannot be read.")?;
     // The UUID becomes a file name.
     if profile.uuid.len() != 36 || !profile.uuid.bytes().all(|byte| byte.is_ascii_hexdigit() || byte == b'-') {
         return Err("Apple sent a provisioning profile without a proper UUID.".into());
@@ -322,5 +333,5 @@ pub fn unfit(bundle_id: &str, reasons: &[Mismatch]) -> String {
     if missing.is_empty() {
         return format!("Apple's provisioning profile for {bundle_id} does not fit the build.");
     }
-    format!("The app ID {bundle_id} does not allow {}. RSCode does not change an app ID that exists: the Account Holder, an Admin or an App Manager can turn the capability on at developer.apple.com.", missing.join(", "))
+    format!("The app ID {bundle_id} does not allow {}. An app ID that exists is not changed from here: the Account Holder, an Admin or an App Manager can turn the capability on at developer.apple.com.", missing.join(", "))
 }

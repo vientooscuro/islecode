@@ -1342,7 +1342,7 @@ impl Workbench {
         workbench.register_project_block_commands();
         workbench.register_xcode_navigation();
         #[cfg(target_os = "macos")]
-        workbench.register_xcode_signing();
+        workbench.register_xcode_signing(cx);
         workbench.register_tool_window_commands();
         workbench.register_keymap_commands();
         workbench.register_move_view_actions();

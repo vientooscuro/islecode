@@ -40,7 +40,7 @@ pub fn decode(file: &[u8]) -> Option<InstalledProfile> {
 }
 
 /// Dates and data, which no entitlement has, become null and match nothing.
-fn json(value: &Plist) -> Value {
+pub(super) fn json(value: &Plist) -> Value {
     match value {
         Plist::String(text) => Value::from(text.as_str()),
         Plist::Boolean(flag) => Value::from(*flag),
@@ -57,7 +57,7 @@ pub fn entitlements(file: &Path, team: &str, bundle_id: &str) -> Result<Map<Stri
     let name = || super::quoted(&file.file_name().unwrap_or_default().to_string_lossy());
     let value = plist::from_file::<_, Plist>(file).map_err(|_| format!("The entitlements {} cannot be read.", name()))?;
     let Value::Object(entries) = json(&value) else { return Err(format!("The entitlements {} are no dictionary.", name())) };
-    entries.into_iter().map(|(key, value)| Ok((key, fill(value, team, bundle_id).ok_or_else(|| format!("The entitlements {} use a build setting that RSCode does not know.", name()))?))).collect()
+    entries.into_iter().map(|(key, value)| Ok((key, fill(value, team, bundle_id).ok_or_else(|| format!("The entitlements {} use a build setting that is not known here.", name()))?))).collect()
 }
 
 fn fill(value: Value, team: &str, bundle_id: &str) -> Option<Value> {
