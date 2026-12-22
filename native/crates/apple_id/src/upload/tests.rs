@@ -65,13 +65,19 @@ fn commit(status: u16) -> Step {
     ("PATCH", format!("{IRIS}/buildUploadFiles/F1"), body(status, json!({ "data": {} })))
 }
 
+/// The three steps in one.
+fn upload_build(script: &Arc<Script>, session: &mut Session, new: &NewBuild, cancel: &AtomicBool, progress: &mut dyn FnMut(u64, u64)) -> Result<String> {
+    let sent = session.reserve_upload(new, cancel)?.send(&**script, cancel, progress)?;
+    session.commit_upload(sent, cancel)
+}
+
 fn upload(steps: Vec<Step>) -> (Arc<Script>, Result<String>, Vec<(u64, u64)>) {
     let build = Build::new(b"hello world");
     let (script, mut session) = session();
     script.push(olympus());
     steps.into_iter().for_each(|step| script.push(step));
     let mut seen = Vec::new();
-    let result = session.upload_build(&build.new_build(), &AtomicBool::new(false), &mut |sent, all| seen.push((sent, all)));
+    let result = upload_build(&script, &mut session, &build.new_build(), &AtomicBool::new(false), &mut |sent, all| seen.push((sent, all)));
     (script, result, seen)
 }
 
@@ -81,7 +87,7 @@ fn error(detail: &str, code: &str) -> Value {
 
 #[test]
 fn reserves_sends_the_parts_and_commits_with_the_checksum() {
-    let (script, result, seen) = upload(vec![reserve(), two_parts(), part(1, 200), part(2, 200), commit(200)]);
+    let (script, result, seen) = upload(vec![reserve(), two_parts(), part(1, 200), part(2, 200), olympus(), commit(200)]);
     assert_eq!(result.unwrap(), "U1");
     assert_eq!(seen, [(0, 11), (6, 11), (11, 11)]);
     let requests = &script.finish()[1..];
@@ -93,12 +99,12 @@ fn reserves_sends_the_parts_and_commits_with_the_checksum() {
     assert_eq!((requests[2].text(), requests[3].text()), ("hello ", "world"));
     // printf 'hello world' | md5
     let checksums = json!({ "file": { "hash": "5EB63BBBE01EEED093CB22BB8F5ACDC3", "algorithm": "MD5" } });
-    assert_eq!(requests[4].json(), json!({ "data": { "type": "buildUploadFiles", "id": "F1", "attributes": { "uploaded": true, "sourceFileChecksums": checksums } } }));
+    assert_eq!(requests[5].json(), json!({ "data": { "type": "buildUploadFiles", "id": "F1", "attributes": { "uploaded": true, "sourceFileChecksums": checksums } } }));
 }
 
 #[test]
 fn a_part_carries_only_the_headers_of_its_operation() {
-    let (script, _, _) = upload(vec![reserve(), two_parts(), part(1, 200), part(2, 200), commit(200)]);
+    let (script, _, _) = upload(vec![reserve(), two_parts(), part(1, 200), part(2, 200), olympus(), commit(200)]);
     let requests = &script.finish()[1..];
     assert!(requests[1].header("Cookie").is_some());
     for part in &requests[2..4] {
@@ -129,7 +135,7 @@ fn refuses_a_plan_that_leaves_apple_or_the_file() {
 fn repeats_one_part_and_not_forever() {
     let build = Build::new(b"hello world");
     let run = |script: &Arc<Script>, session: &mut Session| {
-        let result = session.upload_build(&build.new_build(), &AtomicBool::new(false), &mut |_, _| {});
+        let result = upload_build(script, session, &build.new_build(), &AtomicBool::new(false), &mut |_, _| {});
         (script.finish(), result)
     };
     let (script, mut first) = session();
@@ -140,10 +146,11 @@ fn repeats_one_part_and_not_forever() {
     script.fail(TransportError::Interrupted);
     script.push(part(1, 200));
     script.push(part(2, 200));
+    script.push(olympus());
     script.push(commit(200));
     let (requests, result) = run(&script, &mut first);
     result.unwrap();
-    assert_eq!(requests[6].json()["data"]["attributes"]["sourceFileChecksums"]["file"]["hash"], "5EB63BBBE01EEED093CB22BB8F5ACDC3");
+    assert_eq!(requests[7].json()["data"]["attributes"]["sourceFileChecksums"]["file"]["hash"], "5EB63BBBE01EEED093CB22BB8F5ACDC3");
 
     let (script, mut second) = session();
     script.push(olympus());
@@ -161,7 +168,7 @@ fn an_unconfirmed_step_is_not_repeated() {
     let (script, result, _) = upload(vec![("POST", format!("{IRIS}/buildUploads"), body(502, json!({})))]);
     assert_eq!(result.unwrap_err(), Error::UploadUnconfirmed { upload_id: None });
     script.finish();
-    let (script, result, _) = upload(vec![reserve(), two_parts(), part(1, 200), part(2, 200), commit(504)]);
+    let (script, result, _) = upload(vec![reserve(), two_parts(), part(1, 200), part(2, 200), olympus(), commit(504)]);
     assert_eq!(result.unwrap_err(), Error::UploadUnconfirmed { upload_id: Some("U1".to_owned()) });
     script.finish();
 }
@@ -195,13 +202,13 @@ fn upload_with(steps: Vec<Step>, act: impl Fn(&Build, &AtomicBool, u64)) -> (Arc
     script.push(olympus());
     steps.into_iter().for_each(|step| script.push(step));
     let cancel = AtomicBool::new(false);
-    let result = session.upload_build(&build.new_build(), &cancel, &mut |sent, _| act(&build, &cancel, sent));
+    let result = upload_build(&script, &mut session, &build.new_build(), &cancel, &mut |sent, _| act(&build, &cancel, sent));
     (script, result.unwrap_err())
 }
 
 #[test]
 fn a_cancel_stops_before_the_commit() {
-    for (stop, steps) in [(6, vec![reserve(), two_parts(), part(1, 200)]), (11, vec![reserve(), two_parts(), part(1, 200), part(2, 200)])] {
+    for (stop, steps) in [(6, vec![reserve(), two_parts(), part(1, 200)]), (11, vec![reserve(), two_parts(), part(1, 200), part(2, 200), olympus()])] {
         let (script, error) = upload_with(steps, |_, cancel, sent| cancel.store(sent == stop, Ordering::Relaxed));
         assert_eq!(error, Error::Cancelled);
         script.finish();
@@ -211,7 +218,7 @@ fn a_cancel_stops_before_the_commit() {
 #[test]
 fn a_file_that_changed_during_the_upload_is_not_committed() {
     let later = || SystemTime::now() + Duration::from_secs(10);
-    let steps = || vec![reserve(), two_parts(), part(1, 200), part(2, 200)];
+    let steps = || vec![reserve(), two_parts(), part(1, 200), part(2, 200), olympus()];
     // The first part was sent before its bytes changed, so every byte of the checksum was sent.
     let rewrite = |build: &Build, _: &AtomicBool, sent: u64| {
         if sent == 6 {
@@ -243,11 +250,66 @@ fn a_build_goes_to_no_other_team_than_the_confirmed_one() {
     let build = Build::new(b"hello world");
     let (script, mut session) = session();
     (0..3).for_each(|_| script.push(other_team()));
-    let result = session.upload_build(&build.new_build(), &AtomicBool::new(false), &mut |_, _| {});
+    let result = upload_build(&script, &mut session, &build.new_build(), &AtomicBool::new(false), &mut |_, _| {});
     assert_eq!(result.unwrap_err(), Error::UnknownTeam);
     assert_eq!(session.build_uploads(&build.app, "1.2.3", "45").unwrap_err(), Error::UnknownTeam);
     assert_eq!(session.find_app(TEAM, "com.example.app").unwrap_err(), Error::UnknownTeam);
     assert_eq!(script.finish().len(), 3);
+}
+
+/// A reserved build, its session, and the script of the session.
+fn reserved(build: &Build) -> (Arc<Script>, Session, PendingUpload) {
+    let (script, mut session) = session();
+    [olympus(), reserve(), two_parts()].into_iter().for_each(|step| script.push(step));
+    let pending = session.reserve_upload(&build.new_build(), &AtomicBool::new(false)).unwrap();
+    script.finish();
+    (script, session, pending)
+}
+
+fn send(pending: PendingUpload) -> SentUpload {
+    let store = Script::new(vec![part(1, 200), part(2, 200)]);
+    let sent = pending.send(&*store, &AtomicBool::new(false), &mut |_, _| {}).unwrap();
+    assert!(store.finish().iter().all(|part| part.header("Cookie").is_none()));
+    sent
+}
+
+#[test]
+fn the_file_goes_without_a_session() {
+    let build = Build::new(b"hello world");
+    let (script, session, pending) = reserved(&build);
+    let saved = session.save();
+    drop(session);
+    // As the app does it, on a thread of its own.
+    let sent = std::thread::spawn(move || send(pending)).join().unwrap();
+
+    let mut later = Session::restore(script.clone(), &saved).unwrap();
+    script.push(olympus());
+    script.push(commit(200));
+    assert_eq!(later.commit_upload(sent, &AtomicBool::new(false)).unwrap(), "U1");
+    script.finish();
+}
+
+#[test]
+fn a_sign_out_or_another_team_before_the_commit_ends_the_upload() {
+    let signed_out = ("GET", "https://appstoreconnect.apple.com/olympus/v1/session".to_owned(), body(401, json!({})));
+    for (answer, expected) in [(signed_out, Error::SessionExpired), (other_team(), Error::UnknownTeam)] {
+        let build = Build::new(b"hello world");
+        let (script, mut session, pending) = reserved(&build);
+        let sent = send(pending);
+        script.push(answer);
+        assert_eq!(session.commit_upload(sent, &AtomicBool::new(false)).unwrap_err(), expected);
+        assert_eq!(script.finish().len(), 1);
+    }
+}
+
+#[test]
+fn an_upload_prints_no_address() {
+    let build = Build::new(b"hello world");
+    let (_, _, pending) = reserved(&build);
+    assert!(pending.operations[0].url.contains("sig=x"));
+    let pending_text = format!("{pending:?}");
+    let sent_text = format!("{:?}", send(pending));
+    assert_eq!((pending_text.as_str(), sent_text.as_str()), ("PendingUpload(..)", "SentUpload(..)"));
 }
 
 #[test]
@@ -270,8 +332,8 @@ fn a_pipe_is_no_build() {
     assert!(std::process::Command::new("mkfifo").arg(&build.file).status().unwrap().success());
     let (sender, receiver) = std::sync::mpsc::channel();
     std::thread::spawn(move || {
-        let (_, mut session) = session();
-        let result = session.upload_build(&build.new_build(), &AtomicBool::new(false), &mut |_, _| {});
+        let (script, mut session) = session();
+        let result = upload_build(&script, &mut session, &build.new_build(), &AtomicBool::new(false), &mut |_, _| {});
         let _ = sender.send(result);
     });
     let result = receiver.recv_timeout(Duration::from_secs(5)).expect("the open waits for the pipe");
@@ -282,7 +344,7 @@ fn a_pipe_is_no_build() {
 fn refuses_a_file_that_is_no_build() {
     let build = Build::new(b"");
     let (script, mut session) = session();
-    let mut run = |file: &Path| session.upload_build(&NewBuild { file, ..build.new_build() }, &AtomicBool::new(false), &mut |_, _| {}).unwrap_err();
+    let mut run = |file: &Path| upload_build(&script, &mut session, &NewBuild { file, ..build.new_build() }, &AtomicBool::new(false), &mut |_, _| {}).unwrap_err();
     for file in [build.file.clone(), build.folder.join("missing.pkg"), build.folder.join("App.zip")] {
         assert_eq!(run(&file), Error::UnreadableBuild);
     }
