@@ -102,6 +102,7 @@ exports.activate = (context, vscode = require('vscode'), home = os.homedir()) =>
 			if (row) {
 				return row.children;
 			}
+			start();
 			await current();
 			rows = show();
 			refetch.afterRoots(rows[0]);
@@ -175,9 +176,21 @@ exports.activate = (context, vscode = require('vscode'), home = os.homedir()) =>
 		}).catch(error => console.error(`Agent Instructions: ${error.message}`));
 		return running;
 	};
+	// The walk and the reads wait for the view, an instruction file or a command: any Markdown file activates.
+	let started = false;
+	const start = () => {
+		if (!started) {
+			started = true;
+			running = load().then(validate).catch(error => console.error(`Agent Instructions: ${error.message}`));
+		}
+	};
 	const schedule = () => {
 		clearTimeout(timer);
-		timer = setTimeout(refresh, 600);
+		if (started || view.visible) {
+			timer = setTimeout(refresh, 600);
+		} else {
+			model = building = undefined;
+		}
 	};
 	push({ dispose: () => clearTimeout(timer) });
 
@@ -314,8 +327,14 @@ exports.activate = (context, vscode = require('vscode'), home = os.homedir()) =>
 	});
 
 	// The first scan waits a tick, so that activation returns at once.
+	const startIfNeeded = doc => instruction(doc) !== undefined && start();
+	push(vscode.workspace.onDidOpenTextDocument?.(startIfNeeded) ?? { dispose() {} });
 	timer = setTimeout(() => {
-		running = load().then(validate).catch(error => console.error(`Agent Instructions: ${error.message}`));
+		if (view.visible) {
+			start();
+		} else {
+			vscode.workspace.textDocuments.forEach(startIfNeeded);
+		}
 	}, 0);
 	return { settled: () => running };
 };

@@ -4,6 +4,7 @@ const { ACTIVATION_GLOBS, containersFrom, preferred } = require('./lib/project')
 const { DEBUG_TYPE } = require('./lib/debug');
 
 const ACTIVE_KEY = 'rscode.xcode.active';
+const COMPANIONS = ['rscode.app-log', 'rscode.frame-budget', 'rscode.ios-environment', 'rscode.xcode-previews'];
 const EXCLUDE = '**/{Pods,.build,Carthage,DerivedData,SourcePackages,node_modules}/**';
 const COMMANDS = ['run', 'build', 'stop', 'clean', 'debug', 'test', 'chooseScheme', 'chooseDestination', 'openInXcode', 'openSimulator', 'pairDevice', 'profileInstruments'];
 
@@ -60,6 +61,7 @@ async function refresh(env) {
 	if (containers.length && !env.registered) {
 		env.registered = true;
 		registerProject(env);
+		activateCompanions();
 	} else if (env.registered) {
 		env.updateTests();
 		env.refreshTree();
@@ -68,6 +70,14 @@ async function refresh(env) {
 	if (env.registered) require('./ui').refreshToolbar(env);
 	env.refreshReports?.();
 	await vscode.commands.executeCommand('setContext', ACTIVE_KEY, env.containers.length > 0);
+}
+
+// They need an Apple project too: told of it here, one walk of the folder serves them all.
+function activateCompanions() {
+	for (const id of COMPANIONS) {
+		// Not awaited: they ask for this extension's API.
+		void vscode.extensions?.getExtension(id)?.activate?.()?.then?.(undefined, error => console.error(`[xcode] ${id}: ${error.message}`));
+	}
 }
 
 // A move can report just the bundle directory, with no event for its marker.

@@ -144,7 +144,7 @@ test('activate shows the view, squiggles the typo and ignores a finding', async 
 		vulnerabilities: async () => [{ id: 'MAL-1', severity: 'MALICIOUS', summary: 'Bad' }],
 	};
 	const { activate } = require('../extension');
-	const { ready } = activate({ subscriptions, workspaceState: { get: (key, fallback) => stored.get(key) ?? fallback, update: async (key, value) => stored.set(key, value) } }, { client });
+	const { ready } = activate({ subscriptions, workspaceState: { get: (key, fallback) => stored.get(key) ?? fallback, update: async (key, value) => stored.set(key, value) } }, { client, startDelay: 0 });
 	await ready;
 	Module._load = load;
 

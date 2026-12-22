@@ -83,8 +83,8 @@ test('without an error the status bar item stays hidden; a non-Apple folder hide
 	expect(state.contextKeys.get('rscode.environment.active')).toBe(false);
 });
 
-test('the manifest activates on Xcode projects, packages, Podfiles and Gemfiles, and never in an untrusted workspace', () => {
-	expect(manifest.activationEvents).toEqual(['workspaceContains:**/project.pbxproj', 'workspaceContains:**/contents.xcworkspacedata', 'workspaceContains:Package.swift', 'workspaceContains:**/Podfile', 'workspaceContains:Gemfile']);
+test('the manifest activates on packages and Podfiles, and never in an untrusted workspace', () => {
+	expect(manifest.activationEvents).toEqual(['workspaceContains:Package.swift', 'workspaceContains:Podfile', 'workspaceContains:ios/Podfile']);
 	expect(manifest.capabilities.untrustedWorkspaces.supported).toBe(false);
 	expect(manifest.publisher).toBe('rscode');
 });

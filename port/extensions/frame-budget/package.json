@@ -16,8 +16,6 @@
 	],
 	"main": "./extension.js",
 	"activationEvents": [
-		"workspaceContains:**/project.pbxproj",
-		"workspaceContains:**/contents.xcworkspacedata",
 		"workspaceContains:Package.swift",
 		"onDebugResolve:lldb-dap",
 		"onDebugResolve:sweetpad-lldb",
