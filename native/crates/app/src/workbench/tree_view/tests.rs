@@ -617,6 +617,29 @@ fn expanded_items_get_their_children_again_after_a_full_refresh(cx: &mut TestApp
     assert!(renders(cx) >= before + 3, "each reply draws the side bar");
 }
 
+/// A description set by an extension that does not contribute the view itself comes with an empty title. The view keeps
+/// its name at its natural width, beside a message and the actions, in a narrow side bar.
+#[gpui::test]
+fn a_description_without_a_title_keeps_the_views_name(cx: &mut TestAppContext) {
+    let children = [(Value::Null, json!([[0, item("a", None, 0)]]))];
+    let (workbench, cx, _receiver) = shown_tree("narrow-title", json!({ "showCollapseAll": true }), &children, false, cx);
+    workbench.update(cx, |workbench, cx| {
+        workbench.part_grid.grid.as_mut().unwrap().resize(Part::SideBar, 250.);
+        cx.notify();
+    });
+    draw(cx);
+    let title = cx.debug_bounds("pane-title-test.tree").expect("the title draws").size.width;
+    request(&workbench, cx, "$setTitle", json!([VIEW, "", "0 of 10 reviewed · main and the working tree"]));
+    request(&workbench, cx, "$setMessage", json!([VIEW, "Ten files changed."]));
+    workbench.update_in(cx, |workbench, window, cx| workbench.focus_pane_header(VIEW, window, cx));
+    draw(cx);
+    let bounds = ["pane-title-test.tree", "pane-description-test.tree", "pane-actions-test.tree", "pane-header-test.tree"];
+    let [kept, description, actions, header] = bounds.map(|selector| cx.debug_bounds(selector).unwrap_or_else(|| panic!("{selector} draws")));
+    assert_eq!(kept.size.width, title);
+    assert!(description.left() >= kept.right() && description.right() <= actions.left(), "{description:?} between {kept:?} and {actions:?}");
+    assert!(actions.right() <= header.right());
+}
+
 /// paneviewlet.css `.description { flex-shrink: 100000 }`: the title keeps its width and the description ellipsizes in
 /// what is left of the header.
 #[gpui::test]

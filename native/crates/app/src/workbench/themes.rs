@@ -391,6 +391,7 @@ impl Workbench {
         }
         self.recolor_rainbow();
         self.settings_editor.theme_changed();
+        self.agent_chat.theme_changed();
         self.recolor_ozma_input();
         self.restyle_webviews();
     }

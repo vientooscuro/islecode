@@ -23,6 +23,10 @@ fn digits() -> FontFeatures {
     FontFeatures::new([(FontFeatureTag::expect_valid(*b"tnum"), 1)])
 }
 
+fn seconds(elapsed: f64) -> String {
+    if elapsed < 100. { "<0.1 s".into() } else { format!("{:.1} s", elapsed / 1000.) }
+}
+
 #[derive(Clone, Copy)]
 pub(super) enum Command {
     Csv,
@@ -73,6 +77,7 @@ impl Workbench {
             let detail = Attachment {
                 label: format!("Query · {}", card.query.show.title),
                 text: card.query.text.clone().into(),
+                query: super::query_view::blocks(&card.query, &card.source),
             };
             self.agent_chat.active_mut().detail = Some(detail);
             cx.notify();
@@ -136,7 +141,7 @@ impl Workbench {
                     (false, _) => format!("{count} rows"),
                 };
                 let access = if card.shared { "Shared" } else { "Private" };
-                format!("{} · {count} · {:.1} s · {access}", card.source.name, rows.elapsed / 1000.)
+                format!("{} · {count} · {} · {access}", card.source.name, seconds(rows.elapsed))
             }
         };
         let mut header = div().flex().flex_none().items_center().gap(px(2.)).pl(px(10.)).pr(px(4.)).py(px(5.)).child(

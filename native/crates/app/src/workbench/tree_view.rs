@@ -352,7 +352,9 @@ impl Workbench {
             }
             "$reveal" => return self.reveal_tree_item(id, arg(1).clone(), arg(2).clone(), window, cx),
             "$setMessage" => self.update_tree(&id, |tree| tree.message = Some(arg(1).clone()).filter(|message| message.as_str() != Some("")), cx),
-            "$setTitle" => self.update_tree(&id, |tree| (tree.title, tree.description) = (arg(1).as_str().map(str::to_owned), arg(2).as_str().map(str::to_owned)), cx),
+            // extHostTreeViews.ts knows the name only of a view its own extension contributes: the description of
+            // another extension's view comes with an empty title, which must not replace the view's name.
+            "$setTitle" => self.update_tree(&id, |tree| (tree.title, tree.description) = (arg(1).as_str().filter(|title| !title.is_empty()).map(str::to_owned), arg(2).as_str().map(str::to_owned)), cx),
             "$setBadge" => self.update_tree(&id, |tree| tree.badge = Some(arg(1).clone()).filter(|badge| !badge.is_null()), cx),
             "$disposeTree" => self.update_tree(&id, |tree| *tree = CustomTree::default(), cx),
             "$resolveDropFileData" => return Outcome::error("Unknown tree"),

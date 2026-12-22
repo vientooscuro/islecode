@@ -782,3 +782,22 @@ fn a_card_copies_opens_and_runs_again(cx: &mut TestAppContext) {
     click("agents-card-more", cx);
     assert!(wb.read_with(cx, |wb, _| wb.context_menu.is_some()));
 }
+
+#[gpui::test]
+fn a_long_query_is_broken_for_the_eye_and_copied_as_it_was(cx: &mut TestAppContext) {
+    let folder = Folder::new("agent-data-lines");
+    let (wb, host, cx) = chat(&folder, cx);
+    let turn = working(&wb, cx);
+    let mut long = query(json!({}));
+    long.text = "select c.name, sum(o.total) as total from customers c join orders o on o.customer = c.id where o.state = 'paid from here' group by c.name".into();
+    let text = long.text.clone();
+    let _answer = propose(&wb, &host, &turn, long, cx);
+    let query = shown(cx, "agents-query").unwrap();
+    assert_eq!(f32::from(query.size.height), 5. * 18. + 16., "five clauses");
+    let corner = query.bottom_right() - gpui::point(px(4.), px(12.));
+    cx.simulate_mouse_down(query.origin + gpui::point(px(8.), px(12.)), gpui::MouseButton::Left, Default::default());
+    cx.simulate_mouse_move(corner, gpui::MouseButton::Left, Default::default());
+    cx.simulate_mouse_up(corner, gpui::MouseButton::Left, Default::default());
+    cx.run_until_parked();
+    assert_eq!(wb.read_with(cx, |wb, _| wb.text_selection.to_text()), text);
+}

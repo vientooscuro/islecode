@@ -1,5 +1,6 @@
 //! The agent's side of a connected database: actions, instructions and the check of a query before it is shown.
 //! The workbench owns the connection. Nothing here sees a host, a user or a password.
+use super::sql::Kind;
 use super::steps::{Action, wait};
 use super::*;
 use serde_json::json;
@@ -219,97 +220,18 @@ fn runs_code(value: &Value) -> bool {
 
 /// The bare words of one statement in upper case, without comments, literals, quoted names and qualified names.
 fn statement_words(text: &str, engine: &str) -> Result<Vec<String>, String> {
-    let mysql = matches!(engine, "mysql" | "mariadb");
-    let postgres = engine == "postgres";
-    let unterminated = || "Query refused: a quote or a comment is not closed.".to_owned();
-    let mut words: Vec<String> = Vec::new();
+    let mut words = Vec::new();
     let mut ended = false;
-    let mut rest = text;
-    let mut qualified = false;
-    while let Some(c) = rest.chars().next() {
-        if c.is_whitespace() {
-            rest = &rest[c.len_utf8()..];
-            continue;
+    for piece in super::sql::pieces(text, engine)? {
+        match piece.kind {
+            Kind::Space | Kind::Comment => (),
+            _ if ended => return Err("Query refused: send one statement at a time.".into()),
+            Kind::Mark(';') => ended = true,
+            Kind::Word { qualified: false } => words.push(text[piece.range].to_uppercase()),
+            _ => (),
         }
-        let dashes = rest
-            .strip_prefix("--")
-            .filter(|after| !mysql || after.is_empty() || after.starts_with(char::is_whitespace));
-        if dashes.is_some() || (mysql && c == '#') {
-            rest = rest.split_once('\n').map_or("", |(_, after)| after);
-            continue;
-        }
-        if let Some(mut after) = rest.strip_prefix("/*") {
-            // MySQL runs the text of these comments.
-            if after.starts_with('!') || after.starts_with("M!") {
-                return Err("Query refused: executable comments are not allowed.".into());
-            }
-            let mut depth = 1;
-            while depth > 0 {
-                let close = after.find("*/").ok_or_else(unterminated)?;
-                match after.find("/*").filter(|&open| postgres && open < close) {
-                    Some(open) => (depth, after) = (depth + 1, &after[open + 2..]),
-                    None => (depth, after) = (depth - 1, &after[close + 2..]),
-                }
-            }
-            rest = after;
-            continue;
-        }
-        if ended {
-            return Err("Query refused: send one statement at a time.".into());
-        }
-        if c == ';' {
-            ended = true;
-            rest = &rest[1..];
-            continue;
-        }
-        if matches!(c, '\'' | '"' | '`') {
-            // PostgreSQL reads backslashes only in E'…'. The prefix is the word right before the quote.
-            let escapes = c != '`'
-                && (mysql || (postgres && c == '\'' && words.last().is_some_and(|w| w == "E") && text[..text.len() - rest.len()].ends_with(['e', 'E'])));
-            rest = after_quote(&rest[1..], c, escapes).ok_or_else(unterminated)?;
-            qualified = false;
-            continue;
-        }
-        if postgres
-            && c == '$'
-            && let Some(end) = rest[1..].find('$')
-            && rest[1..1 + end].chars().all(|c| c.is_alphanumeric() || c == '_')
-            && !rest[1..].starts_with(|c: char| c.is_ascii_digit())
-        {
-            let (tag, body) = rest.split_at(end + 2);
-            rest = body.split_once(tag).ok_or_else(unterminated)?.1;
-            continue;
-        }
-        if c.is_alphanumeric() || c == '_' {
-            let end = rest.find(|c: char| !(c.is_alphanumeric() || c == '_' || c == '$')).unwrap_or(rest.len());
-            if !qualified {
-                words.push(rest[..end].to_uppercase());
-            }
-            rest = &rest[end..];
-            qualified = false;
-            continue;
-        }
-        qualified = c == '.';
-        rest = &rest[c.len_utf8()..];
     }
     Ok(words)
-}
-
-/// The text after the closing quote. A doubled quote is a quote inside the literal.
-fn after_quote(mut text: &str, quote: char, escapes: bool) -> Option<&str> {
-    loop {
-        let at = text.find(|c| c == quote || (escapes && c == '\\'))?;
-        let after = &text[at + 1..];
-        if text[at..].starts_with('\\') {
-            let mut chars = after.chars();
-            chars.next()?;
-            text = chars.as_str();
-        } else if let Some(next) = after.strip_prefix(quote) {
-            text = next;
-        } else {
-            return Some(after);
-        }
-    }
 }
 
 #[cfg(test)]
