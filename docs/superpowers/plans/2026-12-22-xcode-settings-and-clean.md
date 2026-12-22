@@ -2,12 +2,13 @@
 
 Goal: the Islands settings of the macOS app get Xcode's Apple Accounts, Locations and Components pages, and Cmd+Shift+K cleans the build folder of any project.
 
-Decisions of the owner (2026-12-22): the app has its own sign-in window and App Store Connect API keys, and does not send the user to Xcode to sign in. Cmd+Shift+K is Clean Build Folder everywhere on macOS, and Push moves to Ctrl+Shift+K.
+Decisions of the owner (2026-12-22): the app has its own sign-in with Apple ID and password and App Store Connect API keys, and does not send the user to Xcode to sign in. Cmd+Shift+K is Clean Build Folder everywhere on macOS, and Push moves to Ctrl+Shift+K.
 
 Decisions of the director:
 
-- The sign-in window shows Apple's own page in a WKWebView. Apple handles the password, two-factor codes and passkeys. RSCode never reads a field, a cookie or a password. Rejected: a form of our own over Apple's private SRP protocol.
-- `xcodebuild` takes an account of Xcode or an API key, so the web session signs nothing. The page says so, and the API key is what signs builds. The window helps to create the key.
+- The sign-in is a native form over `idmsa.apple.com` with SRP, as fastlane's spaceship and Xcodes do. The password never leaves the process: Apple gets a proof. This replaces the first idea, Apple's page in a WKWebView. It is a private protocol, so Apple can break it, and the API key form stays as the documented way in.
+- Rejected: GrandSlam, Xcode's own sign-in, which also serves free personal teams. It needs device headers (anisette). macOS refuses them to an app without Apple's entitlement (AOSKit, error -45070, tried on 2026-12-22), and the other sources are a third party's server or an emulated Apple library.
+- `xcodebuild` takes an account of Xcode or an API key, so the session signs nothing by itself. After the sign-in RSCode offers to create a team API key through the session, and that key signs. A free personal team has no such keys, and the page says so.
 - The pages are native GPUI, macOS only, and in the Islands design only. Every process and file read runs on the background executor, and starts when the page opens.
 - A value RSCode cannot read or change through a documented tool shows without a control. No button does nothing.
 
@@ -38,20 +39,33 @@ Files: `settings_editor/islands.rs` (node `xcode` with three pages, macOS only),
 
 Checks: parser tests on recorded, redacted output; workbench tests that open each page with a fake runner and press each control. No test or manual check downloads, deletes, switches Xcode or writes its preferences.
 
-## Task 3: Apple Accounts (branch `xcode-settings`, after task 2)
+## Task 3a: sign-in core (branch `xcode-accounts`)
 
-Files: new `xcode_settings/accounts.rs`, new `native/crates/app/src/apple_sign_in.rs` (portable part) and `apple_sign_in/macos.rs` (the window, `unsafe`), `workbench/settings_editor_view/xcode/accounts.rs`, `port/extensions/xcode/build.js` and the other callers of `xcodebuild`, `docs/memory-safety.md`.
+Files: new crate `native/crates/apple_id`, no `unsafe`, no GPUI, HTTP behind a trait.
+
+1. Service key, hashcash (`X-Apple-HC`), SRP-6a 2048 with SHA-256 and the `s2k` and `s2k_fo` password derivations, `signin/init`, `signin/complete`.
+2. Two-factor: code from a trusted device, SMS or call to a chosen trusted number, resend, wrong code, too many codes, trust of this browser. An account that has only security keys gets a clear refusal.
+3. Session: `olympus/v1/session` gives name, email and teams (name, id, roles); switch of the team; check; sign-out.
+4. Team API key: list, create with a name and the Developer or App Manager role, download the private key once, issuer id. Never a revoke.
+5. Errors as an enum with a sentence for the user: wrong password, locked account, terms to accept, no App Store Connect access, rate limit, protocol changed, offline.
+6. Secrets: the password and derived values are zeroized and never in `Debug`, logs, errors, arguments or files. Cookies serialize only for the Keychain. Requests go to `idmsa.apple.com` and `appstoreconnect.apple.com` over https only, and a redirect elsewhere fails. No automatic retry of a sign-in.
+
+Checks: SRP and derivation vectors from an independent implementation, hashcash vectors, every flow against a scripted transport, a test that no secret shows in `Debug` or errors. Against Apple's servers only the reads without an account.
+
+## Task 3b: Apple Accounts page (branch `xcode-settings`, after 2 and 3a)
+
+Files: `workbench/settings_editor_view/xcode/accounts.rs`, `xcode_settings/accounts.rs`, `port/extensions/xcode/build.js` and the other callers of `xcodebuild`.
 
 1. Empty state after the owner's screenshot: Apple logo, `Sign in to your Apple Account`, second line, `Sign In...`; under it `Add API Key...`.
-2. The window is a titled NSWindow with a WKWebView on `https://appstoreconnect.apple.com/login`, its own persistent data store, none of the webview bridges or scheme handlers. The host of the main frame shows in the title. Top-level navigation stays on `https` and `apple.com`; another link opens in the browser. The page does not draw its form in a window that is not visible: the spike showed an empty frame until the window was on screen.
-3. Signed in means `GET /olympus/v1/session` answers 200 inside the page (401 without a session), asked after a navigation ends. Keep only name, email and teams (name, id, role) for the page, in profile storage, never in logs. A 401 later shows `Session expired`. Sign Out clears the data store and the stored account.
-4. `Create API Key...` opens `https://appstoreconnect.apple.com/access/integrations/api` in the same window. A downloaded `AuthKey_<id>.p8` goes to `~/.appstoreconnect/private_keys` (folder 0700, file 0600, never over an existing file) and fills the key form.
-5. The key form takes the file, key id (from the file name) and issuer id, checks shape, then verifies with `xcrun altool --list-providers --api-key --api-issuer --p8-file-path`. It writes the existing settings `rscode.xcode.distribution.apiKeyPath`, `apiKeyId` and `apiKeyIssuerId` of the user. RSCode never reads the key.
+2. The form: Apple ID, password (masked, no undo history, no accessibility value, cleared when it is sent or closed), then the code with `Resend Code` and `Text Me`. Errors show in the form.
+3. Signed in: name, email, teams with roles, `Create API Key...` (asks first: names the team, the key and its role), `Sign Out`. The session lives in the Keychain. A refused session shows `Session expired` and `Sign In Again...`.
+4. A created key goes to `~/.appstoreconnect/private_keys/AuthKey_<id>.p8` (folder 0700, file 0600, never over an existing file).
+5. The key form takes the file, key id (from the file name) and issuer id, checks shape, then verifies with `xcrun altool --list-providers --api-key --api-issuer --p8-file-path`. Both ways write the user's settings `rscode.xcode.distribution.apiKeyPath`, `apiKeyId` and `apiKeyIssuerId`.
 6. Build, run, test and archive pass the three `-authenticationKey*` arguments whenever they pass `-allowProvisioningUpdates` and the key is complete, through `lib/archive.js` `authArgs`. An incomplete key names what is missing.
-7. The messages that send the user to Xcode's Accounts name the new page too.
+7. The messages that send the user to Xcode's Accounts name the new page first.
 
-Checks: tests of the navigation rule (`apple.com.evil.example`, `http`, `data`), session parsing, the file name and permissions, `authArgs` in each caller; a security review of the diff. The owner signs in: no agent enters a credential.
+Checks: workbench tests of each state with a scripted transport; file permissions; `authArgs` in each caller; a security review of the diff. The owner signs in: no agent enters a credential.
 
 ## Task 4: land
 
-Merge `xcode-clean` into `xcode-settings`; `docs/workbench.md`, `docs/extensions.md`, `docs/debug.md`, `port/notes.md` (decisions, traps); `cargo gc clippy --workspace --all-targets --locked -- -D warnings`, `cargo-test -p app`, `bun test port/tools port/extensions`, `ledger-check`, `docs-check`; open the built app and look at the three pages, the sign-in window and the clean of a sample project.
+Merge `xcode-clean` and `xcode-accounts` into `xcode-settings`; `docs/workbench.md`, `docs/extensions.md`, `docs/debug.md`, `port/notes.md` (decisions, traps); `cargo gc clippy --workspace --all-targets --locked -- -D warnings`, `cargo-test -p app`, `bun test port/tools port/extensions`, `ledger-check`, `docs-check`; open the built app and look at the three pages, the sign-in form and the clean of a sample project.
