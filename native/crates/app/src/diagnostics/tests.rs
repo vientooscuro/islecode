@@ -111,7 +111,8 @@ fn the_report_names_the_app_the_windows_and_the_hosts() {
     let report = format_diagnostics(&info, &machine, Some(&root), &stats);
     assert_eq!(counted.into_inner(), [PathBuf::from("/tmp/w")], "only the file folder is read");
     let lines: Vec<&str> = report.lines().collect();
-    assert!(lines[1].starts_with(&format!("Version:          {} 1.151", crate::product::name_short())), "{}", lines[1]);
+    let version = crate::product::get("displayVersion").as_str().unwrap();
+    assert_eq!(lines[1], format!("Version:          {} {version} (Commit unknown, Date unknown)", crate::product::name_short()));
     assert_eq!(&lines[2..10], [
         "OS Version:       Darwin arm64 25.0.0",
         "CPUs:             Apple M2 (8 x 0)",

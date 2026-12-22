@@ -33,8 +33,8 @@ const MACOS_BUILTINS: [&str; 9] = [
 
 /// Commands, activation events and settings of the portable built-ins that require macOS.
 /// Keep them out of both the packaged manifests and implicitActivationEvents.ts.
-const MACOS_CONTRIBUTIONS: [&str; 20] = [
-    "rscode.appLog.attachSimulator", "rscode.appLog.stopStream", "rscode.appLog.captureRun", "rscode.appLog.stopCaptureRun",
+const MACOS_CONTRIBUTIONS: [&str; 18] = [
+    "rscode.appLog.attachSimulator", "rscode.appLog.stopStream",
     "rscode.frameBudget.attachSimulator", "rscode.frameBudget.launchOnDevice", "rscode.frameBudget.recordDevice", "rscode.frameBudget.stop",
     "rscode.memoryGraph.fromProcess", "rscode.xcodePreviews.openMemoryGraph", "rscode.coremlInspector.clearCache",
     "rscode.xcodeCoreData.validate", "rscode.xcodeStoryboard.validate",
@@ -232,7 +232,9 @@ mod tests {
             assert!(has("onCommand:rscode.appLog.clear") && has("onDebugResolve:lldb-dap"));
             assert_eq!(has("onCommand:rscode.appLog.attachSimulator"), mac_commands);
             assert_eq!(has("onCommand:rscode.appLog.stopStream"), mac_commands);
-            assert_eq!(extension.description["contributes"]["configuration"]["properties"]["rscode.appLog.captureRun"].is_object(), mac_commands);
+            assert!(extension.description["contributes"]["configuration"]["properties"]["rscode.appLog.maxLines"].is_object());
+            let budget = scan_extension(&folder.with_file_name("frame-budget"), builtin).unwrap();
+            assert_eq!(budget.description["contributes"]["configuration"]["properties"]["rscode.frameBudget.launchArguments"].is_object(), mac_commands);
         }
     }
 

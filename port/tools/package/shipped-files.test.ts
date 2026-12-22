@@ -36,8 +36,8 @@ test('the portable built-in manifests expose only supported commands, menus and 
 		expect(ids.map((id: string) => id.split('.').pop())).toEqual(supported);
 		for (const item of Object.values(manifest.contributes.menus).flat() as { command: string }[]) expect(ids).toContain(item.command);
 		const properties = manifest.contributes.configuration?.properties ?? {};
-		expect(properties).not.toHaveProperty('rscode.appLog.captureRun');
-		expect(properties).not.toHaveProperty('rscode.frameBudget.launchArguments');
+		if (name === 'app-log') expect(properties['rscode.appLog.maxLines']).toBeDefined();
+		expect(properties['rscode.frameBudget.launchArguments']).toBeUndefined();
 		for (const event of manifest.activationEvents) {
 			if (event.startsWith('onCommand:')) expect(ids).toContain(event.slice('onCommand:'.length));
 			expect(event).not.toStartWith('workspaceContains:');

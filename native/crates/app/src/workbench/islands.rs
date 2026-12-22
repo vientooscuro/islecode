@@ -41,6 +41,10 @@ const PROJECT_TITLE: &str = "islands-project-title";
 pub(super) const XCODE_VIEW: &str = "rscode.xcode.project";
 const PROJECT_VIEW_KEY: &str = "islecode.explorer.projectView";
 const CELL_SIZE: f32 = 30.;
+const PROJECT_MIN: f32 = 52.;
+const TITLE_GAP: f32 = 4.;
+/// Project badge and chevron, the add button and both gaps when a branch is present.
+pub(super) const PROJECT_CONTROLS_MIN: f32 = PROJECT_MIN + CELL_SIZE + 2. * TITLE_GAP;
 pub(super) const CELL_RADIUS: f32 = 8.;
 const GLASS_CELL_RADIUS: f32 = 13.;
 pub(super) const GLASS_TAB_RADIUS: f32 = 12.;
@@ -753,7 +757,7 @@ impl Workbench {
             let name = self.workspace().map(|workspace| workspace.label()).filter(|name| !name.is_empty());
             let location = self.workspace_location();
             // Keep the badge, gap, chevron and padding when a long branch squeezes the project name.
-            self.title_widget("islands-project", "Projects", cx).min_w(px(52.)).pl(px(6.)).pr(px(4.))
+            self.title_widget("islands-project", "Projects", cx).min_w(px(PROJECT_MIN)).pl(px(6.)).pr(px(4.))
                 .map(|widget| match name {
                     Some(name) => widget.child(self.project_badge(&name, location.as_deref(), 20., cx).debug_selector(|| "islands-project-badge".into())).child(div().ml(px(6.)).min_w_0().max_w(px(240.)).truncate().child(name)),
                     None => widget.child(div().min_w_0().truncate().child(crate::product::name_long().to_string())),
@@ -793,7 +797,7 @@ impl Workbench {
                     }))
                 })
         });
-        let group = div().h_full().min_w_0().overflow_hidden().flex().items_center().gap(px(4.)).text_size(px(13.)).text_color(foreground);
+        let group = div().h_full().min_w_0().overflow_hidden().flex().items_center().gap(px(TITLE_GAP)).text_size(px(13.)).text_color(foreground);
         self.action_bar("islands-title", false, group.child(projects).child(add).children(branch), cx)
     }
 
