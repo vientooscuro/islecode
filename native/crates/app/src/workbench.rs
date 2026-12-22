@@ -156,6 +156,7 @@ pub(crate) mod project_blocks_view;
 mod markdown_document;
 mod markdown_view;
 mod text_selection;
+mod empty_state;
 mod empty_view;
 mod layout;
 mod list_scroll;
@@ -2193,6 +2194,11 @@ impl Workbench {
             return self.debug_side_bar(window, cx);
         }
         if self.side_bar_view == SideBarView::Testing {
+            // Opened by its command: the container has no view until a test extension brings one.
+            if self.islands_design() && self.panes(view_panes::PaneContainer::Contributed(view_locations::TESTING_CONTAINER)).view.as_ref().is_some_and(|view| view.ids().is_empty()) {
+                let title = self.side_bar_title_text(crate::nls::localize_in(view_locations::TESTING_CONTAINER, "Testing").into_owned());
+                return self.side_bar_frame().text_color(self.foreground_or("sideBar.foreground")).child(title).child(self.testing_empty(window, cx));
+            }
             let testing = vec![self.testing_view_pane(window, cx), self.test_coverage_view_pane(cx)];
             return self.view_pane_container(view_panes::PaneContainer::Contributed(view_locations::TESTING_CONTAINER), "Testing", testing, window, cx).child(div().h(px(5.)).flex_none());
         }

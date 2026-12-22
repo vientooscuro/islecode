@@ -577,7 +577,7 @@ impl Workbench {
     }
 
     /// Runs `run` in the workbench's own window, which comes to the front.
-    fn in_main_window(&self, cx: &mut Context<Self>, run: impl FnOnce(&mut Workbench, &mut Window, &mut Context<Workbench>) + 'static) {
+    pub(super) fn in_main_window(&self, cx: &mut Context<Self>, run: impl FnOnce(&mut Workbench, &mut Window, &mut Context<Workbench>) + 'static) {
         let Some(main) = self.auxiliary_windows.main_window else { return };
         let workbench = cx.entity().downgrade();
         cx.defer(move |cx| {

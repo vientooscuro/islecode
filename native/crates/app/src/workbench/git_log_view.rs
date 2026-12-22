@@ -13,6 +13,7 @@ use gpui::{AnyElement, Bounds, ClickEvent, Context, Div, FocusHandle, KeyDownEve
 use serde_json::{Value, json};
 
 use super::Workbench;
+use super::empty_state::{EmptyAction, EmptyState};
 use super::git_actions::Form;
 use super::git_branches_view::{BranchesPane, Tree, TreeAction, TreeItem, TreeNavigation, tree};
 use super::hover::{HoverContent, HoverOptions};
@@ -66,6 +67,8 @@ const OPTIONS_KEY: &str = "rscode.git.logOptions";
 
 pub(super) const TABS_BAR: &str = "git-window-tabs";
 const LOG_BAR: &str = "git-log-bar";
+/// The empty state and its action bar.
+const MESSAGE: &str = "git-window-message";
 const FILES_BAR: &str = "git-files-bar";
 const CONSOLE_BAR: &str = "git-console-bar";
 const WORKTREES_BAR: &str = "git-worktrees-bar";
@@ -1143,11 +1146,11 @@ impl Workbench {
             return body.child(self.git_console(cx)).into_any_element();
         }
         if !self.workspace_trust.is_trusted() {
-            let link = self.git_link(LOG_BAR, "git-manage-trust", "Manage Workspace Trust", cx, |workbench, window, cx| drop(workbench.execute_command("workbench.trust.manage", Vec::new(), window, cx)));
-            return body.child(self.git_message("Git is not available in Restricted Mode.").child(link)).into_any_element();
+            let state = EmptyState::new(MESSAGE, "workspace-untrusted", "Restricted Mode", "Trust this workspace to use Git in it.");
+            return body.child(self.empty_state(state.action(EmptyAction::command("Manage Workspace Trust", "workbench.trust.manage")), cx)).into_any_element();
         }
         if self.git.shown_root.is_none() {
-            return body.child(self.git_message("Open a folder with a Git repository to see its log.")).into_any_element();
+            return body.child(self.empty_state(self.no_repository_state(MESSAGE, "Commits, branches and worktrees show here."), cx)).into_any_element();
         }
         if self.git.tab == Tab::Worktrees {
             return body.child(self.git_worktrees(cx)).into_any_element();
@@ -1567,13 +1570,13 @@ impl Workbench {
     fn git_log_rows(&self, window: &Window, cx: &mut Context<Self>) -> Div {
         let git = &self.git;
         if git.log.commits.is_empty() {
-            let text = match (&git.problem, git.query.is_none() || git.loading) {
-                (Some(problem), _) => return self.git_message(problem.clone()).child(self.git_link(LOG_BAR, "git-log-retry", "Try Again", cx, |workbench, _, cx| workbench.refresh_git_window(Reload::Log, cx))),
-                (None, true) => "Loading...",
-                _ if git.filter.narrows() => return self.git_message("No Commits Matching Filters").child(self.git_link(LOG_BAR, "git-log-clear", "Clear Filters", cx, |workbench, _, cx| workbench.clear_git_filters(cx))),
-                _ => "No Commits Yet",
+            let state = match (&git.problem, git.query.is_none() || git.loading) {
+                (Some(problem), _) => EmptyState::new(MESSAGE, "warning", "Log Not Loaded", problem.clone()).action(EmptyAction::new("git-log-retry", "Try Again", |workbench, _, cx| workbench.refresh_git_window(Reload::Log, cx))),
+                (None, true) => return self.git_message("Loading..."),
+                _ if git.filter.narrows() => EmptyState::new(MESSAGE, "filter", "No Matching Commits", "The filters hide every commit.").action(EmptyAction::new("git-log-clear", "Clear Filters", |workbench, _, cx| workbench.clear_git_filters(cx))),
+                _ => EmptyState::new(MESSAGE, "git-commit", "No Commits Yet", "The first commit of this repository will start its log."),
             };
-            return self.git_message(text);
+            return div().flex_1().min_h_0().min_w_0().flex().flex_col().child(self.empty_state(state, cx));
         }
         let focused = git.list_focus.is_focused(window);
         let notice = git.problem.clone().map(|problem| div().flex_none().px(px(10.)).py(px(4.)).text_color(self.color("errorForeground")).child(problem));

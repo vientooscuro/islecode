@@ -945,3 +945,21 @@ fn a_panel_stripe_button_drags_its_tool_window_to_the_right(cx: &mut TestAppCont
     assert!(shown(cx, "agents-history").is_some(), "the chat draws in the secondary side bar");
     assert!(shown(cx, "islecode.toolWindow.agents").is_some(), "the stripe keeps its button");
 }
+
+/// Search and Replace share both edges and leave 8px to the view's, at any width.
+#[gpui::test]
+fn the_search_fields_line_up(cx: &mut TestAppContext) {
+    let folder = Folder::new("search-fields");
+    let (workbench, cx) = window(&folder, "islands", cx);
+    run(&workbench, "workbench.view.search", cx);
+    for width in [220., 400.] {
+        workbench.update(cx, |workbench, cx| {
+            workbench.part_grid.grid.as_mut().unwrap().resize(Part::SideBar, width);
+            cx.notify();
+        });
+        cx.run_until_parked();
+        let [query, replace, details, view] = ["search-query-box", "search-replace-box", "search-details", "search-empty"].map(|selector| shown(cx, selector).unwrap_or_else(|| panic!("{selector} shows")));
+        assert_eq!((query.left(), query.right(), query.size.height), (replace.left(), replace.right(), replace.size.height), "{width}");
+        assert_eq!((view.right() - query.right(), details.left() - view.left(), details.right()), (px(8.), px(8.), query.right()), "{width}");
+    }
+}
