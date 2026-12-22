@@ -193,6 +193,6 @@ Review the generated Markdown and [versioned SVG](../port/results/releases/v1.15
 ## Installer artwork and repository preview
 
 - On the Studio with uv installed, run `port/tools/infra/studio 'DMG=1 port/tools/macos/package-app'` with the usual signing options to add a disk image next to the update zip. The app inside retains its signature and any stapled ticket. The disk image itself is unsigned. The feed continues to point to the zip.
-- For a layout check with an existing bundle, run `port/tools/infra/studio 'uvx --from dmgbuild==1.6.7 dmgbuild -s port/tools/macos/dmg.py -D app=native/target/RSCode.app RSCode native/target/RSCode.dmg'`. Keep the 817 × 522 background and its 1634 × 1044 Retina counterpart aligned with `port/tools/macos/dmg.py` `icon_locations`.
+- For a layout check with an existing bundle, run `port/tools/infra/studio 'uvx --from dmgbuild==1.6.7 dmgbuild -s port/tools/macos/dmg.py -D app=native/target/RSCode.app RSCode native/target/RSCode.dmg'`. Keep the 817 × 522 background and its 1634 × 1044 Retina counterpart aligned with `port/tools/macos/dmg.py` `icon_locations`. `uv run port/tools/macos/dmg-background.py` draws both from the app icon's coast.
 - Windows setup reads `port/assets/wizard.bmp` and `port/assets/wizard-small.bmp` through `port/tools/windows/code.iss` `WizardImageFile` and `WizardSmallImageFile`. Check the welcome, license and finish pages in an interactive install.
 - Upload `port/assets/social-preview.png` in the repository's Settings → General → Social preview. GitHub stores this separately from the README.
