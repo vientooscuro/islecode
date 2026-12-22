@@ -2,7 +2,7 @@
 // A parsed request with its variables expanded and its body assembled.
 const fs = require('fs');
 const path = require('path');
-const { contained, readRegular } = require('./files');
+const { under, readRegular } = require('./files');
 
 const MAX_FILE = 32 * 1024 * 1024;
 
@@ -42,18 +42,20 @@ function targetUrl(raw, headers) {
 	return url;
 }
 
-// options: { directory, roots, confirmOutside(absolutePath) -> Promise<boolean> }
+// options: { directory, roots, confirmOutside(resolvedPath, namedPath) -> Promise<boolean> }
+// The link is followed once: what is checked, shown to the person and read is that one path.
 async function readBodyFile(file, options) {
-	const target = path.resolve(options.directory, file);
-	if (!fs.existsSync(target)) {
+	const named = path.resolve(options.directory, file);
+	let target;
+	try {
+		target = fs.realpathSync(named);
+	} catch {
 		throw new Error(`The body file ${file} does not exist.`);
 	}
-	if (!contained(target, options.roots)) {
-		if (!await options.confirmOutside(target)) {
-			throw new Error(`${file} is outside the workspace and was not sent.`);
-		}
+	if (!under(target, options.roots) && !await options.confirmOutside(target, named)) {
+		throw new Error(`${file} is outside the workspace and was not sent.`);
 	}
-	return readRegular(target, MAX_FILE);
+	return { file: target, data: readRegular(target, MAX_FILE, fs.constants.O_NOFOLLOW ?? 0) };
 }
 
 // { method, url, headers: [[name, value]], body: Buffer | undefined, parts: the pieces as cURL needs them,
@@ -93,12 +95,11 @@ async function prepare(request, resolver, options) {
 	for (const { text } of request.body) {
 		const found = include(text);
 		if (found) {
-			const file = expand(found.path);
-			let data = await readBodyFile(file, options);
+			let { file, data } = await readBodyFile(expand(found.path), options);
 			if (found.expand) {
 				data = Buffer.from(expand(data.toString(found.encoding === 'latin1' ? 'latin1' : 'utf8')));
 			}
-			lines.push({ data, file: path.resolve(options.directory, file) });
+			lines.push({ data, file });
 		} else {
 			lines.push({ text: expand(text) });
 		}

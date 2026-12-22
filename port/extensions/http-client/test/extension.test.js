@@ -6,7 +6,6 @@ const fs = require('node:fs');
 const os = require('node:os');
 const path = require('node:path');
 const http = require('node:http');
-const Module = require('node:module');
 
 const root = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), 'http-client-ext-')));
 const commands = new Map();
@@ -120,18 +119,6 @@ const vscode = {
 		onDidGrantWorkspaceTrust: event,
 	},
 };
-const load = Module._load;
-// Set up just before the require: `bun test` runs every extension's tests in one process, each with its own fake.
-function fakeApi() {
-	if (process.versions.bun) {
-		require('bun:test').mock.module('vscode', () => vscode);
-	} else {
-		Module._load = function (request, ...rest) {
-			return request === 'vscode' ? vscode : load.call(this, request, ...rest);
-		};
-	}
-}
-
 const context = { subscriptions: [], workspaceState: { get: () => undefined, update: async () => {} } };
 let server;
 test.before(async () => {
@@ -145,14 +132,12 @@ test.before(async () => {
 });
 test.after(() => {
 	context.subscriptions.forEach(item => item.dispose());
-	Module._load = load;
 	server.close();
 	fs.rmSync(root, { recursive: true, force: true });
 });
 
 test('send, reference the response, compare and copy', async () => {
-	fakeApi();
-	require('../extension').activate(context);
+	require('../extension').activate(context, vscode);
 	const lenses = () => providers['lens:http'].provideCodeLenses(document).map(item => item.command.title);
 	assert.deepEqual(lenses(), ['$(play) Send Request', 'Copy as cURL', 'dev', '$(play) Send Request', 'Copy as cURL', 'dev']);
 

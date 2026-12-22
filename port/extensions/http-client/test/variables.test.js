@@ -10,6 +10,7 @@ const files = require('../lib/files');
 const { parse } = require('../lib/parser');
 const { problems } = require('../lib/language');
 const { prepare } = require('../lib/prepare');
+const { notify } = require('../lib/notify');
 
 const resolver = (extra = {}) => new Resolver({
 	file: [], line: 0, environment: new Map(), responses: new Map(), requestNames: new Set(), dotenv: () => undefined, now: () => 1_700_000_000_000, ...extra,
@@ -93,9 +94,10 @@ test('.env is read from the chain, and a link out of the workspace is not', { sk
 	const [request] = parse('POST http://a.test/\n\n< ./link\n').requests;
 	fs.symlinkSync(path.join(outside, 'secret'), path.join(root, 'link'));
 	const asked = [];
-	const options = { directory: root, roots: [root], confirmOutside: async file => (asked.push(file), false) };
+	const options = { directory: root, roots: [root], confirmOutside: async (...paths) => (asked.push(paths), false) };
 	await assert.rejects(prepare(request, resolver(), options), /outside the workspace/);
-	assert.equal(asked.length, 1);
+	// The person sees where the link leads, and the link's own path.
+	assert.deepEqual(asked, [[path.join(outside, 'secret'), path.join(root, 'link')]]);
 	const made = await prepare(request, resolver(), { ...options, confirmOutside: async () => true });
 	assert.equal(String(made.body), 'KEY=out\n');
 	fs.rmSync(root, { recursive: true, force: true });
@@ -115,6 +117,22 @@ test('the private file not ignored by Git is found, and .gitignore mends it', as
 	childProcess.execFileSync('git', ['-C', root, 'add', '-f', files.PRIVATE_ENV_FILE]);
 	assert.equal(await files.gitState(file), 'tracked');
 	fs.rmSync(root, { recursive: true, force: true });
+});
+
+test('git is taken by an absolute path only', { skip: process.platform === 'win32' }, () => {
+	const root = scratch();
+	fs.writeFileSync(path.join(root, 'git'), '', { mode: 0o755 });
+	assert.equal(files.findGit(undefined, `.${path.delimiter}bin`), undefined);
+	assert.equal(files.findGit('git', root), path.join(root, 'git'));
+	assert.equal(files.findGit(path.join(root, 'git'), ''), path.join(root, 'git'));
+	fs.rmSync(root, { recursive: true, force: true });
+});
+
+test('a notification carries no link, control or bidi characters from a file', () => {
+	const shown = [];
+	const window = { showErrorMessage: (...args) => shown.push(args) };
+	notify(window, 'Error', 'a [run](command:x) \u202eb\nc', { modal: true, detail: ['/tmp/a\nb', 'end'] }, 'OK');
+	assert.deepEqual(shown, [['a [run] (command:x) \\u{202e}b c', { modal: true, detail: '/tmp/a\\u{a}b\n\nend' }, 'OK']]);
 });
 
 test('diagnostics: undefined variables and unsent references', () => {

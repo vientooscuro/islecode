@@ -21,19 +21,22 @@ function real(file) {
 	}
 }
 
+// Whether an already resolved path is under one of the roots.
+const under = (target, roots) => roots.some(root => {
+	const resolved = real(root);
+	return resolved !== undefined && inside(target, resolved);
+});
+
 // Whether the file, with its links followed, is under one of the roots.
 function contained(file, roots) {
 	const target = real(file);
-	return target !== undefined && roots.some(root => {
-		const resolved = real(root);
-		return resolved !== undefined && inside(target, resolved);
-	});
+	return target !== undefined && under(target, roots);
 }
 
 // Throws for anything but a regular file within the size. The type and size are those of the open file.
-function readRegular(file, maxBytes) {
+function readRegular(file, maxBytes, flags = 0) {
 	// O_NONBLOCK: opening a FIFO must not wait for a writer.
-	const descriptor = fs.openSync(file, fs.constants.O_RDONLY | (fs.constants.O_NONBLOCK ?? 0));
+	const descriptor = fs.openSync(file, fs.constants.O_RDONLY | (fs.constants.O_NONBLOCK ?? 0) | flags);
 	try {
 		const stat = fs.fstatSync(descriptor);
 		if (!stat.isFile()) {
@@ -165,27 +168,54 @@ function dotenv(directory, roots, name) {
 	}
 }
 
+function usable(file) {
+	try {
+		if (!path.isAbsolute(file) || !fs.statSync(file).isFile()) {
+			return false;
+		}
+		fs.accessSync(file, fs.constants.X_OK);
+		return true;
+	} catch {
+		return false;
+	}
+}
+
+// The first of the `git.path` setting and the absolute PATH entries: a name alone could run a program of the folder.
+function findGit(setting, searchPath = process.env.PATH ?? '', name = process.platform === 'win32' ? 'git.exe' : 'git') {
+	const fromPath = searchPath.split(path.delimiter).filter(dir => path.isAbsolute(dir)).map(dir => path.join(dir, name));
+	return [...[setting ?? []].flat().filter(file => typeof file === 'string'), ...fromPath].find(usable);
+}
+
 // The repository is untrusted: no hooks, no fsmonitor, no bare repository found on the way, no lazy fetch.
-function git(directory, args) {
+function git(program, directory, args) {
+	const env = { ...process.env, LC_ALL: 'C', GIT_NO_LAZY_FETCH: '1', GIT_TERMINAL_PROMPT: '0', GIT_OPTIONAL_LOCKS: '0', NoDefaultCurrentDirectoryInExePath: '1' };
+	for (const name of ['GIT_DIR', 'GIT_WORK_TREE', 'GIT_INDEX_FILE', 'GIT_COMMON_DIR', 'GIT_OBJECT_DIRECTORY', 'GIT_NAMESPACE']) {
+		delete env[name];
+	}
 	return new Promise(resolve => {
-		childProcess.execFile('git', ['-c', 'core.fsmonitor=false', '-c', 'core.hooksPath=/dev/null', '-c', 'safe.bareRepository=explicit', ...args], {
+		childProcess.execFile(program, ['-c', 'core.fsmonitor=false', '-c', 'core.hooksPath=/dev/null', '-c', 'safe.bareRepository=explicit', ...args], {
 			cwd: directory,
 			timeout: 10_000,
 			maxBuffer: 64 * 1024,
-			env: { ...process.env, GIT_NO_LAZY_FETCH: '1', GIT_TERMINAL_PROMPT: '0', GIT_OPTIONAL_LOCKS: '0' },
+			env,
+			windowsHide: true,
 		}, error => resolve(error ? error.code : 0));
 	});
 }
 
 // 'ignored', 'unignored', 'tracked', or undefined outside a repository or without git.
-async function gitState(file) {
+async function gitState(file, setting) {
+	const program = findGit(setting);
+	if (!program) {
+		return;
+	}
 	const directory = path.dirname(file);
 	const name = path.basename(file);
-	const ignored = await git(directory, ['check-ignore', '-q', '--', name]);
+	const ignored = await git(program, directory, ['check-ignore', '-q', '--', name]);
 	if (ignored !== 0 && ignored !== 1) {
 		return;
 	}
-	if (await git(directory, ['ls-files', '--error-unmatch', '--', name]) === 0) {
+	if (await git(program, directory, ['ls-files', '--error-unmatch', '--', name]) === 0) {
 		return 'tracked';
 	}
 	return ignored === 0 ? 'ignored' : 'unignored';
@@ -206,4 +236,4 @@ function addToGitignore(file, roots) {
 	fs.appendFileSync(target, `${text && !text.endsWith('\n') ? '\n' : ''}${path.basename(file)}\n`);
 }
 
-module.exports = { inside, contained, readRegular, chain, loadEnvironments, parseDotenv, dotenv, gitState, addToGitignore, ENV_FILE, PRIVATE_ENV_FILE };
+module.exports = { inside, under, contained, readRegular, findGit, chain, loadEnvironments, parseDotenv, dotenv, gitState, addToGitignore, ENV_FILE, PRIVATE_ENV_FILE };

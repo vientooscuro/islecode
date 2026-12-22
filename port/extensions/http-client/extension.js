@@ -1,6 +1,5 @@
 'use strict';
 // HTTP Requests: .http and .rest files sent from the editor. Nothing is sent without the person asking.
-const vscode = require('vscode');
 const path = require('path');
 const { parse, requestAt, label } = require('./lib/parser');
 const { Resolver, placeholders, isSecretName, mask, MASK } = require('./lib/variables');
@@ -11,6 +10,7 @@ const render = require('./lib/render');
 const { toCurl, toHttp } = require('./lib/curl');
 const { History } = require('./lib/history');
 const language = require('./lib/language');
+const { notify } = require('./lib/notify');
 
 const HTTP = 'http';
 const RESPONSE = 'http-response';
@@ -21,10 +21,6 @@ const NEW_REQUEST = '### \nGET https://example.com/\nAccept: application/json\n'
 
 const CMD = name => `rscode.http.${name}`;
 const isHttp = document => document?.languageId === HTTP;
-const roots = () => (vscode.workspace.workspaceFolders ?? []).filter(folder => folder.uri.scheme === 'file').map(folder => folder.uri.fsPath);
-
-// Where the document's relative paths start.
-const directoryOf = document => (document.uri.scheme === 'file' ? path.dirname(document.uri.fsPath) : roots()[0]);
 
 const parsed = new WeakMap();
 function parseDocument(document) {
@@ -40,7 +36,11 @@ function parseDocument(document) {
 
 const requestKey = (document, request) => `${document.uri.toString()}\n${request.name ?? `${request.method} ${request.url}`}`;
 
-exports.activate = context => {
+exports.activate = (context, vscode = require('vscode')) => {
+	const roots = () => (vscode.workspace.workspaceFolders ?? []).filter(folder => folder.uri.scheme === 'file').map(folder => folder.uri.fsPath);
+	// Where the document's relative paths start.
+	const directoryOf = document => (document.uri.scheme === 'file' ? path.dirname(document.uri.fsPath) : roots()[0]);
+	const tell = (level, message, options, ...items) => notify(vscode.window, level, message, options, ...items);
 	const history = new History();
 	// Request key -> { controller, id }.
 	const running = new Map();
@@ -87,16 +87,16 @@ exports.activate = context => {
 				continue;
 			}
 			warned.add(file);
-			const state = await files.gitState(file);
+			const state = await files.gitState(file, vscode.workspace.getConfiguration('git').get('path'));
 			if (state === 'tracked') {
-				void vscode.window.showWarningMessage(`${files.PRIVATE_ENV_FILE} is committed to Git. Remove it from the index and rotate the secrets it holds.`);
+				void tell('Warning', `${files.PRIVATE_ENV_FILE} is committed to Git. Remove it from the index and rotate the secrets it holds.`);
 			} else if (state === 'unignored') {
-				const answer = await vscode.window.showWarningMessage(`${files.PRIVATE_ENV_FILE} is not ignored by Git and can be committed with its secrets.`, 'Add to .gitignore');
+				const answer = await tell('Warning', `${files.PRIVATE_ENV_FILE} is not ignored by Git and can be committed with its secrets.`, undefined, 'Add to .gitignore');
 				if (answer) {
 					try {
 						files.addToGitignore(file, roots());
 					} catch (error) {
-						void vscode.window.showErrorMessage(error.message);
+						void tell('Error', error.message);
 					}
 				}
 			}
@@ -146,13 +146,13 @@ exports.activate = context => {
 		const editor = vscode.window.activeTextEditor;
 		const document = uri ? await vscode.workspace.openTextDocument(uri) : editor?.document;
 		if (!isHttp(document)) {
-			void vscode.window.showInformationMessage('Open an .http file and place the cursor in a request.');
+			void tell('Information', 'Open an .http file and place the cursor in a request.');
 			return;
 		}
 		const model = parseDocument(document);
 		const request = requestAt(model, line ?? editor.selection.active.line);
 		if (!request) {
-			void vscode.window.showInformationMessage('There is no request in this file.');
+			void tell('Information', 'There is no request in this file.');
 			return;
 		}
 		return { document, model, request };
@@ -162,7 +162,7 @@ exports.activate = context => {
 		if (vscode.workspace.isTrusted) {
 			return true;
 		}
-		const answer = await vscode.window.showWarningMessage('Requests are not sent from an untrusted workspace: its files choose what is sent and where.', 'Manage Workspace Trust');
+		const answer = await tell('Warning', 'Requests are not sent from an untrusted workspace: its files choose what is sent and where.', undefined, 'Manage Workspace Trust');
 		if (answer) {
 			await vscode.commands.executeCommand('workbench.trust.manage');
 		}
@@ -176,10 +176,10 @@ exports.activate = context => {
 		const result = await prepare(request, resolver, {
 			directory: directory ?? path.sep,
 			roots: roots(),
-			confirmOutside: async file => {
+			confirmOutside: async (file, named) => {
 				const send = 'Send File';
-				const answer = await vscode.window.showWarningMessage(`Send a file from outside the workspace?`, { modal: true, detail: `${file}\n\nIts contents go to the server of this request.` }, send);
-				return answer === send;
+				const detail = [...(named === file ? [file] : [named, `Is a link to ${file}`]), 'Its contents go to the server of this request.'];
+				return await tell('Warning', 'Send a file from outside the workspace?', { modal: true, detail }, send) === send;
 			},
 		});
 		return { ...result, environment: loaded.names.length ? environmentOf(loaded.names) : '' };
@@ -333,7 +333,7 @@ exports.activate = context => {
 			await vscode.env.clipboard.writeText(toCurl(made, found.request.settings));
 			vscode.window.setStatusBarMessage(made.secrets.length ? 'Copied as cURL, with its secret values' : 'Copied as cURL', 4000);
 		} catch (error) {
-			void vscode.window.showErrorMessage(error.message);
+			void tell('Error', error.message);
 		}
 	}
 
@@ -341,7 +341,7 @@ exports.activate = context => {
 		const document = vscode.window.activeTextEditor?.document;
 		const loaded = document ? environments(document) : { names: [] };
 		if (!loaded.names.length) {
-			void vscode.window.showInformationMessage(`No environments. Define them in ${files.ENV_FILE} beside the .http file: {"dev": {"host": "localhost:8080"}}.`);
+			void tell('Information', `No environments. Define them in ${files.ENV_FILE} beside the .http file: {"dev": {"host": "localhost:8080"}}.`);
 			return;
 		}
 		const current = environmentOf(loaded.names);
@@ -388,7 +388,7 @@ exports.activate = context => {
 		try {
 			await open(toHttp(text));
 		} catch (error) {
-			void vscode.window.showErrorMessage(error.message);
+			void tell('Error', error.message);
 		}
 	}
 
@@ -400,7 +400,7 @@ exports.activate = context => {
 		const id = entry?.id;
 		const earlier = entry && history.of(entry.key).filter(item => item.id < id && !item.exchange.running).pop();
 		if (!earlier) {
-			void vscode.window.showInformationMessage('There is no earlier response of this request.');
+			void tell('Information', 'There is no earlier response of this request.');
 			return;
 		}
 		await vscode.commands.executeCommand('vscode.diff', responseUri(earlier), responseUri(entry), `${entry.exchange.title}: Previous ↔ Current`, { viewColumn: vscode.ViewColumn.Active });
@@ -409,7 +409,7 @@ exports.activate = context => {
 	async function saveBody(argument) {
 		const exchange = entryFor(argument)?.exchange;
 		if (!exchange?.body?.length) {
-			void vscode.window.showInformationMessage('This response has no body.');
+			void tell('Information', 'This response has no body.');
 			return;
 		}
 		const headers = exchange.head.headers;
