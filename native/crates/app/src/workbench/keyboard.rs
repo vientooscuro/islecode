@@ -285,6 +285,18 @@ impl Workbench {
         if !can_repeat {
             self.cancel_keybinding_repeat();
         }
+        let private = self.keys_are_private(window);
+        if private {
+            // Nothing that began before the password had the focus takes its keys.
+            self.cancel_keybinding_repeat();
+            if !self.keybindings.chords.is_empty() {
+                self.leave_chord_mode(cx);
+            }
+            self.reset_keybinding_hold_mode(cx);
+            self.keybindings.single_modifier = None;
+            self.keybindings.single_modifier_clear = None;
+            self.keybindings.escape_to_editor = false;
+        }
         if self.keybindings.hold_mode.is_some() {
             // A lone modifier keystroke is that modifier's key up (see below), and every key up ends hold mode.
             if !is_lone_modifier_up(keystroke) {
@@ -299,7 +311,7 @@ impl Workbench {
             self.refresh_keyboard_mapper();
         }
         let chord = crate::keyboard_mapper::event_chord(keystroke);
-        self.keybindings.muted = self.keybindings.logging && self.password_focused(window);
+        self.keybindings.muted = private;
         if self.keybindings.logging {
             let m = &keystroke.modifiers;
             let modifiers: Vec<&str> = [(m.control, "ctrl"), (m.shift, "shift"), (m.alt, "alt"), (m.platform, "meta")].into_iter().filter(|(on, _)| *on).map(|(_, name)| name).collect();
@@ -329,6 +341,10 @@ impl Workbench {
         if self.account_form_key(keystroke, window, cx) {
             self.cancel_keybinding_repeat();
             cx.stop_propagation();
+            return;
+        }
+        if private {
+            self.private_key(keystroke, window, cx);
             return;
         }
         if self.ozma.is_some() && self.ozma_input_key(keystroke, window, cx) {
@@ -432,6 +448,49 @@ impl Workbench {
         }
         if !self.hovers.stays_on_key_down() {
             self.hide_hover_on_key_down(window, cx);
+        }
+    }
+
+    /// A key of a password or a sign-in code. No keybinding resolves, as an extension can bind any key, let it through
+    /// with `^` and so record the text. Text and the editing keys go on to the input. Of the shortcuts only these work,
+    /// each through the app's own handler: an extension can also register a command over the app's.
+    fn private_key(&mut self, keystroke: &Keystroke, window: &mut Window, cx: &mut Context<Self>) {
+        let modifiers = keystroke.modifiers;
+        let key = keystroke.key.as_str();
+        // AltGr is Ctrl+Alt on Windows, and it types.
+        let types = !cfg!(target_os = "macos") && modifiers.control && modifiers.alt && keystroke.key_char.is_some();
+        let shortcut = (modifiers.control || modifiers.platform) && !types;
+        let quick_input = self.focused_input(window) == Some(super::input_box_view::InputId::QuickInput);
+        let command = match key {
+            "enter" if quick_input => "quickInput.accept",
+            "escape" if quick_input => "quickInput.hide",
+            _ if !shortcut || matches!(key, "left" | "right" | "up" | "down" | "home" | "end" | "backspace" | "delete") => {
+                if is_lone_modifier_up(keystroke) && key == "alt" {
+                    self.menubar_alt_released(window, cx);
+                }
+                return;
+            }
+            _ => {
+                let secondary = modifiers == gpui::Modifiers::secondary_key(cx);
+                match key {
+                    "v" if secondary => "editor.action.clipboardPasteAction",
+                    "a" if secondary => "editor.action.selectAll",
+                    "w" if secondary && quick_input => "quickInput.hide",
+                    "w" if secondary => "workbench.action.closeActiveEditor",
+                    "q" if secondary => "workbench.action.quit",
+                    // The system's own, which no command of the app has.
+                    "h" | "`" | "tab" if cfg!(target_os = "macos") => return,
+                    // Also not from the native menu, whose items run commands too.
+                    _ => return cx.stop_propagation(),
+                }
+            }
+        };
+        cx.stop_propagation();
+        if command.starts_with("editor.") {
+            self.input_text_command(command, window, cx);
+        } else if let Some(run) = self.commands.builtin(command) {
+            let outcome = run(self, Vec::new(), window, cx);
+            report_failure(outcome, cx);
         }
     }
 
@@ -1031,6 +1090,10 @@ fn run_system_wide_press(system_wide: &RefCell<SystemWide>, id: u32, cx: &mut Ap
     let Some(binding) = system_wide.borrow().pressed(id).cloned() else { return };
     let Some(window) = cx.window_stack().unwrap_or_else(|| cx.windows()).into_iter().find_map(|handle| handle.downcast::<Workbench>()) else { return };
     let _ = window.update(cx, |workbench, window, cx| {
+        // keybindings.json can name a plain letter, and an extension can write that file.
+        if window.is_window_active() && workbench.keys_are_private(window) {
+            return;
+        }
         let outcome = workbench.execute_command(&binding.command, binding.args.into_iter().collect(), window, cx);
         report_failure(outcome, cx);
     });
@@ -1054,7 +1117,7 @@ pub(super) fn report_failure(outcome: Outcome, cx: &mut Context<Workbench>) {
 }
 
 #[cfg(test)]
-mod tests;
+pub(super) mod tests;
 
 /// A keystroke GPUI names after a modifier key, pressed or released.
 fn is_modifier_name(keystroke: &Keystroke) -> bool {

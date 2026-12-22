@@ -251,6 +251,8 @@ impl Workbench {
             ("right" | "left", _) if in_input => return false,
             ("right", _) => self.focus_dialog_element((focused + 1) % count, window, cx),
             ("left", _) => self.focus_dialog_element((focused + count - 1) % count, window, cx),
+            // `private_key` has its keys.
+            _ if in_input && self.keys_are_private(window) => return false,
             _ if in_input => return self.dialog_blocks_key(keystroke, window, cx),
             _ => {}
         }

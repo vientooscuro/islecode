@@ -557,3 +557,11 @@ fn the_custom_open_recent_menu_lists_the_entries(cx: &mut TestAppContext) {
     let recent = vec![entry(0, "/a"), MenuAction::Separator, entry(1, "/b.txt"), MenuAction::Separator, more];
     assert_eq!(file, [MenuAction::Submenu { title: "Open &&Recent".into(), actions: recent, checked: false }]);
 }
+
+/// AppKit runs an item for its key equivalent before the letter reaches an input.
+#[test]
+fn no_menu_item_has_a_key_that_types() {
+    let types = |key: &str| super::types_text(&crate::keybindings::parse_keybinding(key)[0]);
+    assert!(["c", "shift+c", "alt+c", "space", "5", ";", "numpad5", "oem_102"].into_iter().all(types));
+    assert!(!["cmd+c", "ctrl+c", "f5", "shift+f5", "alt+down", "escape", "cmd+space"].into_iter().any(types));
+}

@@ -565,7 +565,7 @@ fn native_command(id: &str, title: &str, enabled: bool, checked: bool, menubar: 
     let mut label = native_label(title);
     let chords = menubar.keybindings.get(id);
     let key_equivalent = match chords.map(Vec::as_slice) {
-        Some([chord]) => chord.menu_keystroke(),
+        Some([chord]) if !types_text(chord) => chord.menu_keystroke(),
         _ => None,
     };
     if let (None, Some(chords)) = (&key_equivalent, chords) {
@@ -584,6 +584,14 @@ fn native_command(id: &str, title: &str, enabled: bool, checked: bool, menubar: 
         false => action_item(label, DisabledMenuCommand { id: id.to_string() }, os_action, key_equivalent, key_equivalents, cx),
     };
     item.checked(checked)
+}
+
+/// A key equivalent of plain text would run the item, and keep the letter, while a password is typed. A rule of an
+/// extension can bind any item of the menu to one.
+fn types_text(chord: &Chord) -> bool {
+    let [control, _, _, command] = chord.modifiers();
+    let name = crate::keybindings::key_codes::KEY_CODES[chord.key].0;
+    !control && !command && (name.chars().count() == 1 || name == "Space" || ["NumPad", "OEM_", "ABNT_"].iter().any(|prefix| name.starts_with(prefix)))
 }
 
 /// strings.ts `truncateMiddle` with its one-character ellipsis.
