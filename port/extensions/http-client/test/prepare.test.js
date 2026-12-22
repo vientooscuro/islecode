@@ -71,6 +71,37 @@ test('cURL round trip with quoting', async () => {
 	await roundTrip('curl --data-binary @body.json https://example.test');
 });
 
+test('a form file whose path holds cURL separators stays one file', async () => {
+	const file = '/data/a,/etc/hosts;type=text/html "x"\\y.txt';
+	const lines = [
+		{ text: '--b' }, { text: 'Content-Disposition: form-data; name="up"; filename="a;b,c.txt"' }, { text: '' }, { file }, { text: '--b--' },
+	];
+	const prepared = {
+		method: 'POST', url: new URL('https://example.test/'), headers: [['Content-Type', 'multipart/form-data; boundary=b']],
+		body: Buffer.from('x'), settings: {}, parts: { multipart: true, lines },
+	};
+	const exported = toCurl(prepared);
+	assert.ok(exported.includes(String.raw`up=@"/data/a,/etc/hosts;type=text/html \"x\"\\y.txt";filename="a;b,c.txt"`), exported);
+	const imported = toHttp(exported);
+	assert.ok(imported.includes(`< ${file}`), imported);
+	assert.ok(imported.includes('filename="a;b,c.txt"'), imported);
+	const echo = require('node:child_process').spawnSync('curl', ['--version']);
+	if (!echo.error && process.platform !== 'win32') {
+		const { mkdtempSync, writeFileSync, rmSync } = require('node:fs');
+		const folder = mkdtempSync(require('node:path').join(require('node:os').tmpdir(), 'http-form-'));
+		try {
+			const real = `${folder}/a,b;c.txt`;
+			writeFileSync(real, 'one file');
+			lines[3] = { file: real };
+			const command = toCurl(prepared).replace('https://example.test/', 'http://127.0.0.1:9/');
+			// cURL opens the files before it connects: a refused connection (7) means that it read this one name.
+			assert.equal(require('node:child_process').spawnSync('/bin/sh', ['-c', `${command} -s`]).status, 7, command);
+		} finally {
+			rmSync(folder, { recursive: true });
+		}
+	}
+});
+
 test('cURL import keeps flags and never turns data into an instruction', () => {
 	const text = toHttp('$ curl -k -m 5 --compressed --frob https://example.test/; rm -rf /');
 	assert.equal(text, '# Not imported: --frob\n# @insecure\n# @timeout 5\nGET https://example.test/\n');

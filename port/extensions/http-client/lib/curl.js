@@ -5,6 +5,26 @@ const { header } = require('./prepare');
 const quote = text => (/^[A-Za-z0-9_\-./:=@,+]+$/.test(text) ? text : `'${text.replace(/'/g, '\'\\\'\'')}'`);
 
 // The fields of a multipart body as -F arguments, or nothing when it does not have that shape.
+// -F reads a comma as the next file and a semicolon as an option, unless the value is in double quotes.
+const formValue = text => (/[,;"\\\s]/.test(text) ? `"${text.replace(/[\\"]/g, '\\$&')}"` : text);
+
+// The parts of an -F value between semicolons outside its double quotes, with the quotes taken off.
+function formParts(text) {
+	const parts = [''];
+	let quoted = false;
+	for (let i = 0; i < text.length; i++) {
+		const c = text[i];
+		if (c === '"' && (quoted || /(^|=)$/.test(parts.at(-1)))) {
+			quoted = !quoted;
+		} else if (c === ';' && !quoted) {
+			parts.push('');
+		} else {
+			parts[parts.length - 1] += quoted && c === '\\' && /[\\"]/.test(text[i + 1] ?? '') ? text[++i] : c;
+		}
+	}
+	return parts;
+}
+
 function formArguments(prepared) {
 	const boundary = /boundary="?([^";]+)"?/i.exec(header(prepared.headers, 'content-type') ?? '')?.[1];
 	if (!boundary) {
@@ -47,8 +67,11 @@ function formArguments(prepared) {
 			return;
 		}
 		if (values.length === 1 && values[0].file) {
-			const suffix = `${type ? `;type=${type}` : ''}${filename ? `;filename=${filename}` : ''}`;
-			args.push(['-F', `${name}=@${values[0].file}${suffix}`]);
+			if (type && /[;,"\\]/.test(type)) {
+				return;
+			}
+			const suffix = `${type ? `;type=${type}` : ''}${filename ? `;filename=${formValue(filename)}` : ''}`;
+			args.push(['-F', `${name}=@${formValue(values[0].file)}${suffix}`]);
 		} else if (!values.some(value => value.file)) {
 			args.push(['--form-string', `${name}=${values.map(value => value.text).join('\n')}`]);
 		} else {
@@ -252,8 +275,8 @@ function parseCurl(command) {
 				const name = value.slice(0, equals);
 				let rest = value.slice(equals + 1);
 				if (option === 'F' && (rest.startsWith('@') || rest.startsWith('<'))) {
-					const [file, ...attributes] = rest.slice(1).split(';');
-					const attribute = key => attributes.find(item => item.startsWith(`${key}=`))?.slice(key.length + 1).replace(/^"|"$/g, '');
+					const [file, ...attributes] = formParts(rest.slice(1));
+					const attribute = key => attributes.find(item => item.startsWith(`${key}=`))?.slice(key.length + 1);
 					result.form.push({ name, file, type: attribute('type'), filename: rest.startsWith('@') ? attribute('filename') ?? file.split('/').pop() : undefined });
 				} else {
 					let type;
