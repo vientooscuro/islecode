@@ -243,10 +243,65 @@ fn ru_idea_bracket_history_shortcuts_match_the_physical_mac_keys() {
         assert!(resolved.contains(&pressed), "{key} must dispatch on {code}");
         assert!(resolved.contains(&chord(shifted, false, "Backquote")), "{key} keeps the Russian bracket");
         assert_eq!(mapper.resolve_chord(&parse_keybinding(&format!("cmd+[{code}]"))[0]), [pressed]);
-        for other in [Chord { meta: false, ..binding }, Chord { ctrl: true, ..binding }, Chord { shift: true, ..binding }, Chord { alt: true, ..binding }] {
+        for other in [Chord { meta: false, ..binding }, Chord { meta: false, alt: true, ..binding }] {
             assert!(mapper.resolve_chord(&other).iter().all(|candidate| candidate.scan_code != pressed.scan_code), "{other:?}");
         }
     }
+}
+
+/// The punctuation keys of macOS's Russian layout as UCKeyTranslate reads them.
+fn russian_mac() -> KeyboardMapper {
+    let mut raw = Map::new();
+    for (code, value, with_shift) in [
+        ("KeyQ", "й", "Й"), ("Comma", "б", "Б"), ("Period", "ю", "Ю"), ("Slash", "/", "?"), ("Semicolon", "ж", "Ж"), ("Quote", "э", "Э"),
+        ("BracketLeft", "х", "Х"), ("BracketRight", "ъ", "Ъ"), ("Backslash", "ё", "Ё"), ("Backquote", "]", "["), ("Minus", "-", "_"),
+        ("Equal", "=", "+"), ("Digit5", "5", ":"), ("Digit6", "6", ","), ("Digit7", "7", "."), ("Digit8", "8", ";"),
+    ] {
+        raw.insert(code.into(), serde_json::json!({ "value": value, "withShift": with_shift, "withAltGr": "", "withShiftAltGr": "" }));
+    }
+    let layout = serde_json::json!({ "id": "com.apple.keylayout.Russian", "lang": "ru" });
+    KeyboardMapper { linux: false, os: Os::Macintosh, ..for_layout(&layout, &Value::Object(raw), false, false).unwrap() }
+}
+
+/// Cmd+б is Cmd+, for macOS, so a shortcut of a punctuation key also dispatches on its US position.
+#[test]
+fn shortcuts_of_punctuation_work_on_the_us_positions_of_a_cyrillic_layout() {
+    let mapper = russian_mac();
+    let keys = [(",", "Comma"), (".", "Period"), ("/", "Slash"), (";", "Semicolon"), ("'", "Quote"), ("[", "BracketLeft"), ("]", "BracketRight"), ("\\", "Backslash"), ("`", "Backquote"), ("-", "Minus"), ("=", "Equal")];
+    for (key, code) in keys {
+        for modifiers in ["cmd", "ctrl", "shift+cmd", "alt+cmd", "ctrl+cmd", "ctrl+shift"] {
+            let binding = parse_keybinding(&format!("{modifiers}+{key}"))[0];
+            let pressed = ScanCodeChord { ctrl: binding.ctrl, shift: binding.shift, alt: binding.alt, meta: binding.meta, scan_code: scan_code(code) };
+            let count = mapper.resolve_chord(&binding).iter().filter(|chord| **chord == pressed).count();
+            assert_eq!(count, 1, "{modifiers}+{key} must dispatch on {code} once");
+        }
+        let typed = mapper.resolve_chord(&parse_keybinding(key)[0]);
+        let types_it = matches!(key, "/" | "-" | "=");
+        assert_eq!(typed.iter().any(|chord| chord.scan_code == scan_code(code)), types_it, "{key} without Ctrl or Cmd is text");
+    }
+}
+
+/// The menu's key equivalent of a US position is the US character, not the one the layout types there.
+#[test]
+fn menu_shortcuts_of_a_cyrillic_layout_keep_the_us_character() {
+    let mapper = russian_mac();
+    for (key, menu) in [("ctrl+`", "ctrl-`"), ("cmd+,", "cmd-,"), ("cmd+/", "cmd-/")] {
+        let binding = parse_keybinding(key)[0];
+        assert_eq!(binding.menu_keystroke_in(&mapper).as_deref(), Some(menu));
+        let first = mapper.resolve_chord(&binding)[0];
+        let resolved = Chord { ctrl: first.ctrl, shift: first.shift, alt: first.alt, meta: first.meta, scan_code: Some(first.scan_code), ..binding };
+        if key == "ctrl+`" {
+            assert_eq!(resolved.menu_keystroke_in(&mapper).as_deref(), Some(menu));
+        }
+    }
+}
+
+/// A layout with Latin letters keeps upstream's mapping: its Cmd layer types its own punctuation.
+#[test]
+fn latin_layouts_gain_no_us_positions() {
+    let mapper = mapper("mac_de_ch", false);
+    let semicolon = mapper.resolve_chord(&parse_keybinding("cmd+;")[0]);
+    assert!(!semicolon.is_empty() && semicolon.iter().all(|chord| chord.scan_code != scan_code("Semicolon")), "{semicolon:?}");
 }
 
 /// macLinuxKeyboardMapper.test.ts "unstable Swiss punctuation does not gain a shifted accelerator" (1.150.0).
