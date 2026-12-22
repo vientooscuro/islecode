@@ -43,6 +43,11 @@ pub(in crate::workbench::ozma) fn may_clip(text: &str, width: f32, compact: bool
     text.contains('\n') || f32::from(text_width(text)) * 0.9 > (width - 28.).max(20.) * lines
 }
 
+// A semibold title, a little under the estimate, which rounds each letter up.
+pub(in crate::workbench::ozma) fn title_width(text: &str) -> u16 {
+    (f32::from(text_width(text)) * 0.95) as u16
+}
+
 fn restricted_width(caption: &str) -> u16 {
     (label_width(caption) + 32).min(MAX_WIDTH)
 }

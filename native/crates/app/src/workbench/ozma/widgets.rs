@@ -232,7 +232,9 @@ impl Workbench {
         let select_view = kind == "reference" && editable && enabled
             && (attr("select_view").is_object() || attr("extra_select_views").as_array().is_some_and(|a| !a.is_empty()));
         // A link keeps its color only where it reads on the fill of its cell.
-        let link_ink = if linked && !form { self.ozma_cell_tint(model, row, col).link.unwrap_or(p.link) } else { p.link };
+        let around = if form { Default::default() } else { self.ozma_cell_tint(model, row, col) };
+        let link_ink = around.link.filter(|_| linked).unwrap_or(p.link);
+        let seated = !form && (around.fill.is_some() || view.grid_at(scope).selected.contains(&row));
         let table_actions = native && !form && (select_view || editable && linked);
         let static_text = control == "static_text";
         let rich = form && cell.rich.is_some();
@@ -424,7 +426,7 @@ impl Workbench {
                     .flex_none()
                     .rounded(px(4.))
                     .border_1()
-                    .border_color(if value == true { p.check } else { self.ozma_box_line((!form).then(|| self.ozma_cell_tint(model, row, col)), &p) })
+                    .border_color(if value == true { p.check } else { self.ozma_box_line((!form).then_some(around), &p) })
                     .flex()
                     .items_center()
                     .justify_center()
@@ -439,7 +441,10 @@ impl Workbench {
                 content = content.child(text.text_color(p.muted).child(if show_editor { "Empty" } else { placeholder }.to_owned()));
             }
             "array" => {
-                let neutral = self.ozma_chip(&Value::Null, None);
+                let mut neutral = self.ozma_chip(&Value::Null, None);
+                if seated {
+                    neutral = self.ozma_seated_chip(neutral, true);
+                }
                 let mut tags = div().flex().flex_1().gap(px(4.)).min_w_0().overflow_hidden().when(form, |e| e.flex_wrap());
                 for (i, item) in value.as_array().into_iter().flatten().take(80).enumerate() {
                     let name = model.array_label(row, col, item);
@@ -450,7 +455,7 @@ impl Workbench {
                         .gap(px(3.))
                         .when_some(neutral.fill, |el, color| el.bg(color))
                         .when_some(neutral.ink, |el, color| el.text_color(color))
-                        .when(self.theme.kind.is_high_contrast(), |el| el.border_1().border_color(p.control))
+                        .when_some(neutral.edge.filter(|_| seated || self.theme.kind.is_high_contrast()), |el, color| el.border_1().border_color(color))
                         .rounded(px(FIELD_RADIUS))
                         .px(px(SMALL))
                         .h(px(CHIP_HEIGHT))
@@ -489,7 +494,10 @@ impl Workbench {
                 && (!editorial || attr("editorial_plain_cells") != true) =>
             {
                 let option = model.mapped(col, "option_variant", value).unwrap_or_else(|| attr("option_variant"));
-                let chip = self.ozma_chip(option, tone);
+                let mut chip = self.ozma_chip(option, tone);
+                if seated {
+                    chip = self.ozma_seated_chip(chip, false);
+                }
                 // The web client marks a status with a dot, a plain option only with its color.
                 let status = tone.is_some() || attr("status_dot") == true;
                 let dot = view.design.cards() && attr("status_dot") != false && (status || !self.ozma_web_look());
@@ -505,7 +513,7 @@ impl Workbench {
                         .type_size(CAPTION)
                         .font_weight(FontWeight::MEDIUM)
                         .when_some(chip.fill, |el, color| el.bg(color))
-                        .when_some(chip.edge.filter(|_| self.ozma_web_look() || self.theme.kind.is_high_contrast() || option.as_str().is_some_and(|name| name.starts_with("outline-"))), |el, color| el.border_1().border_color(color))
+                        .when_some(chip.edge.filter(|_| seated || self.ozma_web_look() || self.theme.kind.is_high_contrast() || option.as_str().is_some_and(|name| name.starts_with("outline-"))), |el, color| el.border_1().border_color(color))
                         .map(|el| chip.text(el))
                         .when(dot, |el| el.child(div().flex_none().size(px(6.)).rounded_full().when_some(chip.ink, |el, color| el.bg(color))))
                         .child(div().min_w_0().truncate().child(display.into_owned())),

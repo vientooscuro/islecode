@@ -17,6 +17,7 @@ pub(super) struct Argument {
     pub value: Option<Value>,
     pub names: BTreeMap<i64, String>,
     display: String,
+    locale: Option<Box<str>>,
 }
 
 impl Argument {
@@ -96,7 +97,7 @@ impl Argument {
     }
 
     fn calendar(&self) -> model::CalendarFormat {
-        model::CalendarFormat::new(&exthost::language_packs::nls().language, self.attrs["show_seconds"] == true)
+        model::CalendarFormat::new(self.locale.as_deref().unwrap_or_else(|| crate::nls::os_region()), self.attrs["show_seconds"] == true)
     }
 
     fn scalar(&self, kind: &Value, raw: &Value) -> Result<Value, String> {
@@ -181,6 +182,7 @@ impl Arguments {
             return None;
         }
         let mut fields = Vec::with_capacity(parameters.len());
+        let locale: Option<Box<str>> = info["locale"].as_str().map(Into::into);
         for info in parameters {
             let Some(name) = info["name"].as_str() else { continue };
             let attrs = &result["argumentAttributes"][name];
@@ -192,6 +194,7 @@ impl Arguments {
                 value: None,
                 names: BTreeMap::new(),
                 display: String::new(),
+                locale: locale.clone(),
             };
             field.value = args.get(name).or_else(|| field.default_value()).cloned();
             fields.push(field);

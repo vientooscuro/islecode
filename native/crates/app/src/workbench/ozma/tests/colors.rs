@@ -230,3 +230,81 @@ fn a_page_of_colored_cells_resolves_each_value_once(cx: &mut gpui::TestAppContex
         assert_eq!(wb.ozma.colors.count(), 3);
     });
 }
+
+#[gpui::test]
+fn the_language_of_the_instance_writes_dates_and_automatic_numbers(cx: &mut gpui::TestAppContext) {
+    let (wb, cx) = fixture(cx);
+    let mut page = table(1);
+    page["info"]["columns"][0] = json!({"name":"due","valueType":{"type":"date"}});
+    page["info"]["columns"][1] = json!({"name":"sum","valueType":{"type":"decimal"}});
+    page["result"]["columnAttributes"][1] = json!({"number_format":"auto","fraction_digits":2});
+    page["result"]["rows"][0]["domainId"] = Value::Null;
+    page["result"]["rows"][0]["values"] = json!([{"value":"2026-01-10"},{"value":12450.5},{"value":"x"}]);
+    for layout in ["table", "board"] {
+        page["result"]["attributes"]["type"] = layout.into();
+        for (locale, date, amount) in [("en", "01/10/2026", "12,450.50"), ("ru", "10.01.2026", "12\u{a0}450,50"), ("en-GB", "10/01/2026", "12,450.50")] {
+            page["info"]["locale"] = locale.into();
+            let model = Model::parse(&page).unwrap();
+            assert_eq!((model.rows[0][0].card_text(), model.rows[0][1].card_text()), (date, amount), "{layout} {locale}");
+        }
+    }
+    let _ = (wb, cx);
+}
+
+#[gpui::test]
+fn a_required_empty_cell_is_marked_until_it_has_a_value(cx: &mut gpui::TestAppContext) {
+    let (wb, cx) = fixture(cx);
+    let mut page = table(1);
+    page["permissions"]["crm.deals"]["columnFields"]["title"]["isNullable"] = false.into();
+    page["result"]["rows"][0]["values"][0]["value"] = Value::Null;
+    page["result"]["attributes"]["cell_color"] = "amount_in".into();
+    let _pending = open(&wb, cx, page.clone());
+    themed(&wb, cx);
+    let mut model = Model::parse(&page).unwrap();
+    wb.update(cx, |wb, _| {
+        assert_eq!(wb.ozma_cell_tint(&model, 0, 0), wb.ozma_tint(Rule::Variant, &"warning".into()));
+        model.edit(0, 0, Some("Named")).unwrap();
+        assert_eq!(wb.ozma_cell_tint(&model, 0, 0), wb.ozma_tint(Rule::Color, &"amount_in".into()));
+    });
+}
+
+#[gpui::test]
+fn a_chip_stands_out_from_the_row_it_is_on(cx: &mut gpui::TestAppContext) {
+    let (wb, cx) = fixture(cx);
+    let _pending = open(&wb, cx, table(1));
+    themed(&wb, cx);
+    wb.update(cx, |wb, cx| {
+        for (theme, web) in [("Islands Dark", false), ("Islands Dark", true), ("Islands Light", false), ("Islands Light", true)] {
+            preview_theme(wb, theme, cx);
+            wb.ozma_set_web_colors(web);
+            let rows = [json!("amount_in"), json!("amount_out"), json!("#F2BCAF"), json!("#FFE3AD")].map(|v| wb.ozma_tint(Rule::Color, &v));
+            for row in rows {
+                for (option, neutral) in [(Value::Null, true), (json!("amount_in"), false), (json!("amount_out"), false)] {
+                    let chip = wb.ozma_seated_chip(wb.ozma_chip(&option, None), neutral);
+                    let (fill, ink, edge) = (chip.fill.unwrap(), chip.ink.unwrap(), chip.edge.unwrap());
+                    assert!(contrast_ratio(ink, fill) >= 4.4);
+                    for back in [row.fill.unwrap(), row.selected.unwrap()] {
+                        let apart = contrast_ratio(edge, back).max(contrast_ratio(fill, back));
+                        assert!(apart >= 1.5, "{theme} {web}: {option} is {apart} from its row");
+                    }
+                }
+            }
+        }
+    });
+}
+
+#[gpui::test]
+fn a_confirmation_draws_its_button_variants(cx: &mut gpui::TestAppContext) {
+    let (wb, cx) = fixture(cx);
+    let _pending = open(&wb, cx, table(1));
+    themed(&wb, cx);
+    wb.update(cx, |wb, cx| {
+        let confirm = json!({"okvariant":"danger","cancelVariant":"primary"});
+        let _answer = wb.show_custom_dialog(super::view::dialog("Delete".into(), "Really?".into(), None, "Delete"), cx);
+        wb.ozma_tint_dialog(&confirm);
+        let tints = wb.dialog_button_tints();
+        let danger = wb.ozma_chip(&"danger".into(), None);
+        assert_eq!(tints[0].map(|t| (Some(t[0]), Some(t[1]))), Some((danger.fill, danger.ink)));
+        assert_eq!(tints[1], None);
+    });
+}

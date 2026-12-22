@@ -3,7 +3,7 @@
 mod columns;
 mod fit;
 mod skeleton;
-pub(super) use fit::may_clip;
+pub(super) use fit::{may_clip, title_width};
 pub(super) mod range;
 use super::colors::Tint;
 use super::design::{self, Typeset};
@@ -90,10 +90,10 @@ impl Total {
     fn label(&self, model: &Model, col: usize) -> String {
         match self {
             Self::Sum(v) => {
-                let style = model.column_attr(col, "number_format").and_then(Value::as_str).unwrap_or_default().to_ascii_lowercase();
-                if matches!(style.as_str(), "auto" | "ru" | "en") {
+                let style = model.column_attr(col, "number_format").and_then(Value::as_str).unwrap_or_default();
+                if let Some(region) = super::model::Region::of(model.locale()).for_number(style) {
                     let digits = model.column_attr(col, "fraction_digits").and_then(Value::as_u64);
-                    return format!("Σ {}", super::model::number(*v, style == "ru", digits, false));
+                    return format!("Σ {}", super::model::number(*v, region, digits, false));
                 }
                 format!("Σ {}", (v * 1000000.).round() / 1000000.)
             }

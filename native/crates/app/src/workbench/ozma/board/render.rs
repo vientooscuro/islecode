@@ -1,6 +1,8 @@
 //! OzmaCRM kanban/{Board,Column,Card}.vue and views/board/RowCard.vue.
 use super::super::{Rule, View, Workbench, colors::Tint, design};
 use super::{Board, MIN_CARD_HEIGHT, Model, scroll};
+
+const TITLE_LINE: f32 = 20.;
 use crate::theme::{color_mix, contrast_ratio};
 use gpui::{
     AnyElement, ClickEvent, Context, EntityId, FontWeight, KeyDownEvent, Render, Rgba, Role, SharedString, Window, div, list, prelude::*, px, rgb,
@@ -54,6 +56,13 @@ impl Colors {
     }
 }
 
+impl Colors {
+    fn over(self, bg: Rgba, tint: Tint) -> Self {
+        let fg = [Some(self.ink), tint.ink].into_iter().flatten().find(|ink| contrast_ratio(*ink, bg) >= 4.5).unwrap_or(self.fg);
+        Self { bg, fg, ..self }
+    }
+}
+
 impl Board {
     fn can_rank(&self, view: &View, scope: usize) -> bool {
         let query = view.query_at(scope);
@@ -80,7 +89,9 @@ impl Workbench {
             palette.resolve(self.board_tint(&model.attrs["kanban_variant"], &model.attrs["background_color"]), false)
         };
         let padding = if view.design.native() { 0. } else if view.design.cards() { 16. } else { 36. };
-        let scroll = view.grid_at(scope).board_scroll.viewport(model, board, padding);
+        let state = &view.grid_at(scope).board_scroll;
+        let width = if view.design.native() { state.lane_width(board) } else { board.width };
+        let scroll = state.viewport(model, board, padding, width);
         let mut container = div()
             .id(model.ui_id("ozma-board"))
             .flex()
@@ -90,6 +101,14 @@ impl Workbench {
             .items_start()
             .overflow_x_scroll()
             .track_scroll(&scroll.horizontal)
+            .when(view.design.native(), |d| {
+                let before = scroll.horizontal.bounds().size.width;
+                d.child(gpui::canvas(
+                    move |bounds, window, cx| if (bounds.size.width - before).abs() > px(0.5) { crate::workbench::part_view::redraw_after_frame(window, cx) },
+                    |_, _, _, _| (),
+                ).absolute().inset_0())
+            })
+            .relative()
             .gap(px(scroll::GAP))
             .px(px(padding))
             .py(px(if view.design.native() { 4. } else { 30. }))
@@ -188,7 +207,7 @@ impl Workbench {
                 .pt(px(if native { 10. } else { 20. }))
                 .px(px(8.))
                 .pb(px(4.))
-                .w(px(board.width))
+                .w(px(width))
                 .max_h_full()
                 .rounded(px(if view.design.native() { design::CARD_RADIUS } else { 12. }))
                 .when(view.design.native(), |d| d.border_1().border_color(p.card_border))
@@ -206,7 +225,7 @@ impl Workbench {
             }
             if let Some(state) = scroll.list(lane_index) {
                 let cards = list(state, self.ozma_processor(cx, move |wb, pos, _, cx| wb.board_card(scope, lane_index, pos, colors, cx)));
-                column = column.child(div().h(px(lane.height.max(100.))).min_h_0().flex_shrink(1.).child(cards.size_full()));
+                column = column.child(div().h(px((lane.height + lane.long_titles(width) as f32 * TITLE_LINE).max(100.))).min_h_0().flex_shrink(1.).child(cards.size_full()));
             } else if native {
                 column = column.child(
                     div()
@@ -315,14 +334,21 @@ impl Workbench {
         let hc = self.theme.kind.is_high_contrast();
         let native = view.design.native();
         let p = self.ozma_palette();
+        let mut outline = None;
         let colors = if hc {
             base
         } else {
             let tint = self.board_tint(attrs("card_variant"), attrs("card_color"));
             // Card.vue draws a plain card in the theme's own card colors, not in the lane's.
-            base.resolve(if tint.fill.is_none() && self.ozma_web_look() { self.ozma_tint(Rule::Variant, &"kanbanCard".into()) } else { tint }, true)
+            let plain = base.resolve(if self.ozma_web_look() { self.ozma_tint(Rule::Variant, &"kanbanCard".into()) } else { Tint::default() }, true);
+            // A whole card in the full color would outweigh a row of the table. The outline carries the rest of it.
+            outline = tint.edge.filter(|_| native && tint.fill.is_some());
+            match tint.fill.filter(|_| native) {
+                Some(fill) => plain.over(color_mix(fill, 0.45, plain.bg), tint),
+                None => if tint == Tint::default() { plain } else { base.resolve(tint, true) },
+            }
         };
-        let secondary = if native && !hc && card.lines.len() > 1 && attrs("card_variant").is_null() {
+        let secondary = if native && !hc && card.lines.len() > 1 {
             colors.secondary()
         } else {
             colors.fg
@@ -358,7 +384,7 @@ impl Workbench {
             .text_color(colors.fg)
             .when(hc, |v| v.border_1().border_color(self.color("contrastBorder")))
             .when(!hc && native, |v| {
-                let edge = color_mix(colors.fg, 0.12, colors.bg);
+                let edge = outline.map_or_else(|| color_mix(colors.fg, 0.12, colors.bg), |edge| color_mix(edge, 0.7, colors.bg));
                 // Over the card, so that the outline takes no room from its lines.
                 v.child(div().absolute().inset_0().rounded(px(design::PANEL_RADIUS)).border_1().border_color(edge)
                     .group_hover("ozma-card", |v| v.border_color(color_mix(colors.fg, 0.28, colors.bg))))
@@ -403,7 +429,9 @@ impl Workbench {
         }
         let inset = if native { 8. } else { 12. };
         let tools_top = if native { 10. } else { 4. };
-        let reserve = if detail { 28. } else { 0. } + if overlay { 28. } else { 0. };
+        // The tools appear on hover, over the end of a title that has the whole width until then.
+        let floats = native && !hc && !card.lines.is_empty();
+        let reserve = if floats { 0. } else { 28. * f32::from(u8::from(detail) + u8::from(overlay)) };
         let mut body = div()
             .id(("ozma-board-content", row))
             .min_h(px(MIN_CARD_HEIGHT))
@@ -441,7 +469,8 @@ impl Workbench {
             let color = model.attr(row, col, "cell_color");
             let tint = self.ozma_cell_tint(model, row, col);
             let line = if hc || (variant_attr.is_null() && color.is_null()) {
-                if line_index > 0 { Colors { fg: secondary, ..colors } } else { colors }
+                // The title, the main value, then the rest.
+                if line_index > usize::from(native) { Colors { fg: secondary, ..colors } } else { colors }
             } else {
                 colors.resolve(tint, tint.fill.is_some())
             };
@@ -451,13 +480,15 @@ impl Workbench {
                 .flex()
                 .items_center()
                 .gap(px(4.))
-                .px(px(4.))
-                .h(px(24.))
-                .rounded(px(design::PANEL_RADIUS))
+                .map(|d| if tint.fill.is_some() && !hc { d.ml(px(4.)).px(px(6.)) } else { d.px(px(4.)) })
+                .when(line_index > 0 || !native, |d| d.h(px(24.)))
+                .when(line_index == 0 && native, |d| d.min_h(px(24.)).line_height(px(TITLE_LINE)))
+                .rounded(px(design::FIELD_RADIUS))
                 // The tools of a card stand beside its first line only.
                 .when(line_index == 0, |d| d.font_weight(FontWeight::SEMIBOLD).mr(px(reserve)))
                 .when(tint.fill.is_some(), |d| d.self_start().max_w_full())
                 .when(line_index > 0, |d| d.text_size(px(if native { 13. } else { 14. })))
+                .when(line_index == 1 && native, |d| d.font_weight(FontWeight::MEDIUM))
                 .text_color(line.fg)
                 .bg(line.bg);
             if let Some(icon) = model.attr(row, col, "icon").as_str() {
@@ -467,7 +498,8 @@ impl Workbench {
                     field = field.child(div().flex_none().text_size(px(20.)).child(icon.to_owned()));
                 }
             }
-            field = field.child(div().min_w_0().flex_1().truncate().child(cell.card_text().to_owned()));
+            let text = div().min_w_0().flex_1().child(cell.card_text().to_owned());
+            field = field.child(if line_index == 0 && native { text.whitespace_normal().text_ellipsis().line_clamp(2) } else { text.truncate() });
             if !linked && active && cell.editable && model.control(row, col) != "iframe" {
                 field = field
                     .role(Role::Button)
@@ -509,6 +541,7 @@ impl Workbench {
                     .absolute()
                     .right(px(4.))
                     .top(px(tools_top))
+                    .when(floats, |d| d.bg(colors.bg))
                     .when(!hc && !card.lines.is_empty() && view.design.cards(), |d| d.opacity(0.).group_hover("ozma-card", |s| s.opacity(1.)))
                     .focus_visible(move |s| s.opacity(1.).border_1().border_color(focus)),
             );
@@ -518,6 +551,7 @@ impl Workbench {
                 div()
                     .id("ozma-board-tools")
                     .rounded(px(6.))
+                    .when(overlay && floats, |el| el.group_hover("ozma-card", |el| el.bg(colors.bg)))
                     .when(overlay, |el| el.absolute().right(px(if detail { 32. } else { 4. })).top(px(tools_top)))
                     .when(!overlay, |el| el.mx(px(8.)).pb(px(8.)).overflow_x_scroll())
                     .child(self.ozma_row_tools_at(scope, row, cx)),

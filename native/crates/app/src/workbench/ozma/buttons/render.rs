@@ -248,6 +248,7 @@ impl Workbench {
             prompt.buttons[1].label = label.into();
         }
         let answer = self.show_custom_dialog(prompt, cx);
+        self.ozma_tint_dialog(confirm);
         cx.spawn_in(window, async move |wb, cx| {
             if matches!(answer.await, Ok(result) if result.button == 0) {
                 let _ = wb.update_in(cx, |wb, window, cx| {

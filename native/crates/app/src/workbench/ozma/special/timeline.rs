@@ -447,8 +447,9 @@ impl Workbench {
                 (_, 3) => "rd",
                 _ => "th",
             };
-            let format = if date.year() == now.year() { "%b at %I:%M %p" } else { "%b %y at %I:%M %p" };
-            format!("{}{suffix} {}", date.day(), date.format(format))
+            let format = if date.year() == now.year() { "%b at" } else { "%b %y at" };
+            let time = if super::super::model::Region::of(model.locale()).half_day { "%-I:%M %p" } else { "%H:%M" };
+            format!("{}{suffix} {} {}", date.day(), date.format(format), date.format(time))
         } else {
             crate::local_history::format_date(date.timestamp_millis())
         };

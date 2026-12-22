@@ -11,21 +11,15 @@ pub(in crate::workbench::ozma) struct CalendarFormat {
 }
 
 impl CalendarFormat {
-    pub(in crate::workbench::ozma) fn new(language: &str, seconds: bool) -> Self {
-        let language = language.split(['-', '_']).next().unwrap_or("en");
-        let date = match language {
-            "en" => "%m/%d/%Y",
-            "es" | "fr" | "pt" => "%d/%m/%Y",
-            "zh" | "ja" => "%Y/%m/%d",
-            _ => "%d.%m.%Y",
+    pub(in crate::workbench::ozma) fn new(locale: &str, seconds: bool) -> Self {
+        let region = Region::of(locale);
+        let time = match (region.half_day, seconds) {
+            (true, false) => "%-I:%M %p",
+            (true, true) => "%-I:%M:%S %p",
+            (false, false) => "%H:%M",
+            (false, true) => "%H:%M:%S",
         };
-        let time = match (language, seconds) {
-            ("en", false) => "%-I:%M %p",
-            ("en", true) => "%-I:%M:%S %p",
-            (_, false) => "%H:%M",
-            (_, true) => "%H:%M:%S",
-        };
-        Self { date, time, seconds }
+        Self { date: region.date, time, seconds }
     }
 
     fn local_time(kind: &str, raw: &str) -> Option<NaiveDateTime> {
@@ -83,7 +77,7 @@ pub fn mapping<'a>(info: &'a Value, name: &str, raw: &Value) -> Option<&'a Value
         .or_else(|| map.get("default"))
 }
 
-pub(in crate::workbench::ozma) fn number(value: f64, ru: bool, precision: Option<u64>, signed: bool) -> String {
+pub(in crate::workbench::ozma) fn number(value: f64, region: Region, precision: Option<u64>, signed: bool) -> String {
     let digits = precision.unwrap_or(3).min(20) as usize;
     let absolute = format!("{:.*}", digits, value.abs());
     let (int, frac) = absolute.split_once('.').unwrap_or((&absolute, ""));
@@ -95,13 +89,13 @@ pub(in crate::workbench::ozma) fn number(value: f64, ru: bool, precision: Option
     }
     for (i, digit) in int.char_indices() {
         if i > 0 && (int.len() - i).is_multiple_of(3) {
-            text.push(if ru { '\u{a0}' } else { ',' });
+            text.push(region.group);
         }
         text.push(digit);
     }
     let frac = if precision.is_none() { frac.trim_end_matches('0') } else { frac };
     if !frac.is_empty() {
-        text.push(if ru { ',' } else { '.' });
+        text.push(region.decimal);
         text.push_str(frac);
     }
     text
@@ -301,8 +295,8 @@ impl Model {
             .unwrap_or_else(|| std::borrow::Cow::Owned(display(value)))
     }
 
-    pub(super) fn calendar_format(&self, row: usize, col: usize, use_format: bool) -> CalendarFormat {
-        CalendarFormat::new(&exthost::language_packs::nls().language, use_format && self.attr(row, col, "show_seconds") == true)
+    pub(super) fn calendar_format(&self, row: usize, col: usize) -> CalendarFormat {
+        CalendarFormat::new(self.locale(), self.attr(row, col, "show_seconds") == true)
     }
 
     fn formatted(&self, row: usize, col: usize, layout: Option<&str>) -> String {
@@ -311,8 +305,6 @@ impl Model {
         if value.is_null() {
             return String::new();
         }
-        // Board.vue passes column mappings only. Timeline.vue reads the punned text directly.
-        let use_format = !matches!(layout, Some("board" | "timeline"));
         if layout != Some("timeline")
             && let Some(mapped) = self.mapped(col, "text", value).and_then(label)
         {
@@ -320,14 +312,13 @@ impl Model {
         }
         let signed = self.attr(row, col, "number_sign") == "except_zero";
         let format = self.attr(row, col, "number_format").as_str();
-        if use_format
-            && cell.kind["type"] != "reference"
+        // Board.vue and Timeline.vue pass no format, which leaves their numbers raw. One value reads alike everywhere here.
+        if cell.kind["type"] != "reference"
             && let Some(amount) = value.as_f64()
             && (signed || format.is_some())
         {
-            let style = format.unwrap_or("auto").to_ascii_lowercase();
-            if matches!(style.as_str(), "auto" | "ru" | "en") {
-                return number(amount, style == "ru", self.attr(row, col, "fraction_digits").as_u64(), signed);
+            if let Some(region) = Region::of(self.locale()).for_number(format.unwrap_or("auto")) {
+                return number(amount, region, self.attr(row, col, "fraction_digits").as_u64(), signed);
             }
         }
         if let Some(text) = cell.field.as_ref().and_then(|f| self.labels.get(f)) {
@@ -342,7 +333,7 @@ impl Model {
         }
         match cell.kind["type"].as_str() {
             Some(kind @ ("date" | "datetime" | "localdatetime")) => {
-                if let Some(text) = value.as_str().and_then(|raw| self.calendar_format(row, col, use_format).text(kind, raw)) {
+                if let Some(text) = value.as_str().and_then(|raw| self.calendar_format(row, col).text(kind, raw)) {
                     return text;
                 }
             }
@@ -378,11 +369,8 @@ impl Model {
         let mut display = self.formatted(row, col, None);
         // Switching to a table or opening a card as a form always uses the normal display text.
         let layout = self.attrs["type"].as_str();
-        let card_text = if matches!(layout, Some("board" | "timeline"))
-            && (self.value(row, col).is_number()
-                || self.attr(row, col, "show_seconds") == true
-                || (layout == Some("timeline") && self.mapped(col, "text", self.value(row, col)).is_some()))
-        {
+        // Timeline.vue reads the punned text directly, without the column's mapping.
+        let card_text = if layout == Some("timeline") && self.mapped(col, "text", self.value(row, col)).is_some() {
             let card = self.formatted(row, col, layout);
             (card != display).then(|| card.into_boxed_str())
         } else {
@@ -435,7 +423,7 @@ impl Model {
                     if value == 0. {
                         "0".to_string()
                     } else {
-                        number(value, true, self.attr(row, col, "fraction_digits").as_u64(), true)
+                        number(value, Region::of("ru"), self.attr(row, col, "fraction_digits").as_u64(), true)
                     }
                 })
             }
@@ -468,7 +456,7 @@ mod tests {
     }
 
     #[test]
-    fn cards_use_mappings_and_events_use_puns_without_table_number_format() {
+    fn cards_use_mappings_events_use_puns_and_both_use_the_number_format() {
         let mut data = super::super::tests::response();
         data["info"]["columns"][0]["cellAttributeTypes"] = json!({"text":{"mapping":{"entries":[{"when":9,"value":"Mapped"}]}}});
         data["result"]["columnAttributes"] = json!([{},{"number_format":"ru","fraction_digits":2}]);
@@ -477,7 +465,7 @@ mod tests {
             data["result"]["attributes"]["type"] = layout.into();
             let model = Model::parse(&data).unwrap();
             assert_eq!(model.rows[0][0].card_text(), label);
-            assert_eq!(model.rows[0][1].card_text(), "12500.5");
+            assert_eq!(model.rows[0][1].card_text(), "12\u{a0}500,50");
             assert_eq!(model.rows[0][0].display, "Mapped");
             assert_eq!(model.rows[0][1].display, "12\u{a0}500,50");
         }

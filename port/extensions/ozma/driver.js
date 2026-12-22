@@ -514,7 +514,7 @@ async function connect({ host, user, database, username }, password = '') {
 			if (user) expires = 0;
 		}
 		optionsMetadata.clear();
-		dictionary = themes = variants = undefined;
+		dictionary = themes = variants = settings = undefined;
 		invalidate(true, 'access');
 	}
 	async function writing(run) {
@@ -844,21 +844,32 @@ async function connect({ host, user, database, username }, password = '') {
 	}
 
 	// One read of the themes per connection. A server without them, or a role without access, has none.
-	let theme, scheme, themes, variants;
+	let theme, scheme, themes, variants, settings, locale;
 	const kept = (pending, forget) => pending.catch(error => {
 		if (!/^Ozma HTTP (400|403|404)\./.test(error.message)) forget();
 	});
 	async function loadThemes() {
-		const { columns, rows } = await entries({ limit: 500, offset: 0 }, { schema: 'funapp', name: 'color_themes' });
+		const named = name => entries({ limit: 1000, offset: 0 }, { schema: 'funapp', name });
+		const [{ columns, rows }, settings] = await Promise.all([named('color_themes'), settingsOnce()]);
 		const [id, schema, name] = ['id', 'schema_name', 'name'].map(column => columns.indexOf(column));
 		const pick = names => {
 			for (const wanted of names) {
 				const found = rows.filter(row => row[name] === wanted && Number.isSafeInteger(row[id]));
-				const row = found.find(row => row[schema] === 'user') ?? found[0];
+				const row = found.find(row => row[schema] === (settings?.themes_schema ?? 'user')) ?? found[0];
 				if (row) return { id: row[id], name: row[schema] + '.' + row[name] };
 			}
 		};
 		return { light: pick(themeNames.light), dark: pick(themeNames.dark) };
+	}
+	// OzmaCRM state/settings.ts: the settings of the instance under those of the user.
+	async function loadSettings() {
+		const { columns, rows } = await entries({ limit: 5000, offset: 0 }, { schema: 'funapp', name: 'settings' });
+		const [name, value] = ['name', 'value'].map(column => columns.indexOf(column));
+		return Object.fromEntries(rows.map(row => [String(row[name]), String(row[value])]));
+	}
+	function settingsOnce() {
+		const pending = settings ??= kept(loadSettings(), () => { if (settings === pending) settings = undefined; });
+		return pending;
 	}
 	function themesOnce() {
 		const pending = themes ??= kept(loadThemes(), () => { if (themes === pending) themes = variants = undefined; });
@@ -887,9 +898,10 @@ async function connect({ host, user, database, username }, password = '') {
 		if (typeof dark !== 'boolean') return;
 		// The names are one small page. A slow server shows its rows without them.
 		let timer;
-		const chosen = await Promise.race([themesOnce(), new Promise(resolve => { timer = setTimeout(resolve, 5000); })]).finally(() => clearTimeout(timer));
+		const [chosen, values] = await Promise.race([Promise.all([themesOnce(), settingsOnce()]), new Promise(resolve => { timer = setTimeout(resolve, 5000, []); })]).finally(() => clearTimeout(timer));
 		const name = chosen?.[dark ? 'dark' : 'light']?.name;
 		// Rows and cursors of the other scheme must not meet the new ones.
+		locale = /^[a-z]{2,3}([-_][a-z0-9]{2,8})*$/i.test(values?.language ?? '') ? values.language : undefined;
 		const changed = scheme !== undefined && scheme !== dark;
 		scheme = dark;
 		theme = name && /^[\x21-\x7e]+$/.test(name) ? name : undefined;
@@ -1283,7 +1295,11 @@ async function connect({ host, user, database, username }, password = '') {
 			message.started?.();
 		}
 		switch (operation.type) {
-			case 'load': return loadView(message);
+			case 'load': {
+				const result = await loadView(message);
+				// Dates and numbers follow the instance's language. The rows can be shared with a cursor, so copy the envelope.
+				return result.view && locale ? { ...result, view: { ...result.view, info: { ...result.view.info, locale } } } : result;
+			}
 			case 'export': return exportFile(message);
 			case 'author': {
 				const { rows } = await entries({ query: 'select $$user as username', limit: 1 });

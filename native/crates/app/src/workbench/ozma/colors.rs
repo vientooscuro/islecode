@@ -442,6 +442,12 @@ impl Workbench {
         if self.theme.kind.is_high_contrast() {
             return Tint::default();
         }
+        // TableCell.vue::requiredButEmpty wins over every other color.
+        if model.required_but_empty(row, col) {
+            static NAMES: std::sync::LazyLock<[Value; 2]> = std::sync::LazyLock::new(|| ["required-empty".into(), "warning".into()]);
+            let tint = self.ozma_tint(Rule::Variant, &NAMES[0]);
+            return if tint.fill.is_some() { tint } else { self.ozma_tint(Rule::Variant, &NAMES[1]) };
+        }
         let variant = model.attr(row, col, "cell_variant");
         if variant.is_object() || variant.as_str().is_some_and(|s| !s.is_empty()) {
             return self.ozma_tint(Rule::Variant, variant);
@@ -455,6 +461,31 @@ impl Workbench {
         }
         let value = ["background_color", "background"].into_iter().map(|key| model.attr(row, col, key)).find(|v| v.is_string() || v.is_object());
         value.map_or_else(Tint::default, |value| self.ozma_tint(Rule::Color, value))
+    }
+
+    /// App.vue: `okVariant` and `cancelVariant` of a confirmation. FunQL lowercases the keys.
+    pub(super) fn ozma_tint_dialog(&mut self, confirm: &Value) {
+        let tints = ["okVariant", "cancelVariant"].map(|name| {
+            let (_, variant) = confirm.as_object()?.iter().find(|(key, _)| key.eq_ignore_ascii_case(name))?;
+            // `primary` is what the first button of a dialog looks like anyway.
+            if self.theme.kind.is_high_contrast() || variant == "primary" || self.ozma_variant(variant) == Tint::default() {
+                return None;
+            }
+            let chip = self.ozma_chip(variant, None);
+            Some([chip.fill?, chip.ink?, chip.hover?])
+        });
+        self.tint_dialog_buttons(tints.into());
+    }
+
+    /// A chip on a colored or selected row. The outline separates it where both fills are close.
+    pub(super) fn ozma_seated_chip(&self, chip: Tint, neutral: bool) -> Tint {
+        if self.theme.kind.is_high_contrast() {
+            return chip;
+        }
+        let p = self.ozma_palette();
+        let fill = if neutral { p.surface } else { chip.fill.unwrap_or(p.surface) };
+        let ink = readable(chip.ink.unwrap_or(p.text), fill, p.text);
+        Tint { fill: Some(fill), ink: Some(ink), edge: Some(color_mix(ink, 0.6, fill)), ..chip }
     }
 
     /// The outline of an empty check box, in the text color of the fill under it.

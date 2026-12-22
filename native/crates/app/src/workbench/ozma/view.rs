@@ -35,7 +35,7 @@ pub(super) fn dialog(message: String, detail: String, input: Option<String>, pri
     }
 }
 
-fn save_prompt(view: &View) -> Option<CustomDialog> {
+fn save_prompt(view: &View) -> Option<(CustomDialog, serde_json::Value)> {
     let mut confirms = Vec::new();
     for model in view.models().filter(|m| m.dirty()) {
         for confirm in model.save_confirms() {
@@ -44,7 +44,7 @@ fn save_prompt(view: &View) -> Option<CustomDialog> {
             }
         }
     }
-    let first = confirms.first()?;
+    let first = *confirms.first()?;
     use model::confirm_text as text;
     let messages = confirms.iter().filter_map(|c| text(c, "message").or_else(|| text(c, "title"))).collect::<Vec<_>>();
     let mut prompt = dialog(
@@ -61,7 +61,7 @@ fn save_prompt(view: &View) -> Option<CustomDialog> {
     if let Some(label) = text(first, "cancelTitle") {
         prompt.buttons[1].label = label.into();
     }
-    Some(prompt)
+    Some((prompt, first.clone()))
 }
 
 impl View {
@@ -74,7 +74,7 @@ impl View {
 impl Workbench {
     pub(super) fn ozma_submit(&mut self, action: Option<AfterSave>, cx: &mut Context<Self>) {
         let Some(view) = self.ozma.as_mut().filter(|v| v.idle() && v.input.view.marked.is_none()) else { return };
-        let Some(prompt) = view.validate_all().ok().and_then(|()| save_prompt(view)) else {
+        let Some((prompt, confirm)) = view.validate_all().ok().and_then(|()| save_prompt(view)) else {
             view.submit(action);
             return;
         };
@@ -82,6 +82,7 @@ impl Workbench {
         let button = action.as_ref().map(|_| view.button_ticket());
         view.phase = Phase::Confirming;
         let answer = self.show_custom_dialog(prompt, cx);
+        self.ozma_tint_dialog(&confirm);
         cx.spawn(async move |wb, cx| {
             let approved = matches!(answer.await,Ok(r) if r.button==0);
             let _ = wb.update(cx, |wb, cx| {
@@ -187,6 +188,7 @@ impl Workbench {
             self.ozma.as_mut().unwrap().phase = Phase::Confirming;
         }
         let answer = self.show_input_dialog(prompt, window, cx);
+        self.ozma_tint_dialog(confirm);
         cx.spawn(async move |wb, cx| {
             let result = answer.await.ok().filter(|r| r.button == 0);
             let _ = wb.update(cx, |wb, cx| {
