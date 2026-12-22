@@ -1,6 +1,7 @@
 'use strict';
 // Secret Guard: a warning on every key, token or password that added lines bring into the repository.
 // A value lives only for the length of one scan or fix: what is kept, and stored, is a salted hash of it.
+const { notify } = require('../agent-workspace/lib/notify');
 const crypto = require('crypto');
 const fs = require('fs');
 const path = require('path');
@@ -197,25 +198,25 @@ exports.activate = (context, vscode = require('vscode')) => {
 		const document = await vscode.workspace.openTextDocument(vscode.Uri.file(finding.path));
 		const where = locate(document, finding);
 		if (!where) {
-			vscode.window.showWarningMessage('The value is no longer there.');
+			notify(vscode.window, 'Warning', 'The value is no longer there.');
 			return;
 		}
 		const restage = staged.some(one => one.path === finding.path && one.hash === finding.hash) ? ' Stage the file again: the index still holds the value.' : '';
 		if (kind === 'placeholder') {
 			await replace(document, placeholder(where.lines, finding.file, where.now));
 			if (restage) {
-				vscode.window.showWarningMessage(restage.trim());
+				notify(vscode.window, 'Warning', restage.trim());
 			}
 			return;
 		}
 		const envFile = path.join(finding.root, '.env');
 		if (vscode.workspace.textDocuments.some(one => one.isDirty && one.uri.fsPath === envFile)) {
-			vscode.window.showWarningMessage('Save .env first, then move the secret.');
+			notify(vscode.window, 'Warning', 'Save .env first, then move the secret.');
 			return;
 		}
 		let plan = moveToEnv(where.lines, finding.file, where.now);
 		if (plan.reason) {
-			vscode.window.showWarningMessage(plan.reason);
+			notify(vscode.window, 'Warning', plan.reason);
 			return;
 		}
 		// The value reaches .env first: a failure there leaves the source as it was.
@@ -224,10 +225,10 @@ exports.activate = (context, vscode = require('vscode')) => {
 			plan = moveToEnv(where.lines, finding.file, where.now, name);
 		}
 		await replace(document, plan.edits);
-		vscode.window.showInformationMessage(restage ? `Moved to ${name}.${restage}` : `Moved to ${name}. Load .env when you run.`);
+		notify(vscode.window, 'Information', restage ? `Moved to ${name}.${restage}` : `Moved to ${name}. Load .env when you run.`);
 	}
 
-	const guarded = run => (...args) => run(...args).catch(error => vscode.window.showErrorMessage(`${SOURCE}: ${error.message.split('\n')[0]}`));
+	const guarded = run => (...args) => run(...args).catch(error => notify(vscode.window, 'Error', `${SOURCE}: ${error.message.split('\n')[0]}`));
 
 	async function mark(finding) {
 		allowed.add(finding.hash);
@@ -270,11 +271,11 @@ exports.activate = (context, vscode = require('vscode')) => {
 			...unstaged.filter(finding => !isStaged.has(`${finding.path}\0${finding.hash}`)).map(finding => ({ finding, staged: false })),
 		];
 		if (failed) {
-			vscode.window.showWarningMessage(rows.length ? 'Not every repository could be checked: this list may be incomplete.' : 'Secrets not checked: Git could not read a repository.');
+			notify(vscode.window, 'Warning', rows.length ? 'Not every repository could be checked: this list may be incomplete.' : 'Secrets not checked: Git could not read a repository.');
 		}
 		if (!rows.length) {
 			if (!failed) {
-				vscode.window.showInformationMessage('No secrets in the changes.');
+				notify(vscode.window, 'Information', 'No secrets in the changes.');
 			}
 			return;
 		}
@@ -331,11 +332,11 @@ exports.activate = (context, vscode = require('vscode')) => {
 		});
 		const scanned = `${count(results.commits, 'commit')} not pushed${results.truncated ? ', the newest of them scanned' : ''}`;
 		if (results.failed) {
-			vscode.window.showWarningMessage('Not every repository could be checked: Git could not read one.');
+			notify(vscode.window, 'Warning', 'Not every repository could be checked: Git could not read one.');
 		}
 		if (!results.rows.length) {
 			if (!results.failed) {
-				vscode.window.showInformationMessage(`No secrets in ${scanned}.`);
+				notify(vscode.window, 'Information', `No secrets in ${scanned}.`);
 			}
 			return results;
 		}
@@ -346,7 +347,7 @@ exports.activate = (context, vscode = require('vscode')) => {
 			finding,
 		})), { title: `${count(results.rows.length, 'secret')} in ${scanned}`, placeHolder: 'Open the file', matchOnDescription: true });
 		if (picked) {
-			await reveal(picked.finding).catch(() => vscode.window.showInformationMessage('The file is no longer there; the commit still holds the value.'));
+			await reveal(picked.finding).catch(() => notify(vscode.window, 'Information', 'The file is no longer there; the commit still holds the value.'));
 		}
 		return results;
 	}

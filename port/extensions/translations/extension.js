@@ -1,5 +1,6 @@
 'use strict';
 // Translations: what code asks for, what each locale has, and the way to close the gap.
+const { notify, plain } = require('../agent-workspace/lib/notify');
 const path = require('node:path');
 const { load, inside, EXCLUDE } = require('./lib/workspace');
 const { problems, lookup, unknownKey, missingLocales, syntaxOf } = require('./lib/catalog');
@@ -313,7 +314,7 @@ exports.activate = (context, vscode = require('vscode')) => {
 		const catalogs = (here?.project.catalogs ?? []).filter(catalog => kinds.includes(catalog.kind))
 			.sort((a, b) => kinds.indexOf(a.kind) - kinds.indexOf(b.kind) || shared(b.id) - shared(a.id));
 		if (!found || !catalogs.length) {
-			void vscode.window.showInformationMessage('Put the cursor in a text of a file whose project has translations.');
+			void notify(vscode.window, 'Information', 'Put the cursor in a text of a file whose project has translations.');
 			return;
 		}
 		let catalog = catalogs[0];
@@ -327,12 +328,12 @@ exports.activate = (context, vscode = require('vscode')) => {
 		const version = document.version;
 		const key = await vscode.window.showInputBox({
 			title: 'Extract to Translations',
-			prompt: `Key for "${short(found.text)}"`,
+			prompt: plain(`Key for "${short(found.text)}"`),
 			value: extract.suggest(here.file, found.text, catalog),
 			validateInput: value => {
 				const present = catalog.keys.get(value)?.get(catalog.source);
 				return !extract.validKey(catalog.kind, value) ? 'Use letters, digits, underscores and dots as the other keys do.'
-					: present && present.value !== found.text ? `This key already says "${short(present.value)}".` : undefined;
+					: present && present.value !== found.text ? plain(`This key already says "${short(present.value)}".`) : undefined;
 			},
 		});
 		if (!key || document.version !== version) {
@@ -344,7 +345,7 @@ exports.activate = (context, vscode = require('vscode')) => {
 		if (!catalog.keys.get(key)?.has(catalog.source)) {
 			const target = catalog.files.get(catalog.kind === 'xcstrings' ? '' : catalog.source);
 			if (!target) {
-				void vscode.window.showWarningMessage(`${catalog.id} has no file for ${catalog.source}.`);
+				void notify(vscode.window, 'Warning', `${catalog.id} has no file for ${catalog.source}.`);
 				return;
 			}
 			const last = [...catalog.keys].filter(([, row]) => row.has(catalog.source)).map(([name]) => name);
@@ -353,12 +354,12 @@ exports.activate = (context, vscode = require('vscode')) => {
 			try {
 				await rewrite(edit, here.project.root, target, text => write(text, [change], { kind: catalog.kind, flavor: catalog.flavor, locale: catalog.source }));
 			} catch (error) {
-				void vscode.window.showWarningMessage(`Nothing was changed: ${error.message}`);
+				void notify(vscode.window, 'Warning', `Nothing was changed: ${error.message}`);
 				return;
 			}
 		}
 		if (!await inside(here.project.root, here.file)) {
-			void vscode.window.showWarningMessage(`Nothing was changed: ${here.file} is a link or leads out of the folder.`);
+			void notify(vscode.window, 'Warning', `Nothing was changed: ${here.file} is a link or leads out of the folder.`);
 			return;
 		}
 		await vscode.workspace.applyEdit(edit);
@@ -390,7 +391,7 @@ exports.activate = (context, vscode = require('vscode')) => {
 		await loading;
 		await ensure();
 		if (!projects.length) {
-			void vscode.window.showInformationMessage('No translation files were found in this folder.');
+			void notify(vscode.window, 'Information', 'No translation files were found in this folder.');
 		}
 		return projects.length > 0;
 	}
@@ -421,11 +422,11 @@ exports.activate = (context, vscode = require('vscode')) => {
 			return undefined;
 		});
 		if (!count) {
-			void vscode.window.showInformationMessage('Nothing is missing.');
+			void notify(vscode.window, 'Information', 'Nothing is missing.');
 			return;
 		}
 		await vscode.env.clipboard.writeText(text);
-		void vscode.window.showInformationMessage(`Copied ${count} missing translations. Give them to an agent, then run Paste Translations on its answer.`);
+		void notify(vscode.window, 'Information', `Copied ${count} missing translations. Give them to an agent, then run Paste Translations on its answer.`);
 	}
 
 	async function paste() {
@@ -440,17 +441,17 @@ exports.activate = (context, vscode = require('vscode')) => {
 		try {
 			planned = agent.plan(project.catalogs, agent.fromClipboard(await vscode.env.clipboard.readText()));
 		} catch (error) {
-			void vscode.window.showWarningMessage(error.message);
+			void notify(vscode.window, 'Warning', error.message);
 			return;
 		}
 		const { files, rejected, accepted } = planned;
 		const refused = rejected.length ? `Not added (${rejected.length}):\n${rejected.slice(0, 12).join('\n')}` : '';
 		if (!accepted) {
-			void vscode.window.showWarningMessage('No translation could be added.', { modal: true, detail: refused });
+			void notify(vscode.window, 'Warning', 'No translation could be added.', { modal: true, detail: refused.split('\n') });
 			return;
 		}
-		const detail = [...[...files].slice(0, 12).map(([file, target]) => `${file}: ${target.changes.length}`), refused].filter(Boolean).join('\n');
-		if (await vscode.window.showInformationMessage(`Add ${accepted} translations to ${files.size} files?`, { modal: true, detail }, 'Add') !== 'Add') {
+		const detail = [...[...files].slice(0, 12).map(([file, target]) => `${file}: ${target.changes.length}`), ...refused.split('\n')].filter(Boolean);
+		if (await notify(vscode.window, 'Information', `Add ${accepted} translations to ${files.size} files?`, { modal: true, detail }, 'Add') !== 'Add') {
 			return;
 		}
 		const edit = new vscode.WorkspaceEdit();
@@ -459,7 +460,7 @@ exports.activate = (context, vscode = require('vscode')) => {
 				await rewrite(edit, project.root, file, text => agent.apply(text, target));
 			}
 		} catch (error) {
-			void vscode.window.showWarningMessage(`Nothing was changed: ${error.message}`);
+			void notify(vscode.window, 'Warning', `Nothing was changed: ${error.message}`);
 			return;
 		}
 		await vscode.workspace.applyEdit(edit);
@@ -486,7 +487,7 @@ exports.activate = (context, vscode = require('vscode')) => {
 			}
 		}
 		if (!items.length) {
-			void vscode.window.showInformationMessage('Nothing is missing.');
+			void notify(vscode.window, 'Information', 'Nothing is missing.');
 			return;
 		}
 		const head = [

@@ -80,7 +80,8 @@ const show = (root, base, file, signal) => git(root, ['cat-file', 'blob', `${bas
 
 /** The json and yaml files under `folder` that differ from the commit, relative to it. */
 async function changed(folder, base, signal) {
-	const out = await git(folder, ['diff', '--name-only', '-z', '--relative', '--no-renames', '--no-ext-diff', '--no-textconv', '--diff-filter=M', base, '--', '*.yaml', '*.yml', '*.json'], signal);
+	// Plumbing that only compares file times: a content comparison would run the clean filters of the repository's config.
+	const out = await git(folder, ['diff-index', '--name-only', '-z', '--relative', '--no-renames', '--ignore-submodules=all', '--diff-filter=M', base, '--', '*.yaml', '*.yml', '*.json'], signal);
 	return out.split('\0').filter(Boolean);
 }
 
