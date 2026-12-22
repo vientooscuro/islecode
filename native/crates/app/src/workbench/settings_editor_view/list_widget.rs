@@ -364,7 +364,7 @@ impl Workbench {
                 false => (InputId::SettingsListValue, &state.value_focus),
             };
             let focused = focus.is_focused(window);
-            let border = if focused { self.color("focusBorder") } else { self.theme.color("settings.textInputBorder").unwrap_or(transparent()) };
+            let border = self.field_border(focused, None, self.theme.color("settings.textInputBorder").unwrap_or(transparent()));
             return div()
                 .id(if key { "setting-list-key-input" } else { "setting-list-value-input" })
                 .h(px(ROW_HEIGHT))
@@ -374,7 +374,7 @@ impl Workbench {
                 .rounded(px(4.))
                 .border_1()
                 .border_color(border)
-                .bg(self.color("settings.textInputBackground"))
+                .bg(self.field_fill_or(focused, self.color("settings.textInputBackground")))
                 .text_color(self.color("settings.textInputForeground"))
                 .cursor_text()
                 .on_mouse_down(MouseButton::Left, cx.listener(move |workbench, _, window, cx| {
@@ -395,8 +395,8 @@ impl Workbench {
             .justify_between()
             .rounded(px(4.))
             .border_1()
-            .border_color(self.theme.color("settings.dropdownBorder").unwrap_or(transparent()))
-            .bg(self.color("settings.dropdownBackground"))
+            .border_color(self.field_border(false, None, self.theme.color("settings.dropdownBorder").unwrap_or(transparent())))
+            .bg(self.field_fill_or(false, self.color("settings.dropdownBackground")))
             .text_color(self.color("settings.dropdownForeground"))
             .cursor_pointer()
             .child(div().truncate().child(field.text.clone()))

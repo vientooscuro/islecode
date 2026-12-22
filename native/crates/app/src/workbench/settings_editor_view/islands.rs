@@ -183,7 +183,7 @@ impl Workbench {
     fn islands_settings_search(&self, window: &Window, cx: &mut Context<Self>) -> Div {
         let editor = &self.settings_editor;
         let focused = editor.search_focus.is_focused(window);
-        let border = if focused { self.color("focusBorder") } else { self.theme.color("settings.textInputBorder").unwrap_or(transparent()) };
+        let border = self.field_border(focused, None, self.theme.color("settings.textInputBorder").unwrap_or(transparent()));
         let foreground = self.foreground_or("icon.foreground");
         let button = |id: &'static str, icon: &str, title: &'static str| {
             self.icon(icon, 22., 16., foreground)
@@ -213,7 +213,7 @@ impl Workbench {
             .flex()
             .items_center()
             .rounded(px(CELL_RADIUS))
-            .bg(self.color("input.background"))
+            .bg(self.field_fill(focused))
             .border_1()
             .border_color(border)
             .child(self.icon("search", 16., 14., foreground).flex_none().mr(px(6.)))

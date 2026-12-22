@@ -33,7 +33,7 @@ impl Workbench {
     pub(super) fn view_filter_box(&self, filter: ViewFilter<'_>, cx: &mut Context<Self>) -> Div {
         let header = self.view_filter_in_header(filter.container);
         let height = if self.theme.kind == ThemeKind::Light { 25. } else { 24. };
-        let border = if filter.focused { self.color("focusBorder") } else { self.theme.color("input.border").unwrap_or(self.color("input.background")) };
+        let border = self.input_border(filter.focused);
         let checked = filter.more_filters_checked;
         let foreground = if checked { self.foreground_or("inputOption.activeForeground") } else { self.foreground_or("icon.foreground") };
         let bounds = filter.menu_bounds;
@@ -79,7 +79,7 @@ impl Workbench {
             .rounded(px(4.))
             .cursor_text()
             .text_size(px(12.))
-            .bg(self.color("input.background"))
+            .bg(self.field_fill(filter.focused))
             .border_color(border)
             .text_color(self.foreground_or("input.foreground"))
             .child(div().flex_1().min_w_0().h_full().flex().child(self.input_text(filter.input, look, cx)))

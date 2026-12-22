@@ -103,14 +103,11 @@ impl Workbench {
     pub(in crate::workbench::debug_console) fn lldb_input(&self, view: &View, window: &Window, cx: &mut Context<Self>) -> Div {
         const PROMPT_WIDTH: f32 = 60.;
         let focused = self.debug_console.input_focus.is_focused(window);
-        let border = if focused && view.editable {
-            self.color("focusBorder")
-        } else {
-            self.theme.color("input.border").unwrap_or_else(|| self.color("editorWidget.border"))
-        };
+        let active = focused && view.editable;
+        let border = self.field_border(active, None, self.theme.color("input.border").unwrap_or_else(|| self.color("editorWidget.border")));
         let extra = if view.editable { self.lldb_extra_height() } else { 0. };
         let field = div().relative().h_full().flex().items_start().rounded(px(7.)).border_1().border_color(border)
-            .bg(self.color("input.background")).text_color(self.foreground_or("input.foreground")).pr(px(3.))
+            .bg(self.field_fill(active)).text_color(self.foreground_or("input.foreground")).pr(px(3.))
             .on_mouse_down(MouseButton::Left, cx.listener(|wb, _, window, cx| window.focus(&wb.debug_console.input_focus, cx)))
             .child(div().flex_none().w(px(PROMPT_WIDTH)).pt(px(2.)).pl(px(9.)).font_weight(FontWeight::SEMIBOLD)
                 .text_color(if view.editable { view.input.command } else { view.input.comment }).child("(lldb)"));

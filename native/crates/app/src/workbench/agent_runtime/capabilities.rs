@@ -59,6 +59,7 @@ pub(in crate::workbench) fn provider_status(provider: Provider, cli: Cli) -> Res
                 "--disable-slash-commands",
                 "--include-partial-messages",
                 "--no-session-persistence",
+                "--settings",
             ][..],
             probe(&executable, &scratch, &["auth", "status", "--json"])
                 .ok()

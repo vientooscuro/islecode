@@ -716,6 +716,7 @@ impl Workbench {
             // review.css: `outline-color: var(--vscode-contrastBorder)`, which falls back to the text color without one;
             // a floating widget's looks like an input: `input.border`, else none, and the placeholder's color.
             let (outline, color) = match floating {
+                true if self.quiet_fields() => (self.input_border(false), self.color("editor.placeholder.foreground")),
                 true => (self.theme.color("input.border").or(self.theme.color("contrastBorder")).unwrap_or(gpui::transparent_black().into()), self.color("editor.placeholder.foreground")),
                 false => (self.theme.color("contrastBorder").unwrap_or(self.foreground_or("editor.foreground")), self.foreground_or("editor.foreground")),
             };
@@ -1063,6 +1064,7 @@ impl Workbench {
         let editor = form.and_then(|form| self.form_editor(form));
         let focused = editor.is_some_and(|editor| self.editors.zone_editor.is_some_and(|(_, id)| id == editor.model_id)) && self.editor_focus.is_focused(window);
         let outline = match (focused, floating) {
+            (focused, true) if self.quiet_fields() => self.input_border(focused),
             (true, _) => self.color("focusBorder"),
             (false, true) => self.theme.color("input.border").or(self.theme.color("contrastBorder")).unwrap_or(gpui::transparent_black().into()),
             (false, false) => self.theme.color("contrastBorder").unwrap_or(self.foreground_or("editor.foreground")),

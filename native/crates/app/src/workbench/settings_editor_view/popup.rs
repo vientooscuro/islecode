@@ -270,7 +270,7 @@ impl Workbench {
 
     /// The box of a select, a font or a scheme.
     pub(super) fn select_field(&self, width: f32, open: bool) -> Div {
-        let border = if open { self.color("focusBorder") } else { self.theme.color("settings.dropdownBorder").unwrap_or(transparent()) };
+        let border = self.field_border(open, None, self.theme.color("settings.dropdownBorder").unwrap_or(transparent()));
         div()
             .w(px(width))
             .max_w_full()
@@ -283,7 +283,7 @@ impl Workbench {
             .rounded(px(self.ui_radius(4.)))
             .border_1()
             .border_color(border)
-            .bg(self.color("settings.dropdownBackground"))
+            .bg(self.field_fill_or(open, self.color("settings.dropdownBackground")))
             .text_color(self.color("settings.dropdownForeground"))
     }
 
@@ -315,9 +315,9 @@ impl Workbench {
             .items_center()
             .gap(px(6.))
             .rounded(px(self.ui_radius(4.)))
-            .bg(self.color("input.background"))
+            .bg(self.field_fill(true))
             .border_1()
-            .border_color(self.color("focusBorder"))
+            .border_color(self.input_border(true))
             .when_some(icon, |field, icon| field.child(self.icon(icon, 16., 14., self.foreground_or("icon.foreground")).flex_none()))
             .child(div().flex_1().min_w_0().h(px(20.)).flex().overflow_hidden().child(self.input_text(InputId::SettingsPopup, InputLook { password: false, placeholder: Some(placeholder.into()), focused: true }, cx)))
     }

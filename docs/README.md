@@ -65,6 +65,8 @@ Before you write a helper, look for its home here. Each row is the one place the
 | Menu items of a menu id | `app/src/menus.rs::menu_actions` |
 | Quick pick or input box | `app/src/quick_input.rs::QuickInput`, shown by `app/src/workbench/quick_input_view.rs::show_quick_input` |
 | Corners and side padding of a button, in both designs | `app/src/workbench/islands.rs::button_radius`, `button_padding`, and `button_part` for a split button |
+| Border, fill, corners and gap of a text field, in both designs | `app/src/workbench/fields.rs::field_border`, `input_border`, `field_fill`, `field_corners`, `field_gap` |
+| Markdown of an agent, with tables, task lists and code blocks | `app/src/workbench/agent_chat/answer.rs::agent_prose`, from `app/src/markdown.rs::parse_answer` |
 | Quick pick under a button, in the Islands design | `app/src/quick_input.rs::Popover`, drawn by `app/src/workbench/popover.rs::popover` |
 | Picture or initials of a commit's author | `app/src/workbench/avatars.rs::avatar_circle` |
 | Notification | `app/src/workbench/notifications_view.rs::notify`, `app/src/workbench/notifications_view.rs::notify_error`; Don't Show Again: `app/src/workbench/notifications_view.rs::NEVER_SHOW_AGAIN_COMMAND` |

@@ -474,7 +474,7 @@ impl Workbench {
             if islands {
                 let controls = div().flex().items_center().gap(px(2.)).child(preserve_case).child(replace_all.size(px(20.)).role(gpui::Role::Button).aria_label("Replace All"));
                 let input = self.search_input_box(InputId::Search(SearchField::Replace), &crate::nls::localize_key(Some("vs/workbench/contrib/search/browser/searchWidget#search.replace.placeHolder"), "Replace"), 26., controls, window, cx);
-                return div().mt(px(6.)).child(input.debug_selector(|| "search-replace-box".into()));
+                return div().mt(px(self.field_gap(6.))).child(input.debug_selector(|| "search-replace-box".into()));
             }
             // searchWidget.ts `setWidth`: the replace input is 28px narrower than the query's at every width, which
             // holds the action bar: 4px before its 22px action and 2px after.
@@ -555,9 +555,15 @@ impl Workbench {
         let focused = view.input(field).focus.is_focused(window);
         let invalid = field == SearchField::Query && view.validation.is_some();
         let border = match (invalid, focused) {
-            (true, _) => self.color("inputValidation.errorBorder"),
-            (false, true) => self.color("focusBorder"),
-            (false, false) => self.theme.color(border_key).unwrap_or(self.color("input.background")),
+            (true, _) => self.field_border(focused, Some(self.color("inputValidation.errorBorder")), gpui::transparent_black().into()),
+            (false, _) => self.field_border(focused, None, self.theme.color(border_key).unwrap_or(self.color("input.background"))),
+        };
+        // Search and Replace read as one field with a seam.
+        let replacing = matches!(id, InputId::Search(_)) && self.search.replace_active;
+        let place = match field {
+            SearchField::Query if replacing => super::fields::Place::First,
+            SearchField::Replace => super::fields::Place::Last,
+            _ => super::fields::Place::Alone,
         };
         let message = view.validation.clone().filter(|_| invalid && focused).map(|message| {
             div()
@@ -589,7 +595,7 @@ impl Workbench {
             false => placeholder.to_string(),
         };
         let placeholder = Some(placeholder).filter(|_| focused || !pattern);
-        div()
+        self.field_corners(div(), place, 4.)
             .relative()
             .h(px(height))
             .flex()
@@ -597,8 +603,7 @@ impl Workbench {
             .pl(px(6.))
             .pr(px(2.))
             .border_1()
-            .rounded(px(self.ui_radius(4.)))
-            .bg(self.color("input.background"))
+            .bg(self.field_fill(focused))
             .border_color(border)
             .text_color(self.foreground_or("input.foreground"))
             .child(div().flex_1().h_full().flex().child(self.input_text(id, InputLook { password: false, placeholder, focused }, cx)))
