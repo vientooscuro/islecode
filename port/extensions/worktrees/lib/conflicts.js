@@ -25,6 +25,24 @@ const PRISTINE = {
 	GIT_COMMITTER_DATE: '1000000000 +0000',
 };
 
+const PREFIX = 'worktree-conflicts-';
+
+/** A killed window disposes nothing: the folders of processes that ended go with the next first comparison. */
+async function sweep(tmp) {
+	for (const name of await fs.promises.readdir(tmp).catch(() => [])) {
+		const pid = name.startsWith(PREFIX) ? Number(name.slice(PREFIX.length).split('-')[0]) : 0;
+		if (pid > 0) {
+			try {
+				process.kill(pid, 0);
+			} catch (error) {
+				if (error.code === 'ESRCH') {
+					await fs.promises.rm(path.join(tmp, name), { recursive: true, force: true });
+				}
+			}
+		}
+	}
+}
+
 const split = text => text.split('\0').filter(Boolean);
 const label = item => item.branch ?? `detached-${item.head.slice(0, 7)}`;
 
@@ -40,7 +58,10 @@ function createConflicts({ tmp = os.tmpdir() } = {}) {
 		if (scratch) {
 			return scratch;
 		}
-		top ??= await fs.promises.mkdtemp(path.join(tmp, 'worktree-conflicts-'));
+		if (!top) {
+			await sweep(tmp);
+			top = await fs.promises.mkdtemp(path.join(tmp, `${PREFIX}${process.pid}-`));
+		}
 		const dir = await fs.promises.mkdtemp(path.join(top, 'repo-'));
 		const format = (await git(repo.root, ['rev-parse', '--show-object-format'], options)).trim();
 		await git(top, ['init', '-q', '--bare', '--template=', `--object-format=${format}`, dir], { ...options, env: PRISTINE });

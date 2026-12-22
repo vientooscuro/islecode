@@ -19,6 +19,8 @@ const OPENED = 10;
 const list = lines => [...lines.slice(0, LISTED), ...(lines.length > LISTED ? [`and ${lines.length - LISTED} more`] : [])].join('\n');
 const count = (n, one) => `${n} ${one}${n === 1 ? '' : 's'}`;
 
+let close;
+
 exports.activate = (context, vscode = require('vscode')) => {
 	// Only the user's own value: a workspace must not choose the program.
 	configure(vscode.workspace.getConfiguration('git').inspect('path')?.globalValue);
@@ -34,6 +36,7 @@ exports.activate = (context, vscode = require('vscode')) => {
 	let redraw;
 	let disposed = false;
 	const comparer = createConflicts();
+	close = () => comparer.dispose();
 	let analyses = [];
 	let found = new Map();
 	let comparing;
@@ -532,4 +535,5 @@ exports.activate = (context, vscode = require('vscode')) => {
 	return { settled: () => scanning?.promise, compared: () => comparing?.promise };
 };
 
-exports.deactivate = () => {};
+// Awaited at shutdown, so the private repositories do not stay in the temporary folder.
+exports.deactivate = () => close?.();

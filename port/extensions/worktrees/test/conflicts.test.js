@@ -104,3 +104,15 @@ test('a second look reuses what did not change, caps the branches and stops when
 	const { repos, items } = await scan([repo.root], { processes: async () => [] });
 	await assert.rejects(comparer.analyze(repos[0], items, { signal: AbortSignal.abort() }));
 });
+
+test('the folder of a process that ended is removed, one of a running process stays', { timeout: 60_000 }, async t => {
+	const repo = repository();
+	t.after(repo.remove);
+	commit(repo.add('one'), 'a.txt');
+	const dead = path.join(repo.top, 'worktree-conflicts-999999999-x');
+	const alive = path.join(repo.top, `worktree-conflicts-${process.pid}-x`);
+	fs.mkdirSync(dead);
+	fs.mkdirSync(alive);
+	await analyze(t, repo);
+	assert.deepEqual([fs.existsSync(dead), fs.existsSync(alive)], [false, true]);
+});
