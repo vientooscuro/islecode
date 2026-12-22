@@ -16,11 +16,12 @@ use serde_json::Value;
 
 use super::Workbench;
 use super::xcode_navigation::picker;
+use super::popover;
 use super::hover::{HoverContent, HoverOptions};
 use super::input_box_view::{InputId, InputLook, InputView};
 use crate::commands::Outcome;
 use crate::main_thread_quick_open::Owner;
-use crate::quick_input::{Button, Event, Focus, Header, Kind, QuickInput, Row, Severity, drag_layout};
+use crate::quick_input::{Button, Event, Focus, Header, Kind, Popover, QuickInput, Row, Severity, drag_layout};
 
 /// `QuickInputController.MAX_WIDTH`.
 const MAX_WIDTH: f32 = 600.;
@@ -36,6 +37,7 @@ const DETAIL_ROW_HEIGHT: f32 = 44.;
 /// quickInputList.ts `QuickInputItemDelegate.getHeight` of a `QuickPickSeparatorElement`.
 const HEADER_HEIGHT: f32 = 30.;
 const RADIUS: f32 = 8.;
+const ISLANDS_ROW_EXTRA: f32 = 6.;
 /// Whether `Window::paint_backdrop_blur` blurs: only GPUI's Metal renderer reads what is behind. Elsewhere it paints the
 /// tint alone, and at `frosted_glass_opacity` the text under a widget showed sharp through its own.
 const BLURS_BACKDROP: bool = cfg!(target_os = "macos");
@@ -54,7 +56,7 @@ pub struct QuickInputs {
     /// The input, its row order and `list_updates` the list was last laid out for, and the row it last revealed.
     listed: (Option<i64>, Vec<usize>, u64),
     revealed: Option<usize>,
-    hovered: Option<usize>,
+    pub(super) hovered: Option<usize>,
     /// The row whose header the pointer is over.
     hovered_header: Option<usize>,
     /// The hidden input, drawn while the close animation runs.
@@ -64,6 +66,9 @@ pub struct QuickInputs {
     /// A busy input shows its progress bar after 800ms.
     busy: Option<(i64, Task<()>)>,
     busy_shown: bool,
+    /// While a command runs, the popover the quick inputs it shows open in, with the run's number.
+    pub(super) hosted: Option<(u64, Popover)>,
+    pub(super) hosted_runs: u64,
     pub input: InputView,
     /// `QuickInputViewState`: the dragged position, top and center as fractions of the window.
     view_state: Option<(Option<f32>, Option<f32>)>,
@@ -91,6 +96,8 @@ impl QuickInputs {
             opened: 0,
             busy: None,
             busy_shown: false,
+            hosted: None,
+            hosted_runs: 0,
             input: InputView::default(),
             view_state: None,
             drag: None,
@@ -168,7 +175,14 @@ impl Workbench {
                 inputs.opened += 1;
             }
         }
+        let hosted = inputs.hosted.map(|(_, popover)| popover);
+        let of_extension = matches!(inputs.owner(id), Some(Owner::Session(_) | Owner::Pick { .. } | Owner::Input { .. }));
         let Some(input) = inputs.get_mut(id) else { return };
+        // Set anew each time: an extension can show the same input again after the command ended. A popover has no
+        // checkboxes, so a pick of several items keeps the centered widget.
+        if of_extension {
+            input.popover = hosted.filter(|_| !input.can_select_many);
+        }
         input.show();
         inputs.visible = Some(id);
         inputs.input.reset();
@@ -255,7 +269,7 @@ impl Workbench {
     /// A change only the quick input draws, a hover or the busy bar: the Workbench draws its overlay again alone
     /// (`redraw_root`), the part views keeping their frames, while no editor window, whose view follows the whole
     /// Workbench and may show the quick input, is open.
-    fn redraw_quick_input(&self, cx: &mut Context<Self>) {
+    pub(super) fn redraw_quick_input(&self, cx: &mut Context<Self>) {
         match self.auxiliary_windows.part_ids().next().is_some() {
             true => cx.notify(),
             false => self.redraw_root(cx),
@@ -375,13 +389,26 @@ impl Workbench {
         if self.quick_inputs.current().is_some_and(|input| input.xcode_picker.is_some()) {
             return (picker::max_height(window) / picker::ROW_HEIGHT).floor().max(1.) as usize;
         }
-        (self.quick_input_list_max_height(window) / ROW_HEIGHT).floor().max(1.) as usize
+        if let Some(popover) = self.quick_inputs.current().and_then(|input| input.popover) {
+            return (popover::max_height(popover.look, window) / popover::usual_row_height(popover.look)).floor().max(1.) as usize;
+        }
+        (self.quick_input_list_max_height(window) / (ROW_HEIGHT + self.quick_row_extra())).floor().max(1.) as usize
     }
 
     /// `QuickInputList.layout(height * 0.4)`: whole 44px rows plus 6px to show there is more.
     fn quick_input_list_max_height(&self, window: &Window) -> f32 {
         let height = f32::from(window.viewport_size().height) * 0.4;
-        (height / DETAIL_ROW_HEIGHT).floor() * DETAIL_ROW_HEIGHT + 6.
+        let row = DETAIL_ROW_HEIGHT + self.quick_row_extra();
+        (height / row).floor() * row + 6.
+    }
+
+    /// The Islands design gives the rows of the centered widget more air.
+    fn quick_row_extra(&self) -> f32 {
+        if self.islands_layout() { ISLANDS_ROW_EXTRA } else { 0. }
+    }
+
+    fn quick_radius(&self) -> f32 {
+        if self.islands_layout() { popover::RADIUS } else { RADIUS }
     }
 
     /// The widget, drawn over the workbench at the top center or where it was dragged.
@@ -394,6 +421,10 @@ impl Workbench {
         if let Some(kind) = input.xcode_picker {
             return interactive.then(|| self.xcode_picker(&input, kind, window, cx));
         }
+        if let Some(popover) = input.popover {
+            return interactive.then(|| self.popover(&input, popover, window, cx));
+        }
+        let islands = self.islands_layout();
         // Modern UI frosted glass (frostedGlass.css), on outside high contrast themes, drops the widget's animations.
         let frosted = !self.theme.kind.is_high_contrast();
         if frosted && !interactive {
@@ -417,14 +448,15 @@ impl Workbench {
             .flex()
             .flex_col()
             // cornerRadius.large under Modern UI (roundedCorners.css).
-            .rounded(px(self.ui_radius(RADIUS)))
+            .rounded(px(self.quick_radius()))
             .when(!frosted, |widget| widget.bg(self.color("quickInput.background")))
-            .when(frosted, |widget| widget.child(self.frosted_glass("quickInput.background", self.ui_radius(RADIUS))))
+            .when(frosted, |widget| widget.child(self.frosted_glass("quickInput.background", self.quick_radius())))
             .when(interactive, |widget| widget.child(self.quick_input_drag_tracker(cx)))
             .text_color(self.foreground_or("quickInput.foreground"))
             .when_some(self.theme.color("widget.border"), |widget, border| widget.border_1().border_color(border))
             // --vscode-shadow-xl blurs 20px; GPUI's blur_radius is the sigma, half the CSS blur.
-            .shadow(vec![BoxShadow { color: rgba(0x00000026).into(), offset: point(px(0.), px(0.)), blur_radius: px(10.), spread_radius: px(0.), inset: false }])
+            .when(islands, |widget| widget.border_1().border_color(self.popover_border()).shadow(self.popover_shadow()))
+            .when(!islands, |widget| widget.shadow(vec![BoxShadow { color: rgba(0x00000026).into(), offset: point(px(0.), px(0.)), blur_radius: px(10.), spread_radius: px(0.), inset: false }]))
             .when(interactive, |widget| widget.on_mouse_down_out(cx.listener(|workbench, _, window, cx| workbench.quick_input_focus_lost(window, cx))))
             .when(input.shows_title_bar(), |widget| widget.child(self.quick_input_title(&input, cx)))
             .when(input.description.as_ref().is_some_and(|description| !description.is_empty()), |widget| {
@@ -627,7 +659,7 @@ impl Workbench {
             .relative()
             .flex()
             .items_center()
-            .rounded_t(px(self.ui_radius(RADIUS)))
+            .rounded_t(px(self.quick_radius()))
             .pt(px(2.))
             .bg(self.color("quickInputTitle.background"))
             .cursor_grab()
@@ -640,7 +672,7 @@ impl Workbench {
     }
 
     /// A title, inline or input button: a 16px codicon in a `size` box, or the toggle's checked look.
-    fn quick_input_button(&self, button: &Button, size: f32, cx: &mut Context<Self>) -> AnyElement {
+    pub(super) fn quick_input_button(&self, button: &Button, size: f32, cx: &mut Context<Self>) -> AnyElement {
         let codicon = match (&button.codicon, button.handle) {
             (Some(codicon), _) => codicon.clone(),
             (None, -1) => "arrow-left".to_owned(),
@@ -693,9 +725,9 @@ impl Workbench {
         let inline: Vec<&Button> = input.buttons.iter().filter(|button| button.location == Some(2)).collect();
         div()
             .flex()
-            .px(px(6.))
-            .pt(px(6.))
-            .pb(px(4.))
+            .px(px(if self.islands_layout() { 8. } else { 6. }))
+            .pt(px(if self.islands_layout() { 8. } else { 6. }))
+            .pb(px(if self.islands_layout() { 6. } else { 4. }))
             .when(input.hide_input, |header| header.p(px(0.)))
             // Only the header itself is a drag area, so its children occlude it.
             .cursor_grab()
@@ -774,6 +806,7 @@ impl Workbench {
         };
         let border = validation.or(focused.then(|| self.theme.color("focusBorder")).flatten()).or(self.theme.color("input.border"));
         let input_buttons: Vec<&Button> = input.buttons.iter().filter(|button| button.location == Some(3)).collect();
+        let islands = self.islands_layout();
         let count = input.can_select_many.then(|| {
             div()
                 .flex_none()
@@ -794,22 +827,23 @@ impl Workbench {
             .flex_1()
             .cursor_text()
             // 1px borders, 4px padding and the 15px normal line height of 13px text, measured on 1.147.
-            .h(px(25.))
+            .h(px(if islands { 32. } else { 25. }))
             .flex()
             .items_center()
-            .rounded(px(self.ui_radius(4.)))
+            .rounded(px(if islands { popover::FIELD_RADIUS } else { self.ui_radius(4.) }))
             .border_1()
             .border_color(border.unwrap_or(rgba(0x00000000)))
             .bg(self.color("input.background"))
             .text_color(self.foreground_or("input.foreground"))
             .when(input.can_select_many, |input_box| input_box.ml(px(5.)))
+            .when(islands && input.kind == Kind::QuickPick, |input_box| input_box.child(self.icon("search", 16., 14., self.color("descriptionForeground")).ml(px(8.))))
             .child(div().flex_1().h_full().mx(px(6.)).flex().child(self.input_text(InputId::QuickInput, InputLook { password: input.password, placeholder: input.placeholder.clone(), focused }, cx)))
             .children(count)
             .children(input_buttons.into_iter().map(|button| div().mr(px(2.)).child(self.quick_input_button(button, 20., cx))))
     }
 
     /// `.quick-input-message`: the prompt, or the validation message in its severity's colors.
-    fn quick_input_message(&self, input: &QuickInput, message: String) -> Div {
+    pub(super) fn quick_input_message(&self, input: &QuickInput, message: String) -> Div {
         let colors = match input.severity {
             Severity::Info => Some(("inputValidation.infoBackground", "inputValidation.infoForeground", "inputValidation.infoBorder")),
             Severity::Warning => Some(("inputValidation.warningBackground", "inputValidation.warningForeground", "inputValidation.warningBorder")),
@@ -828,7 +862,7 @@ impl Workbench {
     }
 
     /// The 2px infinite progress bar.
-    fn quick_input_progress(&self, input: &QuickInput) -> AnyElement {
+    pub(super) fn quick_input_progress(&self, input: &QuickInput) -> AnyElement {
         let shown = self.quick_inputs.busy_shown && self.quick_inputs.busy.as_ref().is_some_and(|(id, _)| *id == input.id);
         let bar = div().relative().h(px(2.)).overflow_hidden();
         if !shown {
@@ -840,11 +874,20 @@ impl Workbench {
     /// `.quick-input-list`: the visible rows, at most the layout's height, with 7px below them.
     pub(super) fn quick_input_list(&mut self, input: &QuickInput, interactive: bool, window: &mut Window, cx: &mut Context<Self>) -> Div {
         let xcode = input.xcode_picker.is_some();
+        let extra = self.quick_row_extra();
         let heights: Vec<f32> = input.order.iter().map(|row| {
             let row = &input.rows[*row];
-            if xcode { picker::row_height(row) } else { row_height(row) }
+            match input.popover {
+                _ if xcode => picker::row_height(row),
+                Some(popover) => popover::row_height(popover.look, row),
+                None => row_height(row) + extra,
+            }
         }).collect();
-        let maximum = if xcode { picker::max_height(window) } else { self.quick_input_list_max_height(window).min(20. * ROW_HEIGHT) };
+        let maximum = match input.popover {
+            _ if xcode => picker::max_height(window),
+            Some(popover) => self.popover_list_height(popover, window, cx),
+            None => self.quick_input_list_max_height(window).min(20. * (ROW_HEIGHT + extra)),
+        };
         let height = heights.iter().sum::<f32>().min(maximum);
         let inputs = &mut self.quick_inputs;
         let focused_position = input.focused.and_then(|row| input.order.iter().position(|shown| *shown == row));
@@ -871,7 +914,7 @@ impl Workbench {
         }
         let rows = list(self.quick_inputs.list.clone(), cx.processor(move |workbench: &mut Workbench, position: usize, window, cx| workbench.quick_input_row(position, interactive, window, cx)))
             .size_full();
-        if xcode {
+        if xcode || input.popover.is_some() {
             return div().relative().h(px(height)).px(px(7.)).child(rows).child(self.list_scroll_layer(super::list_scroll::ListId::QuickInput, cx));
         }
         // .monaco-list: rows show through the 7px bottom padding, but listView.ts renders only the rows that start
@@ -910,6 +953,9 @@ impl Workbench {
         let Some(&row_index) = input.order.get(position) else { return div().into_any_element() };
         if input.xcode_picker.is_some() {
             return self.xcode_picker_row(input, row_index, cx);
+        }
+        if let Some(popover) = input.popover {
+            return self.popover_row(input, popover.look, position, row_index, cx);
         }
         let row = &input.rows[row_index];
         let focused = input.focused == Some(row_index);
@@ -983,7 +1029,7 @@ impl Workbench {
                 entry.child(
                     self.checkbox(row.checked, false)
                         .id(("quick-input-row-check", row_index))
-                        .mt(px(2.))
+                        .mt(px(2. + self.quick_row_extra() / 2.))
                         .when(row.item.pickable, |checkbox| checkbox.cursor_pointer())
                         .when(!row.item.pickable, |checkbox| checkbox.opacity(0.4)),
                 )
@@ -1033,10 +1079,10 @@ impl Workbench {
             .role(gpui::Role::ListBoxOption)
             .aria_label(row.item.aria_label.as_deref().map(str::to_owned).unwrap_or_else(|| quick_pick_aria_label(row)))
             .relative()
-            .h(px(item_height(row)))
+            .h(px(item_height(row) + self.quick_row_extra()))
             // modernUI roundedCorners.css: list rows 4px, over quickInput.css's 3px.
             .cursor_pointer()
-            .rounded(px(self.ui_radius(4.)))
+            .rounded(px(if self.islands_layout() { popover::ROW_RADIUS } else { 4. }))
             .when_some(background, |row, background| row.bg(background))
             .when_some(foreground, |row, color| row.text_color(color))
             .child(entry)
@@ -1325,7 +1371,7 @@ fn system_reduces_transparency() -> bool {
 mod tests;
 
 /// quickInputList.ts `saneAriaLabel` and iconLabels.ts `getCodiconAriaLabel`.
-fn quick_pick_aria_label(row: &Row) -> String {
+pub(super) fn quick_pick_aria_label(row: &Row) -> String {
     static ICON: std::sync::LazyLock<regex::Regex> = std::sync::LazyLock::new(|| regex::Regex::new(r"\$\((.*?)\)").unwrap());
     let mut label = String::new();
     for part in [Some(row.item.label.as_str()), row.item.description.as_deref(), row.item.detail.as_deref()].into_iter().flatten() {

@@ -28,6 +28,8 @@ pub struct WorkspaceSymbolState {
     pub input: i64,
     query: String,
     symbols: Option<Vec<WorkspaceSymbol>>,
+    /// The symbols are the previous query's: Open Quickly shows those that still match until the new ones arrive.
+    stale: bool,
     _request: Task<()>,
 }
 
@@ -72,7 +74,7 @@ impl Workbench {
         let symbol_query = symbol_query(&query);
         if self.quick_access.workspace_symbols.as_ref().is_none_or(|state| state.input != id || state.query != symbol_query.piece.original) {
             let request = self.search_workspace_symbols(id, symbol_query.piece.original.clone(), window, cx);
-            self.quick_access.workspace_symbols = Some(WorkspaceSymbolState { input: id, query: symbol_query.piece.original, symbols: None, _request: request });
+            self.quick_access.workspace_symbols = Some(WorkspaceSymbolState { input: id, query: symbol_query.piece.original, symbols: None, stale: false, _request: request });
         }
         let Some(symbols) = self.quick_access.workspace_symbols.as_ref().and_then(|state| state.symbols.as_ref()) else { return Some((Vec::new(), Vec::new(), true)) };
         let (entries, picks) = workspace_symbol_entries(symbols, &query, |uri| self.workspace_symbol_path(uri));
@@ -81,6 +83,27 @@ impl Workbench {
             return Some((vec![Entry::Item(no_results)], vec![Accept::Nothing], false));
         }
         Some((entries, picks.into_iter().map(Accept::WorkspaceSymbol).collect(), false))
+    }
+
+    /// The symbols of Open Quickly, best first, each with its row, and whether the answer to `query` is still to come.
+    pub(in crate::workbench) fn quickly_symbols(&mut self, id: i64, query: &str, window: &Window, cx: &mut Context<Self>) -> (Vec<(Item, WorkspaceSymbol)>, bool) {
+        let query = prepare_query(query);
+        let asked = symbol_query(&query).piece.original;
+        if self.quick_access.workspace_symbols.as_ref().is_none_or(|state| state.input != id || state.query != asked) {
+            let request = self.search_workspace_symbols(id, asked.clone(), window, cx);
+            let symbols = self.quick_access.workspace_symbols.take().filter(|state| state.input == id).and_then(|state| state.symbols);
+            self.quick_access.workspace_symbols = Some(WorkspaceSymbolState { input: id, query: asked, symbols, stale: true, _request: request });
+        }
+        let state = self.quick_access.workspace_symbols.as_ref().expect("set above");
+        let (entries, symbols) = workspace_symbol_entries(state.symbols.as_deref().unwrap_or_default(), &query, |uri| self.workspace_symbol_path(uri));
+        let rows = entries.into_iter().zip(symbols).filter_map(|(entry, symbol)| match entry {
+            Entry::Item(item) => {
+                let place = format!("{}:{}", self.workspace_symbol_path(&symbol.uri), symbol.range.start.0);
+                Some((Item { description: symbol.container.clone(), description_highlights: Vec::new(), detail: Some(place), ..item }, symbol))
+            }
+            _ => None,
+        });
+        (rows.collect(), state.stale)
     }
 
     /// `getWorkspaceSymbols` after the typing delay: every provider asked, each one's previous result released
@@ -114,7 +137,10 @@ impl Workbench {
                 }
                 let Some(state) = workbench.quick_access.workspace_symbols.as_mut().filter(|state| state.input == id) else { return };
                 state.symbols = Some(deduplicate(symbols));
+                state.stale = false;
                 workbench.update_quick_access_picks(id, window, cx);
+                // The progress bar follows the input's busy state here.
+                workbench.flush_quick_input_events(window, cx);
             });
         })
     }

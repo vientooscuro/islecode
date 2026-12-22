@@ -17,6 +17,8 @@ use crate::notifications::{Node, parse_linked_text};
 /// notificationsDialogs.css (modern UI, on in 1.147.0): `min-width: 440px` on the content box, plus 4px padding and
 /// the 1px border each side.
 const MIN_WIDTH: f32 = 450.;
+const ISLAND_PADDING: f32 = 20.;
+const ISLAND_RADIUS: f32 = 18.;
 /// `.dialog-buttons`' margin-left: long button rows align with the message text.
 const BUTTONS_MARGIN_LEFT: f32 = 67.;
 
@@ -311,17 +313,20 @@ impl Workbench {
         let shown = self.dialogs.first()?;
         let dialog = &shown.dialog;
         let foreground = self.color("editorWidget.foreground");
-        let mut buttons = div().flex().justify_end().ml(px(BUTTONS_MARGIN_LEFT));
-        let mut buttons_width = BUTTONS_MARGIN_LEFT;
+        let island = self.islands_design();
+        let margin = if island { 0. } else { BUTTONS_MARGIN_LEFT };
+        let (label_size, label_padding) = if island { (13., 40.) } else { (12., 18.) };
+        let mut buttons = div().flex().justify_end().ml(px(margin));
+        let mut buttons_width = margin;
         let focused = self.focused_dialog_element(window);
         for index in button_order(dialog.buttons.len(), dialog.cancel) {
             let button = &dialog.buttons[index];
-            let label_width = text_width(&shown.mnemonics[index].label, 12., FontStyle::Normal, window) + 18.;
+            let label_width = text_width(&shown.mnemonics[index].label, label_size, FontStyle::Normal, window) + label_padding;
             let detail_width = button.detail.as_ref().map_or(0., |detail| text_width(detail, 11., FontStyle::Italic, window) + 40.);
             buttons_width += label_width.max(detail_width) + 8.;
             buttons = buttons.child(self.dialog_button(index, button, shown, shown.inputs.len() + index == focused, cx));
         }
-        let width = (buttons_width + 10.).max(MIN_WIDTH).min(f32::from(window.viewport_size().width) * 0.9);
+        let width = (buttons_width + if island { 2. * ISLAND_PADDING } else { 10. }).max(MIN_WIDTH).min(f32::from(window.viewport_size().width) * 0.9);
         // The details are markdown paragraphs, whose 13px margins also sit below the last one.
         let mut body = div().flex().flex_col().when(!dialog.details.is_empty(), |body| body.mb(px(13.)));
         if let Some(detail) = &dialog.detail {
@@ -353,20 +358,24 @@ impl Workbench {
                     }
                 }))
         });
+        let tint = self.color(icon_color(dialog.icon));
+        let icon = match island {
+            true => div().size(px(40.)).flex_none().rounded(px(12.)).flex().items_center().justify_center().bg(gpui::Rgba { a: 0.16, ..tint }).child(self.icon(dialog.icon, 24., 22., tint)),
+            false => self.icon(dialog.icon, 24., 24., tint),
+        };
         let message_row = div()
             .flex()
-            .pt(px(16.))
-            .px(px(8.))
-            .child(self.icon(dialog.icon, 24., 24., self.color(icon_color(dialog.icon))))
+            .when(!island, |row| row.pt(px(16.)).px(px(8.)))
+            .child(icon)
             .child(
                 div()
                     .flex_1()
                     .min_w(px(0.))
                     .flex()
                     .flex_col()
-                    .pl(px(8.))
+                    .pl(px(if island { 14. } else { 8. }))
                     .pr(px(20.))
-                    .child(div().mt(px(2.)).mb(px(12.)).min_h(px(22.)).flex().items_center().font_weight(FontWeight::SEMIBOLD).child(dialog.message.clone()))
+                    .child(div().mt(px(2.)).mb(px(if island { 6. } else { 12. })).min_h(px(22.)).when(island, |title| title.text_size(px(15.)).line_height(px(20.))).flex().items_center().font_weight(FontWeight::SEMIBOLD).map(|title| if island { title.child(div().flex_1().min_w_0().child(dialog.message.clone())) } else { title.child(dialog.message.clone()) }))
                     .child(body)
                     .children(inputs)
                     .children(checkbox),
@@ -390,29 +399,31 @@ impl Workbench {
                 ))
                 .on_click(cx.listener(move |workbench, _: &ClickEvent, _, cx| workbench.close_custom_dialog(cancel, cx)))
         });
+        let radius = if island { ISLAND_RADIUS } else { self.ui_radius(8.) };
         let dialog_box = div()
             .id("custom-dialog")
             .relative()
             .w(px(width))
-            .p(px(4.))
+            .p(px(if island { ISLAND_PADDING } else { 4. }))
             .flex()
             .flex_col()
-            .rounded(px(self.ui_radius(8.)))
+            .rounded(px(radius))
             .border_1()
-            .border_color(self.color("widget.border"))
+            .border_color(if island { self.popover_border() } else { self.color("widget.border") })
             .text_color(foreground)
             .text_size(px(13.))
             .line_height(px(18.2))
             .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
             .child(message_row)
-            .child(div().pt(px(16.)).flex().child(buttons.w_full()))
+            .child(div().pt(px(if island { 20. } else { 16. })).flex().child(buttons.w_full()))
             .children(close);
         // frostedGlass.css (1.148): the glass sits on `.dialog-shadow`, behind the dialog box's border.
         let dialog_shadow = div()
             .relative()
-            .rounded(px(self.ui_radius(8.)))
-            .shadow(vec![BoxShadow { color: rgba(0x00000026).into(), offset: point(px(0.), px(0.)), blur_radius: px(20.), spread_radius: px(0.), inset: false }])
-            .child(self.frosted_glass_fill("editorWidget.background", self.ui_radius(8.)))
+            .rounded(px(radius))
+            .when(island, |frame| frame.shadow(self.popover_shadow()))
+            .when(!island, |frame| frame.shadow(vec![BoxShadow { color: rgba(0x00000026).into(), offset: point(px(0.), px(0.)), blur_radius: px(20.), spread_radius: px(0.), inset: false }]))
+            .child(self.frosted_glass_fill("editorWidget.background", radius))
             .child(dialog_box);
         Some(
             div()
@@ -425,7 +436,7 @@ impl Workbench {
                 .flex()
                 .items_center()
                 .justify_center()
-                .bg(rgba(0x00000080))
+                .bg(rgba(if island { 0x00000059 } else { 0x00000080 }))
                 .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
                 .child(dialog_shadow)
                 .into_any_element(),
@@ -441,16 +452,19 @@ impl Workbench {
             false => ("button.secondaryBackground", "button.secondaryForeground", "button.secondaryHoverBackground"),
         };
         let hover_color = self.color(hover);
+        let island = self.islands_design();
+        let radius = if island { 9. } else { self.ui_radius(4.) };
         let text_button = div()
-            .h(px(26.))
-            .px(px(8.))
+            .h(px(if island { 32. } else { 26. }))
+            .px(px(if island { 16. } else { 8. }))
             .flex()
             .items_center()
             .justify_center()
-            .rounded(px(self.ui_radius(4.)))
-            .text_size(px(12.))
+            .rounded(px(radius))
+            .text_size(px(if island { 13. } else { 12. }))
             .line_height(px(16.))
-            .bg(self.color(background))
+            // The secondary color of the Islands themes is meant for a page; on the dialog's surface it would not show.
+            .bg(if island && !primary && !self.theme.kind.is_high_contrast() { gpui::Rgba { a: 0.1, ..self.color("editorWidget.foreground") } } else { self.color(background) })
             .text_color(self.color(foreground))
             .border_1()
             .border_color(self.theme.color("button.border").unwrap_or(gpui::transparent_black().into()))
@@ -459,7 +473,7 @@ impl Workbench {
             .child(drawn_label(mnemonic, access_key.is_some() && shown.show_mnemonics));
         // button.css: the focus outline is 1px, offset 1px, around the text button only. It sits in 2px of the
         // button's 4px margin, so the ring and its gap are a 1px border and padding inside a 2px margin.
-        let text_button = div().p(px(1.)).rounded(px(self.ui_radius(5.))).border_1().border_color(gpui::transparent_black()).when(focused, |ring| ring.border_color(self.color("focusBorder"))).child(text_button);
+        let text_button = div().p(px(1.)).rounded(px(radius + 2.)).border_1().border_color(gpui::transparent_black()).when(focused, |ring| ring.border_color(self.color("focusBorder"))).child(text_button);
         div()
             .id(("dialog-button", index))
             .role(gpui::Role::Button)

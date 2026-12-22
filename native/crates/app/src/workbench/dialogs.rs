@@ -18,9 +18,15 @@ impl Workbench {
         });
     }
 
-    /// `useCustomDialog`: `window.dialogStyle` is `custom`.
+    /// `useCustomDialog`: `window.dialogStyle` is `custom`. The Islands design draws its message boxes itself unless the
+    /// user chose the native ones.
     pub(crate) fn uses_custom_dialogs(&self) -> bool {
-        self.setting("window.dialogStyle") == "custom"
+        if !self.islands_design() {
+            return self.setting("window.dialogStyle") == "custom";
+        }
+        let settings = self.settings.lock().unwrap();
+        let chosen = settings.configuration.inspect("window.dialogStyle", &Default::default());
+        !matches!(chosen.user_local.value.or(chosen.application.value).or(chosen.policy_value), Some(style) if style == "native")
     }
 
     /// The browser dialog handler's `prompt` for a message box: the severity's codicon, the message, the detail, the

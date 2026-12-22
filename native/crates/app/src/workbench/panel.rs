@@ -36,6 +36,10 @@ const FILTER_MIN_WIDTH: f32 = 150.;
 const OVERFLOW_ITEM_WIDTH: f32 = 28.;
 /// paneCompositePart.ts `MIN_COMPOSITE_BAR_WIDTH`.
 const MIN_COMPOSITE_BAR_WIDTH: f32 = 50.;
+/// editorPart.ts `setupDragAndDropSupport`: how near the editor part's edge a drag opens the hidden part there, and
+/// after how long.
+const EDGE_OPEN_PROXIMITY: f32 = 100.;
+const EDGE_OPEN_DELAY: std::time::Duration = std::time::Duration::from_millis(200);
 
 /// A view container in the panel: its tab title, its content and its title actions (`MenuId.ViewTitle`).
 pub struct PanelView {
@@ -95,6 +99,19 @@ pub(super) struct Panel {
     pub(super) bar_insert: Option<(&'static str, &'static str, bool)>,
     /// The same for the line at a bar's end: leaving an item does not clear it.
     pub(super) bar_end_insert: Option<(&'static str, String, bool)>,
+    /// The horizontal and the vertical editor edge a drag is near, with the timer that opens the part there.
+    edge_openers: [Option<(Position, gpui::Task<()>)>; 2],
+}
+
+/// The editor part's horizontal and vertical edge within `EDGE_OPEN_PROXIMITY` of `pos`; upstream's later checks win.
+fn near_edges(bounds: Bounds<Pixels>, pos: gpui::Point<Pixels>) -> [Option<Position>; 2] {
+    if !bounds.contains(&pos) {
+        return [None; 2];
+    }
+    let proximity = px(EDGE_OPEN_PROXIMITY);
+    let horizontal = if pos.x > bounds.right() - proximity { Some(Position::Right) } else { (pos.x < bounds.left() + proximity).then_some(Position::Left) };
+    let vertical = if pos.y < bounds.top() + proximity { Some(Position::Top) } else { (pos.y > bounds.bottom() - proximity).then_some(Position::Bottom) };
+    [horizontal, vertical]
 }
 
 /// A part title's action bars (actionbar.ts), one tab stop each: the composite bar's tabs and the global actions.
@@ -677,6 +694,50 @@ impl Workbench {
         if self.panel.drop_target != target {
             self.panel.drop_target = target;
             cx.notify();
+        }
+    }
+
+    /// editorPart.ts `setupDragAndDropSupport`: a view container or a view held near an edge of the editor part opens
+    /// the hidden panel or secondary side bar of that side, which then takes the drop.
+    pub(super) fn with_edge_openers(&self, editor_part: Div, cx: &mut Context<Self>) -> Div {
+        editor_part
+            .debug_selector(|| "editor-part".into())
+            .on_drag_move(cx.listener(|workbench, event: &DragMoveEvent<DraggedComposite>, _, cx| {
+                workbench.track_edge_openers(near_edges(event.bounds, event.event.position), cx);
+            }))
+            .on_drag_move(cx.listener(|workbench, event: &DragMoveEvent<super::view_panes::DraggedPane>, _, cx| {
+                workbench.track_edge_openers(near_edges(event.bounds, event.event.position), cx);
+            }))
+    }
+
+    /// Restarts an axis' timer only when its edge changes, so a part opens once per approach.
+    fn track_edge_openers(&mut self, edges: [Option<Position>; 2], cx: &mut Context<Self>) {
+        for (opener, edge) in self.panel.edge_openers.iter_mut().zip(edges) {
+            if opener.as_ref().map(|(edge, _)| *edge) == edge {
+                continue;
+            }
+            *opener = edge.map(|edge| {
+                let timer = cx.spawn(async move |workbench, cx| {
+                    cx.background_executor().timer(EDGE_OPEN_DELAY).await;
+                    let _ = workbench.update(cx, |workbench, cx| {
+                        if cx.has_active_drag() {
+                            workbench.open_part_at(edge, cx);
+                        }
+                    });
+                });
+                (edge, timer)
+            });
+        }
+    }
+
+    /// `openPartAtPosition`: the hidden panel at `edge`, else the hidden secondary side bar opposite the side bar.
+    fn open_part_at(&mut self, edge: Position, cx: &mut Context<Self>) {
+        let arrangement = self.arrangement();
+        let auxiliary_bar = if arrangement.side_bar == Position::Right { Position::Left } else { Position::Right };
+        if edge == arrangement.panel && !self.is_part_visible(Part::Panel) {
+            self.show_panel(cx);
+        } else if edge == auxiliary_bar && !self.is_part_visible(Part::AuxiliaryBar) {
+            self.set_part_hidden(Part::AuxiliaryBar, false, cx);
         }
     }
 

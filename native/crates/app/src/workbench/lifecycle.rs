@@ -40,6 +40,21 @@ pub struct Lifecycle {
     pub(super) title: String,
     pub(super) document_edited: bool,
     pub(super) represented_filename: Option<std::path::PathBuf>,
+    /// The project that takes this one's place once the vetoes pass, while they are asked.
+    pub(super) replacement: Option<Replacement>,
+}
+
+pub(super) struct Replacement {
+    pub(super) path: std::path::PathBuf,
+    pub(super) files: super::command_line::FilesToOpen,
+    /// The user asked to keep this project and open the other beside it.
+    in_new_tab: bool,
+}
+
+impl Replacement {
+    pub(super) fn new(path: std::path::PathBuf, files: super::command_line::FilesToOpen) -> Self {
+        Replacement { path, files, in_new_tab: false }
+    }
 }
 
 /// `ConfirmResult` of `showSaveConfirm`.
@@ -48,6 +63,8 @@ pub enum ConfirmResult {
     Save,
     DontSave,
     Cancel,
+    /// Leaves this project as it is and opens the other in a new tab.
+    NewTab,
 }
 
 impl Workbench {
@@ -123,6 +140,7 @@ impl Workbench {
     /// `lifecycleService.shutdown`: the `onBeforeShutdown` vetoes, then `then` unless one vetoed.
     pub(super) fn shutdown(&mut self, reason: ShutdownReason, window: &mut Window, cx: &mut Context<Self>, then: impl FnOnce(&mut Workbench, &mut Window, &mut Context<Self>) + 'static) {
         if !Self::owns_window_focus(window, cx) {
+            self.lifecycle.replacement = None;
             return;
         }
         let veto = self.veto_shutdown(reason, window, cx);
@@ -173,7 +191,14 @@ impl Workbench {
             if approved.is_none() || reason == ShutdownReason::Quit {
                 let _ = workbench.update(cx, |workbench, _| workbench.lifecycle.shutting_down = false);
             }
+            let vetoed = approved.is_none();
             let _ = sender.send(approved);
+            let _ = workbench.update_in(cx, |workbench, window, cx| {
+                let replacement = workbench.lifecycle.replacement.take();
+                if let Some(replacement) = replacement.filter(|replacement| vetoed && replacement.in_new_tab) {
+                    workbench.open_in_new_tab(replacement.path, replacement.files, window, cx);
+                }
+            });
         })
         .detach();
         receiver
@@ -198,25 +223,22 @@ impl Workbench {
         } else {
             crate::nls::localize_key(Some("vs/workbench/services/dialogs/browser/abstractFileDialogService#save"), "&&Save")
         };
-        let answer = dialog::show_message_box(
-            window,
-            crate::dialog::InTests::Confirm,
-            PromptLevel::Warning,
-            &message,
-            Some(&detail),
-            &[
-                &save,
-                &crate::nls::localize_key(Some("vs/workbench/services/dialogs/browser/abstractFileDialogService#dontSave"), "Do&&n't Save"),
-                &crate::nls::localize_key(Some("vs/platform/dialogs/common/dialogs#cancelButton"), "Cancel"),
-            ],
-            None,
-            cx,
-        );
+        let dont_save = crate::nls::localize_key(Some("vs/workbench/services/dialogs/browser/abstractFileDialogService#dontSave"), "Do&&n't Save");
+        let cancel = crate::nls::localize_key(Some("vs/platform/dialogs/common/dialogs#cancelButton"), "Cancel");
+        // Several projects fit in one Islands window, so another project need not close this one.
+        let new_tab = self.lifecycle.replacement.is_some();
+        let mut buttons: Vec<&str> = vec![&save, &dont_save];
+        if new_tab {
+            buttons.push("Open in New Tab");
+        }
+        buttons.push(&cancel);
+        let answer = dialog::show_message_box(window, crate::dialog::InTests::Confirm, PromptLevel::Warning, &message, Some(&detail), &buttons, None, cx);
         cx.background_executor()
             .spawn(async move {
                 let result = match answer.await {
                     Ok((0, _)) => ConfirmResult::Save,
                     Ok((1, _)) => ConfirmResult::DontSave,
+                    Ok((2, _)) if new_tab => ConfirmResult::NewTab,
                     _ => ConfirmResult::Cancel,
                 };
                 let _ = sender.send(result);
@@ -367,6 +389,10 @@ async fn before_shutdown(workbench: &WeakEntity<Workbench>, reason: ShutdownReas
                 }
             }
             ConfirmResult::Cancel => return None,
+            ConfirmResult::NewTab => {
+                keep_project(workbench, cx);
+                return None;
+            }
             ConfirmResult::DontSave => discarded = drafts,
         }
     }
@@ -542,7 +568,20 @@ async fn confirm_before_shutdown(workbench: &WeakEntity<Workbench>, cx: &mut Asy
             false
         }
         ConfirmResult::Cancel => true,
+        ConfirmResult::NewTab => {
+            keep_project(workbench, cx);
+            true
+        }
     }
+}
+
+/// Vetoes the replacement of this project; the other opens in a tab once the veto is known.
+fn keep_project(workbench: &WeakEntity<Workbench>, cx: &mut AsyncWindowContext) {
+    let _ = workbench.update(cx, |workbench, _| {
+        if let Some(replacement) = &mut workbench.lifecycle.replacement {
+            replacement.in_new_tab = true;
+        }
+    });
 }
 
 #[cfg(test)]

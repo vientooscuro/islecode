@@ -2,12 +2,15 @@ import { afterEach, expect, test } from 'bun:test';
 import { existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { dirname, join } from 'node:path';
+import { stateFolder } from './sweetpad-state.fixture.ts';
 
 const finish = require('./sweetpad-build.js');
 const indexFolder = require('./sweetpad-index.js');
 const roots: string[] = [];
+const states: ReturnType<typeof stateFolder>[] = [];
 
 afterEach(() => {
+	for (const state of states.splice(0).reverse()) state.remove();
 	for (const dir of roots.splice(0)) {
 		rmSync(dir, { recursive: true, force: true });
 	}
@@ -25,7 +28,9 @@ function fixture() {
 	mkdirSync(project);
 	const derived = join(root, 'build');
 	const index = indexFolder(derived, project);
-	const config = join(root, '.sweetpad', 'bsp.json');
+	const state = stateFolder();
+	states.push(state);
+	const config = state.config(root);
 	const build = { workspaceRoot: root, xcworkspace: 'Example.xcodeproj/project.xcworkspace', sdk: 'iphonesimulator', configuration: 'My Debug', shouldBuild: true };
 	const clean = { ...build, shouldBuild: false, shouldClean: true };
 	const own = (dir: string, path = project) => put(join(dir, 'info.plist'), '<plist><dict><key>WorkspacePath</key>\n<string>' + path + '</string></dict></plist>');

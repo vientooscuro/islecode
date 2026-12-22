@@ -310,6 +310,14 @@ pub fn menu(extensions: &[ScannedExtension]) -> Vec<MenuItem> {
         items.push(MenuItem { id: id.into(), title: title.into(), category: Some(crate::nls::localize_key(Some("vs/platform/action/common/actionCommonCategories#view"), "View").into_owned()), description: None, when: Expr::deserialize("config.rscode.design == 'islands'"), precondition: None, source: None });
     }
     items.push(MenuItem { id: crate::workbench::project_blocks_view::NEW_SCRATCH.into(), title: "New Scratch File...".into(), category: Some(crate::nls::localize_key(Some("vs/platform/action/common/actionCommonCategories#file"), "File").into_owned()), description: None, when: Expr::deserialize("config.rscode.design == 'islands'"), precondition: None, source: None });
+    for (id, title) in [
+        (crate::workbench::open_quickly::COMMAND, "Open Quickly..."),
+        (crate::workbench::project_picker::SHOW, "Switch Project..."),
+        (crate::workbench::project_picker::ADD, "Open Project in New Tab..."),
+        (crate::workbench::islands::REVEAL_COMMAND, "Reveal Active File in Project Navigator"),
+    ] {
+        items.push(MenuItem { id: id.into(), title: title.into(), category: Some(crate::nls::localize_key(Some("vs/platform/action/common/actionCommonCategories#file"), "File").into_owned()), description: None, when: Expr::deserialize("config.rscode.design == 'islands'"), precondition: None, source: None });
+    }
     items.push(MenuItem { id: crate::workbench::keymap_picker::SELECT_KEYMAP.into(), title: "Select Keymap".into(), category: Some(crate::nls::localize_key(Some("vs/platform/action/common/actionCommonCategories#preferences"), "Preferences").into_owned()), description: None, when: Expr::deserialize("config.rscode.keymap"), precondition: None, source: None });
     // terminal.clipboard.contribution.ts `terminalAvailableWhenClause`, the precondition and so the f1 item's `when`.
     #[cfg(target_os = "linux")]

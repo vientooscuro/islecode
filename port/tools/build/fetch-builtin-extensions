@@ -109,6 +109,7 @@ own_c_family() {
   fi
   cp "$tools/c-family-owner.js" "$tools/swift-restart.js" "$(dirname "$bundle")/"
   if [[ $side == sourcekit ]]; then
+    cp "$tools/sweetpad-config.js" "$(dirname "$bundle")/"
     # FolderContextFeature is cleared on stop and initialized for each new client.
     patch_bundle "$folder/$name" "$name $version" swift-bsp.js \
       "(initialize\(\)\{this\.subscriptions\.push\()(this\.client\.onRequest\($id\.WorkspaceFoldersRequest\.type,)" \
@@ -173,6 +174,7 @@ own_index_folder() {
   patch_sweetpad "$1" "$2" sweetpad-index.js \
     "projectPath:($name\($name\.workspacePath,$name\.xcworkspace\)),(developerDir:[^{}()]*),derivedDataPath:($name\.derivedDataPath)," \
     'projectPath:\1,\2,derivedDataPath:require(`./sweetpad-index.js`)(\3,\1),'
+  cp "$tools/sweetpad-config.js" "$1/out/"
   # buildApp restarts SourceKit on success. Capture the folder used by this build even if the settings have changed.
   patch_sweetpad "$1" "$2" sweetpad-build.js \
     "(async buildApp\($name,($name)\)\{let [^;]*,($name)=$name\(\{workspaceRoot:$name\.workspaceRoot\}\),$name=$name\(\`build\.arch\`\)[^;]*;.*\}finally\{$name\.flush\(\)\})(await $name\(\)\}async cleanCommand)" \

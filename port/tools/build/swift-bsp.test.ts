@@ -1,7 +1,8 @@
 import { afterEach, expect, test } from 'bun:test';
-import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
+import { mkdtempSync, rmSync, statSync, utimesSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
+import { stateFolder } from './sweetpad-state.fixture.ts';
 const watch = require('./swift-bsp.js');
 const { withOneRestart, restartClient } = require('./swift-restart.js');
 
@@ -12,9 +13,10 @@ afterEach(() => {
 
 function fixture() {
 	const root = mkdtempSync(join(tmpdir(), 'swift-bsp-'));
-	const config = join(root, '.sweetpad/bsp.json');
-	mkdirSync(join(root, '.sweetpad'));
+	const state = stateFolder();
+	const config = state.config(root);
 	writeFileSync(config, JSON.stringify({ workspacePath: root, projectPath: join(root, 'App.xcodeproj'), derivedDataPath: root + '/Index.noindex/SweetPad' }));
+	utimesSync(config, 1, 1);
 	writeFileSync(join(root, 'buildServer.json'), JSON.stringify({ name: 'sweetpad', argv: ['sweetpad', 'bsp', 'serve', '--config', config] }));
 	const events: Record<string, (...args: any[]) => void> = {};
 	const on = (key: string) => (fn: () => void) => {
@@ -26,73 +28,129 @@ function fixture() {
 	const testFile = document('Test.swift');
 	const folder = { folder: { fsPath: root } };
 	let enabled = true;
-	const targets = { targetsForFile: async (path: string) => [path === testFile.uri.fsPath ? 'tests' : 'app'] };
+	// Core is a module App imports, with a header in its headers phase; New is in a synchronized folder.
+	const api = { membership: async (path: string) => {
+		const name = path.slice(root.length + 1);
+		const target = /^(Core|Lib)/.test(name) ? 'core' : name.startsWith('Test') ? 'tests' : 'app';
+		if (/^Unknown|^LibOnly\.h$/.test(name)) return { targets: [], members: [], synced: false };
+		return { targets: name.endsWith('.h') ? [] : [target], members: [target], synced: name.includes('New') };
+	} };
 	const calls: string[] = [];
 	const commands = withOneRestart({ registerCommand: (_id: string, handler: () => void) => on('global')(handler) }, { list: async () => { calls.push('list'); return []; } });
 	commands.registerCommand('swift.restartLSPServer', async () => { calls.push('global'); });
-	const client = { addedFolders: [folder], isRunning: () => true, restart: async () => { calls.push('local'); } };
+	const client = { addedFolders: [folder], isRunning: () => true, restart: async () => { calls.push('local'); },
+		sendNotification: async (_method: string, { changes }: any) => { calls.push(changes.map((change: any) => change.uri.slice(root.length + 1) + change.type).join(' ')); } };
 	const vscode = {
 		commands,
 		workspace: {
 			isTrusted: true,
-			getWorkspaceFolder: () => ({ uri: folder.folder }),
+			getWorkspaceFolder: (uri: any) => uri.fsPath.startsWith(root + '/') ? { uri: folder.folder } : undefined,
 			getConfiguration: () => ({ get: (key: string, fallback: unknown) => key === 'autoRestartSwiftLSP' ? enabled : fallback }),
-			onDidSaveTextDocument: on('save'), onDidChangeTextDocument: on('edit'),
+			onDidChangeTextDocument: on('edit'),
+			createFileSystemWatcher: () => ({ onDidCreate: on('create'), onDidChange: on('change'), onDidDelete: on('delete'), dispose() {} }),
 		},
 		window: { activeTextEditor: { document: app }, visibleTextEditors: [] as { document: typeof app }[], onDidChangeActiveTextEditor: on('focus') },
-		extensions: { getExtension: () => ({ isActive: true, exports: targets }) },
+		extensions: { getExtension: () => ({ isActive: true, exports: api }) },
+		Uri: { file: (fsPath: string) => ({ fsPath, toString: () => fsPath }) },
 	};
 	const focus = (doc: typeof app) => { vscode.window.activeTextEditor = { document: doc }; events.focus(); };
+	/** A change on disk, and time for the refresh. */
+	const disk = async (kind: 'create' | 'change' | 'delete', ...files: string[]) => {
+		files.forEach(file => events[kind]({ fsPath: join(root, file) }));
+		for (let i = 0; i < 20 && !calls.length; i++) await Bun.sleep(10);
+		return calls.splice(0);
+	};
+	const touched = () => {
+		const result = statSync(config).mtimeMs > 1000;
+		utimesSync(config, 1, 1);
+		return result;
+	};
 	const watcher = watch(client, vscode, 5);
-	cleanup.push(() => { watcher.dispose(); rmSync(root, { recursive: true, force: true }); });
-	return { root, calls, commands, client, events, focus, app, other: document('B.swift'), testFile, folder, vscode, targets, watcher, disable: () => enabled = false };
+	cleanup.push(() => { watcher.dispose(); state.remove(); rmSync(root, { recursive: true, force: true }); });
+	return { root, calls, commands, client, events, focus, app, other: document('B.swift'), testFile, folder, vscode, api, watcher, disk, touched, disable: () => enabled = false };
 }
 
-test('only a saved dependency triggers one client restart, including after a second save', async () => {
-	const { events, focus, app, other, testFile, calls } = fixture();
-	events.save(app);
-	focus(other);
-	await Bun.sleep(25);
-	expect(calls).toEqual([]);
-	focus(testFile);
-	for (let i = 0; i < 8; i++) events.edit({ document: testFile });
-	await Bun.sleep(25);
-	focus(other);
-	focus(testFile);
-	await Bun.sleep(25);
-	expect(calls).toEqual(['local']);
-	events.save(app);
-	await Bun.sleep(25);
-	expect(calls).toEqual(['local', 'local']);
-	expect(testFile.isDirty).toBe(true);
+test('a change in another module makes every target due, then tells the server again', async () => {
+	const { disk, touched } = fixture();
+	expect([await disk('change', 'B.swift'), touched()]).toEqual([[], false]);
+	expect([await disk('change', 'Core.swift'), touched()]).toEqual([['B.swift2 Core.swift2 App.swift2'], true]);
+	expect([await disk('change', 'Core.swift'), touched()]).toEqual([['Core.swift2 App.swift2'], true]);
+	expect([await disk('change', 'Unknown.swift', '.build/Core.swift', 'DerivedData/Core.swift'), touched()]).toEqual([[], false]);
 });
 
-test('a new edit invalidates a pending target lookup and disposal prevents a late restart', async () => {
-	const { events, focus, app, testFile, watcher, calls, targets } = fixture();
-	const pending = Promise.withResolvers<string[]>();
-	targets.targetsForFile = path => path === app.uri.fsPath ? pending.promise : Promise.resolve(['tests']);
-	events.save(app);
+test('a change waits until a file of another module is in the editor', async () => {
+	const { disk, touched, focus, other, app, testFile, calls, events } = fixture();
+	expect(await disk('change', 'App.swift')).toEqual([]);
 	focus(testFile);
+	for (let i = 0; i < 8; i++) events.edit({ document: testFile });
+	for (let i = 0; i < 20 && !calls.length; i++) await Bun.sleep(10);
+	expect([calls.splice(0), touched()]).toEqual([['App.swift2 Test.swift2'], true]);
+	for (const document of [app, other, testFile]) focus(document);
+	await Bun.sleep(25);
+	expect([calls, touched()]).toEqual([[], false]);
+});
+
+test('the file that uses the saved module may be the visible one beside it', async () => {
+	const { disk, vscode, app, testFile } = fixture();
+	vscode.window.visibleTextEditors = [{ document: app }, { document: testFile }];
+	expect(await disk('change', 'App.swift')).toEqual(['App.swift2 Test.swift2']);
+});
+
+test("a header of another module, a build setting and a synchronized folder's file need a new client, once per file", async () => {
+	const { disk, touched } = fixture();
+	expect(await disk('change', 'App.h')).toEqual([]);
+	expect(await disk('change', 'Core.h')).toEqual(['local']);
+	expect(await disk('change', 'Settings.xcconfig')).toEqual(['local']);
+	expect(await disk('change', 'LibOnly.h')).toEqual(['local']);
+	expect(await disk('create', 'AppNew.swift')).toEqual(['local']);
+	expect(await disk('create', 'AppNew.swift')).toEqual([]);
+	expect(await disk('delete', 'AppNew.swift')).toEqual([]);
+	expect(await disk('delete', 'CoreNew.swift')).toEqual(['local']);
+	expect(touched()).toBe(false);
+});
+
+test('a branch switch is one refresh', async () => {
+	const { disk, api } = fixture();
+	let lookups = 0;
+	const { membership } = api;
+	api.membership = path => { lookups++; return membership(path); };
+	const files = Array.from({ length: 80 }, (_, i) => `Core${i}.swift`);
+	expect((await disk('change', ...files)).length).toBe(1);
+	expect(lookups).toBe(1);
+	expect(await disk('create', ...files)).toEqual(['local']);
+});
+
+test('with restarts off or a shared client, a refresh stays in the running server', async () => {
+	const off = fixture();
+	off.disable();
+	expect([await off.disk('change', 'Core.h', 'Core.swift'), off.touched()]).toEqual([['Core.swift2 App.swift2'], true]);
+	const shared = fixture();
+	shared.client.addedFolders.push({ folder: { fsPath: '/other' } });
+	expect([await shared.disk('change', 'Core.h', 'Core.swift'), shared.touched()]).toEqual([['Core.swift2 App.swift2'], true]);
+});
+
+test('a new edit invalidates a pending target lookup and disposal prevents a late refresh', async () => {
+	const { events, focus, app, testFile, watcher, calls, api, root, touched } = fixture();
+	const pending = Promise.withResolvers<any>();
+	const { membership } = api;
+	api.membership = path => path === app.uri.fsPath ? pending.promise : membership(path);
+	focus(testFile);
+	events.change({ fsPath: join(root, 'App.swift') });
 	await Bun.sleep(25);
 	events.edit({ document: testFile });
-	pending.resolve(['app']);
+	pending.resolve({ targets: ['app'], members: ['app'], synced: false });
 	watcher.dispose();
 	await Bun.sleep(25);
-	expect(calls).toEqual([]);
+	expect([calls, touched()]).toEqual([[], false]);
 	expect(Object.keys(events)).toEqual(['global']);
 });
 
-test('a shared client, an untrusted project, an opt-out and a different BSP keep their sessions', async () => {
-	for (const reason of ['shared', 'untrusted', 'disabled', 'provider']) {
-		const { client, events, focus, app, testFile, root, calls, vscode, disable } = fixture();
-		if (reason === 'shared') client.addedFolders.push({ folder: { fsPath: '/other' } });
+test('an untrusted project and a different build server are left alone', async () => {
+	for (const reason of ['untrusted', 'provider']) {
+		const { disk, touched, root, vscode } = fixture();
 		if (reason === 'untrusted') vscode.workspace.isTrusted = false;
-		if (reason === 'disabled') disable();
 		if (reason === 'provider') writeFileSync(join(root, 'buildServer.json'), '{"name":"other"}');
-		events.save(app);
-		focus(testFile);
-		await Bun.sleep(20);
-		expect([reason, calls]).toEqual([reason, []]);
+		expect([reason, await disk('change', 'Core.swift', 'Core.h'), touched()]).toEqual([reason, [], false]);
 	}
 });
 

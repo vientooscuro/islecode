@@ -751,6 +751,34 @@ fn git_columns_line_up_after_a_merge_and_the_branch_filter_clears_independently(
     assert_eq!(subjects(&workbench, cx), before);
 }
 
+/// A drag of a heading's edge resizes the column in every row, the width is kept, and a double click gives it back.
+#[gpui::test]
+fn a_column_follows_the_drag_of_its_edge(cx: &mut TestAppContext) {
+    cx.executor().allow_parking();
+    let test = repository("column sash");
+    let (workbench, cx) = window(&test, cx);
+    cx.simulate_resize(gpui::size(px(1800.), px(900.)));
+    run(&workbench, TOGGLE, cx);
+    let width = |name: &'static str, cx: &mut VisualTestContext| f32::from(cx.debug_bounds(name).unwrap().size.width);
+    for (sash, header) in [("git-sash-Refs", "git-header-refs"), ("git-sash-Graph", "git-header-graph")] {
+        let before = width(header, cx);
+        let from = cx.debug_bounds(sash).unwrap().center();
+        let to = from + point(px(60.), px(0.));
+        cx.simulate_mouse_down(from, MouseButton::Left, Modifiers::none());
+        cx.simulate_mouse_move(to, MouseButton::Left, Modifiers::none());
+        cx.simulate_mouse_up(to, MouseButton::Left, Modifiers::none());
+        settle(cx);
+        assert!((width(header, cx) - before - 60.).abs() <= 1., "{header}: {before} to {}", width(header, cx));
+        assert_eq!(cx.debug_bounds("git-subject-0").unwrap().left() - px(8.), cx.debug_bounds("git-header-message").unwrap().left(), "the rows follow the heading");
+        let stored = workbench.read_with(cx, |workbench, _| workbench.workspace_storage.lock().unwrap().get(OPTIONS_KEY).map(str::to_owned)).unwrap();
+        assert_eq!(Options::load(&serde_json::from_str(&stored).unwrap()), workbench.read_with(cx, |workbench, _| workbench.git.options));
+        let edge = cx.debug_bounds(sash).unwrap().center();
+        cx.simulate_event(MouseDownEvent { position: edge, button: MouseButton::Left, modifiers: Modifiers::none(), click_count: 2, first_mouse: false });
+        settle(cx);
+        assert_eq!(width(header, cx), before, "a double click takes the width back");
+    }
+}
+
 /// The subject keeps room in a small window, and the toolbar's parts do not lie on each other.
 #[gpui::test]
 fn a_narrow_window_keeps_the_subjects(cx: &mut TestAppContext) {
