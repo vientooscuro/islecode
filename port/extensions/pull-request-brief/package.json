@@ -1,0 +1,59 @@
+{
+	"name": "pull-request-brief",
+	"displayName": "Pull Request Brief",
+	"description": "A pull request description assembled only from facts the other tools computed.",
+	"version": "1.0.0",
+	"publisher": "rscode",
+	"license": "LicenseRef-IsleCode-1.1",
+	"engines": {
+		"vscode": "^1.151.0"
+	},
+	"categories": [
+		"Other"
+	],
+	"main": "./extension.js",
+	"activationEvents": [],
+	"capabilities": {
+		"untrustedWorkspaces": {
+			"supported": false,
+			"description": "Pull Request Brief runs git in the workspace folder, which can run filters the repository configures."
+		},
+		"virtualWorkspaces": false
+	},
+	"contributes": {
+		"commands": [
+			{
+				"command": "rscode.pullRequestBrief.compose",
+				"title": "Compose Pull Request Brief",
+				"icon": "$(git-pull-request)"
+			},
+			{
+				"command": "rscode.pullRequestBrief.copy",
+				"title": "Copy Pull Request Brief",
+				"icon": "$(copy)"
+			}
+		],
+		"menus": {
+			"view/title": [
+				{
+					"command": "rscode.pullRequestBrief.compose",
+					"when": "view == rscode.reviewMap.view && isWorkspaceTrusted",
+					"group": "navigation@3"
+				}
+			],
+			"editor/title": [
+				{
+					"command": "rscode.pullRequestBrief.copy",
+					"when": "rscode.pullRequestBrief.active",
+					"group": "navigation"
+				}
+			],
+			"commandPalette": [
+				{
+					"command": "rscode.pullRequestBrief.copy",
+					"when": "rscode.pullRequestBrief.active"
+				}
+			]
+		}
+	}
+}
