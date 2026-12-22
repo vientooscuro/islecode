@@ -270,8 +270,11 @@ exports.activate = (context, vscode = require('vscode')) => {
 		vscode.workspace.onDidSaveTextDocument(document => changed(document.uri)),
 		{ dispose: () => clearTimeout(timer) },
 	);
+	// Read-only, for Pull Request Brief.
+	const api = { brief: options => require('./lib/brief').brief(last, options) };
 	if (last && folder && vscode.workspace.isTrusted) {
 		watch();
-		return check();
+		return check().then(() => api);
 	}
+	return api;
 };

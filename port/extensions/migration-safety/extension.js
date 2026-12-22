@@ -230,4 +230,8 @@ exports.activate = (context, vscode = require('vscode')) => {
 		{ dispose: () => pending.forEach(p => { clearTimeout(p.timer); p.controller.abort(); }) },
 	);
 	workspace.textDocuments.forEach(document => schedule(document, 0));
+	// Read-only, for Pull Request Brief.
+	return {
+		brief: (folder, options) => require('./lib/brief').brief(folder, { settings: file => settings(vscode.Uri.file(file)), ...options }),
+	};
 };
