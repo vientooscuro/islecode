@@ -33,7 +33,8 @@
 				{
 					"id": "rscode.plans.view",
 					"name": "Plans",
-					"icon": "$(tasklist)"
+					"icon": "$(tasklist)",
+					"visibility": "collapsed"
 				},
 				{
 					"id": "rscode.worktrees.view",
