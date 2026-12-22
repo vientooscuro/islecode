@@ -3,11 +3,14 @@
 // of a gigabyte are on screen without reading the rest, and only the window stays in memory.
 
 const fs = require('fs/promises');
+const { constants } = require('fs');
 const { parseLine } = require('./parse');
 const { stripAnsi } = require('./clean');
 
 const CHUNK = 256 * 1024;
-const MAX_LINE = 1024 * 1024;
+const MAX_LINE = 8 * 1024 * 1024;
+// A pipe in a log's place must not block the open.
+const READ = constants.O_RDONLY | (constants.O_NONBLOCK ?? 0);
 const MAX_CONTINUATION = 500;
 const NEWLINE = 10;
 
@@ -15,7 +18,7 @@ const tick = () => new Promise(resolve => setImmediate(resolve));
 
 /** A source of bytes: a file, or text held in memory (the clipboard, a terminal selection). */
 async function openFile(path) {
-	const handle = await fs.open(path, 'r');
+	const handle = await fs.open(path, READ);
 	const stat = await handle.stat();
 	if (!stat.isFile()) {
 		await handle.close();
@@ -62,12 +65,22 @@ async function isStrict(source) {
 
 const belongsAbove = (line, strict) => strict || /^(\s|at |Caused by|\.\.\. \d)/.test(line);
 
-function makeEvent(header, line, offset, rest) {
+/** The events a header line starts, oldest first; the lines after it belong to the last. */
+function makeEvents(header, line, offset, rest) {
+	if (Array.isArray(header)) {
+		return header.map((event, record) => Object.assign(event, { offset, record, lines: record === header.length - 1 ? [event.raw, ...rest.slice(1)] : [event.raw] }));
+	}
 	const event = header ?? { format: 'raw', time: null, level: null, logger: null, message: line, fields: new Map(), stack: null };
 	event.offset = offset;
 	event.lines = rest;
-	return event;
+	return [event];
 }
+
+const pushNewestFirst = (batch, events) => {
+	for (let at = events.length - 1; at >= 0; at--) {
+		batch.push(events[at]);
+	}
+};
 
 /**
  * Batches of events, newest first, down to the start of the source. `skip(line)` drops an event of one line unparsed.
@@ -100,7 +113,7 @@ async function* backward(source, { strict, skip, end = source.size }) {
 			if (header === undefined) {
 				// Dropped by the filter before parsing.
 			} else if (header) {
-				batch.push(makeEvent(header, line, offset, [line, ...below.reverse()]));
+				pushNewestFirst(batch, makeEvents(header, line, offset, [line, ...below.reverse()]));
 				below = [];
 			} else if (line.trim() === '') {
 				// Blank lines separate nothing.
@@ -110,7 +123,7 @@ async function* backward(source, { strict, skip, end = source.size }) {
 				}
 				below.push(line);
 			} else {
-				batch.push(makeEvent(null, line, offset, [line, ...below.reverse()]));
+				pushNewestFirst(batch, makeEvents(null, line, offset, [line, ...below.reverse()]));
 				below = [];
 			}
 			if (newline < 0) {
@@ -140,8 +153,9 @@ async function forward(source, { strict, start, end }) {
 		const line = decode(buffer, at, newline);
 		const header = parseLine(line);
 		if (header || (line.trim() !== '' && (!last || !belongsAbove(line, strict)))) {
-			last = makeEvent(header, line, start + at, [line]);
-			events.push(last);
+			for (const event of makeEvents(header, line, start + at, [line])) {
+				events.push((last = event));
+			}
 		} else if (line.trim() !== '' && last.lines.length <= MAX_CONTINUATION) {
 			last.lines.push(line);
 		}
@@ -212,4 +226,4 @@ async function mergeBackward(sources, options, visit, { cancelled = () => false,
 	return heads.map(head => ({ reached: head.at < head.events.length ? head.events[head.at].offset : head.reached, complete: head.done && head.at >= head.events.length }));
 }
 
-module.exports = { openFile, openText, backward, forward, mergeBackward, lineOf, isStrict, tick };
+module.exports = { READ, openFile, openText, backward, forward, mergeBackward, lineOf, isStrict, tick };

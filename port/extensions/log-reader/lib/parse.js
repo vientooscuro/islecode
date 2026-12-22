@@ -3,7 +3,9 @@
 // text with a leading time or level.
 
 const LEVELS = ['TRACE', 'DEBUG', 'INFO', 'WARN', 'ERROR', 'FATAL'];
-const MAX_PARSE = 1024 * 1024;
+// A collector writes a whole batch of OpenTelemetry records as one line.
+const MAX_PARSE = 8 * 1024 * 1024;
+const MAX_RECORDS = 10_000;
 const MAX_FIELDS = 60;
 
 const WORDS = {
@@ -138,11 +140,47 @@ function json(text, start) {
 	if (!object || typeof object !== 'object' || Array.isArray(object)) {
 		return null;
 	}
+	if (Array.isArray(object.resourceLogs)) {
+		const records = otlp(object.resourceLogs);
+		if (records.length) {
+			return records;
+		}
+	}
+	return fromObject(object);
+}
+
+function fromObject(object) {
 	const fields = new Map();
 	flatten(object, fields);
 	const event = structured(fields, '@t' in object ? 'clef' : 'json');
 	event.object = object;
 	return event;
+}
+
+const attributes = list => (Array.isArray(list) ? Object.fromEntries(list.map(item => [item?.key, item?.value])) : undefined);
+
+/** The records of an OTLP export line, each with its resource and scope; `raw` is the text a filter searches. */
+function otlp(resourceLogs) {
+	const events = [];
+	for (const resourceLog of resourceLogs) {
+		const resource = attributes(resourceLog?.resource?.attributes);
+		for (const scopeLog of [resourceLog?.scopeLogs ?? resourceLog?.instrumentationLibraryLogs].flat()) {
+			const scope = scopeLog?.scope?.name;
+			for (const record of [scopeLog?.logRecords].flat()) {
+				if (!record || typeof record !== 'object') {
+					continue;
+				}
+				const object = { ...record, ...(record.attributes && { attributes: attributes(record.attributes) ?? record.attributes }), ...(resource && { resource }), ...(scope && { scope: { name: scope } }) };
+				const event = fromObject(object);
+				event.raw = JSON.stringify(object);
+				events.push(event);
+				if (events.length >= MAX_RECORDS) {
+					return events;
+				}
+			}
+		}
+	}
+	return events;
 }
 
 const isKey = code => (code >= 97 && code <= 122) || (code >= 65 && code <= 90) || (code >= 48 && code <= 57) || code === 95 || code === 46 || code === 45 || code === 64;
@@ -284,7 +322,7 @@ function plain(text) {
 	return { format: 'plain', time: stamp ? stamp.time : null, level, logger, message, fields, stack: null };
 }
 
-/** The event a line starts, or null when the line belongs to the event before it. */
+/** The event a line starts (several for an OTLP export line), or null when the line belongs to the event before it. */
 function parseLine(line) {
 	const first = line.charCodeAt(0);
 	if (first === 32 || first === 9 || Number.isNaN(first)) {
@@ -307,7 +345,7 @@ function parseLine(line) {
 	const brace = line.indexOf('{');
 	if (brace > 0 && brace < 120 && line.endsWith('}')) {
 		const inner = json(line, brace);
-		if (inner && (inner.level !== null || inner.message)) {
+		if (inner && !Array.isArray(inner) && (inner.level !== null || inner.message)) {
 			inner.time ??= event?.time ?? null;
 			return inner;
 		}

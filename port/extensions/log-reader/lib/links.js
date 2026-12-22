@@ -79,8 +79,12 @@ async function resolvePath(file, roots, search) {
 
 /** Whether a file's start reads as a structured log: most of its lines are JSON, logfmt or timed events. */
 function looksStructured(sample, parseLine) {
+	// An export line of OpenTelemetry may be longer than the sample.
+	if (sample.startsWith('{"resourceLogs"')) {
+		return true;
+	}
 	const lines = sample.split('\n').slice(0, 50).filter(line => line.trim() && !/^\s/.test(line));
-	const events = lines.map(line => parseLine(line.trimEnd())).filter(event => event && (event.level !== null || event.time !== null));
+	const events = lines.map(line => [parseLine(line.trimEnd())].flat()[0]).filter(event => event && (event.level !== null || event.time !== null));
 	return events.length >= 1 && events.length * 2 >= lines.length;
 }
 

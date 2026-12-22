@@ -180,3 +180,22 @@ test('events keep their lines across the chunks of a read, with and without a fi
 	assert.equal(found.lines.length, 3);
 	assert.deepEqual(one.map(event => [event.message, event.lines.length]), [['number 123', 3]]);
 });
+
+test('records of one line are events of their own, filtered and followed', async () => {
+	const batch = (...names) => JSON.stringify({ resourceLogs: [{ resource: { attributes: [{ key: 'service.name', value: { stringValue: 'api' } }] }, scopeLogs: [{ logRecords: names.map(name => ({ severityText: 'INFO', body: { stringValue: name } })) }] }] });
+	const file = write('otlp.jsonl', [batch('one', 'two'), batch('three')]);
+	const view = await viewOf([file], { follow: true });
+	assert.deepEqual(view.window.events.map(event => [event.message, event.record]), [['one', 0], ['two', 1], ['three', 0]]);
+	fs.appendFileSync(file, `${batch('four', 'five')}\n`);
+	await view.extend();
+	assert.deepEqual(view.window.events.map(event => event.message), ['one', 'two', 'three', 'four', 'five']);
+	assert.deepEqual((await viewOf([file], { filter: '"two"' })).window.events.map(event => event.message), ['two']);
+	assert.equal((await viewOf([file], { filter: '"api"' })).window.events.length, 5);
+	assert.equal(looksStructured(batch('x').slice(0, 60), parseLine), true);
+});
+
+test('a pipe in place of a file is refused without blocking', { skip: process.platform === 'win32' }, async () => {
+	const pipe = path.join(dir, 'pipe.log');
+	require('child_process').execFileSync('mkfifo', [pipe]);
+	await assert.rejects(viewOf([pipe]), /regular file/);
+});

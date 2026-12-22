@@ -16,7 +16,8 @@
 	"activationEvents": [
 		"onLanguage:log",
 		"onLanguage:jsonl",
-		"onLanguage:rscode-readable-log"
+		"onLanguage:rscode-readable-log",
+		"onFileSystem:rscode-log"
 	],
 	"capabilities": {
 		"untrustedWorkspaces": {
@@ -141,6 +142,11 @@
 				"title": "Show Local Time",
 				"category": "Readable Log",
 				"icon": "$(clock)"
+			},
+			{
+				"command": "rscode.logReader.reopen",
+				"title": "Open the Log Again",
+				"category": "Readable Log"
 			}
 		],
 		"keybindings": [
@@ -204,6 +210,10 @@
 				{
 					"command": "rscode.logReader.openTerminalSelection",
 					"when": "terminalTextSelected"
+				},
+				{
+					"command": "rscode.logReader.reopen",
+					"when": "false"
 				}
 			],
 			"editor/title": [
@@ -307,5 +317,8 @@
 				}
 			]
 		}
-	}
+	},
+	"enabledApiProposals": [
+		"terminalSelection"
+	]
 }
