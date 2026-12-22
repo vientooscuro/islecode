@@ -561,7 +561,27 @@ fn the_custom_open_recent_menu_lists_the_entries(cx: &mut TestAppContext) {
 /// AppKit runs an item for its key equivalent before the letter reaches an input.
 #[test]
 fn no_menu_item_has_a_key_that_types() {
-    let types = |key: &str| super::types_text(&crate::keybindings::parse_keybinding(key)[0]);
-    assert!(["c", "shift+c", "alt+c", "space", "5", ";", "numpad5", "oem_102"].into_iter().all(types));
-    assert!(!["cmd+c", "ctrl+c", "f5", "shift+f5", "alt+down", "escape", "cmd+space"].into_iter().any(types));
+    use crate::keyboard_mapper::KeyboardMapper;
+
+    // Whether the menu shows the key as its item's equivalent.
+    let equivalent = |key: &str, mapper: Option<&KeyboardMapper>| {
+        let chord = crate::keybindings::parse_keybinding(key)[0];
+        let keystroke = mapper.map_or_else(|| chord.gpui_keystroke(), |mapper| chord.menu_keystroke_in(mapper));
+        keystroke.filter(|keystroke| !types_text(&chord, keystroke))
+    };
+    for key in ["c", "shift+c", "alt+c", "space", "5", ";", "-", "shift+-", "numpad5", "oem_102", "[IntlRo]", "alt+[IntlYen]"] {
+        assert_eq!(equivalent(key, None), None, "{key}");
+    }
+    for key in ["cmd+c", "ctrl+c", "f5", "shift+f5", "alt+down", "escape", "cmd+space", "cmd+-"] {
+        assert!(equivalent(key, None).is_some(), "{key}");
+    }
+
+    // A Japanese keyboard: keys the US one has not, and others that type another character.
+    let key = |value: &str| json!({ "value": value, "withShift": "", "withAltGr": "", "withShiftAltGr": "", "valueIsDeadKey": false, "withShiftIsDeadKey": false, "withAltGrIsDeadKey": false, "withShiftAltGrIsDeadKey": false });
+    let jis = KeyboardMapper::new(false, &json!({ "IntlRo": key("_"), "IntlYen": key("\\"), "BracketLeft": key("@"), "Equal": key("^"), "KeyA": key("a") }), false);
+    for name in ["[IntlRo]", "[IntlYen]", "[BracketLeft]", "[Equal]", "[KeyA]", "["] {
+        assert_eq!(equivalent(name, Some(&jis)), None, "{name}");
+        assert_eq!(equivalent(&format!("alt+{name}"), Some(&jis)), None, "alt+{name}");
+    }
+    assert_eq!(equivalent("cmd+[IntlRo]", Some(&jis)).as_deref(), Some("cmd-_"));
 }
