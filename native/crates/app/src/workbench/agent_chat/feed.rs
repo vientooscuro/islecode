@@ -32,12 +32,6 @@ pub(super) enum Fold {
     Question,
 }
 
-/// The words the user typed and the names of what went with them. The request holds the contents too.
-pub(super) struct Typed {
-    pub(super) text: SharedString,
-    pub(super) labels: Vec<(String, Option<PathKind>)>,
-}
-
 impl Turn {
     /// The answer as far as it came.
     pub(super) fn text(&self) -> &str {
@@ -69,12 +63,14 @@ impl Workbench {
         cx.notify();
     }
 
-    fn agent_question(&self, index: usize, turn: &Turn, cx: &mut Context<Self>) -> Div {
+    fn agent_question(&self, index: usize, turn: &Turn, window: &mut Window, cx: &mut Context<Self>) -> Div {
         const LINES: usize = 6;
         const BYTES: usize = 800;
-        let question = turn.typed.as_ref().map_or(&turn.question, |typed| &typed.text);
+        let question = turn.own();
         let accent = self.foreground_or("textLink.foreground");
-        let foreground = self.foreground_or("foreground");
+        if turn.automatic() {
+            return self.agent_automatic(index, turn, cx);
+        }
         let long = question.len() > BYTES + 200 || question.lines().nth(LINES + 1).is_some();
         let open = self.agent_fold_open(turn.trail.id, Fold::Question, false);
         let shown: SharedString = if long && !open {
@@ -84,27 +80,7 @@ impl Workbench {
             question.clone()
         };
         let high_contrast = self.theme.kind.is_high_contrast();
-        let chips = turn.typed.iter().flat_map(|typed| &typed.labels).map(|(label, kind)| {
-            let icon = match kind {
-                Some(kind) => self.agent_path_icon(label, *kind, foreground),
-                None => self.agent_context_icon(label, foreground),
-            };
-            div()
-                .flex()
-                .items_center()
-                .gap(px(2.))
-                .max_w_full()
-                .h(px(22.))
-                .pl(px(2.))
-                .pr(px(7.))
-                .rounded(px(self.ui_radius(4.)))
-                .bg(self.agent_fill(0.07))
-                .text_size(px(11.5))
-                .line_height(px(16.))
-                .child(icon)
-                .child(div().min_w_0().truncate().child(label.clone()))
-        });
-        let chips: Vec<_> = chips.collect();
+        let chips: Vec<_> = turn.sending.sent.iter().enumerate().map(|(at, item)| self.agent_sent(index, at, item, window, cx)).collect();
         let bubble = div()
             .debug_selector(move || format!("agents-question-{index}"))
             .min_w_0()
@@ -118,7 +94,6 @@ impl Workbench {
             .flex()
             .flex_col()
             .gap(px(6.))
-            .when(!chips.is_empty(), |bubble| bubble.child(div().flex().flex_wrap().gap(px(4.)).min_w_0().children(chips)))
             .child(div().min_w_0().line_height(px(LINE)).child(shown))
             .when(long, |bubble| {
                 let label = if open { "Show Less" } else { "Show Full Message" };
@@ -148,14 +123,22 @@ impl Workbench {
                     .on_click(cx.listener(move |wb, _, window, cx| wb.reuse_agent_question(index, window, cx))),
             )
             .child(self.agent_copy(format!("question-{index}"), "Copy Message", move |_| copy.to_string(), cx));
-        div().group("agents-question").w_full().min_w_0().flex().items_end().justify_end().gap(px(4.)).child(tools).child(bubble)
+        div()
+            .w_full()
+            .min_w_0()
+            .flex()
+            .flex_col()
+            .items_end()
+            .gap(px(4.))
+            .when(!chips.is_empty(), |side| side.child(div().max_w_full().min_w_0().flex().flex_wrap().justify_end().items_end().gap(px(4.)).children(chips)))
+            .when(!question.is_empty(), |side| side.child(div().group("agents-question").w_full().min_w_0().flex().items_end().justify_end().gap(px(4.)).child(tools).child(bubble)))
     }
 
     /// Puts an earlier message into the draft. Its attachments are snapshots of then and stay behind.
     fn reuse_agent_question(&mut self, index: usize, window: &mut Window, cx: &mut Context<Self>) {
         let session = self.agent_chat.active_mut();
         let Some(turn) = session.turns.get(index) else { return };
-        let text = turn.typed.as_ref().map_or(&turn.question, |typed| &typed.text).to_string();
+        let text = turn.own().to_string();
         if !session.input.value.trim().is_empty() && session.input.value != text {
             session.notice = Some("Send or clear the draft first.".into());
             cx.notify();
@@ -593,7 +576,7 @@ impl Workbench {
         div().size(px(RAIL)).flex_none().flex().items_center().justify_center().child(icon).into_any_element()
     }
 
-    pub(super) fn agent_row(&self, index: usize, window: &Window, cx: &mut Context<Self>) -> AnyElement {
+    pub(super) fn agent_row(&self, index: usize, window: &mut Window, cx: &mut Context<Self>) -> AnyElement {
         let session = self.agent_chat.active();
         let Some(turn) = session.turns.get(index) else {
             return div().into_any_element();
@@ -612,7 +595,7 @@ impl Workbench {
             .flex()
             .flex_col()
             .gap(px(GAP))
-            .child(self.agent_question(index, turn, cx))
+            .child(self.agent_question(index, turn, window, cx))
             .child(self.agent_heading(turn));
         if let Some(trail) = self.agent_trail(index, turn, window, cx) {
             row = row.child(trail);

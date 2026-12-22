@@ -96,11 +96,17 @@ function colorFor(colors, theme) {
 	return candidates.sort((a, b) => score(a) - score(b))[0]?.hex;
 }
 
-async function imageFor(images, dir, folder, signal) {
+const ICON_PIXELS = 64;
+
+async function imageFor(images, dir, folder, icon, signal) {
 	const result = { count: images.length };
 	const score = i => (i.ap.length ? 4 : 0) + (i.idiom === 'universal' ? 0 : 2) + (i.scale === '1x' ? 0 : 1);
 	const tried = new Set();
-	for (const { filename } of images.sort((a, b) => score(a) - score(b))) {
+	// An app icon's slots are one picture in many sizes, and the 20 pixel one is a blur in a row.
+	const pixels = i => Number.parseFloat(i.size) * (Number.parseFloat(i.scale) || 1) || 0;
+	const small = i => pixels(i) >= ICON_PIXELS ? 0 : 1;
+	const order = icon ? (a, b) => small(a) - small(b) || (small(a) ? pixels(b) - pixels(a) : pixels(a) - pixels(b)) || score(a) - score(b) : (a, b) => score(a) - score(b);
+	for (const { filename } of images.sort(order)) {
 		if (!filename) continue;
 		if (!leaf(filename)) {
 			result.error = 'Invalid image name.';
@@ -164,7 +170,7 @@ async function previewOf(entry, workspace, signal) {
 		if (!doc.list || doc.list.m.length > 256 || doc.list.m.some(node => node.t !== 'o')) throw new Error();
 		const { colors, images } = viewOf(doc);
 		if (colors) return { count: colors.length, light: colorFor(colors, 'light'), dark: colorFor(colors, 'dark') };
-		return await imageFor(images, dir, folder, signal);
+		return await imageFor(images, dir, folder, kind === 'appiconset', signal);
 	} catch {
 		signal?.throwIfAborted();
 		return { error: 'Unable to preview this asset.' };

@@ -21,7 +21,7 @@ use super::hover::{HoverContent, HoverOptions};
 use super::input_box_view::{InputId, InputLook, InputView};
 use crate::commands::Outcome;
 use crate::main_thread_quick_open::Owner;
-use crate::quick_input::{Button, Event, Focus, Header, Kind, Popover, QuickInput, Row, Severity, drag_layout};
+use crate::quick_input::{Button, Event, Focus, Header, Kind, Look, Popover, QuickInput, Row, Severity, drag_layout};
 
 /// `QuickInputController.MAX_WIDTH`.
 const MAX_WIDTH: f32 = 600.;
@@ -189,7 +189,16 @@ impl Workbench {
         }
         let hosted = inputs.hosted.map(|(_, popover)| popover);
         let of_extension = matches!(inputs.owner(id), Some(Owner::Session(_) | Owner::Pick { .. } | Owner::Input { .. }));
+        let current = hosted.filter(|popover| of_extension && popover.look == Look::Branches).map(|_| self.checked_out_branch().unwrap_or_default().to_owned());
+        if current.is_some() {
+            self.load_git_options();
+        }
+        let favorites = current.is_some().then(|| self.favorite_branches().clone()).unwrap_or_default();
+        let inputs = &mut self.quick_inputs;
         let Some(input) = inputs.get_mut(id) else { return };
+        if let Some(current) = current {
+            input.show_ref_folders(&current, &favorites);
+        }
         // Set anew each time: an extension can show the same input again after the command ended. A popover has no
         // checkboxes, so a pick of several items keeps the centered widget.
         if of_extension {
@@ -200,6 +209,9 @@ impl Workbench {
         inputs.input.reset();
         inputs.hovered = None;
         inputs.revealed = None;
+        if self.popover_button().is_some() {
+            self.dismiss_hover(cx);
+        }
         window.focus(&self.quick_inputs.focus, cx);
         if self.quick_inputs.focus_out.is_none() {
             let focus = self.quick_inputs.focus.clone();
@@ -292,6 +304,10 @@ impl Workbench {
     pub(super) fn quick_input_focus_lost(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         // GPUI reports a window deactivation as focus out; the DOM keeps the active element there (dom.ts trackFocus).
         if self.quick_inputs.focus.contains_focused(window, cx) {
+            return;
+        }
+        // The menu of one of its rows gives the focus back.
+        if self.context_menu.as_ref().and_then(|menu| menu.focus_to_return.as_ref()).is_some_and(|focus| *focus == self.quick_inputs.focus) {
             return;
         }
         if self.quick_inputs.current().is_some_and(|input| !input.ignore_focus_out) {

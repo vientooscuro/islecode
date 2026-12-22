@@ -151,10 +151,14 @@ impl Workbench {
                     });
                     if start == 1 {
                         perf::mark("code/didLoadExtensions");
+                        let _ = cx.update(|_, cx| crate::splash::advance(crate::splash::Stage::Activating, cx));
                     }
                 }
                 if line.starts_with(ACTIVATED_PREFIX) {
                     let _ = workbench.update(cx, |workbench, cx| workbench.extension_host_activated(start, cx));
+                }
+                if line.starts_with(ACTIVATED_PREFIX) || line.starts_with(FAILED_PREFIX) {
+                    let _ = cx.update(|_, cx| crate::splash::advance(crate::splash::Stage::Ready, cx));
                 }
                 if line.starts_with(ACTIVATED_PREFIX)
                     && let Some(sender) = activated_sender.take()

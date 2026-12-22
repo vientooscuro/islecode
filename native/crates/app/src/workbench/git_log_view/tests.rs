@@ -572,6 +572,8 @@ fn branches_show_as_a_tree_and_filter_the_log(cx: &mut TestAppContext) {
     let (workbench, cx) = window_with_idea(&test, cx);
     run(&workbench, TOGGLE, cx);
     let rows = |cx: &mut VisualTestContext| workbench.read_with(cx, |workbench, _| workbench.git.branches.labels().into_iter().map(str::to_owned).collect::<Vec<_>>());
+    assert_eq!(rows(cx), ["HEAD (Current Branch)", "Local", "main", "codex", "Tags", "v1"], "folders start closed");
+    click("git-branch-3", cx);
     assert_eq!(rows(cx), ["HEAD (Current Branch)", "Local", "main", "codex", "one", "two", "Tags", "v1"]);
     click("git-branch-3", cx);
     assert!(!rows(cx).iter().any(|label| label == "one"));

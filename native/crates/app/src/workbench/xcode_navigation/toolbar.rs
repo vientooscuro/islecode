@@ -26,6 +26,14 @@ impl Workbench {
         if self.xcode_navigation.pending == Some(command) {
             return;
         }
+        let button = if command == SCHEME {
+            "xcode-scheme"
+        } else {
+            "xcode-destination"
+        };
+        if self.close_popover_of(BAR, button, window, cx) {
+            return;
+        }
         self.xcode_navigation.request += 1;
         let request = self.xcode_navigation.request;
         self.xcode_navigation.pending = None;

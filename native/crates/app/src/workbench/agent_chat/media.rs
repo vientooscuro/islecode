@@ -45,6 +45,42 @@ pub(super) fn decode(bytes: Vec<u8>) -> Result<ImageAttachment, &'static str> {
     Ok(Arc::new(gpui::Image::from_bytes(gpui::ImageFormat::Jpeg, jpeg)))
 }
 
+/// An image of a provider log, still encoded. Its header is checked before anything decodes it.
+pub(super) fn logged(data: &str) -> Option<ImageAttachment> {
+    use base64::{Engine, engine::general_purpose::STANDARD};
+    if data.len() > SOURCE_LIMIT {
+        return None;
+    }
+    let bytes = STANDARD.decode(data).ok()?;
+    let format = image::guess_format(&bytes).ok()?;
+    let native = match format {
+        image::ImageFormat::Png => gpui::ImageFormat::Png,
+        image::ImageFormat::Jpeg => gpui::ImageFormat::Jpeg,
+        image::ImageFormat::Gif => gpui::ImageFormat::Gif,
+        image::ImageFormat::WebP => gpui::ImageFormat::Webp,
+        _ => return None,
+    };
+    let (w, h) = image::ImageReader::with_format(Cursor::new(&bytes), format).into_dimensions().ok()?;
+    let fits = w != 0 && h != 0 && w.max(h) <= 16384 && w.saturating_mul(h) <= 24_000_000;
+    fits.then(|| Arc::new(gpui::Image::from_bytes(native, bytes)))
+}
+
+/// The picture scaled down to `size` pixels, for GPUI.
+pub(super) fn thumbnail(source: &gpui::Image, size: (u32, u32)) -> Option<Arc<gpui::RenderImage>> {
+    let mut reader = image::ImageReader::new(Cursor::new(&source.bytes)).with_guessed_format().ok()?;
+    let mut limits = image::Limits::default();
+    limits.max_alloc = Some(192 * 1024 * 1024);
+    reader.limits(limits);
+    let decoded = reader.decode().ok()?;
+    let scaled = if decoded.width() > size.0 || decoded.height() > size.1 { decoded.thumbnail(size.0, size.1) } else { decoded };
+    let mut pixels = scaled.into_rgba8();
+    // GPUI takes BGRA.
+    for pixel in pixels.pixels_mut() {
+        pixel.0.swap(0, 2);
+    }
+    Some(Arc::new(gpui::RenderImage::new([image::Frame::new(pixels)])))
+}
+
 /// An image the person dropped from outside the workspace: any regular file but a link, which hides what it names.
 fn read_dropped(path: &Path) -> Result<ImageAttachment, &'static str> {
     // Before the open, which would wait for a writer on a named pipe.

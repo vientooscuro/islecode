@@ -68,7 +68,7 @@ impl Workbench {
         }
         for (id, label, path) in &open {
             let (_, parent) = split_recent_label(&path_label(Path::new(path), None));
-            entries.push(Entry::Item(Item { handle: picks.len() as i64, label: label.clone(), description: Some(parent), picked: *id == current, ..Item::default() }));
+            entries.push(Entry::Item(Item { handle: picks.len() as i64, id: Some(path.clone()), label: label.clone(), description: Some(parent), picked: *id == current, ..Item::default() }));
             picks.push(Pick::Tab(*id));
         }
 
@@ -86,7 +86,7 @@ impl Workbench {
             if !add {
                 buttons.insert(0, Button { handle: NEW_TAB_BUTTON, codicon: Some("add".into()), tooltip: Some("Open in New Tab".into()), ..Button::default() });
             }
-            entries.push(Entry::Item(Item { handle: picks.len() as i64, label, description: Some(parent), buttons, ..Item::default() }));
+            entries.push(Entry::Item(Item { handle: picks.len() as i64, id: Some(path.display().to_string()), label, description: Some(parent), buttons, ..Item::default() }));
             picks.push(Pick::Recent(entry));
         }
 

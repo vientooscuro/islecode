@@ -11,6 +11,7 @@ use crate::commands::Outcome;
 pub(super) struct ProjectTabs {
     entries: Vec<ProjectEntry>,
     pub(super) scroll: ScrollHandle,
+    pub(super) marks: super::project_mark::ProjectMarks,
 }
 
 pub(super) struct ProjectEntry {

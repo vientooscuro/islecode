@@ -3,12 +3,17 @@ use serde_json::Value;
 use std::{
     collections::VecDeque,
     fs,
-    io::{BufRead, BufReader, Read, Seek},
+    io::{BufRead, BufReader, Read, Seek, SeekFrom},
     path::{Component, Path, PathBuf},
+    time::SystemTime,
 };
 
 const MIB: usize = 1024 * 1024;
 const MAX_RECORD: u64 = 16 * MIB as u64;
+/// Where the identity and the title are looked for. Images of the first message can come before both.
+const HEAD: u64 = MAX_RECORD;
+/// The end of a log that is read first for the time of its last message.
+const TAIL: u64 = 256 * 1024;
 
 #[derive(Debug, PartialEq, Eq)]
 pub(super) enum LogState {
@@ -18,7 +23,25 @@ pub(super) enum LogState {
     Unverified,
 }
 
-type ChatLog = (PathBuf, String, VecDeque<(String, String)>, LogState);
+/// A question and its answer.
+#[derive(Debug, PartialEq)]
+pub(super) struct LogTurn {
+    pub question: String,
+    pub answer: String,
+    pub images: Vec<agent_runtime::ImageAttachment>,
+}
+
+#[cfg(test)]
+impl PartialEq<(String, String)> for LogTurn {
+    fn eq(&self, (question, answer): &(String, String)) -> bool {
+        self.question == *question && self.answer == *answer && self.images.is_empty()
+    }
+}
+
+/// The encoded images kept for one chat, the newest first.
+const MAX_IMAGES: usize = 16 * MIB;
+
+type ChatLog = (PathBuf, String, VecDeque<LogTurn>, LogState);
 
 /// Whether `path` is one of `roots` or a folder inside one. A provider records the folder its CLI started in, which
 /// is often a subfolder of the opened project, such as an app target under the repository root. Only plain
@@ -31,12 +54,13 @@ pub(super) fn plain(path: &Path) -> bool {
     path.components().all(|part| matches!(part, Component::Prefix(_) | Component::RootDir | Component::Normal(_)))
 }
 
-pub(super) fn read_summary(provider: Provider, path: &Path, roots: &[PathBuf], size: u64) -> Option<ChatLog> {
-    read_log(provider, path, roots, size, true)
+/// `brief` reads the title alone, as it always does of a large log.
+pub(super) fn read_summary(provider: Provider, path: &Path, roots: &[PathBuf], size: u64, brief: bool) -> Option<ChatLog> {
+    read_log(provider, path, roots, size, true, brief || size > MIB as u64)
 }
 
 pub(super) fn read_chat(provider: Provider, path: &Path, roots: &[PathBuf], size: u64) -> Option<ChatLog> {
-    read_log(provider, path, roots, size, false)
+    read_log(provider, path, roots, size, false, false)
 }
 
 pub(super) fn read_for_resume(provider: Provider, path: &Path, root: &Path, size: u64) -> Option<ChatLog> {
@@ -59,7 +83,7 @@ pub(super) fn open_log(path: &Path) -> Option<fs::File> {
     fs::File::open(path).ok()
 }
 
-fn read_log(provider: Provider, path: &Path, roots: &[PathBuf], size: u64, listing: bool) -> Option<ChatLog> {
+fn read_log(provider: Provider, path: &Path, roots: &[PathBuf], size: u64, listing: bool, title_only: bool) -> Option<ChatLog> {
     let mut file = open_log(path)?;
     let meta = file.metadata().ok()?;
     if !meta.is_file() || meta.len() < size {
@@ -78,8 +102,7 @@ fn read_log(provider: Provider, path: &Path, roots: &[PathBuf], size: u64, listi
     // Large sessions can have hundreds of MiB of tool output between the
     // question and its answer. The picker needs only the first prompt. Opening
     // a chat streams complete records so even a hidden cwd change is detected.
-    let title_only = listing && size > MIB as u64;
-    let limit = if title_only { size.min(4 * MIB as u64) } else { size };
+    let limit = if title_only { size.min(HEAD) } else { size };
     file.rewind().ok()?;
     let reader = BufReader::new((&mut file).take(limit));
     let (turns, mut state) = messages(reader, provider, &root, &id, title_only)?;
@@ -96,6 +119,36 @@ fn read_log(provider: Provider, path: &Path, roots: &[PathBuf], size: u64, listi
         return None;
     }
     Some((root, id, turns, state))
+}
+
+/// The time of the last message. A file's own time is no measure of it: Claude's desktop app writes to old logs too.
+pub(super) fn last_message(path: &Path, size: u64) -> Option<SystemTime> {
+    #[derive(serde::Deserialize)]
+    struct Row {
+        #[serde(rename = "type")]
+        kind: Option<String>,
+        timestamp: Option<String>,
+        #[serde(rename = "isMeta", default)]
+        meta: bool,
+    }
+    let mut file = open_log(path)?;
+    let mut window = TAIL;
+    loop {
+        let start = size.saturating_sub(window);
+        file.seek(SeekFrom::Start(start)).ok()?;
+        let mut tail = Vec::new();
+        (&mut file).take(size - start).read_to_end(&mut tail).ok()?;
+        // The first line can be cut. It does not parse then.
+        let time = tail.rsplit(|byte| *byte == b'\n').find_map(|line| {
+            let row = serde_json::from_slice::<Row>(line).ok()?;
+            let message = matches!(row.kind.as_deref(), Some("user" | "assistant" | "event_msg" | "response_item")) && !row.meta;
+            chrono::DateTime::parse_from_rfc3339(row.timestamp.as_deref().filter(|_| message)?).ok()
+        });
+        if time.is_some() || start == 0 || window >= HEAD {
+            return time.map(SystemTime::from);
+        }
+        window *= 8;
+    }
 }
 
 pub(super) fn chat_title(provider: Provider, question: &str) -> String {
@@ -137,7 +190,7 @@ fn identity(file: &mut fs::File, provider: Provider) -> Option<(PathBuf, String)
         source: Option<Value>,
         thread_source: Option<String>,
     }
-    for line in BufReader::new(file.take(128 * 1024)).split(b'\n') {
+    for line in BufReader::new(file.take(HEAD)).split(b'\n') {
         let Ok(row) = serde_json::from_slice::<Header>(&line.ok()?) else { continue };
         match provider {
             Provider::Codex if row.kind.as_deref() == Some("session_meta") => {
@@ -164,8 +217,8 @@ fn messages(
     root: &Path,
     id: &str,
     title_only: bool,
-) -> Option<(VecDeque<(String, String)>, LogState)> {
-    let mut turns = VecDeque::new();
+) -> Option<(VecDeque<LogTurn>, LogState)> {
+    let mut turns: VecDeque<LogTurn> = VecDeque::new();
     let mut pending = None;
     let mut confirmed = false;
     let mut at_root = false;
@@ -273,11 +326,13 @@ fn messages(
         }
         if is_user {
             if title_only {
+                if text.trim().is_empty() {
+                    continue;
+                }
                 return Some((turns, LogState::Indexed(chat_title(provider, &text))));
             }
-            pending = Some(text);
-        } else if let Some(question) = pending.take() {
-            let mut question = question;
+            pending = Some((text, images(provider, &row)));
+        } else if let Some((mut question, images)) = pending.take() {
             let mut text = text;
             if question.len() + text.len() > LIMIT {
                 shorten(&mut question, LIMIT / 2);
@@ -285,12 +340,20 @@ fn messages(
             }
             let size = question.len() + text.len();
             total += size;
-            turns.push_back((question, text));
+            turns.push_back(LogTurn { question, answer: text, images });
             while total > LIMIT || turns.len() > MAX_TURNS {
-                let (q, a) = turns.pop_front()?;
-                total -= q.len() + a.len();
+                let old = turns.pop_front()?;
+                total -= old.question.len() + old.answer.len();
             }
         }
+    }
+    let mut room = MAX_IMAGES;
+    for turn in turns.iter_mut().rev() {
+        turn.images.retain(|image| {
+            let fits = image.bytes.len() <= room;
+            room = if fits { room - image.bytes.len() } else { 0 };
+            fits
+        });
     }
     let state = if unverified {
         LogState::Unverified
@@ -307,6 +370,16 @@ fn shorten(text: &mut String, max: usize) {
         text.truncate(text.floor_char_boundary(max - 3));
         text.push('…');
     }
+}
+
+/// The base64 images of a Claude Code message. Codex names the files of its images in the text.
+fn image_blocks(provider: Provider, row: &Value) -> impl Iterator<Item = &str> {
+    let content = row["message"]["content"].as_array().filter(|_| provider == Provider::Claude);
+    content.into_iter().flatten().filter(|block| block["type"] == "image").filter_map(|block| block["source"]["data"].as_str())
+}
+
+fn images(provider: Provider, row: &Value) -> Vec<agent_runtime::ImageAttachment> {
+    image_blocks(provider, row).filter_map(super::media::logged).collect()
 }
 
 fn visible(provider: Provider, row: &Value) -> Option<(bool, String)> {
@@ -357,7 +430,8 @@ fn visible(provider: Provider, row: &Value) -> Option<(bool, String)> {
             (user, text)
         }
     };
-    (!text.trim().is_empty() && !text.contains('\0')).then_some((user, text))
+    let shown = !text.trim().is_empty() || (user && image_blocks(provider, row).next().is_some());
+    (shown && !text.contains('\0')).then_some((user, text))
 }
 
 #[cfg(test)]
@@ -418,7 +492,7 @@ mod tests {
             let data = rows.iter().map(Value::to_string).collect::<Vec<_>>().join("\n");
             fs::write(&path, &data).unwrap();
             let size = data.len() as u64;
-            let summary = read_summary(provider, &path, std::slice::from_ref(&root), size).unwrap();
+            let summary = read_summary(provider, &path, std::slice::from_ref(&root), size, false).unwrap();
             assert_eq!(summary.3, LogState::Indexed("question".into()));
             assert!(summary.2.is_empty());
             let preview = read_chat(provider, &path, std::slice::from_ref(&root), size).expect("completed turn");
@@ -492,6 +566,31 @@ mod tests {
     }
 
     #[test]
+    fn claude_images_stay_with_their_message() {
+        use base64::{Engine, engine::general_purpose::STANDARD};
+        let mut png = std::io::Cursor::new(Vec::new());
+        image::DynamicImage::new_rgb8(4, 3).write_to(&mut png, image::ImageFormat::Png).unwrap();
+        let picture = |data: String| json!({"type":"image","source":{"type":"base64","media_type":"image/png","data":data}});
+        let (good, bad) = (picture(STANDARD.encode(png.get_ref())), picture("AAAA".into()));
+        let id = "12345678-1234-1234-1234-123456789abc";
+        let reply = json!({"sessionId":id,"cwd":"project","type":"assistant","message":{"stop_reason":"end_turn","content":"seen"}});
+        let rows = [
+            json!({"sessionId":id,"cwd":"project","type":"user","message":{"content":[good, bad]}}),
+            reply.clone(),
+            json!({"sessionId":id,"cwd":"project","type":"user","message":{"content":[good, {"type":"text","text":"and this"}]}}),
+            reply,
+        ];
+        let log = rows.map(|row| row.to_string()).join("\n");
+        let (turns, state) = messages(log.as_bytes(), Provider::Claude, Path::new("project"), id, false).unwrap();
+        assert_eq!(state, LogState::Ready);
+        let shown: Vec<_> = turns.iter().map(|turn| (turn.question.as_str(), turn.images.len())).collect();
+        assert_eq!(shown, [("", 1), ("and this", 1)], "an image alone is a message, one that is no image is dropped");
+        assert_eq!(turns[0].images[0].bytes, *png.get_ref());
+        let (_, state) = messages(log.as_bytes(), Provider::Claude, Path::new("project"), id, true).unwrap();
+        assert_eq!(state, LogState::Indexed("and this".into()), "words name the chat");
+    }
+
+    #[test]
     fn shared_log_checks_identity_and_tracks_unfinished_turns() {
         let folder = Folder::new("agent-provider-log");
         let root = folder.0.canonicalize().unwrap();
@@ -545,7 +644,7 @@ mod tests {
             fs::write(&path, &data).unwrap();
             let size = data.len() as u64;
             let preview = read_chat(Provider::Claude, &path, std::slice::from_ref(&root), size).unwrap();
-            assert!(preview.2[0].1.ends_with('…'));
+            assert!(preview.2[0].answer.ends_with('…'));
             assert_eq!(preview.3, LogState::Ready);
             assert_eq!(read_for_resume(Provider::Claude, &path, &root, size), Some(preview));
             assert!(read_for_resume(Provider::Claude, &path, &root.join("other"), size).is_none());

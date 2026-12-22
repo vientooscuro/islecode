@@ -565,41 +565,106 @@ impl Workbench {
             self.git.watcher = None;
             return;
         }
-        if !self.git.options_loaded {
-            self.git.options_loaded = true;
-            let stored = self.workspace_storage.lock().unwrap().get(OPTIONS_KEY).and_then(|stored| serde_json::from_str(stored).ok()).unwrap_or(Value::Null);
-            self.git.options = Options::load(&stored);
-            self.load_favorite_branches();
-        }
+        self.load_git_options();
         let roots = self.git_roots();
         let active = self.active_scm_provider().filter(|provider| provider.id == "git").and_then(|provider| super::host_requests::uri_parts(&provider.root_uri).ok()).map(|(_, root)| root);
         let root = self.git.root.clone().filter(|root| roots.contains(root)).or(self.git.shown_root.clone().filter(|root| roots.contains(root))).or(active).or_else(|| roots.first().cloned());
         if self.git.shown_root != root {
-            let git = &mut self.git;
-            git.working.switch_root(git.shown_root.as_ref(), root.as_ref(), cx);
-            git.shown_root = root;
-            git.generation += 1;
-            git.repository = None;
-            git.query = None;
-            git.loading = false;
-            git.again = None;
-            git.problem = None;
-            git.stopped = None;
-            git.form = None;
-            git.tracking.clear();
-            git.worktrees.clear();
-            git.log = LogRows::default();
-            git.filter = Filter { topological: git.filter.topological, ..Filter::default() };
-            git.search.input.set_value(String::new());
-            git.set_refs(Arc::default());
-            git.watcher = None;
-            self.select_commits(BTreeSet::new(), cx);
+            self.switch_git_root(root, cx);
             self.refresh_git_window(Reload::Log, cx);
         } else if self.git.watcher.is_none() && self.git.repository.is_some() {
             // Shown again: the references may have moved meanwhile.
             self.watch_git_references(cx);
             self.refresh_git_window(Reload::IfChanged, cx);
         }
+    }
+
+    pub(super) fn load_git_options(&mut self) {
+        if self.git.options_loaded {
+            return;
+        }
+        self.git.options_loaded = true;
+        let stored = self.workspace_storage.lock().unwrap().get(OPTIONS_KEY).and_then(|stored| serde_json::from_str(stored).ok()).unwrap_or(Value::Null);
+        self.git.options = Options::load(&stored);
+        self.load_favorite_branches();
+    }
+
+    fn switch_git_root(&mut self, root: Option<PathBuf>, cx: &mut Context<Self>) {
+        let git = &mut self.git;
+        git.working.switch_root(git.shown_root.as_ref(), root.as_ref(), cx);
+        git.shown_root = root;
+        git.generation += 1;
+        git.repository = None;
+        git.query = None;
+        git.loading = false;
+        git.again = None;
+        git.problem = None;
+        git.stopped = None;
+        git.form = None;
+        git.tracking.clear();
+        git.worktrees.clear();
+        git.log = LogRows::default();
+        git.filter = Filter { topological: git.filter.topological, ..Filter::default() };
+        git.search.input.set_value(String::new());
+        git.set_refs(Arc::default());
+        git.watcher = None;
+        self.select_commits(BTreeSet::new(), cx);
+    }
+
+    /// Shows the log, for what a branch menu outside the window shows there.
+    pub(super) fn open_git_log(&mut self, cx: &mut Context<Self>) {
+        if !self.git_window_visible() {
+            self.show_view_container(GIT_CONTAINER, cx);
+            self.show_git_tab(Tab::Log, cx);
+        }
+    }
+
+    /// Reads the references of the repository Source Control has active, and gives the window that repository, hidden
+    /// or not: what `run` starts acts on it. The log of a hidden window loads when it shows.
+    pub(super) fn with_active_git_references(&mut self, window: &mut Window, cx: &mut Context<Self>, run: impl FnOnce(&mut Workbench, &mut Window, &mut Context<Workbench>) + 'static) {
+        if !self.workspace_trust.is_trusted() {
+            return;
+        }
+        let active = self.active_scm_provider().filter(|provider| provider.id == "git").and_then(|provider| super::host_requests::uri_parts(&provider.root_uri).ok());
+        let Some((_, root)) = active else { return };
+        self.load_git_options();
+        if self.git.shown_root.as_ref() != Some(&root) {
+            self.git.root = Some(root.clone());
+            self.switch_git_root(Some(root.clone()), cx);
+        }
+        let (known, program, console) = (self.git.repository.clone(), self.git_program(), self.git.console.clone());
+        let asked = root.clone();
+        let answer = cx.background_executor().spawn(async move {
+            let repository = match known {
+                Some(repository) => repository,
+                None => Arc::new(Repository::open(GitRunner::new(program, root, console))?),
+            };
+            let refs = Refs::load(&repository)?;
+            Ok::<_, crate::git_command::GitError>((repository, refs))
+        });
+        cx.spawn_in(window, async move |workbench, cx| {
+            let answer = answer.await;
+            let _ = workbench.update_in(cx, |workbench, window, cx| {
+                let git = &mut workbench.git;
+                if git.shown_root.as_ref() != Some(&asked) {
+                    return;
+                }
+                match answer {
+                    Err(error) => return workbench.notify_error(error.message),
+                    Ok((repository, refs)) => {
+                        git.repository.get_or_insert(repository);
+                        if *git.refs != refs {
+                            git.set_refs(Arc::new(refs));
+                            // The log is of the old references.
+                            git.query = None;
+                            workbench.refresh_git_window(Reload::Log, cx);
+                        }
+                    }
+                }
+                run(workbench, window, cx);
+            });
+        })
+        .detach();
     }
 
     /// Follows the files git keeps its references and stopped operations in.
@@ -1439,6 +1504,9 @@ impl Workbench {
     }
 
     fn choose_git_filter(&mut self, chip: Chip, window: &mut Window, cx: &mut Context<Self>) {
+        if self.close_popover_of(LOG_BAR, chip.name(), window, cx) {
+            return;
+        }
         let mut choices: Vec<(Item, Choice)> = Vec::new();
         // Where a section starts, by the number of choices before it.
         let mut sections: Vec<(usize, &str)> = Vec::new();

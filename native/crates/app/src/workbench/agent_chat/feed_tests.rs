@@ -11,10 +11,7 @@ fn working(wb: &Entity<Workbench>, cx: &mut VisualTestContext) -> Worker {
         let session = wb.agent_chat.active_mut();
         session.turns.push(Turn {
             question: "Fix it\n\nEditor · a.rs\nsecret".into(),
-            typed: Some(feed::Typed {
-                text: "Fix it".into(),
-                labels: vec![("Editor · a.rs".into(), None)],
-            }),
+            sending: message::Sending { own: Some("Fix it".into()), ..Default::default() },
             ..Default::default()
         });
         let job = Job::new("Running");

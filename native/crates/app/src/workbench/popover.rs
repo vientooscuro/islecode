@@ -3,7 +3,7 @@
 
 use std::ops::Range;
 
-use gpui::{AnyElement, Bounds, BoxShadow, ClickEvent, Context, Div, FontWeight, HighlightStyle, Pixels, Rgba, Role, Stateful, StyledText, Window, div, point, prelude::*, px, rgb, rgba};
+use gpui::{AnyElement, Bounds, BoxShadow, ClickEvent, Context, Div, FontWeight, HighlightStyle, Keystroke, MouseButton, MouseDownEvent, Pixels, Rgba, Role, Stateful, StyledText, Window, div, point, prelude::*, px, rgb, rgba};
 use serde_json::Value;
 
 use super::Workbench;
@@ -25,6 +25,8 @@ const GAP: f32 = 6.;
 /// What a popover has besides its list: the border, the padding, the field and the progress bar.
 const FRAME_HEIGHT: f32 = 57.;
 const EMPTY_HEIGHT: f32 = 44.;
+/// The line that names the open folder of branches.
+const FOLDER_HEIGHT: f32 = 28.;
 /// The reasoning effort under the models, with the space over it.
 pub(super) const EFFORT_HEIGHT: f32 = 62.;
 const EFFORT_GAP: f32 = 6.;
@@ -167,7 +169,37 @@ impl Workbench {
             true => f32::from(button.top()),
             false => f32::from(window.viewport_size().height - button.bottom()),
         };
-        (room - GAP - EDGE - FRAME_HEIGHT - foot_height(popover.look)).min(most).max(usual_row_height(popover.look))
+        (room - GAP - EDGE - FRAME_HEIGHT - foot_height(popover.look) - self.branch_folder_height()).min(most).max(usual_row_height(popover.look))
+    }
+
+    /// The button the shown quick input hangs from: its bar and its key there.
+    pub(super) fn popover_button(&self) -> Option<(&'static str, &'static str)> {
+        let input = self.quick_inputs.current()?;
+        input.popover.and_then(|popover| popover.anchor).or_else(|| super::xcode_navigation::picker_button(input))
+    }
+
+    /// A press outside hides the popover, except on its own button: that button's click does it (`close_popover_of`),
+    /// or the click would find the popover hidden and open it again.
+    pub(super) fn popover_pressed_out(&mut self, press: &MouseDownEvent, window: &mut Window, cx: &mut Context<Self>) {
+        let button = self.popover_button().and_then(|(bar, key)| self.visible_action_bar_item_bounds(bar, key, cx));
+        if press.button != MouseButton::Left || !button.is_some_and(|button| button.contains(&press.position)) {
+            self.quick_input_focus_lost(window, cx);
+        }
+    }
+
+    /// Whether `bounds` lies beside the button of the open popover. A hover there would cover the popover's field.
+    pub(super) fn beside_popover_button(&self, bounds: Bounds<Pixels>, cx: &gpui::App) -> bool {
+        let button = self.popover_button().and_then(|(bar, key)| self.visible_action_bar_item_bounds(bar, key, cx));
+        button.is_some_and(|button| bounds.top() < button.bottom() && bounds.bottom() > button.top())
+    }
+
+    /// Hides the popover that hangs from this button. False when none does, and the button opens it.
+    pub(super) fn close_popover_of(&mut self, bar: &str, key: &str, window: &mut Window, cx: &mut Context<Self>) -> bool {
+        let open = self.popover_button().is_some_and(|button| button == (bar, key));
+        if open {
+            drop(self.execute_command("workbench.action.closeQuickOpen", Vec::new(), window, cx));
+        }
+        open
     }
 
     /// Runs a command whose quick inputs, until it finishes, hang from the button that ran it.
@@ -219,7 +251,7 @@ impl Workbench {
             .border_color(self.popover_border())
             .child(self.frosted_glass("quickInput.background", RADIUS))
             .shadow(self.popover_shadow())
-            .on_mouse_down_out(cx.listener(|workbench, _, window, cx| workbench.quick_input_focus_lost(window, cx)))
+            .on_mouse_down_out(cx.listener(|workbench, press, window, cx| workbench.popover_pressed_out(press, window, cx)))
     }
 
     pub(super) fn popover(&mut self, input: &QuickInput, popover: Popover, window: &mut Window, cx: &mut Context<Self>) -> AnyElement {
@@ -239,7 +271,7 @@ impl Workbench {
         let rows: f32 = input.order.iter().map(|row| row_height(look, &input.rows[*row])).sum();
         let list_height = if input.order.is_empty() { EMPTY_HEIGHT } else { rows.min(self.popover_list_height(popover, window, cx)) };
         let top = match anchor.filter(|button| opens_above(*button, window)) {
-            Some(button) => (f32::from(button.top()) - GAP - FRAME_HEIGHT - foot_height(look) - list_height).max(EDGE),
+            Some(button) => (f32::from(button.top()) - GAP - FRAME_HEIGHT - foot_height(look) - self.branch_folder_height() - list_height).max(EDGE),
             None => top,
         };
         let muted = self.foreground_or("descriptionForeground");
@@ -259,6 +291,7 @@ impl Workbench {
             .child(self.popover_field(input, look, window, cx))
             .children(input.message().map(|message| div().text_size(px(12.)).when(input.severity == Severity::Ignore, |line| line.text_color(muted)).child(self.quick_input_message(input, message))))
             .child(self.quick_input_progress(input))
+            .children(self.branch_folder_title(input, cx))
             .children(list)
             .children((look == Look::Models).then(|| self.agent_effort_bar(cx)))
             .into_any_element()
@@ -363,8 +396,9 @@ impl Workbench {
         let highlight = self.color(if focused { "quickInputList.focusHighlightForeground" } else { "list.highlightForeground" });
         let tones = Tones { text, muted, highlight };
         let content = match look {
-            Look::Branches => self.branch_choice(row, &tones),
-            Look::Projects => self.project_choice(row, &tones),
+            Look::Branches if row.folder.is_some() => self.branch_folder_choice(row, &tones),
+            Look::Branches => self.branch_choice(row, input.open_ref_folder().unwrap_or_default(), input.favorite_ref(row), &tones),
+            Look::Projects => self.project_choice(row, &tones, cx),
             Look::Choices => self.plain_choice(row, &tones),
             Look::Menu | Look::Models => self.menu_choice(row, look, &tones),
             Look::Quickly => self.quickly_choice(row, &tones),
@@ -404,7 +438,13 @@ impl Workbench {
             }))
             .on_click(cx.listener(move |workbench, _: &ClickEvent, window, cx| {
                 workbench.with_current_quick_input(window, cx, |input| input.click_row(index));
-            }));
+            }))
+            .when(look == Look::Branches, |entry| {
+                entry.on_mouse_down(MouseButton::Right, cx.listener(move |workbench, event: &MouseDownEvent, window, cx| {
+                    cx.stop_propagation();
+                    workbench.show_popover_branch_menu(index, Bounds::new(event.position, Default::default()), window, cx);
+                }))
+            });
         let Some(label) = heading(row) else { return entry.into_any_element() };
         let above = match label.is_empty() {
             true => {
@@ -456,14 +496,17 @@ impl Workbench {
     }
 
     /// Git's checkout list: the branch, how long ago it moved, and its last commit.
-    fn branch_choice(&self, row: &Row, tones: &Tones) -> Div {
+    /// `folder` is the path of the open folder, which its title has already.
+    fn branch_choice(&self, row: &Row, folder: &str, favorite: bool, tones: &Tones) -> Div {
         let (icon, name, highlights) = split_icon(&row.item.label, &row.label_highlights);
         let icon = icon.or_else(|| row.item.icon.clone());
         let Some(detail) = row.item.detail.as_ref().filter(|detail| !detail.is_empty()) else {
-            return self.action_choice(icon.as_deref(), &name, &highlights, tones).children(row.item.description.clone().map(|text| div().text_size(px(12.)).text_color(tones.muted).child(text)));
+            return self.action_choice(icon.as_deref(), name.strip_prefix(folder).unwrap_or(&name), &highlights, tones).children(row.item.description.clone().map(|text| div().text_size(px(12.)).text_color(tones.muted).child(text)));
         };
         let accent = self.foreground_or("textLink.foreground");
-        let current = self.active_scm_provider().and_then(|provider| provider.status_bar_commands.first()).and_then(|command| command["title"].as_str()).is_some_and(|title| super::islands::branch_name(title) == name);
+        let current = self.checked_out_branch() == Some(name.as_str());
+        // The list is not filtered in a folder, so there are no matches to move.
+        let name = name.strip_prefix(folder).unwrap_or(&name);
         let badge = current.then(|| {
             div().flex_none().h(px(17.)).px(px(6.)).rounded_full().flex().items_center().text_size(px(10.5)).font_weight(FontWeight::MEDIUM).bg(Rgba { a: 0.18, ..accent }).text_color(accent).child("Current")
         });
@@ -471,8 +514,9 @@ impl Workbench {
             .flex()
             .items_center()
             .gap(px(7.))
-            .child(line_of(&name, &highlights, tones.highlight).font_weight(FontWeight::MEDIUM))
+            .child(line_of(name, &highlights, tones.highlight).font_weight(FontWeight::MEDIUM))
             .children(badge)
+            .children(favorite.then(|| self.icon("star-full", 14., 12., self.color("charts.yellow"))))
             .child(div().flex_1())
             .children(row.item.description.clone().map(|time| div().flex_none().text_size(px(11.5)).text_color(tones.muted).child(time)));
         let commit = match detail.contains("$(") {
@@ -490,11 +534,89 @@ impl Workbench {
             .child(div().flex_1().min_w_0().flex().flex_col().gap(px(1.)).child(line).child(commit))
     }
 
-    fn project_choice(&self, row: &Row, tones: &Tones) -> Div {
+    fn branch_folder_choice(&self, row: &Row, tones: &Tones) -> Div {
+        self.action_choice(row.item.icon.as_deref(), &row.item.label, &[], tones)
+            .child(div().flex_none().text_size(px(12.)).text_color(tones.muted).children(row.item.description.clone()))
+            .child(self.icon("chevron-right", 16., 14., tones.muted))
+    }
+
+    /// The menu the branches pane of the Git window gives a branch, over the list and without that window. Its actions
+    /// close the list first, as some ask for a name in a quick input of their own.
+    fn show_popover_branch_menu(&mut self, index: usize, anchor: Bounds<Pixels>, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(input) = self.quick_inputs.current() else { return };
+        let Some(name) = input.rows.get(index).and_then(|row| crate::quick_input::full_ref_name(&row.item.label)) else { return };
+        let id = input.id;
+        self.with_active_git_references(window, cx, move |workbench, window, cx| {
+            if workbench.quick_inputs.current().is_none_or(|input| input.id != id) {
+                return;
+            }
+            let Some(items) = workbench.branch_menu_items(&name) else { return };
+            let close = |workbench: &mut Workbench, window: &mut Window, cx: &mut Context<Workbench>| drop(workbench.execute_command("workbench.action.closeQuickOpen", Vec::new(), window, cx));
+            let mut items: Vec<_> = items.into_iter().map(|item| item.map(|item| item.after(close))).collect();
+            items.extend([None, Some(workbench.favorite_menu_item(name))]);
+            workbench.show_git_menu(items, anchor, window, cx);
+        });
+    }
+
+    /// The name of the checked out branch, as Git shows it in the status bar.
+    pub(super) fn checked_out_branch(&self) -> Option<&str> {
+        let command = self.active_scm_provider()?.status_bar_commands.first()?;
+        command["title"].as_str().map(super::islands::branch_name)
+    }
+
+    fn branch_folder_height(&self) -> f32 {
+        let open = self.quick_inputs.current().is_some_and(|input| input.open_ref_folder().is_some());
+        if open { FOLDER_HEIGHT } else { 0. }
+    }
+
+    /// The path of the open folder, which goes back when clicked.
+    fn branch_folder_title(&self, input: &QuickInput, cx: &mut Context<Self>) -> Option<Stateful<Div>> {
+        let path = input.open_ref_folder()?.trim_end_matches('/').to_owned();
+        let hover = self.color("list.hoverBackground");
+        Some(
+            div()
+                .id("popover-folder")
+                .debug_selector(|| "popover-folder".into())
+                .role(Role::Button)
+                .aria_label(format!("Back from {path}"))
+                .flex_none()
+                .h(px(FOLDER_HEIGHT))
+                .mx(px(7.))
+                .px(px(9.))
+                .flex()
+                .items_center()
+                .gap(px(10.))
+                .rounded(px(ROW_RADIUS))
+                .cursor_pointer()
+                .hover(move |title| title.bg(hover))
+                .child(div().w(px(28.)).flex_none().flex().justify_center().child(self.icon("arrow-left", 16., 14., self.foreground_or("descriptionForeground"))))
+                .child(div().min_w_0().truncate().font_weight(FontWeight::SEMIBOLD).child(path))
+                .on_click(cx.listener(|workbench, _: &ClickEvent, window, cx| {
+                    workbench.with_current_quick_input(window, cx, |input| _ = input.leave_ref_folder());
+                })),
+        )
+    }
+
+    /// Right opens the focused folder of branches, Left and Backspace go back, while no text is typed.
+    pub(super) fn branch_folder_key(&mut self, keystroke: &Keystroke, window: &mut Window, cx: &mut Context<Self>) -> bool {
+        let enter = keystroke.key == "right";
+        if !(enter || matches!(keystroke.key.as_str(), "left" | "backspace")) || keystroke.modifiers.modified() || !self.quick_inputs.focus.is_focused(window) {
+            return false;
+        }
+        let mut moved = false;
+        self.with_current_quick_input(window, cx, |input| {
+            if input.input_box.value.is_empty() {
+                moved = if enter { input.focused.is_some_and(|row| input.enter_ref_folder(row)) } else { input.leave_ref_folder() };
+            }
+        });
+        moved
+    }
+
+    fn project_choice(&self, row: &Row, tones: &Tones, cx: &mut Context<Self>) -> Div {
         let Some(path) = row.item.description.as_ref().filter(|path| !path.is_empty()) else {
             return self.action_choice(row.item.icon.as_deref(), &row.item.label, &row.label_highlights, tones);
         };
-        let badge = div().w(px(28.)).flex_none().flex().justify_center().child(super::islands::project_badge(&row.item.label, false).size(px(26.)).rounded(px(ROW_RADIUS)));
+        let badge = div().w(px(28.)).flex_none().flex().justify_center().child(self.project_badge(&row.item.label, row.item.id.as_deref().map(std::path::Path::new), 26., cx));
         let name = line_of(&row.item.label, &row.label_highlights, tones.highlight).font_weight(FontWeight::MEDIUM);
         // The end of a path tells two projects apart.
         let path = line_of(path, &row.description_highlights, tones.highlight).text_ellipsis_start().text_size(px(12.)).text_color(tones.muted);

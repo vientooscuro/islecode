@@ -112,7 +112,11 @@
 			"workbench.preferredDarkColorTheme": "IsleCode Glass",
 			"workbench.preferredLightColorTheme": "IsleCode Glass Light",
 			"workbench.iconTheme": "islands-icons",
-			"workbench.experimental.modernUIEditorTabStyle": "pill"
+			"workbench.experimental.modernUIEditorTabStyle": "pill",
+			"terminal.integrated.fontFamily": "Menlo, Monaco, Consolas, 'DejaVu Sans Mono', 'JetBrains Mono', monospace",
+			"terminal.integrated.fontSize": 13,
+			"terminal.integrated.lineHeight": 1.1,
+			"terminal.integrated.initialHint": false
 		}
 	}
 }

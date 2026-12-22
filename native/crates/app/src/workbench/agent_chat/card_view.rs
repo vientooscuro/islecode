@@ -104,6 +104,7 @@ impl Workbench {
                 label: format!("Query · {}", card.query.show.title),
                 text: query_text(&card.query, &card.sources).into(),
                 query: blocks(&card.query, &card.sources),
+                image: None,
             };
             match place {
                 Place::Chat(_) => self.agent_chat.active_mut().detail = Some(detail),
