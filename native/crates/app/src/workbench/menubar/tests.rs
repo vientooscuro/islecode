@@ -583,5 +583,7 @@ fn no_menu_item_has_a_key_that_types() {
         assert_eq!(equivalent(name, Some(&jis)), None, "{name}");
         assert_eq!(equivalent(&format!("alt+{name}"), Some(&jis)), None, "alt+{name}");
     }
+    // Only macOS has the native menu, and Cmd in its key equivalents.
+    #[cfg(target_os = "macos")]
     assert_eq!(equivalent("cmd+[IntlRo]", Some(&jis)).as_deref(), Some("cmd-_"));
 }

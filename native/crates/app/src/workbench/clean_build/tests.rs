@@ -12,7 +12,9 @@ use gpui::{Entity, TestAppContext, VisualTestContext};
 use serde_json::{Value, json};
 use storage::Storage;
 
-use super::{CLEAN, Workbench, XCODE};
+#[cfg(target_os = "macos")]
+use super::XCODE;
+use super::{CLEAN, Workbench};
 use crate::commands::Outcome;
 use crate::git_command::{GitCommand, GitRunner};
 use crate::workbench::part_grid::tests::{open, stores};
@@ -100,6 +102,7 @@ impl Fixture<'_> {
     }
 
     /// Stands in for the extension's command: keeps its arguments and gives `answer`.
+    #[cfg_attr(not(target_os = "macos"), allow(dead_code))]
     fn stub(&mut self, id: &'static str, answer: Value) -> Rc<RefCell<Vec<Value>>> {
         let calls = Rc::new(RefCell::new(Vec::new()));
         let kept = calls.clone();
