@@ -249,7 +249,7 @@ impl Workbench {
                 inset: false,
             }])
             .on_mouse_down_out(
-                cx.listener(|wb, _, window, cx| wb.quick_input_focus_lost(window, cx)),
+                cx.listener(|wb, press, window, cx| wb.popover_pressed_out(press, window, cx)),
             );
         if kind == XcodePicker::Target {
             let title = input

@@ -14,6 +14,9 @@ use crate::filters::{self, Matches};
 use crate::input_box::InputBox;
 use crate::keybindings::Chord;
 
+mod ref_folders;
+use ref_folders::RefFolders;
+
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub enum XcodePicker {
     Scheme,
@@ -216,6 +219,8 @@ pub struct Row {
     pub description_highlights: Matches,
     pub detail_highlights: Matches,
     pub checked: bool,
+    /// The path of the folder this row opens (`ref_folders.rs`); an item has none.
+    pub folder: Option<String>,
 }
 
 /// An item of one `items` assignment; a new assignment makes new items, as new objects upstream.
@@ -227,6 +232,7 @@ pub struct QuickInput {
     pub kind: Kind,
     pub xcode_picker: Option<XcodePicker>,
     pub popover: Option<Popover>,
+    ref_folders: Option<RefFolders>,
     pub visible: bool,
     pub title: Option<String>,
     pub description: Option<String>,
@@ -300,6 +306,7 @@ impl QuickInput {
             kind,
             xcode_picker: None,
             popover: None,
+            ref_folders: None,
             visible: false,
             title: None,
             description: None,
@@ -507,6 +514,9 @@ impl QuickInput {
 
     /// The widget's accept (Enter, `workbench.action.acceptSelectedQuickOpenItem`): the handler `show()` installs.
     pub fn accept_from_ui(&mut self) {
+        if self.focused.is_some_and(|row| self.enter_ref_folder(row)) {
+            return;
+        }
         if self.kind == Kind::QuickPick {
             if self.can_select_many {
                 if !self.rows.iter().any(|row| row.checked) {
@@ -544,6 +554,9 @@ impl QuickInput {
 
     /// `accept(inBackground)` of the current input (`quickInput.accept`, `quickInput.acceptInBackground`).
     pub fn accept(&mut self, in_background: bool) {
+        if self.focused.is_some_and(|row| self.enter_ref_folder(row)) {
+            return;
+        }
         if self.kind == Kind::InputBox {
             self.events.push(Event::Accept(in_background));
             return;
@@ -625,6 +638,9 @@ impl QuickInput {
                 self.rows[row].checked = !self.rows[row].checked;
                 self.on_checked_change();
             }
+            return;
+        }
+        if self.enter_ref_folder(row) {
             return;
         }
         self.focused = Some(row);
@@ -756,6 +772,7 @@ impl QuickInput {
                     description_highlights: item.description_highlights.clone(),
                     detail_highlights: vec![],
                     checked: false,
+                    folder: None,
                 }),
             }
         }
@@ -781,6 +798,7 @@ impl QuickInput {
         if !(self.sort_by_label || self.match_on_label || self.match_on_description || self.match_on_detail) {
             return false;
         }
+        self.drop_ref_folders();
         let query_with_whitespace = query;
         let query = query.trim();
         if query.is_empty() || !(self.match_on_label || self.match_on_description || self.match_on_detail) {
@@ -816,6 +834,9 @@ impl QuickInput {
             let look_for = query.to_lowercase();
             let rows = &self.rows;
             self.order.sort_by(|a, b| compare_entries(&rows[*a], &rows[*b], &look_for));
+        }
+        if query.is_empty() {
+            self.group_refs();
         }
         self.place_separators(sorted);
         if self.focused.is_some_and(|row| self.rows[row].hidden) {
@@ -905,7 +926,7 @@ impl QuickInput {
     }
 
     fn handles(&self, ids: &[ItemId]) -> Vec<i64> {
-        ids.iter().filter_map(|(generation, row)| (*generation == self.generation).then(|| self.rows.get(*row).map(|row| row.item.handle)).flatten()).collect()
+        ids.iter().filter_map(|(generation, row)| (*generation == self.generation).then(|| self.rows.get(*row).filter(|row| row.folder.is_none()).map(|row| row.item.handle)).flatten()).collect()
     }
 }
 

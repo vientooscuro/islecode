@@ -47,6 +47,11 @@ struct Exchange {
     answer: String,
     model: Option<String>,
     usage: Option<(u64, u64)>,
+    /// The length of the user's own words at the start of the question, when attachments follow them.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    own: Option<usize>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    sent: Vec<message::Sent>,
 }
 
 impl Session {
@@ -79,6 +84,8 @@ impl Session {
                 answer: answer.to_string(),
                 model: turn.model.clone(),
                 usage: turn.usage,
+                own: turn.sending.own_length(&turn.question),
+                sent: turn.sending.sent.clone(),
             });
             remaining -= size;
         }
@@ -160,6 +167,7 @@ impl Workbench {
                     session.context_roots = transcript.context_roots;
                     for turn in transcript.turns.into_iter().take(MAX_TURNS) {
                         let mut row = Turn {
+                            sending: message::Sending::restore(&turn.question, turn.own, turn.sent),
                             question: turn.question.into(),
                             answer: turn.answer,
                             model: turn.model,

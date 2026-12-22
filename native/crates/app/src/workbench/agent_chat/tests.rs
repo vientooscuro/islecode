@@ -1118,3 +1118,57 @@ fn dropped_images_keep_the_rules_of_the_project(cx: &mut gpui::TestAppContext) {
         });
     }
 }
+
+#[gpui::test]
+fn the_transcript_puts_the_user_at_the_right_with_what_was_sent(cx: &mut gpui::TestAppContext) {
+    use super::super::islands::tests::{click, shown};
+    let folder = Folder::new("agent-bubbles");
+    let (wb, cx) = window(&folder, "islands", cx);
+    run(&wb, "islecode.agents.focus", cx);
+    let mut png = std::io::Cursor::new(Vec::new());
+    image::DynamicImage::new_rgb8(720, 360).write_to(&mut png, image::ImageFormat::Png).unwrap();
+    let picture = media::decode(png.into_inner()).unwrap();
+    wb.update(cx, |wb, cx| {
+        let session = wb.agent_chat.active_mut();
+        session.input.set_value("Look".into());
+        session.attach("Terminal · zsh".into(), "error: 1".into(), vec![]);
+        session.attach("Clipboard Image".into(), "[image]".into(), vec![]);
+        session.attachments[1].image = Some(picture);
+        let (question, sending) = session.compose().unwrap();
+        session.submit_context();
+        session.input = InputBox::default();
+        session.turns = vec![Turn { sending, ..exchange(question, "A long answer") }];
+        let notification = "<task-notification>done</task-notification>";
+        session.turns.push(Turn { sending: message::Sending::of_log(Provider::Claude, notification, &[]), ..exchange(notification.into(), "Noted") });
+        wb.agent_chat.reset_view();
+        cx.notify();
+    });
+    cx.run_until_parked();
+    let to_top = |cx: &mut gpui::VisualTestContext| {
+        wb.update(cx, |wb, cx| {
+            wb.agent_chat.list.scroll_to(gpui::ListOffset::default());
+            cx.notify();
+        });
+        cx.run_until_parked();
+    };
+    to_top(cx);
+    let list = wb.read_with(cx, |wb, _| wb.agent_chat.list.viewport_bounds());
+    let bubble = shown(cx, "agents-prompt-0").expect("the words have a bubble");
+    assert!(list.right() - bubble.right() <= px(16.) && bubble.left() > list.center().x, "a short message hugs the right edge");
+    let [text, image] = ["agents-sent-0-0", "agents-sent-0-1"].map(|id| shown(cx, id).unwrap_or_else(|| panic!("{id}")));
+    assert!(text.bottom() <= bubble.top() && image.right() <= list.right());
+    assert_eq!((image.size.width - px(2.), image.size.height - px(2.)), (px(180.), px(90.)), "the thumbnail keeps the picture's shape");
+    assert!(shown(cx, "agents-prompt-1").is_none() && shown(cx, "agents-automatic-1").is_some(), "the CLI's own message is no bubble");
+
+    click("agents-sent-0-0", cx);
+    let detail = |cx: &mut gpui::VisualTestContext| {
+        wb.update(cx, |wb, cx| {
+            cx.notify();
+            wb.agent_chat.active_mut().detail.take().map(|detail| (detail.label, detail.text.to_string(), detail.image.is_some()))
+        })
+    };
+    assert_eq!(detail(cx), Some(("Terminal · zsh".into(), "error: 1".into(), false)));
+    to_top(cx);
+    click("agents-sent-0-1", cx);
+    assert_eq!(detail(cx), Some(("Clipboard Image".into(), "[image]".into(), true)));
+}

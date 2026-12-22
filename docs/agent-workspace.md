@@ -26,6 +26,10 @@ Names in bold, such as **Agents: Open Agents**, are commands. Run them from the 
 | Write a pull request from facts | [Pull Request Brief](#pull-request-brief) |
 | Test a change, a migration, a log or an API | [Tools in the editor](#tools-in-the-editor) |
 
+## Chats in Agents
+
+Your messages are at the right with their files and pictures above the text; the agent's answers are at the left. Click a picture to see it larger. The history lists all chats of this project from Claude Code and Codex, also those started in a terminal or another app, by the time of the last message. A chat restored after a restart shows the names of its pictures, not the pictures.
+
 ## What leaves your computer
 
 | Tool | What is sent, and to whom |

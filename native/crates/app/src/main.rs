@@ -130,6 +130,7 @@ mod shell_env;
 mod settings_import;
 mod smart_snippet_inserter;
 mod snippets;
+mod splash;
 mod split_view;
 mod symbol_kinds;
 mod suggest;
@@ -337,6 +338,7 @@ fn main() -> anyhow::Result<()> {
     let window_args = [args.as_slice(), &exthost::proposed_api::argv_json_arguments(&output::log_levels::argv_file(&home))].concat();
     let app = AppState { args: window_args, runtime, user_data, app_root, builtins, user_extensions_folder: extensions_folder, shared_storage };
     let startup = WindowRequest { workspace, files, development, host_debug: ExtensionHostDebug::from_args(&args), open_url, screenshot, screenshot_keys, screenshot_input, export_default_keybindings, profile: cli_profile, ..WindowRequest::default() };
+    let automated = startup.development.is_some() || startup.screenshot.is_some() || startup.export_default_keybindings.is_some();
     #[cfg(target_os = "macos")]
     touch_bar::ignore_stale_finder_observations();
     let application = application();
@@ -376,39 +378,44 @@ fn main() -> anyhow::Result<()> {
             ui.minimized &= exact_restore.is_some();
         }
         let opens_startup = !opens_documents && (!no_cli_paths || restored.is_empty());
-        cx.spawn(async move |cx| {
-            let mut opened_urls = futures::StreamExt::chain(futures::stream::iter(launch_urls), urls);
-            while let Some(opened) = futures::StreamExt::next(&mut opened_urls).await {
-                let opened = workbench::url_handler::with_following_documents(opened, &mut opened_urls, cx).await;
-                cx.update(|cx| workbench::url_handler::open_system_urls(opened, cx));
+        // A capture, a test run and a hidden restore show no splash.
+        let shows_splash = !(automated || exact_restore.is_some());
+        let on_screen = if shows_splash { splash::open(cx) } else { None };
+        splash::then(on_screen, cx, move |cx| {
+            cx.spawn(async move |cx| {
+                let mut opened_urls = futures::StreamExt::chain(futures::stream::iter(launch_urls), urls);
+                while let Some(opened) = futures::StreamExt::next(&mut opened_urls).await {
+                    let opened = workbench::url_handler::with_following_documents(opened, &mut opened_urls, cx).await;
+                    cx.update(|cx| workbench::url_handler::open_system_urls(opened, cx));
+                }
+            })
+            .detach();
+            cx.set_global(user_data_profile::UserDataProfilesService::load(&app.user_data, &app.user_extensions_folder));
+            cx.set_global(app);
+            restore_project_windows(restored, cx, open_window);
+            if opens_startup && let Err(error) = open_window(startup, cx) {
+                eprintln!("{error:#}");
+                std::process::exit(1);
             }
-        })
-        .detach();
-        cx.set_global(user_data_profile::UserDataProfilesService::load(&app.user_data, &app.user_extensions_folder));
-        cx.set_global(app);
-        restore_project_windows(restored, cx, open_window);
-        if opens_startup && let Err(error) = open_window(startup, cx) {
-            eprintln!("{error:#}");
-            std::process::exit(1);
-        }
-        // app.ts `resolveShellEnvironment(..., notifyOnError: true)` once the first window opened: to the focused one.
-        if let Some(message) = shell_env_error
-            && let Some(handle) = cx.window_stack().unwrap_or_else(|| cx.windows()).into_iter().find_map(|handle| handle.downcast::<Workbench>())
-        {
-            let _ = handle.update(cx, |workbench, window, cx| workbench.show_resolve_shell_env_error(message, window, cx));
-        }
-        workbench::menubar::install(cx);
-        if let Some(launches) = launches {
-            launch::handle_launches(launches, cx);
-        }
-        // windowsMainService.ts `open`: an exact restore of a hidden app hides it again.
-        if exact_restore.is_some_and(|exact| exact.hide_application) {
-            cx.hide();
-        } else if screenshot_background {
-            cx.set_activation_policy(gpui::ActivationPolicy::Accessory);
-        } else {
-            cx.activate(true);
-        }
+            // app.ts `resolveShellEnvironment(..., notifyOnError: true)` once the first window opened: to the focused one.
+            if let Some(message) = shell_env_error
+                && let Some(handle) = cx.window_stack().unwrap_or_else(|| cx.windows()).into_iter().find_map(|handle| handle.downcast::<Workbench>())
+            {
+                let _ = handle.update(cx, |workbench, window, cx| workbench.show_resolve_shell_env_error(message, window, cx));
+            }
+            workbench::menubar::install(cx);
+            if let Some(launches) = launches {
+                launch::handle_launches(launches, cx);
+            }
+            // windowsMainService.ts `open`: an exact restore of a hidden app hides it again.
+            if exact_restore.is_some_and(|exact| exact.hide_application) {
+                cx.hide();
+            } else if screenshot_background {
+                cx.set_activation_policy(gpui::ActivationPolicy::Accessory);
+            } else {
+                cx.activate(true);
+            }
+        });
     });
     // extensionHostStarter.ts `onWillShutdown`: the windows are closed; the extension hosts get their grace time to run
     // `deactivate` and exit before the process does. A launch meanwhile starts an instance of its own (main.ts unlinks

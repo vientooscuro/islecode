@@ -1,5 +1,5 @@
 //! Provider logs are read-only. Only the provider CLI appends turns by UUID.
-use super::provider_log::{LogState, chat_title, read_chat, read_summary, within};
+use super::provider_log::{LogState, LogTurn, chat_title, last_message, read_chat, read_summary, within};
 use super::*;
 #[cfg(test)]
 use serde_json::Value;
@@ -15,6 +15,7 @@ const READING: &str = "Loading messages…";
 const BUSY: &str = "Waiting for the provider to finish this turn.";
 const UNVERIFIED: &str = "Some messages outside the project have no Claude session ID. Only verified messages are shown. Start a new chat to continue.";
 
+/// The logs whose messages a scan keeps. The older ones give their title, and are read when opened.
 const RECENT: usize = 24;
 const MAX_FILES: usize = 4096;
 const POLL_INTERVAL: Duration = Duration::from_secs(2);
@@ -32,10 +33,13 @@ pub(super) struct Snapshot {
     state: LogState,
     path: PathBuf,
     root: PathBuf,
+    /// The file's time, which tells a changed log.
     modified: SystemTime,
+    /// The time of the last message.
+    time: SystemTime,
     size: u64,
     provider: Provider,
-    turns: VecDeque<(String, String)>,
+    turns: VecDeque<LogTurn>,
 }
 
 enum Choice {
@@ -83,7 +87,7 @@ impl Snapshot {
     fn title(&self) -> Option<String> {
         match &self.state {
             LogState::Indexed(title) => Some(title.clone()),
-            _ => self.turns.front().map(|(q, _)| chat_title(self.provider, q)),
+            _ => self.turns.iter().map(|turn| chat_title(self.provider, &turn.question)).find(|title| !title.is_empty()),
         }
     }
 
@@ -99,7 +103,7 @@ impl Snapshot {
             icon: "comment-discussion",
             color: None,
             provider: Some(self.provider),
-            time: Some(self.modified),
+            time: Some(self.time),
             group: None,
             current: false,
             choice: Choice::Provider(self.clone()),
@@ -302,15 +306,16 @@ fn scan_dirs(codex: &Path, claude: &Path, roots: &[PathBuf], old: Vec<Arc<Snapsh
         let mut budget = MAX_FILES;
         candidates(dir, depth, &mut budget, &mut files);
         files.sort_unstable_by(|a, b| b.cmp(a));
-        let mut remaining = RECENT;
+        let mut read = 0;
         for (modified, path, size) in files {
             if cancelled() {
                 return Vec::new();
             }
             if let Some(previous) = cache.get(&path).filter(|s| s.modified == modified && s.size == size && within(&s.root, roots)) {
                 out.push(previous.clone());
-            } else if let Some((root, id, turns, state)) = read_summary(provider, &path, roots, size) {
+            } else if let Some((root, id, turns, state)) = read_summary(provider, &path, roots, size, read >= RECENT) {
                 out.push(Arc::new(Snapshot {
+                    time: last_message(&path, size).unwrap_or(modified),
                     root,
                     path,
                     provider,
@@ -323,13 +328,10 @@ fn scan_dirs(codex: &Path, claude: &Path, roots: &[PathBuf], old: Vec<Arc<Snapsh
             } else {
                 continue;
             }
-            remaining -= 1;
-            if remaining == 0 {
-                break;
-            }
+            read += 1;
         }
     }
-    out.sort_by_key(|s| std::cmp::Reverse(s.modified));
+    out.sort_by_key(|s| std::cmp::Reverse(s.time));
     out
 }
 
@@ -386,6 +388,33 @@ mod tests {
             assert_eq!(s.turns.len(), 2);
             assert!(s.turns[1].finished.as_deref().unwrap().to_ascii_lowercase().contains("indigo"));
         }
+    }
+
+    #[test]
+    fn provider_history_lists_every_chat_by_its_last_message() {
+        let folder = Folder::new("agent-provider-times");
+        let root = folder.0.canonicalize().unwrap();
+        let project = root.join("projects/project");
+        fs::create_dir_all(&project).unwrap();
+        // The logs are written in the order of their age: the oldest chat has the newest file.
+        for i in (0..RECENT + 6).rev() {
+            let id = format!("12345678-1234-1234-1234-{i:012}");
+            let time = |second: usize| format!("2026-12-{:02}T10:00:{second:02}.000Z", 1 + i % 30);
+            let row = |kind: &str, content: Value, second: usize| json!({"type":kind,"sessionId":id,"cwd":root,"timestamp":time(second),"message":{"stop_reason":"end_turn","content":content}});
+            let mut data = vec![row("user", json!(format!("question {i}")), 1), row("assistant", json!("answer"), 2)];
+            if i == 29 {
+                // Claude writes the pictures of a first message before the row that names the session.
+                data.insert(0, json!({"type":"queue-operation","content":"x".repeat(300 * 1024)}));
+            }
+            data.push(json!({"type":"custom-title","sessionId":id,"timestamp":"2026-12-31T00:00:00.000Z"}));
+            fs::write(project.join(format!("{id}.jsonl")), data.iter().map(Value::to_string).collect::<Vec<_>>().join("\n")).unwrap();
+        }
+        let items = scan_dirs(&root.join("sessions"), &root.join("projects"), &[root.clone()], vec![], || false);
+        let titles: Vec<_> = items.iter().map(|item| item.title().unwrap()).collect();
+        assert_eq!(titles, (0..RECENT + 6).rev().map(|i| format!("question {i}")).collect::<Vec<_>>());
+        let last = chrono::DateTime::<chrono::Utc>::from(items[0].time).to_rfc3339();
+        assert_eq!(last, "2026-12-30T10:00:02+00:00");
+        assert_eq!(items.iter().filter(|item| matches!(item.state, LogState::Indexed(_))).count(), 6, "only the recent ones keep their messages");
     }
 
     #[test]
@@ -448,7 +477,7 @@ mod tests {
         let items = scan_dirs(&codex, &claude, &roots, vec![], || false);
         assert_eq!(items.len(), 2);
         for s in &items {
-            let (q, r) = s.turns.front().unwrap();
+            let LogTurn { question: q, answer: r, .. } = s.turns.front().unwrap();
             assert_eq!(
                 (q.as_str(), r.as_str()),
                 match s.provider {
@@ -599,6 +628,7 @@ impl Shared {
             let (root, current, turns, state) = read_chat(provider, &old.path, roots, size)?;
             return (id == current).then(|| {
                 Arc::new(Snapshot {
+                    time: last_message(&old.path, size).unwrap_or(modified),
                     provider,
                     root,
                     path: old.path.clone(),
@@ -625,6 +655,7 @@ impl Shared {
             let (root, current, turns, state) = read_chat(provider, &path, roots, size)?;
             (current == id).then(|| {
                 Arc::new(Snapshot {
+                    time: last_message(&path, size).unwrap_or(modified),
                     root,
                     id: current,
                     turns,
@@ -669,7 +700,7 @@ impl Session {
             icon: if current && color.is_none() { "check" } else { icon },
             color,
             provider: Some(self.provider),
-            time: self.shared.as_ref().and_then(|link| link.last.as_ref()).map(|log| log.modified),
+            time: self.shared.as_ref().and_then(|link| link.last.as_ref()).map(|log| log.time),
             group: Some("Open"),
             current,
         }
@@ -702,7 +733,7 @@ impl Session {
                 .turns
                 .iter()
                 .zip(&item.turns)
-                .all(|(t, (q, a))| t.complete && t.question.as_str() == q && t.finished.as_deref() == Some(a.as_str()));
+                .all(|(t, log)| t.complete && t.question.as_str() == log.question && t.finished.as_deref() == Some(log.answer.as_str()));
         if !same && shared.last.as_ref().is_none_or(|old| old.turns != item.turns) {
             let interrupted = if self.turns.last().is_some_and(|t| !t.complete) {
                 self.turns.pop()
@@ -712,10 +743,11 @@ impl Session {
             self.turns = item
                 .turns
                 .iter()
-                .map(|(q, a)| {
+                .map(|log| {
                     let mut t = Turn {
-                        question: q.clone().into(),
-                        answer: a.clone(),
+                        question: log.question.clone().into(),
+                        sending: message::Sending::of_log(item.provider, &log.question, &log.images),
+                        answer: log.answer.clone(),
                         ..Default::default()
                     };
                     t.finish(true);

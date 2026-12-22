@@ -107,6 +107,7 @@ pub(crate) mod extension_host_restart;
 mod extension_locks;
 mod user_data_profile;
 mod profiles_editor_view;
+mod project_mark;
 pub(crate) mod project_tabs;
 mod database_page;
 mod database_project;
@@ -1410,6 +1411,7 @@ impl Workbench {
             }
             let _ = entity.update(cx, |workbench, cx| {
                 workbench.user_activity(cx);
+                crate::splash::close(cx);
                 if event.is_held && workbench.ozma_repeats_answer(&event.keystroke, window) {
                     workbench.cancel_keybinding_repeat();
                     cx.stop_propagation();

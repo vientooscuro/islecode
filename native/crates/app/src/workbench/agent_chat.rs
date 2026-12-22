@@ -36,6 +36,8 @@ mod drop;
 mod history;
 mod import;
 mod media;
+mod message;
+mod message_view;
 mod project;
 mod provider_log;
 mod query_view;
@@ -66,7 +68,9 @@ fn provider_name(provider: Provider) -> &'static str {
 
 #[derive(Default)]
 struct Turn {
+    /// The whole text the provider got.
     question: SharedString,
+    sending: message::Sending,
     answer: String,
     finished: Option<SharedString>,
     complete: bool,
@@ -199,6 +203,7 @@ struct Attachment {
     text: SharedString,
     /// The parts of a query, shown instead of the plain text.
     query: Vec<query_view::Block>,
+    image: Option<agent_runtime::ImageAttachment>,
 }
 
 pub(super) struct ReviewGuard {
@@ -343,26 +348,6 @@ impl Session {
         self.context_roots.sort_unstable();
         self.context_roots.dedup();
     }
-    fn question(&self) -> Result<String, String> {
-        if self.input.value.trim().is_empty() {
-            return Err("Type a message before sending.".into());
-        }
-        let mut text = self.input.value.trim_end().to_owned();
-        for attachment in &self.attachments {
-            text.push_str("\n\n");
-            text.push_str(match attachment.path {
-                Some(PathKind::File) => "Attached file",
-                Some(PathKind::Folder) => "Attached folder",
-                None => &attachment.label,
-            });
-            text.push_str(if attachment.path.is_some() { ": " } else { "\n" });
-            text.push_str(&attachment.text);
-        }
-        if text.len() > LIMIT {
-            return Err("Shorten the message or remove context to fit 64 KiB.".into());
-        }
-        Ok(text)
-    }
     fn prompt(&self, question: &str) -> String {
         if self.shared.is_some() || self.remote.is_some() {
             return question.to_owned();
@@ -448,6 +433,7 @@ pub(super) struct AgentChat {
     approved: std::collections::HashMap<String, serde_json::Value>,
     pub(super) start: start::Start,
     pub(super) browser: browse::Browser,
+    thumbnails: message::Thumbnails,
     /// The newest card, whose header stays in view until the user scrolls.
     reveal: std::rc::Rc<std::cell::Cell<Option<u64>>>,
     #[cfg(test)]
@@ -480,6 +466,7 @@ impl AgentChat {
             approved: Default::default(),
             start: start::Start::new(cx),
             browser: browse::Browser::new(cx),
+            thumbnails: Default::default(),
             reveal: Default::default(),
             #[cfg(test)]
             drawn: Default::default(),
@@ -800,7 +787,7 @@ impl Workbench {
             cx.notify();
             return;
         }
-        let question = match session.question() {
+        let (question, sending) = match session.compose() {
             Ok(s) => s,
             Err(e) => {
                 self.agent_chat.active_mut().notice = Some(e);
@@ -923,6 +910,7 @@ impl Workbench {
         }
         session.turns.push(Turn {
             question: question.into(),
+            sending,
             model: session.model.clone(),
             ..Default::default()
         });

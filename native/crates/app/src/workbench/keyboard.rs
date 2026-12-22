@@ -285,6 +285,10 @@ impl Workbench {
         if !can_repeat {
             self.cancel_keybinding_repeat();
         }
+        if self.branch_folder_key(keystroke, window, cx) {
+            cx.stop_propagation();
+            return;
+        }
         let private = self.keys_are_private(window);
         if private {
             // Nothing that began before the password had the focus takes its keys.

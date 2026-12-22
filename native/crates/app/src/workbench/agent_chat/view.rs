@@ -5,7 +5,7 @@ use gpui::{AnyElement, Div, FontWeight, MouseButton, Role, Stateful, list};
 pub(super) const DETAIL: &str = "isle-agent-detail";
 /// The height of every control in the header and of every chip.
 pub(super) const CONTROL: f32 = 24.;
-const ROW_PADDING: f32 = 8.;
+const ROW_PADDING: f32 = 10.;
 const MAX_INLINE: usize = 16 * 1024;
 
 impl Workbench {
@@ -36,7 +36,7 @@ impl Workbench {
     }
 
     /// The icon of a dropped file or folder, the file icon theme's for a file.
-    fn agent_path_icon(&self, name: &str, kind: PathKind, foreground: gpui::Rgba) -> Div {
+    pub(super) fn agent_path_icon(&self, name: &str, kind: PathKind, foreground: gpui::Rgba) -> Div {
         let themed = self.file_icons.as_ref().filter(|_| kind == PathKind::File).and_then(|icons| {
             let path = Path::new(name);
             icons.file_icon(path, self.languages.language_of(path, ""), self.theme.kind, 13., 22., foreground)
@@ -45,7 +45,7 @@ impl Workbench {
     }
 
     /// The icon of attached text, by the label its source gave it.
-    fn agent_context_icon(&self, label: &str, foreground: gpui::Rgba) -> Div {
+    pub(super) fn agent_context_icon(&self, label: &str, foreground: gpui::Rgba) -> Div {
         let (kind, name) = label.split_once(" · ").unwrap_or((label, ""));
         let icon = match kind {
             "Editor" | "File" => return self.agent_path_icon(name, PathKind::File, foreground),
@@ -261,7 +261,7 @@ impl Workbench {
         header
     }
 
-    fn agent_row(&self, index: usize, window: &Window, cx: &mut Context<Self>) -> AnyElement {
+    fn agent_row(&self, index: usize, window: &mut Window, cx: &mut Context<Self>) -> AnyElement {
         let session = self.agent_chat.active();
         let Some(turn) = session.turns.get(index) else {
             return div().into_any_element();
@@ -272,43 +272,17 @@ impl Workbench {
         let accent = self.foreground_or("textLink.foreground");
         let hover = self.color("toolbar.hoverBackground");
         let name = provider_name(session.provider);
-        let question = turn.question.clone();
-        let mut prompt = div().rounded(px(7.)).px_2().py_1().bg(self.color("input.background"));
-        if question.len() > 1024 || question.lines().take(7).count() > 6 {
-            let summary = question.lines().take(3).collect::<Vec<_>>().join("\n");
-            prompt = prompt
-                .child(format!("{}…", &summary[..summary.floor_char_boundary(512.min(summary.len()))]))
-                .child(
-                    div()
-                        .id(("agent-question", index))
-                        .text_color(accent)
-                        .cursor_pointer()
-                        .text_size(px(12.))
-                        .child("Show Full Message")
-                        .on_click(cx.listener(move |wb, _, _, cx| {
-                            wb.agent_chat.active_mut().detail = Some(Attachment {
-                                label: "Your Message".into(),
-                                text: question.clone(),
-                                ..Default::default()
-                            });
-                            cx.notify();
-                        })),
-                );
-        } else {
-            prompt = prompt.child(question);
-        }
+        let prompt = self.agent_prompt(index, turn, window, cx);
         let mut heading = div()
             .flex()
             .items_center()
             .gap_2()
+            .pt(px(ROW_PADDING))
             .text_size(px(12.))
             .text_color(muted)
             .child(div().text_color(accent).font_weight(FontWeight::SEMIBOLD).child(name));
         if let Some(model) = &turn.model {
             heading = heading.child(div().min_w_0().truncate().child(model.clone()));
-        }
-        if let Some((input, output)) = turn.usage {
-            heading = heading.child(div().truncate().child(format!("{input} in · {output} out")));
         }
         if !turn.actions.is_empty() {
             heading = heading.child(
@@ -344,9 +318,11 @@ impl Workbench {
             );
         }
         let answer = turn.finished.clone().unwrap_or_else(|| SharedString::from(turn.answer.clone()));
+        // What can be done with the answer stands under it, where the reader is when it ends.
+        let mut footer = div().flex().items_center().gap_1().text_size(px(11.)).text_color(muted);
         if !answer.is_empty() {
             let text = answer.clone();
-            heading = heading.child(
+            footer = footer.child(
                 div()
                     .id(("open-agent-answer", index))
                     .debug_selector(move || format!("agents-answer-{index}"))
@@ -365,7 +341,7 @@ impl Workbench {
                     })),
             );
             let copy = answer.clone();
-            heading = heading.child(
+            footer = footer.child(
                 div()
                     .id(("copy-answer", index))
                     .role(Role::Button)
@@ -375,6 +351,9 @@ impl Workbench {
                     .child(self.icon("copy", 20., 13., muted))
                     .on_click(cx.listener(move |_, _, _, cx| cx.write_to_clipboard(gpui::ClipboardItem::new_string(copy.to_string())))),
             );
+            if let Some((input, output)) = turn.usage {
+                footer = footer.child(div().ml_1().min_w_0().truncate().child(format!("{input} in · {output} out")));
+            }
         }
         let mut row = div().w_full().min_w_0().px_3().py(px(ROW_PADDING)).flex().flex_col().gap_1().child(prompt).child(heading);
         // The cards follow the prompt and the heading.
@@ -421,7 +400,10 @@ impl Workbench {
             };
             row = row.child(div().child(preview));
         } else if !answer.is_empty() {
-            row = row.child(div().child(answer));
+            row = row.child(div().child(answer.clone()));
+        }
+        if !answer.is_empty() {
+            row = row.child(footer);
         }
         if let Some(checkpoint) = turn.checkpoint.as_ref().filter(|_| turn.finished.is_some()) {
             let (shown, restored) = (checkpoint.clone(), checkpoint.clone());
@@ -481,7 +463,7 @@ impl Workbench {
             .child(self.list_scroll_layer(ListId::AgentChat, cx))
     }
 
-    pub(super) fn agent_detail(&self, title: String, text: SharedString, query: &[super::query_view::Block], window: &Window, cx: &mut Context<Self>) -> Div {
+    pub(super) fn agent_detail(&self, title: String, text: SharedString, query: &[super::query_view::Block], image: Option<agent_runtime::ImageAttachment>, window: &Window, cx: &mut Context<Self>) -> Div {
         self.text_selection.begin(DETAIL);
         let content = if query.is_empty() {
             let content = gpui::StyledText::new(text.clone());
@@ -490,16 +472,9 @@ impl Workbench {
         } else {
             self.agent_query_blocks(DETAIL, query, window)
         };
-        let preview = self
-            .agent_chat
-            .active()
-            .attachments
-            .iter()
-            .find(|item| item.label == title && item.text.as_ptr() == text.as_ptr())
-            .and_then(|item| item.image.clone());
         let body = div()
             .id("agents-detail-body")
-            .children(preview.map(|image| gpui::img(image).w_full().h(px(220.))))
+            .children(image.map(|image| gpui::img(image).w_full().h(px(360.)).object_fit(gpui::ObjectFit::ScaleDown)))
             .px_3()
             .py_1()
             .text_size(px(12.))
@@ -551,7 +526,7 @@ impl Workbench {
             .min_h_0()
             .flex()
             .flex_col()
-            .child(self.agent_detail(format!("Approval Required · {}", permission.title), permission.detail.clone(), &[], window, cx))
+            .child(self.agent_detail(format!("Approval Required · {}", permission.title), permission.detail.clone(), &[], None, window, cx))
             .child(buttons)
     }
 
@@ -651,6 +626,7 @@ impl Workbench {
                                         s.detail = Some(Attachment {
                                             label: item.label.clone(),
                                             text: item.text.clone(),
+                                            image: item.image.clone(),
                                             ..Default::default()
                                         });
                                     }
@@ -879,7 +855,7 @@ impl Workbench {
         }
         if let Some(detail) = &session.detail {
             let text = detail.text.clone();
-            return panel.child(self.agent_detail(detail.label.clone(), text.clone(), &detail.query, window, cx)).child(
+            return panel.child(self.agent_detail(detail.label.clone(), text.clone(), &detail.query, detail.image.clone(), window, cx)).child(
                 div()
                     .flex()
                     .flex_none()

@@ -1439,6 +1439,9 @@ impl Workbench {
     }
 
     fn choose_git_filter(&mut self, chip: Chip, window: &mut Window, cx: &mut Context<Self>) {
+        if self.close_popover_of(LOG_BAR, chip.name(), window, cx) {
+            return;
+        }
         let mut choices: Vec<(Item, Choice)> = Vec::new();
         // Where a section starts, by the number of choices before it.
         let mut sections: Vec<(usize, &str)> = Vec::new();
