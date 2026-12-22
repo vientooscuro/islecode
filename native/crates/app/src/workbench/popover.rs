@@ -240,7 +240,7 @@ impl Workbench {
             .aria_label(input.title.clone().or_else(|| input.placeholder.clone()).unwrap_or_default())
             .children(self.popover_title(input, cx))
             .child(self.popover_field(input, look, window, cx))
-            .children(input.message().map(|message| div().px(px(2.)).pb(px(5.)).text_size(px(12.)).when(input.severity == Severity::Ignore, |line| line.text_color(muted)).child(self.quick_input_message(input, message))))
+            .children(input.message().map(|message| div().text_size(px(12.)).when(input.severity == Severity::Ignore, |line| line.text_color(muted)).child(self.quick_input_message(input, message))))
             .child(self.quick_input_progress(input))
             .children(list)
             .into_any_element()

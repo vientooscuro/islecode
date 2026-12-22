@@ -506,3 +506,65 @@ fn the_quick_input_is_opaque_where_its_backdrop_is_not_blurred(cx: &mut TestAppC
         assert!(surface.a == 1. && painted, "{surface:?}");
     });
 }
+
+/// The Islands header is one row: the check-all box over the rows' boxes, the field and the buttons of one height on one
+/// line, and the count as far from the field's top and bottom as from its end. A title, a description, a message and
+/// more buttons leave the row as it is.
+#[gpui::test]
+fn the_islands_picker_header_is_one_aligned_row(cx: &mut TestAppContext) {
+    use crate::main_thread_quick_open::Owner;
+    use crate::quick_input::{Button, Entry, Item, Kind, QuickInput, Severity};
+    use crate::workbench::islands::tests::{Folder, set, shown, window};
+
+    let folder = Folder::new("picker-header");
+    let (workbench, cx) = window(&folder, "islands", cx);
+    let button = |handle, location| Button { handle, codicon: Some("gear".into()), icon_path: None, tooltip: None, toggle: None, location: Some(location), always_visible: false };
+    let pick = |change: &dyn Fn(&mut QuickInput), cx: &mut gpui::VisualTestContext| {
+        workbench.update_in(cx, |workbench, window, cx| {
+            let mut pick = QuickInput::new(0, Kind::QuickPick);
+            pick.can_select_many = true;
+            change(&mut pick);
+            let id = workbench.quick_inputs.add(pick, Owner::Session(1));
+            workbench.show_quick_input(id, window, cx);
+            workbench.quick_inputs.get_mut(id).unwrap().set_items((0..3).map(|handle| Entry::Item(Item { handle, label: format!("item {handle}"), ..Item::default() })).collect());
+            cx.notify();
+        });
+        cx.run_until_parked();
+    };
+    let bounds = |selector: &str, cx: &mut gpui::VisualTestContext| shown(cx, selector).unwrap_or_else(|| panic!("{selector} shows"));
+
+    let plain = |_: &mut QuickInput| {};
+    let full = |pick: &mut QuickInput| {
+        pick.title = Some("Remove".into());
+        (pick.step, pick.total_steps) = (Some(1), Some(2));
+        pick.description = Some("What to remove".into());
+        pick.validation_message = Some("Pick one".into());
+        pick.severity = Severity::Error;
+        pick.custom_label = Some("Others".into());
+        pick.buttons = vec![button(-1, 1), button(1, 1), button(2, 2), button(3, 3)];
+    };
+    for (name, change) in [("plain", &plain as &dyn Fn(&mut QuickInput)), ("full", &full)] {
+        pick(change, cx);
+        let [header, check, field, count, ok] = ["quick-input-header", "quick-input-check-all", "quick-input-field", "quick-input-count", "quick-input-ok"].map(|selector| bounds(selector, cx));
+        let row = bounds("quick-input-row-check-0", cx);
+        assert_eq!((check.left(), check.size), (row.left(), row.size), "{name}: check all is over the rows' boxes");
+        assert_eq!((field.size.height, ok.size.height), (px(30.), px(30.)), "{name}");
+        assert_eq!([check, count, ok].map(|part| part.center().y), [field.center().y; 3], "{name}: one line");
+        assert_eq!(field.left() - check.right(), px(8.), "{name}");
+        let last = if name == "full" { bounds("quick-input-custom", cx) } else { ok };
+        assert_eq!((last.size.height, last.center().y), (ok.size.height, ok.center().y), "{name}");
+        assert_eq!([check.left() - header.left(), field.top() - header.top(), header.right() - last.right()], [px(10.); 3], "{name}: equal outer padding");
+        if name == "plain" {
+            assert_eq!(ok.left() - field.right(), px(8.));
+            // Inside the field's 1px border.
+            assert_eq!([count.top() - field.top(), field.bottom() - count.bottom(), field.right() - count.right()], [px(5.); 3]);
+        } else {
+            assert_eq!(last.left() - ok.right(), px(8.));
+        }
+    }
+
+    set(&workbench, "rscode.design", serde_json::json!("classic"), cx);
+    pick(&plain, cx);
+    let [field, ok] = ["quick-input-field", "quick-input-ok"].map(|selector| bounds(selector, cx));
+    assert_eq!((field.size.height, ok.size.height, ok.left() - field.right()), (px(25.), px(26.), px(6.)), "upstream's header");
+}
