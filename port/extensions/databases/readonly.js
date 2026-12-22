@@ -7,14 +7,38 @@ const reads = new Set(['select', 'with', 'values', 'table', 'show', 'describe', 
 const writes = new Set(['insert', 'update', 'delete', 'replace', 'merge', 'create', 'execute', 'declare', 'refresh', 'for']);
 const locks = new Set(['update', 'share', 'no', 'key']);
 const explainOptions = new Set(['analyze', 'analyse', 'verbose', 'costs', 'settings', 'generic_plan', 'buffers', 'wal', 'timing', 'summary', 'memory', 'serialize', 'format']);
-// Functions with effects that a read-only transaction does not stop, or that read server files.
-const functions = new Set(['dblink', 'dblink_exec', 'dblink_open', 'dblink_connect', 'dblink_connect_u', 'dblink_send_query',
-	'lo_import', 'lo_export', 'lo_unlink', 'pg_read_file', 'pg_read_binary_file', 'pg_terminate_backend', 'pg_cancel_backend',
-	'pg_reload_conf', 'set_config', 'load_file', 'load_extension']);
+// Functions with effects that a read-only transaction does not stop: they end or signal sessions,
+// reach other servers, run SQL from a string, read server files, take locks or stall the server.
+// PostgreSQL has too many to name, so whole families are refused with a short list of exceptions.
+const families = /^(pg_|lo_|dblink|heap_force_|crosstab)|_to_xml|xmlschema/;
+const harmless = /^pg_(size_(pretty|bytes)|(total_relation|relation|table|indexes|database|tablespace|column)_size|typeof|encoding_to_char|char_to_encoding|client_encoding|get_userbyid|(table|type|function)_is_visible|get_(\w*def|expr|serial_sequence|function_(identity_)?arguments|function_result|keywords)|backend_pid|postmaster_start_time|conf_load_time|is_in_recovery|collation_for|has_role|options_to_table|partition_(tree|root|ancestors)|describe_object|identify_object|input_is_valid|my_temp_schema|trigger_depth)$/;
+const functions = {
+	postgres: new Set(['set_config', 'setval', 'nextval', 'loread', 'lowrite', 'ts_stat', 'ts_rewrite', 'connectby', 'xpath_table',
+		'brin_summarize_new_values', 'brin_summarize_range', 'brin_desummarize_range', 'gin_clean_pending_list']),
+	mysql: new Set(['sleep', 'benchmark', 'get_lock', 'release_lock', 'release_all_locks', 'load_file', 'nextval', 'setval',
+		'master_pos_wait', 'source_pos_wait', 'master_gtid_wait', 'wait_for_executed_gtid_set', 'wait_until_sql_thread_after_gtids']),
+	sqlite: new Set(['load_extension', 'readfile', 'writefile', 'edit', 'fts3_tokenizer']),
+};
+const mysqlFamilies = /^(sys_|spider_|group_replication_|audit_log_|keyring_|service_|version_tokens_|asynchronous_connection_failover_)/;
+
+function harmful(name, engine) {
+	if (engine === 'postgres') return functions.postgres.has(name) || (families.test(name) && !harmless.test(name));
+	if (engine === 'sqlite') return functions.sqlite.has(name);
+	// MySQL matches function names with a collation that ignores accents and letter variants.
+	const plain = name.normalize('NFKD').replace(/\p{M}/gu, '');
+	return functions.mysql.has(plain) || mysqlFamilies.test(plain);
+}
 
 const space = /[ \t\n\r\f\v]+/y;
 const word = /[A-Za-z_\u0080-\uffff][A-Za-z0-9_$\u0080-\uffff]*/y;
-const number = /[0-9][A-Za-z0-9_.]*/y;
+// A numeric literal as PostgreSQL and SQLite end it. What may follow it differs by version,
+// so anything that runs on from it is refused.
+const number = /0[xX]_?[0-9a-fA-F]+(_[0-9a-fA-F]+)*|0[bB]_?[01]+(_[01]+)*|0[oO]_?[0-7]+(_[0-7]+)*|[0-9]+(_[0-9]+)*(\.([0-9]+(_[0-9]+)*)?)?([eE][+-]?[0-9]+)?/y;
+// MySQL: digits can start a name, but a decimal or an exponent ends the literal by itself.
+const run = /[A-Za-z0-9_$\u0080-\uffff]+/y;
+const exponent = /[0-9]+[eE][+-]?[0-9]+/y;
+const fraction = /[0-9]*\.[0-9]*([eE][+-]?[0-9]+)?/y;
+const identifier = /[A-Za-z0-9_$\u0080-\uffff]/;
 const dollar = /\$(?:[A-Za-z_\u0080-\uffff][A-Za-z0-9_\u0080-\uffff]*)?\$/y;
 
 function match(pattern, text, at) {
@@ -40,16 +64,40 @@ function tokenize(text, engine) {
 		}
 		unfinished();
 	};
-	const push = (type, value) => tokens.push({ type, value });
+	const push = (type, value, escaped) => tokens.push({ type, value, escaped });
+	const ends = (at, pattern) => {
+		if (pattern.test(text[at] ?? '')) refuse('A number runs into a word. Separate them with a space.');
+	};
+	// The token a numeric literal or a digit-leading name makes, and its end.
+	const numeric = () => {
+		if (!mysql) {
+			const end = i + match(number, text, i).length;
+			// PostgreSQL allows a dollar quote right after a number.
+			ends(end, pg ? /[A-Za-z0-9_\u0080-\uffff]/ : identifier);
+			return push('number'), end;
+		}
+		// ".5" is a number, while the dot in "t.5a" separates two names.
+		const literal = match(fraction, text, i) ?? match(exponent, text, i);
+		const name = match(run, text, i);
+		if (literal && (literal.includes('.') ? /^[0-9]*$/.test(name ?? '') : true)) {
+			ends(i + literal.length, identifier);
+			return push('number'), i + literal.length;
+		}
+		if (/^([0-9]+|0x[0-9a-fA-F]+|0b[01]+)$/.test(name)) push('number');
+		else push('word', name.toLowerCase());
+		return i + name.length;
+	};
 	while (i < text.length) {
 		const c = text[i];
 		let found;
 		if ((found = match(space, text, i))) i += found.length;
+		// SQLite skips a byte order mark, the others read it as part of a name.
+		else if (sqlite && c === '\ufeff') i++;
 		// MySQL reads two dashes as a comment only before a space or a control character.
-		else if ((c === '-' && text[i + 1] === '-' && (!mysql || !(text[i + 2] > ' '))) || (mysql && c === '#')) {
+		else if ((c === '-' && text[i + 1] === '-' && (!mysql || !(text[i + 2] > ' ') || text[i + 2] === '\x7f')) || (mysql && c === '#')) {
 			while (i < text.length && text[i] !== '\n' && !(pg && text[i] === '\r')) i++;
 		} else if (c === '/' && text[i + 1] === '*') {
-			if (mysql && (text[i + 2] === '!' || (text[i + 2] === 'M' && text[i + 3] === '!'))) refuse('Executable comments are not allowed.');
+			if (mysql && (text[i + 2] === '!' || ((text[i + 2] === 'M' || text[i + 2] === 'm') && text[i + 3] === '!'))) refuse('Executable comments are not allowed.');
 			let depth = 1;
 			for (i += 2; depth; i++) {
 				if (i >= text.length) unfinished();
@@ -57,6 +105,8 @@ function tokenize(text, engine) {
 				else if (pg && text[i] === '/' && text[i + 1] === '*') depth++, i++;
 			}
 		} else if (c === '\'' || c === '"' || (c === '`' && (mysql || sqlite))) {
+			// PostgreSQL continues an E'' string, escapes included, in the next literal.
+			if (c === '\'' && tokens.at(-1)?.escaped) refuse('Join the string literals into one.');
 			const end = quoted(i, c, mysql && c !== '`');
 			push('quoted', c === '\'' ? undefined : text.slice(i + 1, end - 1).toLowerCase());
 			i = end;
@@ -70,16 +120,19 @@ function tokenize(text, engine) {
 			if (end < 0) unfinished();
 			push('quoted');
 			i = end + found.length;
+		} else if ((c >= '0' && c <= '9') || (mysql && c === '.' && text[i + 1] >= '0' && text[i + 1] <= '9' && !identifier.test(text[i - 1] ?? '') && text[i - 1] !== '`')) {
+			i = numeric();
 		} else if ((found = match(word, text, i))) {
 			i += found.length;
 			if (pg && (found === 'e' || found === 'E') && text[i] === '\'') {
 				i = quoted(i, '\'', true);
-				push('quoted');
+				push('quoted', undefined, true);
+			} else if (pg && (found === 'u' || found === 'U') && text[i] === '&' && (text[i + 1] === '\'' || text[i + 1] === '"')) {
+				refuse('Unicode escape literals and names are not allowed.');
 			} else push('word', found.toLowerCase());
-		} else if ((found = match(number, text, i))) {
-			push('number');
-			i += found.length;
 		} else {
+			// SQLite's $name(...) variables swallow quotes. A query has no values to bind anyway.
+			if (sqlite && '$@:#'.includes(c)) refuse('Parameters are not allowed.');
 			push('punct', c);
 			i++;
 		}
@@ -147,9 +200,14 @@ function checkStatement(text, engine) {
 	if (first.value === 'explain' || first.value === 'describe' || first.value === 'desc') checkExplain(tokens, at + 1, engine);
 	tokens.forEach((token, i) => {
 		const { type, value } = token, previous = tokens[i - 1], next = tokens[i + 1];
-		if (punct(next, '(') && functions.has(value)) refuse('The function ' + value + ' is not allowed.');
+		if (punct(next, '(') && value && harmful(value, engine)) refuse('The function ' + value + ' is not allowed.');
 		if (type !== 'word') return;
-		if (value === 'into') refuse('SELECT INTO is not allowed.');
+		// MySQL can put a result into session variables, which changes nothing stored.
+		if (value === 'outfile' || value === 'dumpfile' || (value === 'into' && !((engine === 'mysql' || engine === 'mariadb') && punct(next, '@')))) {
+			refuse('SELECT INTO is not allowed.');
+		}
+		// MariaDB advances a sequence.
+		if (value === 'next' && next?.value === 'value' && tokens[i + 2]?.value === 'for') refuse('Sequences cannot be advanced.');
 		if ((value === 'for' && locks.has(next?.value)) || (value === 'lock' && next?.value === 'in')) refuse('Row locks are not allowed.');
 		// A write inside or after a WITH list. replace() and insert() are also string functions.
 		if ((value === 'insert' || value === 'update' || value === 'delete' || value === 'replace' || value === 'merge')

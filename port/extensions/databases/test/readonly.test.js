@@ -75,6 +75,71 @@ test('comment and quoting differences between engines cannot hide a statement', 
 	refused("select load_file('/etc/passwd')", ['mysql']);
 });
 
+test('a numeric literal cannot hide the word that follows it', () => {
+	for (const text of [
+		"select 1.0into outfile '/tmp/x'", "select 1.into dumpfile '/tmp/x'", "select .5into outfile '/tmp/x'",
+		"select 1e1into outfile '/tmp/x'", 'select 1.0into copy_of_t', 'select (.5into)', "select * from t outfile '/tmp/x'",
+	]) refused(text);
+	refused('select 1into copy_of_t', ['postgres', 'sqlite']);
+	refused('select 0x1for update', ['postgres', 'sqlite']);
+	refused("select 1_0e'x'", ['postgres', 'sqlite']);
+	allowed('select 1.5, .5, 1e5, 1.e-3, 0x1F, 10 from t where a in (.5, 2)');
+	allowed('select 1abc, t.2fa, 0x1g, 1_000 from t', ['mysql', 'mariadb']);
+	allowed('select 1_000, 0b10', ['postgres']);
+	allowed('select 1$$; delete$$', ['postgres']);
+	allowed('select @total := 1, sum(a) into @sum from t', ['mysql', 'mariadb']);
+	allowed('explain analyze select 1', ['postgres', 'mysql']);
+});
+
+test('PostgreSQL literals that change how text is read are refused', () => {
+	for (const text of [
+		'select U&"pg_read_fil\\0065"(\'x\')', 'select u&\'d\\0061ta\'', 'select U&"a" from t',
+		// An E'' string continues with its escapes on the next line.
+		"select E'a'\n'\\'', pg_read_file('x') --'", "select e'a' -- c\n'b'",
+	]) refused(text, ['postgres']);
+	allowed("select u & 'x', 'a'\n'b', E'a\\'b', x'1F', N'a' from t", ['postgres']);
+});
+
+test('other tokenizer differences cannot hide a function call', () => {
+	refused("select 1 --\x7f'\n, sleep(9) -- '", ['mysql', 'mariadb']);
+	refused("select $a('), load_extension(1) --'", ['sqlite']);
+	refused('select :a, @b, #c', ['sqlite']);
+	refused('with a as (select 1)\ufeffdelete from t', ['sqlite']);
+	refused('select /*m! 1 */ 1', ['mysql', 'mariadb']);
+	allowed('select /*+ MAX_EXECUTION_TIME(100) */ a from t', ['mysql']);
+	allowed("select _utf8mb4'a;b', N'c\\'d', a$$ from t", ['mysql', 'mariadb']);
+});
+
+test('PostgreSQL functions are refused by family, however the call is written', () => {
+	for (const name of ['pg_read_file', 'pg_ls_dir', 'pg_ls_waldir', 'pg_stat_file', 'pg_logical_emit_message', 'pg_replication_origin_create',
+		'pg_create_restore_point', 'pg_drop_replication_slot', 'pg_switch_wal', 'pg_promote', 'pg_rotate_logfile', 'pg_advisory_lock',
+		'pg_try_advisory_lock', 'pg_notify', 'pg_sleep', 'pg_sleep_for', 'pg_file_write', 'pg_stat_reset', 'lo_create', 'lo_put', 'lowrite',
+		'dblink', 'dblink_exec', 'query_to_xml', 'query_to_xmlschema', 'query_to_xml_and_xmlschema', 'cursor_to_xml', 'table_to_xml',
+		'schema_to_xml_and_xmlschema', 'database_to_xmlschema', 'nextval', 'setval', 'set_config', 'ts_stat', 'crosstab', 'heap_force_kill']) {
+		for (const call of [name + '(1)', 'pg_catalog.' + name + '(1)', name + ' /* x */ (1)', '"' + name + '"(1)', 'public . "' + name + '"\n-- x\n(1)']) {
+			refused('select ' + call, ['postgres']);
+		}
+	}
+	allowed("select pg_size_pretty(pg_total_relation_size('t')), pg_relation_size('t'), pg_table_size('t'), pg_indexes_size('t')", ['postgres']);
+	allowed("select pg_database_size('d'), pg_get_viewdef('v'), pg_get_constraintdef(1), pg_typeof(1), pg_column_size(a) from t", ['postgres']);
+	allowed("select pg_encoding_to_char(6), pg_get_userbyid(10), pg_table_is_visible(1), to_char(now(), 'x'), xmlforest(1)", ['postgres']);
+	allowed('select * from pg_tables where tablename in (select relname from pg_class)', ['postgres']);
+});
+
+test('MySQL, MariaDB and SQLite functions with effects are refused', () => {
+	for (const call of ['sleep(1)', 'BENCHMARK (9, md5(1))', "get_lock('a', 1)", "release_lock('a')", 'release_all_locks()', "load_file('x')",
+		"sys_exec('x')", "sys_eval('x')", "master_pos_wait('x', 4)", "source_pos_wait('x', 4)", "`sleep`(1)", "sys.`sys_exec` (1)",
+		'sl\u00e8ep(1)', '\u017fleep(1)', "spider_direct_sql('x')", 'nextval(s)']) {
+		refused('select ' + call, ['mysql', 'mariadb']);
+	}
+	refused('select next value for s', ['mariadb']);
+	for (const call of ['load_extension(1)', "readfile('x')", "writefile('x', 1)", "edit('x')", "fts3_tokenizer('x')", '[readfile](1)']) {
+		refused('select ' + call, ['sqlite']);
+	}
+	allowed("select sleep, benchmark from t where sleep > 1", ['mysql', 'mariadb', 'sqlite']);
+	allowed('show create table t', ['mysql', 'mariadb']);
+});
+
 test('FunQL accepts one select, with or without an argument block', () => {
 	for (const text of [
 		'select name from crm.projects', 'SELECT 1;', '{ $id int }: select name from crm.projects where id = $id',
