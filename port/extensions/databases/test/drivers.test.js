@@ -16,7 +16,7 @@ test('SQLite keeps one session, distinguishes null and bounds a result', async (
 		db.query("insert into contacts values (null), (''), ('Alice')", null, 5);
 		const [table] = db.catalog();
 		assert.equal(table.name, 'contacts');
-		assert.deepEqual(db.query(preview(table, 'sqlite'), null, 2), { columns: ['name'], rows: [[null], ['']] });
+		assert.deepEqual(db.query(preview(table, 'sqlite'), null, 2), { columns: ['name'], types: ['text'], rows: [[null], ['']] });
 	} finally {
 		db.close();
 	}

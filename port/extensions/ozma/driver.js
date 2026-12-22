@@ -48,6 +48,11 @@ function typeName(type) {
 	return item && item + '[]';
 }
 
+// A reference shown by its name is no longer a number.
+function valueTypes(columns, rows) {
+	return columns.map(({ column, index }) => rows.some(row => row.values[index].pun != null) ? undefined : typeName(column.valueType));
+}
+
 function optionColumns(columns) {
 	const names = columns.map(c => c.name);
 	const value = names.includes('value') ? 'value' : 'id';
@@ -566,12 +571,14 @@ async function connect({ host, user, database }, password = '') {
 		const { info, result } = await request('/views/' + path + '/entries', { args: {}, ...body, chunk: { limit, offset } });
 		const visible = info.columns.map((column, index) => ({ column, index, attrs: result.columnAttributes?.[index] }))
 			.filter(({ attrs }) => !render || attrs?.visible !== false);
+		const types = render && valueTypes(visible, result.rows.slice(0, limit));
 		return {
 			...(render && result.attributes?.type === 'form' ? { form: true } : {}),
 			columns: visible.map(({ column, attrs }) => {
 				const caption = render && attrs?.caption;
 				return typeof caption === 'string' && caption ? caption : column.name;
 			}),
+			...(types?.some(Boolean) && { types }),
 			rows: result.rows.slice(0, limit).map(row => visible.map(({ index }) => {
 				const cell = row.values[index];
 				return render ? cell.pun ?? cell.value ?? null : cell.value ?? null;
@@ -692,11 +699,8 @@ async function connect({ host, user, database }, password = '') {
 		const { info, result } = response;
 		const rows = result.rows.slice(0, limit);
 		return {
-			// A reference shown by its name is no longer a number.
-			columns: info.columns.map((column, i) => {
-				const type = rows.some(row => row.values[i].pun != null) ? undefined : typeName(column.valueType);
-				return type ? { name: column.name, type } : { name: column.name };
-			}),
+			columns: valueTypes(info.columns.map((column, index) => ({ column, index })), rows)
+				.map((type, i) => type ? { name: info.columns[i].name, type } : { name: info.columns[i].name }),
 			rows: rows.map(row => row.values.map(cell => cell.pun ?? cell.value ?? null)),
 		};
 	}

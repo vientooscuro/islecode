@@ -28,7 +28,7 @@ function display(result, max = limit) {
 			return text.slice(0, size) + '…';
 		}));
 	}
-	return { columns, rows, form: result.form, affected: result.affected, clipped: clipped || result.truncated || result.rows.length > rows.length };
+	return { columns, types: result.types?.slice(0, columns.length), rows, form: result.form, affected: result.affected, clipped: clipped || result.truncated || result.rows.length > rows.length };
 }
 
 // A catalog reload or another tab reading a newer revision must not silently
