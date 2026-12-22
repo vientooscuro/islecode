@@ -146,7 +146,7 @@ exports.activate = (context, vscode = require('vscode')) => {
 			for (const change of changes ?? []) {
 				if (change.level === 'breaking') {
 					const more = change.operations.length > 1 ? ` and ${change.operations.length - 1} more` : '';
-					add(path.join(folder, change.file), change.at, `${change.message.replace(/`/g, '')} Breaking ${change.direction} change in ${change.operations[0]}${more}.`, severities.warning);
+					add(path.join(folder, change.file), change.at, `${change.message.replace(/`/g, '"')} Breaking ${change.direction} change in ${change.operations[0]}${more}.`, severities.warning);
 				}
 			}
 		}
@@ -247,12 +247,19 @@ exports.activate = (context, vscode = require('vscode')) => {
 		return found;
 	}
 
+	/** The uses of every route, once known; the first ask starts the scan and redraws when it ends. */
 	function usagesOf(result) {
 		const key = result.uri.fsPath;
-		if (!usages.has(key)) {
-			usages.set(key, scan(result.bundle.operations().map(operation => operation.route), key));
+		const routes = result.bundle.operations().map(operation => operation.route);
+		let known = usages.get(key);
+		if (known?.routes !== routes.join('\n')) {
+			usages.set(key, known = { routes: routes.join('\n') });
+			known.done = scan(routes, key).then(found => {
+				known.found = found;
+				lensesChanged.fire();
+			}, error => console.error(`API Contract: ${error.stack ?? error}`));
 		}
-		return usages.get(key);
+		return known;
 	}
 
 	const lens = (line, title, command, args) => new vscode.CodeLens(new vscode.Range(line, 0, line, 0), { title, command: command ? CMD(command) : '', arguments: args });
@@ -267,27 +274,24 @@ exports.activate = (context, vscode = require('vscode')) => {
 			const title = result.changes ? `$(${result.changes.some(change => change.level === 'breaking') ? 'warning' : 'check'}) ${headline(result.changes)} · Compare API with Base` : result.note;
 			out.push(lens(0, title, result.changes ? 'compare' : undefined, [document.uri]));
 		}
+		// A quick scan is waited for, so the lenses appear complete; a slow one redraws them when it ends.
+		const uses = usagesOf(result);
+		let timer;
+		await Promise.race([uses.done, new Promise(resolve => timer = setTimeout(resolve, 1500))]);
+		clearTimeout(timer);
 		for (const operation of result.bundle.operations()) {
 			if (operation.file !== result.entry) {
 				continue;
 			}
 			const args = [document.uri, operation.route, operation.method];
 			out.push(lens(operation.at.line, '$(play) Send Request', 'sendRequest', args));
-			if (literals(operation.route)) {
-				const used = lens(operation.at.line, '', undefined);
-				delete used.command;
-				Object.assign(used, { result, args });
-				out.push(used);
+			const found = literals(operation.route) && uses.found?.get(operation.route);
+			if (found) {
+				const title = found.length ? `Used in ${found.length} ${found.length === 1 ? 'file' : 'files'}` : 'No use found';
+				out.push(lens(operation.at.line, title, found.length ? 'showUsages' : undefined, [operation.route, found]));
 			}
 		}
 		return out;
-	}
-
-	async function resolveLens(codeLens) {
-		const found = (await usagesOf(codeLens.result))?.get(codeLens.args[1]) ?? [];
-		const files = found.length;
-		codeLens.command = { title: files ? `Used in ${files} ${files === 1 ? 'file' : 'files'}` : 'No use found', command: files ? CMD('showUsages') : '', arguments: [codeLens.args[1], found] };
-		return codeLens;
 	}
 
 	async function open(uri, line) {
@@ -469,7 +473,7 @@ exports.activate = (context, vscode = require('vscode')) => {
 		vscode.commands.registerCommand(CMD('sendRequest'), sendRequest),
 		vscode.commands.registerCommand(CMD('showUsages'), showUsages),
 		vscode.workspace.registerTextDocumentContentProvider(SCHEME, { onDidChange: reportChanged.event, provideTextDocumentContent: uri => reports.get(uri.path) ?? 'Run Compare API with Base again.\n' }),
-		vscode.languages.registerCodeLensProvider(SELECTOR, { onDidChangeCodeLenses: lensesChanged.event, provideCodeLenses: codeLenses, resolveCodeLens: resolveLens }),
+		vscode.languages.registerCodeLensProvider(SELECTOR, { onDidChangeCodeLenses: lensesChanged.event, provideCodeLenses: codeLenses }),
 		vscode.languages.registerDocumentSymbolProvider(SELECTOR, { provideDocumentSymbols: symbols }, { label: 'API Contract' }),
 		vscode.languages.registerDefinitionProvider(SELECTOR, { provideDefinition: definition }),
 		vscode.languages.registerHoverProvider(SELECTOR, { provideHover: hover }),

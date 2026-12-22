@@ -98,11 +98,16 @@ test('warns at the line of a referenced file, compares, and writes a request onc
 	app.documents.push(spec);
 	activate({ subscriptions: [] }, app.vscode);
 
-	const lenses = await app.providers.lens.provideCodeLenses(spec);
-	assert.deepStrictEqual(lenses.map(lens => lens.command?.title), ['$(warning) 1 breaking · Compare API with Base', '$(play) Send Request', undefined]);
-	assert.strictEqual((await app.providers.lens.resolveCodeLens(lenses[2])).command.title, 'Used in 1 file');
+	await app.providers.lens.provideCodeLenses(spec);
+	// The uses are searched after the first answer.
+	let titles = [];
+	for (let i = 0; i < 100 && titles.length < 3; i++) {
+		await new Promise(resolve => setTimeout(resolve, 20));
+		titles = (await app.providers.lens.provideCodeLenses(spec)).map(lens => lens.command.title);
+	}
+	assert.deepStrictEqual(titles, ['$(warning) 1 breaking · Compare API with Base', '$(play) Send Request', 'Used in 1 file']);
 	const [warning] = app.diagnostics.get(path.join(root, 'schemas.yaml'));
-	assert.strictEqual(warning.message, 'Clients that send no currency now fail. Breaking request change in POST /payments.');
+	assert.strictEqual(warning.message, 'Clients that send no "currency" now fail. Breaking request change in POST /payments.');
 	assert.deepStrictEqual([warning.range.start.line, warning.severity], [2, 1]);
 
 	const target = await app.providers.definition.provideDefinition(spec, { line: 9, character: 25 });

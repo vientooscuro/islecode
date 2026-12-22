@@ -1477,6 +1477,14 @@ Decisions: checkboxes are managed manually, so ticking a nested task never casca
 
 Known limits: an ignored plan, for example under a `.claude` folder the repository ignores, is not listed; setext headings and tasks inside block quotes of fences are not read; at most eight workspace folders; changes made only in another worktree appear after Refresh or the next change here. Checks: `bun test port/extensions/plans` or `node --test` in that folder.
 
+### API Contract (`rscode.api-contract`)
+
+`port/extensions/api-contract` shows what a change of an OpenAPI 3.0 or 3.1 file (Swagger 2 too) does to its clients. An open description is compared with the merge base with the default branch: breaking changes are warnings at the line that causes them with a sentence and the direction (request or response), a CodeLens at the top counts breaking, risky and compatible ones, and Compare API with Base (`rscode.apiContract.compare`) opens them as Markdown to paste into a pull request. It also warns about an unresolved `$ref`, a repeated `operationId`, an undeclared path parameter and an example that contradicts its schema, resolves `$ref` across files of the folder (never the network), and gives each operation an outline entry, Send Request (opens or writes an `.http` request, never sends) and Used in N Files.
+
+Compared with: oasdiff (the same split by severity and by request or response; it has far more rules and runs on two files from the command line, not at the line in the editor) and Spectral (rule sets for style and correctness; only the few checks that break a generator or a reader are here, so nothing needs configuring). The YAML parser is `port/extensions/api-contract/lib/yaml.js`, a subset with positions written for this, because the repository ships no parser an extension may depend on; what it cannot read is reported and not compared.
+
+Known limits: GraphQL SDL is not read; only open files are analyzed, so a change an agent writes into a closed description shows when the file is opened; a renamed description is treated as new; `discriminator`, `not`, links and callbacks are not compared; a file over 8 MB is not read. Checks: `bun test port/extensions/api-contract`.
+
 ## Dependency Guard (built-in `rscode.dependency-guard`)
 
 `port/extensions/dependency-guard` answers one question after an agent worked: what did it add to the dependencies, and which of it deserves a look. The New Dependencies view in the Agent Workspace container (shown only when there is something) lists added direct dependencies, then major version changes, then the number of transitive packages; serious findings put a warning on the manifest line, every new line has a hover, and Copy Report gives Markdown for a pull request. It only reads: no package manager is ever run.
