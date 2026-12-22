@@ -8,6 +8,7 @@
 //! (both MIT) for team API keys.
 #![forbid(unsafe_code)]
 
+mod api_keys;
 mod client;
 mod cookies;
 mod curl;
@@ -22,6 +23,7 @@ mod srp;
 mod test_support;
 mod transport;
 
+pub use api_keys::{ApiKey, KeyRole, NewApiKey};
 pub use curl::{CurlTransport, Proxy};
 pub use error::{Error, Result};
 pub use second_factor::{CodeTarget, Delivery, Phone, SecondFactor};
