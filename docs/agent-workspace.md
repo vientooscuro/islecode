@@ -102,6 +102,8 @@ The problem: you want to work in a database or a CRM, and there is no code proje
 1. Press the plus beside the project's name and choose **New Database Project...**. Give it a name.
 2. Choose the engine and enter the address. With Remember Password the password stays in the system keychain, and the project connects by itself next time.
 
+Ozma signs in with an access token, with a Client ID and a Client Secret, or as a person with a Client ID, User Name and Password. For a person the Client Secret is optional: enter it when the client is confidential.
+
 The project is a tab like any other and shows up in the recent projects. Where the files would be, it lists the tables with their columns, the views and your saved queries. An Ozma project also lists UserViews, actions, triggers and modules. Files, in the menu of the list's title, shows the folder itself.
 
 - A click opens a table, a UserView or code in a tab of its own. A table shows up to 1,000 rows and its structure.
@@ -119,7 +121,7 @@ Every new chat has the project's databases attached, and the agent knows which t
 
 ### Limits
 
-- `.islecode/database.json` keeps the addresses and user names, never a password. If you get such a project from somebody else, IsleCode shows the address and asks before it connects for the first time.
+- `.islecode/database.json` keeps the addresses and user names, never a password or a client secret. If you get such a project from somebody else, IsleCode shows the address and asks before it connects for the first time.
 - A remembered password works only for the same address, account and project on this computer.
 - MongoDB has no saved queries, and an agent cannot change it. Rows in Ozma are changed in its UserViews.
 

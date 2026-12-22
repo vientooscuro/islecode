@@ -300,6 +300,7 @@ impl Workbench {
             self.language_servers = Default::default();
             self.cancel_definition_fallback();
             self.revoke_ozma_trust();
+            self.revoke_database_trust();
             self.close_selection_history(cx);
             self.revoke_commit_trust(cx);
             self.stop_rscode_components();

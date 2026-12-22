@@ -31,6 +31,7 @@ mod tabs;
 mod transaction;
 mod widgets;
 use edit::Calendar;
+pub(super) use edit::source::Source;
 use links::Step;
 use navigation::Route;
 use pages::{PageQuery, PageRequest, Search};

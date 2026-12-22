@@ -171,6 +171,9 @@ impl Workbench {
         }
         // A restored webview whose extension is unavailable shows its error (webview_panels.rs).
         if self.shows_webview(editor) && editor.document().open_error.is_none() {
+            if let Some(page) = self.database_page_of(editor) {
+                return part.child(self.database_page_body(page, window, cx));
+            }
             let shown_editor = (editor.document().scheme.clone(), editor.document().path.clone(), editor.model_id);
             return part.child(self.webview_editor_body(&shown_editor, window, cx));
         }

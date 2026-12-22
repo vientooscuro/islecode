@@ -457,10 +457,14 @@ function diagnostics(result) {
 	return { columns: ['Status', 'Line', 'Column', 'Message'], rows };
 }
 
-async function connect({ host, user, database }, password = '') {
+async function connect({ host, user, database, username }, password = '') {
 	const base = endpoint(/^[a-z0-9][a-z0-9-]{0,62}$/i.test(host) ? `https://${host}.api.ozma.org` : host);
 	const tokenUrl = user && endpoint(database || 'https://account.ozma.io/auth/realms/default/protocol/openid-connect/token');
-	if (user && !password) throw new Error('Enter an OAuth client secret.');
+	// A person's login carries two secrets in the one string: see the vault's `pack`.
+	const login = username ? JSON.parse(password || '{}') : { secret: password };
+	if (username && !user) throw own(new Error('Enter the client ID to sign in with a user name.'));
+	if (username && !login.password) throw own(new Error('Enter the password of this user.'));
+	if (user && !username && !password) throw new Error('Enter an OAuth client secret.');
 	const controller = new AbortController();
 	let token = user ? null : password;
 	let expires = 0;
@@ -526,8 +530,9 @@ async function connect({ host, user, database }, password = '') {
 			signal: AbortSignal.any([controller.signal, AbortSignal.timeout(30000)]),
 		}).catch(() => { throw own(new InconclusiveResponse('Ozma request failed. Check the endpoint, TLS and connection.')); });
 		if (!response.ok) {
-			await response.body?.cancel().catch(() => {});
-			const target = url === tokenUrl ? 'OAuth' : 'Ozma';
+			// An OAuth server names what it refused with a code of its own, such as unauthorized_client.
+			const code = url === tokenUrl && response.status < 500 ? (await response.json?.().catch(() => {}))?.error : await response.body?.cancel().catch(() => {});
+			const target = (url === tokenUrl ? 'OAuth' : 'Ozma') + (typeof code === 'string' && /^[a-z_]{1,40}$/.test(code) ? ' ' + code : '');
 			const hint = response.status === 403 ? ' Check permissions.' :
 				response.status === 401 ? ' Check credentials.' :
 				response.status === 404 ? ' Check server support for this API.' : '';
@@ -545,7 +550,8 @@ async function connect({ host, user, database }, password = '') {
 		if (authorizing) return authorizing;
 		authorizing = (async () => {
 			const result = await post(tokenUrl, new URLSearchParams({
-				grant_type: 'client_credentials', client_id: user, client_secret: password,
+				client_id: user, ...login.secret && { client_secret: login.secret },
+				...username ? { grant_type: 'password', username, password: login.password } : { grant_type: 'client_credentials' },
 			}));
 			if (!result.access_token) throw new Error('OAuth did not return an access token.');
 			// The first authorization belongs to every initial load awaiting it.

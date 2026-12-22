@@ -1167,3 +1167,30 @@ test('native UserString argument controls translate modes and choices without re
 		assert.deepEqual(view.info.arguments[0].attributeTypes.text.mapping, { entries: [{ when: 'open', value: 'Abrir' }], default: 'Abrir' });
 	});
 });
+
+const tokenUrl = 'https://example.test/token';
+const login = { host: 'https://example.test/api', user: 'client', database: tokenUrl, username: 'ann' };
+
+test('a user name signs in with the password grant, with a client secret only when there is one', async () => {
+	for (const secret of [undefined, 'shared secret']) {
+		let sent;
+		await fixture(async (url, options) => {
+			if (url !== tokenUrl) return entries(['one'], [[1]]);
+			sent = Object.fromEntries(options.body);
+			return Response.json({ access_token: 'token', expires_in: 60 });
+		}, async () => {
+			const db = await connect(login, JSON.stringify({ password: 'p"w', ...secret && { secret } }));
+			await db.query('select 1');
+			db.close();
+		});
+		assert.deepEqual(sent, { client_id: 'client', ...secret && { client_secret: secret }, grant_type: 'password', username: 'ann', password: 'p"w' });
+	}
+});
+
+test('a refused token names the OAuth code', async () => {
+	await fixture(async () => Response.json({ error: 'invalid_grant' }, { status: 400 }), async () => {
+		const db = await connect(login, JSON.stringify({ password: 'wrong' }));
+		await assert.rejects(db.query('select 1'), { message: 'OAuth invalid_grant HTTP 400.' });
+		db.close();
+	});
+});

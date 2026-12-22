@@ -5,21 +5,12 @@
 // tab. A statement that writes asks first and goes over the panel's connection.
 
 const { randomUUID } = require('node:crypto');
-const { readFileSync } = require('node:fs');
 const path = require('node:path');
 const { preview } = require('./drivers');
 const { refusal } = require('./readonly');
 const { dialectOf } = require('./shared');
 
 const rowLimit = 1000;
-
-function page(layout) {
-	const read = file => readFileSync(path.join(__dirname, file), 'utf8');
-	const nonce = randomUUID();
-	return read('tab.html').replaceAll('$nonce', nonce).replace('$design', layout === 'islands' ? layout : 'classic')
-		.replace('$css', () => read('panel.css'))
-		.replace('$script', () => [read('grid.js'), read('results.js'), read('tab.js')].join('\n'));
-}
 
 // One row past the limit tells that there are more.
 function select({ engine }, item, limit = rowLimit + 1) {
@@ -30,7 +21,7 @@ function select({ engine }, item, limit = rowLimit + 1) {
 
 const nameOf = item => [item.schema, item.name].filter(Boolean).join('.');
 
-// `host`: `session(profile)` the live login or undefined, `connect(profile)`, `allowed()`, `design()`,
+// `host`: `session(profile)` the live login or undefined, `connect(profile)`, `allowed()`,
 // `writes(engine)`, `confirm(session, text)`, `askable()`, `ask(session, text)`, `newQuery(session, text)`
 // and `openObject(session, item)`.
 function create(vscode, host) {
@@ -59,7 +50,6 @@ function create(vscode, host) {
 			if (active === tab) active = undefined;
 		});
 		panel.webview.onDidReceiveMessage(message => receive(tab, message).catch(error => fail(tab, error.message)));
-		panel.webview.html = page(host.design());
 		return tab;
 	}
 
@@ -157,7 +147,6 @@ function create(vscode, host) {
 		},
 		// What the person looks at, for an agent.
 		active: () => active && { profile: active.profile, item: active.item, text: active.text },
-		design() { for (const tab of tabs.values()) send(tab, { type: 'design', design: host.design() }); },
 		close() { for (const tab of [...tabs.values()]) tab.panel.dispose(); },
 	};
 }

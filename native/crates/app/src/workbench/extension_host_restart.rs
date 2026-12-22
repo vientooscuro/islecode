@@ -160,6 +160,7 @@ impl Workbench {
         for view in self.ozma.iter_mut() {
             view.disconnect();
         }
+        self.close_database_pages(cx);
         self.scm.model = Default::default();
         self.sync_scm_repository_menus();
         self.refresh_scm_status_entries();

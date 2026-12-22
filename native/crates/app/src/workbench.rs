@@ -111,6 +111,7 @@ mod extension_locks;
 mod user_data_profile;
 mod profiles_editor_view;
 pub(crate) mod project_tabs;
+mod database_page;
 mod database_project;
 pub(crate) mod project_picker;
 pub(crate) mod open_quickly;
@@ -563,6 +564,7 @@ pub struct Workbench {
     debug_hover: debug_hover::DebugHover,
     disassembly_view: disassembly_view::DisassemblyView,
     ozma: ozma::Tabs,
+    database_pages: database_page::Pages,
     color_detector: color_detector::ColorDetector,
     inline_completions: inline_completions::InlineCompletions,
     language_detection: language_detection::LanguageDetection,
@@ -1080,6 +1082,7 @@ impl Workbench {
             debug_hover: debug_hover::DebugHover::new(cx),
             disassembly_view: disassembly_view::DisassemblyView::new(cx),
             ozma: Default::default(),
+            database_pages: Default::default(),
             color_detector: Default::default(),
             inline_completions: Default::default(),
             language_detection: Default::default(),

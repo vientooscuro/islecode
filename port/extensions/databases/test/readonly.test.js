@@ -2,7 +2,7 @@
 
 const { test } = require('node:test');
 const assert = require('node:assert/strict');
-const { checkStatement, checkFilter } = require('../readonly');
+const { checkStatement, checkFilter, refusal } = require('../readonly');
 
 const sql = ['postgres', 'mysql', 'mariadb', 'sqlite'];
 const allowed = (text, engines = sql) => {
@@ -195,4 +195,12 @@ test('MongoDB filters cannot run server-side JavaScript', () => {
 	for (const filter of [{ $where: 'true' }, { $or: [{ a: 1 }, { $expr: { $function: {} } }] }, { a: [{ $accumulator: {} }] }]) {
 		assert.throws(() => checkFilter(filter), /not allowed/);
 	}
+});
+
+test('the read-only refusal covers every engine', () => {
+	assert.equal(refusal('select 1', 'postgres'), undefined);
+	assert.match(refusal('delete from t', 'sqlite'), /Only a read query/);
+	assert.equal(refusal('{"a":1}', 'mongodb'), undefined);
+	assert.match(refusal('{"$where":"1"}', 'mongodb'), /\$where/);
+	assert.match(refusal('nope', 'mongodb'), /JSON object/);
 });

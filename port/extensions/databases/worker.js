@@ -3,6 +3,7 @@
 const { parentPort, workerData } = require('node:worker_threads');
 const { randomUUID } = require('node:crypto');
 const { connect, preview } = require('./drivers');
+const { secretsOf } = require('./vault');
 const { profile, password, ozmaPath } = workerData;
 const limit = 250;
 let db, items, agent, generation = 0;
@@ -84,6 +85,8 @@ async function handle({ type, index, text, mode, argumentsText, revision }) {
 	return { result: display(await db.query(text, item, limit + 1, mode, undefined, args)), text };
 }
 
+const masked = text => secretsOf(profile, password).reduce((shown, secret) => shown.replaceAll(secret, '[hidden]'), text);
+
 function exportError(error) {
 	const message = error.message;
 	if ([
@@ -149,7 +152,7 @@ parentPort.on('message', async message => {
 			}
 		} catch (error) {
 			const detail = exporting ? exportError(error) : String(error.message || 'Request failed');
-			parentPort.postMessage({ ...request, error: (password ? detail.replaceAll(password, '[hidden]') : detail).slice(0, 1000) });
+			parentPort.postMessage({ ...request, error: masked(detail).slice(0, 1000) });
 		}
 		return;
 	}
@@ -158,7 +161,7 @@ parentPort.on('message', async message => {
 	} catch (error) {
 		const detail = String(error.message || 'Request failed');
 		const { scrub, hintOf } = require('./shared');
-		parentPort.postMessage({ error: (password ? detail.replaceAll(password, '[hidden]') : detail).slice(0, 1000),
+		parentPort.postMessage({ error: masked(detail).slice(0, 1000),
 			hint: hintOf(error, scrub(error, profile, password)),
 			// What an agent may be told about a failed connection.
 			...(/^\w+$/.test(error.code) && { code: String(error.code) }) });

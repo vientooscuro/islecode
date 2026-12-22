@@ -114,7 +114,7 @@ test('two UserViews keep independent replies and the session stays after the pan
 	await registrations.get('rscode.ozma.open')();
 	messages.length = 0;
 	await deliver({ type: 'ready' });
-	assert.deepEqual(messages.map(m => m.type), ['catalog']);
+	assert.deepEqual(messages.map(m => m.type), ['setup', 'catalog']);
 });
 
 test('a single disconnect veto keeps every UserView and the worker live', async t => {
@@ -269,6 +269,7 @@ test('worker invalidation reaches unmonitored tabs after an uncertain write and 
 		require(id) {
 			if (id === 'node:worker_threads') return { parentPort, workerData: { profile: { engine: 'ozma' } } };
 			if (id === './drivers') return { connect: async () => db };
+			if (id === './vault') return require('../vault');
 			return require(id);
 		},
 	});
@@ -405,9 +406,9 @@ test('an old catalog reply cannot replace the source or revision in a reopened p
 		await deliver({ type: 'ready' });
 		worker.emit('message', type === 'publish' ? { published: true, revision: 'v2' } : { source: 'select 3', revision: 'v3' });
 		await settle();
-		assert.deepEqual(messages.map(m => m.type), ['catalog']);
-		assert.equal(messages[0].draft.revision, 'v1');
-		assert.equal(messages[0].draft.text, 'select 1');
+		assert.deepEqual(messages.map(m => m.type), ['setup', 'catalog']);
+		assert.equal(messages[1].draft.revision, 'v1');
+		assert.equal(messages[1].draft.text, 'select 1');
 	}
 });
 
@@ -501,6 +502,7 @@ test('UserView source keeps the publish baseline tied to its object, editor and 
 		require(id) {
 			if (id === 'node:worker_threads') return { parentPort: port, workerData: { profile: { engine: 'ozma' } } };
 			if (id === './drivers') return { connect: async () => db };
+			if (id === './vault') return require('../vault');
 			if (id === './shared') return require('../shared');
 			return require(id);
 		},
@@ -612,6 +614,7 @@ test('deferred labels worker accepts only bounded Ozma options and correlates er
 		require(id) {
 			if (id === 'node:worker_threads') return { parentPort, workerData: { profile } };
 			if (id === './drivers') return { connect: async () => db };
+			if (id === './vault') return require('../vault');
 			return require(id);
 		},
 	});
@@ -685,7 +688,7 @@ test('a session ends after 30 minutes without a request, unless a UserView has u
 	await registrations.get('rscode.ozma.open')();
 	messages.length = 0;
 	await deliver({ type: 'ready' });
-	assert.equal(messages[0].type, 'home');
+	assert.deepEqual(messages.map(m => m.type), ['setup', 'home']);
 });
 
 test('closing the panel keeps the session and drops the reply it was waiting for', async t => {
@@ -698,7 +701,7 @@ test('closing the panel keeps the session and drops the reply it was waiting for
 	worker.emit('message', { result: { columns: ['secret'], rows: [] } });
 	await settle();
 	assert.ok(!worker.stopped);
-	assert.deepEqual(messages.map(m => m.type), ['catalog']);
+	assert.deepEqual(messages.map(m => m.type), ['setup', 'catalog']);
 });
 
 test('a connection that fails after its panel closed leaves no worker behind', async t => {

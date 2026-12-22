@@ -78,12 +78,19 @@ pub enum InputId {
     Dialog(usize),
     /// UserView search or value editor. The flag selects multiline layout.
     Ozma(super::ozma::TabId, bool),
+    /// An input of a Databases page.
+    Database(super::database_page::PageId, super::database_page::DatabaseField),
 }
 
 impl InputId {
+    /// The query editor of a Databases page: code that never wraps and scrolls both ways.
+    fn is_query(self) -> bool {
+        matches!(self, InputId::Database(_, super::database_page::DatabaseField::Query))
+    }
+
     /// A commit message: a box of several lines that starts at its top.
     fn is_message(self) -> bool {
-        matches!(self, InputId::AgentChat | InputId::ScmInput | InputId::Ozma(_, true) | InputId::CommitMessage | InputId::Git(GitField::Message | GitField::Description))
+        self.is_query() || matches!(self, InputId::AgentChat | InputId::ScmInput | InputId::Ozma(_, true) | InputId::CommitMessage | InputId::Git(GitField::Message | GitField::Description))
     }
 }
 
@@ -386,6 +393,8 @@ struct ShapedInputLine {
     char_start: usize,
     line: ShapedLine,
     decoration: Option<Box<RowDecoration>>,
+    /// What the line was shaped with, where an edit keeps the lines it did not touch.
+    runs: Option<Box<[TextRun]>>,
 }
 
 impl ShapedInputLine {
@@ -419,6 +428,8 @@ struct InputText {
     line_height: f32,
     scroll: f32,
     scroll_y: f32,
+    /// The box, as last painted.
+    height: f32,
     /// SCM wheel scrolling can leave the caret offscreen until the next edit or caret move.
     wheel_scrolled: bool,
     /// Whether the last shaped agent draft included a non-whitespace character.
@@ -506,6 +517,14 @@ impl InputView {
     pub(super) fn agent_draft_layout(&self) -> (usize, bool) {
         let text = self.text.borrow();
         (text.lines.len(), text.agent_has_content)
+    }
+
+    pub(super) fn blinks(&self) -> bool {
+        self.blink.is_some()
+    }
+
+    pub(super) fn stop_blink(&mut self) {
+        self.blink = None;
     }
 
     pub(super) fn reveal_caret(&mut self) -> bool {
@@ -627,6 +646,7 @@ impl Workbench {
             InputId::BreakpointFilter => &self.debug_view.navigator.filter.view,
             InputId::Symbolic(index) => self.debug_view.navigator.form.as_ref().and_then(|f| f.fields.get(index)).map_or(&self.rename.view, |field| &field.view),
             InputId::Ozma(tab, _) => self.ozma.get(tab).map_or(&self.rename.view, |v| &v.input.view),
+            InputId::Database(page, field) => self.database_pages.get(page).map_or(&self.rename.view, |page| &page.input(field).view),
             #[cfg(target_os = "macos")]
             InputId::Account(field) => &self.settings_editor.account_input(field).view,
             InputId::Dialog(index) => self.dialog_input(index).map_or(&self.rename.view, |input| &input.view),
@@ -688,6 +708,10 @@ impl Workbench {
                 Some(view) => &mut view.input.view,
                 None => &mut self.rename.view,
             },
+            InputId::Database(page, field) => match self.database_pages.get_mut(page) {
+                Some(page) => &mut page.input_mut(field).view,
+                None => &mut self.rename.view,
+            },
             #[cfg(target_os = "macos")]
             InputId::Account(field) => &mut self.settings_editor.account_input_mut(field).view,
             InputId::Dialog(index) => match self.dialogs.first_mut().and_then(|shown| shown.inputs.get_mut(index)) {
@@ -743,6 +767,7 @@ impl Workbench {
             InputId::BreakpointFilter => &self.debug_view.navigator.filter.focus,
             InputId::Symbolic(index) => self.debug_view.navigator.form.as_ref().and_then(|f| f.fields.get(index)).map_or(&self.rename.focus, |field| &field.focus),
             InputId::Ozma(tab, _) => self.ozma.get(tab).map_or(&self.rename.focus, |v| &v.input.focus),
+            InputId::Database(page, field) => self.database_pages.get(page).map_or(&self.rename.focus, |page| &page.input(field).focus),
             #[cfg(target_os = "macos")]
             InputId::Account(field) => &self.settings_editor.account_input(field).focus,
             InputId::Dialog(index) => self.dialog_input(index).map_or(&self.rename.focus, |input| &input.focus),
@@ -795,6 +820,7 @@ impl Workbench {
             InputId::BreakpointFilter => Some(&self.debug_view.navigator.filter.input),
             InputId::Symbolic(index) => self.debug_view.navigator.form.as_ref().and_then(|f| f.fields.get(index)).map(|field| &field.input),
             InputId::Ozma(tab, _) => self.ozma.get(tab).map(|v| &v.input.input),
+            InputId::Database(page, field) => self.database_pages.get(page).map(|page| &page.input(field).input),
             #[cfg(target_os = "macos")]
             InputId::Account(field) => Some(&self.settings_editor.account_input(field).input),
             InputId::Dialog(index) => self.dialog_input(index).map(|input| &input.input),
@@ -843,15 +869,17 @@ impl Workbench {
             .chain((0..dialog_inputs).map(InputId::Dialog))
             .chain((0..symbols).map(InputId::Symbolic))
             .chain(self.ozma.as_ref().filter(|view| self.workspace_trust.is_trusted() && view.visible() && self.ozma.selected(view.tab)).map(|v| v.input_id()))
+            .chain(self.database_pages.input_ids())
     }
 
-    fn stale_ozma_input(&self, id: InputId) -> bool {
-        matches!(id, InputId::Ozma(tab, _) if self.ozma.draining() || !self.ozma.selected(tab) || !self.workspace_trust.is_trusted() || self.ozma.get(tab).is_none_or(|view| !view.visible() || view.input_id() != id))
+    /// The element is not on the screen any more, or takes no text now.
+    fn stale_input(&self, id: InputId) -> bool {
+        self.stale_database_input(id) || matches!(id, InputId::Ozma(tab, _) if self.ozma.draining() || !self.ozma.selected(tab) || !self.workspace_trust.is_trusted() || self.ozma.get(tab).is_none_or(|view| !view.visible() || view.input_id() != id))
     }
 
     /// Runs `edit` on the element's value and restarts the caret blink.
     pub(super) fn apply_input_edit(&mut self, id: InputId, window: &mut Window, cx: &mut Context<Self>, edit: impl FnOnce(&mut InputBox)) -> Outcome {
-        if self.stale_ozma_input(id) {
+        if self.stale_input(id) {
             return Outcome::done();
         }
         self.input_view_mut(id).caret_moved = cx.background_executor().now();
@@ -1034,6 +1062,10 @@ impl Workbench {
                 self.edit_ozma_input(edit, cx);
                 Outcome::done()
             }
+            InputId::Database(page, field) => {
+                self.edit_database_input(page, field, edit, cx);
+                Outcome::done()
+            }
             #[cfg(target_os = "macos")]
             InputId::Account(field) => {
                 self.edit_account_field(field, edit, cx);
@@ -1086,6 +1118,9 @@ impl Workbench {
     /// The text commands of the focused input element by their editor ids (`MultiCommand`s fall back to the native input).
     pub(super) fn input_text_command(&mut self, command: &str, window: &mut Window, cx: &mut Context<Self>) -> Option<Outcome> {
         if self.ozma.is_some() && self.ozma_range_clipboard(command, window, cx) {
+            return Some(Outcome::done());
+        }
+        if command == "editor.action.clipboardCopyAction" && self.copy_database_cell(window, cx) {
             return Some(Outcome::done());
         }
         let id = self.focused_input(window)?;
@@ -1167,7 +1202,7 @@ impl Workbench {
 
     /// Keys of the input element that no keybinding took: caret moves and deletes.
     fn input_key_down(&mut self, id: InputId, event: &KeyDownEvent, window: &mut Window, cx: &mut Context<Self>) {
-        if self.stale_ozma_input(id) {
+        if self.stale_input(id) {
             return;
         }
         let keystroke = &event.keystroke;
@@ -1197,6 +1232,14 @@ impl Workbench {
         if id == InputId::AgentChat && keystroke.key == "enter" && modifiers == Modifiers::default() && self.input_view(id).marked.is_none() {
             cx.stop_propagation();
             self.send_agent_message(cx);
+            return;
+        }
+        if let InputId::Database(page, _) = id
+            && id.is_query()
+            && self.input_view(id).marked.is_none()
+            && self.database_query_key(page, id, keystroke, window, cx)
+        {
+            cx.stop_propagation();
             return;
         }
         // scmInput.ts: the input is a code editor, where Enter and Shift+Enter type a line break; Ctrl/Cmd+Enter
@@ -1277,6 +1320,12 @@ impl Workbench {
         if OS != Os::Macintosh && (modifiers.alt || modifiers.platform) {
             return;
         }
+        if let InputId::Database(page, field) = id
+            && self.database_input_key(page, field, keystroke, window, cx)
+        {
+            cx.stop_propagation();
+            return;
+        }
         let extend = modifiers.shift;
         let row_edge = match keystroke.key.as_str() {
             "home" => Some(false),
@@ -1324,7 +1373,7 @@ impl Workbench {
 
     /// A press in the input text puts the caret there; a double press selects the word, a triple one all.
     fn input_mouse_down(&mut self, id: InputId, event: &MouseDownEvent, window: &mut Window, cx: &mut Context<Self>) {
-        if self.stale_ozma_input(id) {
+        if self.stale_input(id) {
             return;
         }
         window.focus(&self.input_focus(id).clone(), cx);
@@ -1361,7 +1410,7 @@ impl Workbench {
     }
 
     fn input_mouse_move(&mut self, id: InputId, event: &MouseMoveEvent, window: &mut Window, cx: &mut Context<Self>) {
-        if self.stale_ozma_input(id) {
+        if self.stale_input(id) {
             return;
         }
         if !self.input_view(id).selecting || event.pressed_button != Some(MouseButton::Left) {
@@ -1386,6 +1435,19 @@ impl Workbench {
             (false, row) => row - 1,
         };
         Some(text.index_at(x, text.top + (text.lines[target].visual_row(target) as f32 + 0.5) * text.line_height))
+    }
+
+    /// Page Up and Page Down in the query editor.
+    pub(super) fn input_page_caret(&mut self, id: InputId, down: bool, extend: bool, window: &mut Window, cx: &mut Context<Self>) {
+        let target = {
+            let text = self.input_view(id).text.borrow();
+            let Some((row, line, byte)) = self.input_box(id).and_then(|input| text.line_of(input.selection.1, None)) else { return };
+            let x = f32::from(line.x_for_index(byte)) + text.left - text.scroll;
+            let page = ((text.height / text.line_height) as usize).saturating_sub(1).max(1);
+            let target = if down { (row + page).min(text.lines.len() - 1) } else { row.saturating_sub(page) };
+            text.index_at(x, text.top + (target as f32 + 0.5) * text.line_height).0
+        };
+        self.move_input_caret(id, target, None, extend, window, cx);
     }
 
     /// The SCM input's `wordWrap` (scmInput.ts `_getEditorLanguageConfiguration`): `editor.wordWrap` only as a `[scminput]`
@@ -1478,7 +1540,7 @@ impl Workbench {
 
     /// Typed text and IME composition; marked text replaces the previous marked text and stays marked.
     pub(super) fn input_replace(&mut self, id: InputId, range: Option<Range<usize>>, text: &str, mark: bool, window: &mut Window, cx: &mut Context<Self>) {
-        if self.stale_ozma_input(id) {
+        if self.stale_input(id) {
             return;
         }
         let Some(input) = self.input_box(id) else { return };
@@ -1544,6 +1606,8 @@ impl Workbench {
             26.
         } else if id == InputId::ScmInput {
             self.scm_input_line_height()
+        } else if id.is_query() {
+            self.database_query_line_height()
         } else {
             19.
         });
@@ -1551,6 +1615,8 @@ impl Workbench {
         // padding whatever the field's height, and stay there when a line is added.
         let scrollable = id.is_message() || (id == InputId::DebugConsole && value.contains('\n') && self.lldb_input_active());
         let agent = id == InputId::AgentChat;
+        let query = id.is_query();
+        let slider_color = self.color("scrollbarSlider.background");
         let top_aligned = scrollable && !agent;
         let word_wrap = self.input_word_wrap(id);
         let row_end = view.row_end;
@@ -1603,6 +1669,7 @@ impl Workbench {
                 InputId::BreakpointFilter => "isle-breakpoint-filter".into(),
                 InputId::Symbolic(index) => ("isle-symbol-text", index).into(),
                 InputId::Ozma(..) => "ozma-input-text".into(),
+                InputId::Database(_, field) => ("database-input-text", field as usize).into(),
                 #[cfg(target_os = "macos")]
                 InputId::Account(field) => ("account-input-text", field as usize).into(),
                 InputId::Dialog(index) => ("dialog-input-text", index).into(),
@@ -1632,15 +1699,17 @@ impl Workbench {
                                 let run = TextRun { len: text.len(), font: font.clone(), color: placeholder_color.into(), background_color: None, underline: None, strikethrough: None };
                                 window.text_system().shape_line(text.into(), font_size, &[run], None)
                             };
-                            // inputBox.css `text-overflow: ellipsis` on the placeholder.
-                            let mut line = shape(placeholder.clone(), window);
-                            let mut kept: Vec<char> = placeholder.chars().collect();
-                            while line.width > bounds.size.width && !kept.is_empty() {
-                                kept.pop();
-                                line = shape(format!("{}\u{2026}", kept.iter().collect::<String>()), window);
-                            }
                             let (top, height) = if top_aligned { (bounds.origin.y + px(2.), multiline_height) } else { (origin_y, line_height) };
-                            let _ = line.paint(point(bounds.origin.x, top), height, gpui::TextAlign::Left, None, window, cx);
+                            for (row, placeholder) in placeholder.split('\n').enumerate() {
+                                // inputBox.css `text-overflow: ellipsis` on the placeholder.
+                                let mut line = shape(placeholder.to_owned(), window);
+                                let mut kept: Vec<char> = placeholder.chars().collect();
+                                while line.width > bounds.size.width && !kept.is_empty() {
+                                    kept.pop();
+                                    line = shape(format!("{}\u{2026}", kept.iter().collect::<String>()), window);
+                                }
+                                let _ = line.paint(point(bounds.origin.x, top + height * row as f32), height, gpui::TextAlign::Left, None, window, cx);
+                            }
                         }
                         let mut text = layout.borrow_mut();
                         let box_width = f32::from(bounds.size.width);
@@ -1666,6 +1735,11 @@ impl Workbench {
                         if !cache_hit {
                             let plain = |len: usize| TextRun { len, font: font.clone(), color: text_color.into(), background_color: None, underline: None, strikethrough: None };
                             let mut lines = Vec::new();
+                            // A key in a long query shapes its own line only: the others are the old ones from the
+                            // start or, past the edit, from the end.
+                            let same_font = query && text.cache_key.as_ref().is_some_and(|key| key.font == font && key.font_size == font_size);
+                            let mut old: Vec<Option<ShapedInputLine>> = if same_font { std::mem::take(&mut text.lines).into_iter().map(Some).collect() } else { Vec::new() };
+                            let grown = if same_font { display.split('\n').count() as isize - old.len() as isize } else { 0 };
                             let mut agent_has_content = false;
                             let mut extra_rows = 0;
                             let mut content_width: f32 = 0.;
@@ -1723,7 +1797,15 @@ impl Workbench {
                                         _ => runs.push(plain(line_text.len())),
                                     }
                                     runs.retain(|run| run.len > 0);
-                                    let mut line = window.text_system().shape_line(line_text.to_string().into(), row_size, &runs, None);
+                                    let kept = [row as isize, row as isize - grown].into_iter().find_map(|at| {
+                                        let slot = old.get_mut(usize::try_from(at).ok()?)?;
+                                        slot.take_if(|old| old.line.text == line_text && old.runs.as_deref() == Some(&runs[..]))
+                                    });
+                                    let shaped = kept.is_none();
+                                    let mut line = match kept {
+                                        Some(old) => old.line,
+                                        None => window.text_system().shape_line(line_text.to_string().into(), row_size, &runs, None),
+                                    };
                                     let decoration = paragraph.as_ref().map(|p| {
                                         let marker = p.marker.as_ref().filter(|_| index == 0).map(|label| {
                                             let mut run = plain(label.len());
@@ -1756,14 +1838,17 @@ impl Workbench {
                                     });
                                     #[cfg(test)]
                                     {
-                                        text.shape_count += 1;
+                                        text.shape_count += usize::from(shaped);
                                     }
+                                    #[cfg(not(test))]
+                                    let _ = shaped;
                                     content_width = content_width.max(f32::from(line.width()));
                                     lines.push(ShapedInputLine {
                                         byte_start,
                                         char_start,
                                         line,
                                         decoration,
+                                        runs: query.then(|| runs.into_boxed_slice()),
                                     });
                                     byte_start = byte_end + usize::from(line_ends);
                                     // Check for non-whitespace while counting characters to avoid rescanning a large paste.
@@ -1815,11 +1900,13 @@ impl Workbench {
                         let width = box_width;
                         let content_width = text.content_width;
                         let mut scroll = text.scroll;
-                        if caret_x - scroll > width - 1. {
-                            scroll = caret_x - width + 1.;
-                        }
-                        if caret_x < scroll {
-                            scroll = caret_x;
+                        if !(query && text.wheel_scrolled) {
+                            if caret_x - scroll > width - 1. {
+                                scroll = caret_x - width + 1.;
+                            }
+                            if caret_x < scroll {
+                                scroll = caret_x;
+                            }
                         }
                         scroll = scroll.min((content_width - width + 1.).max(0.)).max(0.);
                         if text.wrap.is_some() {
@@ -1912,13 +1999,34 @@ impl Workbench {
                         text.line_height = pitch;
                         text.scroll = scroll;
                         text.scroll_y = scroll_y;
+                        text.height = f32::from(bounds.size.height);
+                        let max_scroll_x = if query { (content_width - width + 1.).max(0.) } else { 0. };
+                        if query {
+                            const THICKNESS: f32 = 6.;
+                            let slider = |length: f32, position: f32, max: f32| {
+                                let size = (length * length / (length + max)).max(20.).min(length);
+                                (position / max * (length - size), size)
+                            };
+                            let mut paint = |x: f32, y: f32, w: f32, h: f32| {
+                                let rect = gpui::Bounds::new(bounds.origin + point(px(x), px(y)), size(px(w), px(h)));
+                                window.paint_quad(fill(rect, slider_color).corner_radii(px(THICKNESS / 2.)));
+                            };
+                            if max_scroll_y > 0. {
+                                let (y, h) = slider(text.height, scroll_y, max_scroll_y);
+                                paint(width - THICKNESS, y, THICKNESS, h);
+                            }
+                            if max_scroll_x > 0. {
+                                let (x, w) = slider(width, scroll, max_scroll_x);
+                                paint(x, text.height - THICKNESS, w, THICKNESS);
+                            }
+                        }
                         drop(text);
                         if rewrapped && !agent {
                             // scmInput.ts `layout` after a resize: the new width may change how many rows the input is high.
                             let workbench = workbench.clone();
                             cx.defer(move |cx| workbench.update(cx, |_, cx| cx.notify()));
                         }
-                        if let Some(hitbox) = wheel_hitbox.filter(|_| max_scroll_y > 0.) {
+                        if let Some(hitbox) = wheel_hitbox.filter(|_| max_scroll_y > 0. || max_scroll_x > 0.) {
                             let layout = layout.clone();
                             let view = window.current_view();
                             // scmInput.ts: the input takes the wheel before the Changes list, but yields at its bounds.
@@ -1931,11 +2039,14 @@ impl Workbench {
                                     ScrollDelta::Pixels(delta) => (f32::from(delta.x) / 40., f32::from(delta.y) / 40.),
                                     ScrollDelta::Lines(delta) | ScrollDelta::Pages(delta) => (delta.x, delta.y),
                                 };
-                                let (_, delta_top) = crate::list_tree::wheel_scroll_delta(x, y, event.modifiers.alt, 1., 5.);
+                                let (x, y) = if query && event.modifiers.shift && x == 0. { (y, 0.) } else { (x, y) };
+                                let (delta_left, delta_top) = crate::list_tree::wheel_scroll_delta(x, y, event.modifiers.alt, 1., 5.);
                                 let mut text = layout.borrow_mut();
                                 let next = (text.scroll_y + delta_top).clamp(0., max_scroll_y);
-                                if next != text.scroll_y {
+                                let next_x = if query { (text.scroll + delta_left).clamp(0., max_scroll_x) } else { text.scroll };
+                                if next != text.scroll_y || next_x != text.scroll {
                                     text.scroll_y = next;
+                                    text.scroll = next_x;
                                     text.wheel_scrolled = true;
                                     cx.stop_propagation();
                                     cx.notify(view);

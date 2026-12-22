@@ -1,6 +1,6 @@
 'use strict';
 
-// Shared by the editor provider and the database panel. Offsets in both APIs are UTF-16.
+// The editor's semantic tokens of FunQL. Offsets are UTF-16.
 (function () {
 	const types = ['keyword', 'comment', 'number', 'string', 'operator', 'namespace', 'type', 'interface',
 		'property', 'parameter', 'variable', 'function', 'decorator', 'enumMember'];
@@ -148,6 +148,5 @@
 	}
 
 	const api = { scan, types, register };
-	if (typeof module !== 'undefined' && module.exports) module.exports = api;
-	else globalThis.ozmaTokens = api;
+	module.exports = api;
 })();
