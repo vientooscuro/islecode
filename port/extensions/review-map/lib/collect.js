@@ -6,6 +6,7 @@ const crypto = require('node:crypto');
 const { git, gitLines } = require('./git');
 const { PatchParser, LIMITS } = require('./patch');
 const { classify } = require('./classify');
+const { publicModules } = require('./entry');
 const { baseName, isTest, isDoc, isLockfile } = require('./paths');
 
 const MAX_FILES = 1500;
@@ -103,6 +104,7 @@ function readUntracked(root, file, parser) {
 		entry.newMode = '120000';
 		content = Buffer.from(fs.readlinkSync(full));
 	} else if (stat.isFile()) {
+		entry.newMode = stat.mode & 0o111 ? '100755' : '100644';
 		const buffer = Buffer.alloc(Math.min(stat.size, MAX_UNTRACKED_BYTES));
 		const fd = fs.openSync(full, 'r');
 		try {
@@ -121,13 +123,53 @@ function readUntracked(root, file, parser) {
 	if (lines[lines.length - 1] === '') {
 		lines.pop();
 	}
-	parser.push(`diff --git a/${file} b/${file}`);
-	parser.rename(file);
+	parser.begin(file);
 	parser.push(`@@ -0,0 +1,${lines.length} @@`);
 	for (const line of lines) {
 		parser.push(`+${line}`);
 	}
 	return { ...entry, truncated };
+}
+
+const MAX_INNER_FILES = 2000;
+
+/**
+ * A digest of everything a nested repository holds beyond its own HEAD: the content of changed and untracked files,
+ * nested ones included. Throws when git cannot tell, so that no reviewed state matches.
+ */
+async function fingerprint(directory, signal, depth = 0) {
+	const run = args => git(directory, args, { signal });
+	// An empty submodule folder belongs to the repository around it.
+	if (depth > 4 || fs.realpathSync((await run(['rev-parse', '--show-toplevel'])).replace(/\n$/, '')) !== fs.realpathSync(directory)) {
+		throw new Error('not a repository of its own');
+	}
+	const head = await run(['rev-parse', '--verify', 'HEAD']);
+	const raw = await run(['diff', '--raw', '-z', '--no-renames', '--no-ext-diff', '--no-textconv', '--ignore-submodules=none', 'HEAD', '--']);
+	const untracked = (await run(['ls-files', '-z', '--others', '--exclude-standard'])).split('\0').filter(Boolean);
+	const gitlinks = (await run(['ls-files', '-s', '-z'])).split('\0').filter(line => line.startsWith('160000 ')).map(line => line.slice(line.indexOf('\t') + 1));
+	const changed = raw.split('\0').filter((field, i) => i % 2 === 1);
+	const paths = [...new Set([...changed, ...untracked, ...gitlinks])].sort();
+	if (paths.length > MAX_INNER_FILES) {
+		throw new Error('too many files to tell');
+	}
+	const digest = crypto.createHash('sha1').update(head).update(raw);
+	const plain = [];
+	for (const file of paths) {
+		const full = path.join(directory, file);
+		const stat = fs.lstatSync(full, { throwIfNoEntry: false });
+		digest.update(`\0${file}\0`);
+		if (stat?.isSymbolicLink()) {
+			digest.update(fs.readlinkSync(full));
+		} else if (stat?.isFile()) {
+			plain.push(file);
+		} else if (stat?.isDirectory()) {
+			digest.update(await fingerprint(full, signal, depth + 1));
+		}
+	}
+	for (let i = 0; i < plain.length; i += 200) {
+		digest.update(await run(['hash-object', '--', ...plain.slice(i, i + 200)]));
+	}
+	return digest.digest('hex');
 }
 
 /** The blob id of each file's current content; the reviewed state is bound to it. */
@@ -151,11 +193,12 @@ async function hashWorkingFiles(root, entries, signal) {
 			entry.mtime = stat.mtimeMs;
 			plain.push(entry);
 		} else if (entry.submodule) {
-			// The checked-out commit, and whether its tree has changes of its own.
-			const inner = path.join(root, entry.path);
-			const head = await quiet(git(inner, ['rev-parse', 'HEAD'], { signal }));
-			const status = await quiet(git(inner, ['status', '--porcelain', '-z'], { signal, maxBuffer: 1024 * 1024 }));
-			entry.newSha = `${head}:${crypto.createHash('sha1').update(status).digest('hex')}`;
+			entry.newSha = await fingerprint(path.join(root, entry.path), signal).catch(error => {
+				if (signal?.aborted) {
+					throw error;
+				}
+				return `unknown:${crypto.randomUUID()}`;
+			});
 		}
 	}
 	for (let i = 0; i < plain.length; i += 200) {
@@ -193,6 +236,28 @@ function pairMoves(list, patches) {
 		}
 	}
 	return list.filter(entry => !gone.has(entry));
+}
+
+/** Files the base's attributes call generated; the change under review cannot add itself. */
+async function generatedByAttributes(root, base, paths, signal) {
+	const found = new Set();
+	if (!paths.length) {
+		return found;
+	}
+	// A git without --source (before 2.40) marks none.
+	const out = await git(root, ['check-attr', `--source=${base}`, '-z', '--stdin', 'linguist-generated'], { signal, input: `${paths.join('\0')}\0` }).catch(error => {
+		if (signal?.aborted) {
+			throw error;
+		}
+		return '';
+	});
+	const fields = out.split('\0');
+	for (let i = 0; i + 2 < fields.length; i += 3) {
+		if (fields[i + 2] === 'set' || fields[i + 2] === 'true') {
+			found.add(fields[i]);
+		}
+	}
+	return found;
 }
 
 const GENERIC = new Set(['index', 'mod', 'lib', 'main', '__init__', 'init']);
@@ -293,7 +358,8 @@ async function collect(folder, { mode = 'uncommitted', baseBranch = '', signal }
 	await hashWorkingFiles(root, list.slice(0, MAX_HASHED), signal);
 	list = pairMoves(list, parser.files);
 	const counts = await importers(root, list, signal);
-	const files = classify(list, parser.files, counts);
+	const generated = await generatedByAttributes(root, base, list.map(entry => entry.path), signal);
+	const files = classify(list, parser.files, counts, { generated, isPublic: publicModules(root) });
 	for (const file of files) {
 		file.hash = `${file.oldSha}:${file.newSha}:${file.oldPath ?? ''}:${file.status}:${file.newMode ?? ''}`;
 	}

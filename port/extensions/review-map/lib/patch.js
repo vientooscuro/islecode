@@ -47,13 +47,17 @@ class PatchParser {
 		this.hunk = undefined;
 	}
 
+	/** Starts a file by its name as it is, for one git prints no header for. */
+	begin(path) {
+		// A type change prints two sections of one path.
+		this.file = this.files.get(path) ?? { path, hunks: [], added: 0, removed: 0, kept: 0, truncated: false, binary: false };
+		this.files.set(path, this.file);
+		this.hunk = undefined;
+	}
+
 	push(line) {
 		if (line.startsWith('diff --git ')) {
-			const path = headerPath(line.slice(11));
-			// A type change prints two sections of one path.
-			this.file = this.files.get(path) ?? { path, hunks: [], added: 0, removed: 0, kept: 0, truncated: false, binary: false };
-			this.files.set(path, this.file);
-			this.hunk = undefined;
+			this.begin(headerPath(line.slice(11)));
 			return;
 		}
 		const { file } = this;

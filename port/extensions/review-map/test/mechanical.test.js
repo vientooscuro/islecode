@@ -23,13 +23,6 @@ test('import order only', () => {
 	assert.strictEqual(one('a.ts', ["-import b from 'b';", "+import c from 'c';"]).group, 'behavior');
 });
 
-test('lockfiles and generated files; a marker added by the change does not count', () => {
-	assert.strictEqual(one('package-lock.json', ['+  "a": 1']).note, 'Lockfile');
-	assert.strictEqual(one('api.pb.go', ['+x']).note, 'Generated');
-	assert.strictEqual(one('src/a.js', [' // @generated', '+x();']).group, 'mechanical');
-	assert.strictEqual(one('src/a.js', ['+// @generated', '+x();']).group, 'behavior');
-});
-
 const block = ['function guard(user) {', '  if (!user.isAdmin) {', '    throw new Error();', '  }', '}'];
 
 test('a whole function removed here and added there is moved code, without signals', () => {

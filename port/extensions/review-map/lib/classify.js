@@ -3,6 +3,7 @@
 const { detect, SIGNALS } = require('./signals');
 const mechanical = require('./mechanical');
 const { baseName, isTest, isDoc, isLockfile } = require('./paths');
+const { isEntryName } = require('./entry');
 
 const GROUPS = [
 	{ id: 'read', label: 'Read Closely' },
@@ -60,7 +61,7 @@ function estimate(group, lines) {
  * `entries`: `{ path, oldPath?, status, submodule?, binary?, similarity? }` from git; `patches`: path to parsed patch.
  * Returns the entries with group, signals, note, hunks, size, seconds; in display order.
  */
-function classify(entries, patches, importedBy = new Map()) {
+function classify(entries, patches, importedBy = new Map(), { generated = new Set(), isPublic = isEntryName } = {}) {
 	const moved = mechanical.movedLines(new Map([...patches].filter(([path]) => !isLockfile(path))));
 	const testText = new Set();
 	for (const [path, file] of patches) {
@@ -83,23 +84,24 @@ function classify(entries, patches, importedBy = new Map()) {
 		const doc = isDoc(path);
 		let note;
 		let isMechanical = false;
-		if (status !== 'U' && !entry.submodule) {
+		const modeChanged = (status === 'M' || status === 'R') && entry.oldMode !== entry.newMode;
+		if (status !== 'U' && !entry.submodule && !modeChanged) {
 			if (status === 'R' && entry.similarity === 100) {
 				note = 'Renamed';
-			} else if (mechanical.generated(path, file, status)) {
+			} else if (isLockfile(path) || generated.has(path)) {
 				note = isLockfile(path) ? 'Lockfile' : 'Generated';
 			} else if (!binary && file && (status === 'M' || status === 'R')) {
-				note = mechanical.formattingOnly(path, file) ? 'Formatting only' : mechanical.importOrderOnly(file) ? 'Import order only' : undefined;
+				note = mechanical.formattingOnly(path, file) ? 'Formatting only' : mechanical.importOrderOnly(path, file) ? 'Import order only' : undefined;
 			}
-			if (!note && !binary && file && mechanical.movedOnly(file, moved.get(path))) {
+			if (!note && !binary && file && mechanical.movedOnly(path, file, moved.get(path))) {
 				note = 'Moved code';
 			}
 			isMechanical = note !== undefined;
 		}
-		let signals = detect({ path, status, file: binary ? undefined : file, moved: moved.get(path) });
+		let signals = detect({ path, status, file: binary ? undefined : file, moved: moved.get(path), entryPoint: isPublic(path) });
 		if (isMechanical) {
-			// Only a secret outweighs the file being mechanical.
-			signals = signals.filter(signal => signal.id === 'secret');
+			// Only a secret outweighs the file being mechanical; in moved code, so does what a line that stayed raised.
+			signals = signals.filter(signal => signal.id === 'secret' || (note === 'Moved code' && !signal.byPath));
 		}
 		const size = (file?.added ?? 0) + (file?.removed ?? 0) - (moved.get(path)?.size ?? 0);
 		if (!isMechanical && !test && !doc && !binary && status === 'M' && file) {
@@ -107,6 +109,9 @@ function classify(entries, patches, importedBy = new Map()) {
 			if (largest && largest.lines >= LARGE && !testText.has(stem(path)) && !testText.has(largest.name.toLowerCase())) {
 				signals.push({ id: 'untested', label: SIGNALS.untested[0], line: largest.line, detail: `${largest.name}: ${largest.lines} changed lines` });
 			}
+		}
+		if (!isMechanical && !binary && mechanical.markedGenerated(path, file)) {
+			note = 'Marked Generated';
 		}
 		const group = signals.length ? 'read' : isMechanical ? 'mechanical' : test ? 'tests' : doc ? 'docs' : 'behavior';
 		note ??= entry.submodule ? 'Submodule' : binary ? 'Binary' : undefined;

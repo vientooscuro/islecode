@@ -139,3 +139,56 @@ test('a file moved without staging is a rename, not a deleted test', async t => 
 	const { files } = await collect(root);
 	assert.deepStrictEqual(files.map(file => [file.path, file.oldPath, file.note, file.group]), [['test/a.test.js', 'a.test.js', 'Renamed', 'mechanical']]);
 });
+
+test('a submodule or nested repository is reviewed by its content, and never when git fails', async t => {
+	const { root, write, commit } = scratch(t);
+	write('a.js', 'a();\n');
+	commit();
+	const inner = path.join(root, 'nested');
+	const git = (...args) => execFileSync('git', args, { cwd: inner, env: { ...process.env, GIT_AUTHOR_NAME: 'a', GIT_AUTHOR_EMAIL: 'a@example.com', GIT_COMMITTER_NAME: 'a', GIT_COMMITTER_EMAIL: 'a@example.com', GIT_CONFIG_GLOBAL: os.devNull } });
+	write('nested/x.js', 'one\n');
+	git('init', '-q');
+	const sha = async () => byPath(await collect(root)).get('nested').newSha;
+	// No commit yet: git cannot name its state, so no two reads match.
+	assert.notStrictEqual(await sha(), await sha());
+	git('add', '-A');
+	git('commit', '-qm', 'c');
+	write('nested/x.js', 'two\n');
+	write('nested/new.js', 'one\n');
+	const before = await sha();
+	assert.strictEqual(await sha(), before);
+	write('nested/x.js', 'three\n');
+	const tracked = await sha();
+	assert.notStrictEqual(tracked, before);
+	write('nested/new.js', 'two\n');
+	assert.notStrictEqual(await sha(), tracked);
+});
+
+test('attributes of the base mark generated files; the change cannot mark its own', async t => {
+	const { root, write, commit } = scratch(t);
+	write('.gitattributes', 'gen.js linguist-generated\n');
+	write('gen.js', 'a();\n');
+	write('hand.js', 'a();\n');
+	commit();
+	write('gen.js', 'b();\n');
+	write('hand.js', 'b();\n');
+	write('.gitattributes', '*.js linguist-generated\n');
+	const files = byPath(await collect(root));
+	assert.strictEqual(files.get('gen.js').note, 'Generated');
+	assert.strictEqual(files.get('hand.js').group, 'behavior');
+});
+
+test('package.json declares the public modules', async t => {
+	const { root, write, commit } = scratch(t);
+	write('package.json', '{ "exports": { ".": "./src/entry.js", "./x/*": "./src/x/*.js" } }\n');
+	for (const file of ['src/entry.js', 'src/x/y.js', 'src/other.js']) {
+		write(file, 'export const a = 1;\n');
+	}
+	commit();
+	for (const file of ['src/entry.js', 'src/x/y.js', 'src/other.js']) {
+		write(file, 'export const a = 2;\n');
+	}
+	const files = byPath(await collect(root));
+	const api = file => files.get(file).signals.some(signal => signal.id === 'api');
+	assert.deepStrictEqual(['src/entry.js', 'src/x/y.js', 'src/other.js'].map(api), [true, true, false]);
+});

@@ -35,11 +35,13 @@ exports.activate = context => {
 	};
 	const provider = new MapProvider(model);
 	const view = vscode.window.createTreeView(VIEW, { treeDataProvider: provider, showCollapseAll: true });
+	// Alone in its container the view has no header to hold the description.
+	const alone = vscode.extensions.all.reduce((sum, extension) => sum + (extension.packageJSON.contributes?.views?.['islecode-agent-workspace']?.length ?? 0), 0) <= 1;
 	const setContext = (key, value) => void vscode.commands.executeCommand('setContext', `rscode.reviewMap.${key}`, value);
 
 	function update() {
 		view.description = change ? progressText(progress(reviews, change)) : '';
-		const notes = [];
+		const notes = alone && view.description ? [view.description] : [];
 		if (change?.noBranch) {
 			notes.push('No default branch was found: compared with HEAD.');
 		} else if (change && mode === 'branch') {
@@ -51,7 +53,7 @@ exports.activate = context => {
 		if (change?.cut) {
 			notes.push('The diff is too large to read in full.');
 		}
-		view.message = notes.join(' ') || undefined;
+		view.message = notes.join('\n') || undefined;
 		provider.refresh();
 	}
 

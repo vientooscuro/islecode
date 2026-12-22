@@ -60,6 +60,7 @@ const vscode = {
 	},
 	RelativePattern: class {},
 	Uri: { from: uri, file: file => uri({ scheme: 'file', path: file }) },
+	extensions: { all: [{ packageJSON: { contributes: { views: { 'islecode-agent-workspace': [{}] } } } }] },
 	env: { clipboard: { writeText: async text => void (clipboard = text) } },
 	commands: {
 		registerCommand: (id, run) => (commands.set(id, run), disposable),
@@ -132,6 +133,8 @@ test('the view lists the change, a click opens the diff at the signal and review
 	// From the editor title: no node, the file of the active diff.
 	await commands.get('rscode.reviewMap.markReviewed')();
 	assert.match(view.description, /^1 of 2 reviewed · about 1 min left$/);
+	// Alone in the container the title has no room for it.
+	assert.strictEqual(view.message, view.description);
 	await commands.get('rscode.reviewMap.nextUnreviewed')();
 	assert.match(diffs[1][2], /notes\.md/);
 	await commands.get('rscode.reviewMap.copySummary')();

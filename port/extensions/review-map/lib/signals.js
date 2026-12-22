@@ -46,6 +46,7 @@ const EXPORTED = {
 	go: /^(func\s+(\([^)]*\)\s*)?[A-Z]\w*|type\s+[A-Z]\w*)/,
 	java: /^\s*(public|open)\s+[^=]*(\(|\b(class|interface|enum|record|struct|protocol)\b)/,
 };
+const VALUE_EXPORT = /^\s*(export\s+(const|let)\b|(module\.)?exports\.)/;
 const exportedPattern = path => {
 	const ext = extension(path);
 	return /^(m|c)?[jt]sx?$/.test(ext) ? EXPORTED.js : ext === 'rs' ? EXPORTED.rs : ext === 'go' ? EXPORTED.go : /^(java|kt|cs|swift)$/.test(ext) ? EXPORTED.java : undefined;
@@ -98,11 +99,12 @@ function changes(path, file, moved) {
  * The signals of one changed file: `[{ id, label, line, detail }]`, one per id, at the first line that raised it.
  * `status` is git's letter; `file` the parsed patch (may be absent for a binary or mode change).
  */
-function detect({ path, status, file, moved }) {
+function detect({ path, status, file, moved, entryPoint = false }) {
 	const found = new Map();
-	const add = (id, line = 1, detail = '') => {
-		if (!found.has(id)) {
-			found.set(id, { id, label: SIGNALS[id][0], line, detail: detail.trim().slice(0, 120) });
+	// `byPath`: the file's name raised it, no changed line. A line that raises the same takes its place.
+	const add = (id, line = 1, detail = '', byPath = false) => {
+		if (!found.has(id) || (found.get(id).byPath && !byPath)) {
+			found.set(id, { id, label: SIGNALS[id][0], line, detail: detail.trim().slice(0, 120), byPath });
 		}
 	};
 	const test = isTest(path);
@@ -111,7 +113,7 @@ function detect({ path, status, file, moved }) {
 		add('conflict');
 	}
 	if (SECRET_FILE.test(path) && status !== 'D') {
-		add('secret', 1, baseName(path));
+		add('secret', 1, baseName(path), true);
 	}
 	const scanned = file ? changes(path, file, moved) : { added: [], removed: [], allAdded: [], allRemoved: [] };
 	// A known token format is a secret wherever it stands, comments and documentation included.
@@ -131,7 +133,7 @@ function detect({ path, status, file, moved }) {
 	const contentLine = scanned.added[0]?.line ?? scanned.removed[0]?.line ?? 1;
 	if (test) {
 		if (status === 'D') {
-			add('testsRemoved', 1, 'Test file deleted');
+			add('testsRemoved', 1, 'Test file deleted', true);
 		}
 		for (const [pattern, noun] of [[ASSERTION, 'assertions'], [TEST_CASE, 'tests']]) {
 			const gone = scanned.removed.filter(entry => pattern.test(entry.code));
@@ -150,17 +152,17 @@ function detect({ path, status, file, moved }) {
 	if (!/\.(json|lock)$/i.test(path)) {
 		const segments = path.replace(/\.[^./]+$/, '').split('/');
 		if (segments.some(segment => words(segment).some(word => AUTH_PATH.has(word)))) {
-			add('auth', contentLine, 'In authentication or permission code');
+			add('auth', contentLine, 'In authentication or permission code', true);
 		}
 	}
 	if (MIGRATION_PATH.test(path) || extension(path) === 'sql') {
-		add('sql', contentLine, 'Schema or data statements');
+		add('sql', contentLine, 'Schema or data statements', true);
 	}
 	if (DEPLOY_PATH.test(path)) {
-		add('deploy', contentLine);
+		add('deploy', contentLine, '', true);
 	}
 	if (SCHEMA_PATH.test(path)) {
-		add('api', contentLine, 'Schema or declaration file');
+		add('api', contentLine, 'Schema or declaration file', true);
 	}
 	const config = /^(json|ya?ml|toml|xml|plist|ini|conf|css|scss|less|svg)$/.test(extension(path));
 	for (const entry of [...scanned.added, ...scanned.removed]) {
@@ -171,7 +173,8 @@ function detect({ path, status, file, moved }) {
 	}
 	const exported = exportedPattern(path);
 	for (const entry of scanned.removed) {
-		if (exported?.test(entry.code)) {
+		// A changed value is part of an interface only where the package hands it out.
+		if (exported?.test(entry.code) && (entryPoint || !VALUE_EXPORT.test(entry.code))) {
 			add('api', entry.line, entry.text);
 		}
 		if (PATTERNS.concurrency.test(entry.code)) {

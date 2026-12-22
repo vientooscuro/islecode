@@ -106,4 +106,57 @@ function tokens(lines) {
 	return out;
 }
 
-module.exports = { scanner, words, tokens };
+const BLOCK = String.raw`\/\*[\s\S]*?(?:\*\/|$)`;
+const LITERALS = String.raw`"""[\s\S]*?(?:"""|$)|"(?:\\.|[^"\\\n])*"?|'(?:\\.|[^'\\\n])*'?|\`(?:\\[\s\S]|[^\`\\])*\`?|\+\+|--|[A-Za-z0-9_$\u0080-\uffff]+|\n|[^\s]`;
+const DIRECTIVE = String.raw`(?<=(?:^|\n)[ \t]*)#(?:[^\n]*\\\n)*[^\n]*`;
+const LEXERS = {
+	c: new RegExp(String.raw`\/\/[^\n]*|${BLOCK}|${LITERALS}`, 'g'),
+	directives: new RegExp(String.raw`${DIRECTIVE}|\/\/[^\n]*|${BLOCK}|${LITERALS}`, 'g'),
+	sql: new RegExp(String.raw`--[^\n]*|${BLOCK}|'(?:''|[^'])*'?|${LITERALS}`, 'g'),
+};
+const open = token => (token.startsWith('/*') && !(token.length > 3 && token.endsWith('*/')))
+	|| (token.startsWith('"""') && !(token.length > 5 && token.endsWith('"""')))
+	|| (/^["'`]/.test(token) && (token.length < 2 || !token.endsWith(token[0])));
+
+/**
+ * Tokens of one side of a hunk in a language where spacing is layout: comments and literals are whole, and a line
+ * break stays where it can end a statement. `undefined` when a literal or comment is cut by the hunk's edge, as its
+ * spacing cannot be judged. `lexer` is `c`, `directives` (C with a preprocessor) or `sql`; `braces` for languages
+ * where a `{` on its own line means something else.
+ */
+function layoutTokens(lines, lexer, braces) {
+	const out = [];
+	let previous = '';
+	let broken = false;
+	for (const [token] of lines.join('\n').matchAll(LEXERS[lexer])) {
+		if (token === '\n') {
+			broken = true;
+			continue;
+		}
+		const comment = /^(\/\/|\/\*)/.test(token) || (lexer === 'sql' && token.startsWith('--'));
+		// Rust lifetimes read as an unclosed quote and stand as they are.
+		if (open(token) && !/^'[A-Za-z_]/.test(token)) {
+			return undefined;
+		}
+		if (comment) {
+			out.push(token.split('\n').map(line => line.trim()).join('\n'));
+		} else {
+			if (broken) {
+				// A formatter's trailing comma.
+				if (/^[\])}]$/.test(token) && previous === ',') {
+					out.pop();
+				}
+				const ends = /[\w$\u0080-\uffff"'`)\]}]$/.test(previous);
+				if (/^(return|break|continue|throw|yield|\+\+|--)$/.test(previous) || (ends && (/^([([`+\-*/]|\+\+|--)/.test(token) || (braces && token === '{')))) {
+					out.push('\n');
+				}
+			}
+			out.push(token.startsWith('#') ? token.replace(/\s+/g, ' ').trimEnd() : token);
+			previous = token;
+		}
+		broken = false;
+	}
+	return out;
+}
+
+module.exports = { scanner, words, tokens, layoutTokens };
