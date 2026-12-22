@@ -8,6 +8,7 @@ use std::cell::Cell;
 
 const MAX_IDEAS: usize = 4;
 const MAX_RECENT: usize = 3;
+const MAX_BOARDS: usize = 3;
 const ROW: f32 = 28.;
 const GAP: f32 = 6.;
 /// From this width on, two suggestions stand side by side.
@@ -16,6 +17,8 @@ const WIDE: f32 = 620.;
 const MAX_WIDTH: f32 = 860.;
 /// Below, the chips over the message field take the title's place.
 const SHORT: f32 = 300.;
+/// From this height on, the boards have rows of their own under two rows of suggestions.
+const ROOM_FOR_BOARDS: f32 = AROUND + 2. * (ROW + GAP) + 24. + ROW;
 /// The tabs of the panel, the chat's header, the composer and the first lines of this screen.
 const AROUND: f32 = 196.;
 
@@ -40,7 +43,8 @@ impl Start {
 pub(super) struct Suggested {
     text: String,
     label: Option<String>,
-    source: bool,
+    /// The source it attached or connects.
+    source: Option<Source>,
 }
 
 impl Session {
@@ -55,11 +59,30 @@ impl Session {
 }
 
 enum Idea {
-    Changes { root: PathBuf, files: usize },
-    Problems { errors: usize, warnings: usize },
-    Data { source: Source, connected: bool },
-    Selection { file: String },
-    File { path: PathBuf, file: String },
+    Changes {
+        root: PathBuf,
+        files: usize,
+    },
+    Problems {
+        errors: usize,
+        warnings: usize,
+    },
+    Data {
+        source: Source,
+        connected: bool,
+    },
+    /// The boards, where a short panel has no room for their own rows.
+    Boards {
+        title: String,
+        count: usize,
+    },
+    Selection {
+        file: String,
+    },
+    File {
+        path: PathBuf,
+        file: String,
+    },
     Task,
 }
 
@@ -73,6 +96,7 @@ impl Idea {
             Self::Changes { .. } => "diff",
             Self::Problems { .. } => "warning",
             Self::Data { .. } => "database",
+            Self::Boards { .. } => "dashboard",
             Self::Selection { .. } => "list-selection",
             Self::File { .. } => "file-code",
             Self::Task => "git-branch",
@@ -84,6 +108,8 @@ impl Idea {
             Self::Changes { .. } => "Review Changes".into(),
             Self::Problems { .. } => "Explain Problems".into(),
             Self::Data { source, .. } => format!("Ask {}", source.name),
+            Self::Boards { title, count: 1 } => format!("Open {title}"),
+            Self::Boards { .. } => "Open Board...".into(),
             Self::Selection { .. } => "Explain Selection".into(),
             Self::File { file, .. } => format!("Explain {file}"),
             Self::Task => "Start a Worktree Task".into(),
@@ -101,6 +127,8 @@ impl Idea {
                 let production = if source.production { " · Production" } else { "" };
                 format!("{} · {state}{production}", source.engine_label())
             }
+            Self::Boards { count: 1, .. } => "Board".into(),
+            Self::Boards { count: boards, .. } => count(*boards, "board"),
             Self::Selection { file } => format!("In {file}"),
             Self::File { .. } => "Open file".into(),
             Self::Task => "Isolated copy".into(),
@@ -114,7 +142,7 @@ impl Idea {
             Self::Data { source, .. } => format!("What is in {}? Describe the main tables and how they relate.", source.name),
             Self::Selection { file } => format!("Explain what the selected code in {file} does and what could go wrong."),
             Self::File { file, .. } => format!("Explain what {file} does and how its parts fit together."),
-            Self::Task => String::new(),
+            Self::Boards { .. } | Self::Task => String::new(),
         }
     }
 }
@@ -133,7 +161,9 @@ impl Workbench {
     /// The changed files a Git diff can show, in the first trusted repository that has any.
     fn agent_changes(&self) -> Option<Idea> {
         self.scm.model.providers.iter().filter(|provider| provider.id == "git").find_map(|provider| {
-            let ("file", root) = super::super::host_requests::uri_parts(&provider.root_uri).ok()? else { return None };
+            let ("file", root) = super::super::host_requests::uri_parts(&provider.root_uri).ok()? else {
+                return None;
+            };
             let groups = || provider.groups.iter().filter(|group| matches!(group.id.as_str(), "workingTree" | "index"));
             // Revisions never repeat, so the sum names the state of both groups for as long as it matters here.
             let revision = groups().fold(0u64, |sum, group| sum.wrapping_mul(31).wrapping_add(group.revision));
@@ -172,10 +202,21 @@ impl Workbench {
         if session.shared.is_none() {
             let sources = &self.agent_chat.sources;
             let connected = sources.connected.first().map(|source| (source, true));
-            ideas.extend(connected.or_else(|| sources.saved.first().map(|source| (source, false))).map(|(source, connected)| Idea::Data {
-                source: source.clone(),
-                connected,
-            }));
+            ideas.extend(
+                connected
+                    .or_else(|| sources.saved.first().map(|source| (source, false)))
+                    .map(|(source, connected)| Idea::Data {
+                        source: source.clone(),
+                        connected,
+                    }),
+            );
+        }
+        let boards = &self.agent_chat.listed;
+        if let Some(board) = boards.first().filter(|_| self.agent_place().1 < ROOM_FOR_BOARDS) {
+            ideas.push(Idea::Boards {
+                title: board.title.clone(),
+                count: boards.len(),
+            });
         }
         if let Some(editor) = self.editors.active().filter(|editor| editor.document().scheme == "file") {
             let path = &editor.document().path;
@@ -199,13 +240,30 @@ impl Workbench {
     /// The open chats with messages, the last used first. Provider logs are read only on request.
     fn agent_recent(&self, columns: usize, ideas: usize) -> Vec<&Session> {
         let rows = ideas.div_ceil(columns) as f32;
-        let room = self.agent_place().1 - AROUND - rows * (ROW + GAP) - 24.;
+        let boards = self.agent_start_boards(columns, ideas);
+        let taken = if boards > 0 { boards as f32 * ROW + 24. } else { 0. };
+        let room = self.agent_place().1 - AROUND - rows * (ROW + GAP) - 24. - taken;
         let fits = ((room / ROW).max(0.) as usize).min(MAX_RECENT);
         let chats = self.agent_chat.chats.iter().skip(1);
         chats
             .filter(|session| (!session.turns.is_empty() || session.title.is_some()) && self.agent_session_visible(session))
             .take(fits)
             .collect()
+    }
+
+    /// How many boards of the project have room here.
+    fn agent_start_boards(&self, columns: usize, ideas: usize) -> usize {
+        let rows = ideas.div_ceil(columns) as f32;
+        let room = self.agent_place().1 - AROUND - rows * (ROW + GAP) - 24.;
+        if self.agent_place().1 < ROOM_FOR_BOARDS {
+            return 0;
+        }
+        ((room / ROW).max(0.) as usize).min(MAX_BOARDS).min(self.agent_chat.listed.len())
+    }
+
+    /// The rows under the suggestions, one below the other.
+    fn agent_start_rest(&self, columns: usize, ideas: usize) -> usize {
+        self.agent_start_boards(columns, ideas) + self.agent_recent(columns, ideas).len()
     }
 
     fn agent_start_columns(&self) -> usize {
@@ -223,7 +281,7 @@ impl Workbench {
             return false;
         }
         let ideas = self.agent_ideas().len();
-        let rows = ideas + self.agent_recent(self.agent_start_columns(), ideas).len();
+        let rows = ideas + self.agent_start_rest(self.agent_start_columns(), ideas);
         if rows == 0 {
             return false;
         }
@@ -240,11 +298,15 @@ impl Workbench {
         }
         let columns = self.agent_start_columns();
         let ideas = self.agent_ideas().len();
-        let rows = ideas + self.agent_recent(columns, ideas).len();
+        let rows = ideas + self.agent_start_rest(columns, ideas);
         let row = self.agent_chat.start.row.min(rows.saturating_sub(1));
         let below = if row < ideas {
             let next = row + columns;
-            if next < ideas || row / columns < (ideas - 1) / columns { next.min(ideas - 1) } else { ideas }
+            if next < ideas || row / columns < (ideas - 1) / columns {
+                next.min(ideas - 1)
+            } else {
+                ideas
+            }
         } else {
             row + 1
         };
@@ -278,10 +340,24 @@ impl Workbench {
         if row < ideas.len() {
             return self.take_agent_idea(ideas.swap_remove(row), window, cx);
         }
-        let recent = self.agent_recent(self.agent_start_columns(), ideas.len());
-        if let Some(key) = recent.get(row - ideas.len()).map(|session| session.key.clone()) {
+        let (columns, row) = (self.agent_start_columns(), row - ideas.len());
+        let boards = self.agent_start_boards(columns, ideas.len());
+        if row < boards {
+            return self.open_listed_board(row, window, cx);
+        }
+        let recent = self.agent_recent(columns, ideas.len());
+        if let Some(key) = recent.get(row - boards).map(|session| session.key.clone()) {
             self.agent_chat.select_key(&key);
             self.selected_agent_changed(window, cx);
+        }
+    }
+
+    #[cfg(test)]
+    pub(super) fn agent_start_opens_board(&self, row: usize) -> bool {
+        let ideas = self.agent_ideas();
+        match ideas.get(row) {
+            Some(idea) => matches!(idea, Idea::Boards { .. }),
+            None => row - ideas.len() < self.agent_start_boards(self.agent_start_columns(), ideas.len()),
         }
     }
 
@@ -289,15 +365,18 @@ impl Workbench {
         if !self.agent_chat.active().available() || self.agent_chat.input_view.marked.is_some() {
             return;
         }
-        if let Idea::Task = idea {
-            return self.new_agent_task(window, cx);
+        match idea {
+            Idea::Task => return self.new_agent_task(window, cx),
+            Idea::Boards { count: 1, .. } => return self.open_listed_board(0, window, cx),
+            Idea::Boards { .. } => return self.pick_agent_board(window, cx),
+            _ => (),
         }
         let session = self.agent_chat.active_mut();
         session.notice = None;
         let untouched = session.input.value.is_empty() || session.suggested.as_ref().is_some_and(|last| last.text == session.input.value);
         if let Some(last) = session.suggested.take().filter(|_| untouched) {
-            if last.source {
-                session.source = None;
+            if let Some(source) = last.source {
+                session.sources.retain(|attached| !attached.same(&source));
                 session.connecting = None;
             }
             if let Some(index) = session.attachments.iter().position(|item| Some(&item.label) == last.label.as_ref()) {
@@ -305,7 +384,10 @@ impl Workbench {
             }
         }
         let text = idea.draft();
-        let source = matches!(idea, Idea::Data { .. });
+        let source = match &idea {
+            Idea::Data { source, .. } if !self.agent_chat.active().sources.iter().any(|attached| attached.same(source)) => Some(source.clone()),
+            _ => None,
+        };
         let label = match &idea {
             Idea::Changes { .. } => Some("Git Changes".to_owned()),
             Idea::Problems { .. } => Some("Problems".to_owned()),
@@ -313,7 +395,7 @@ impl Workbench {
             Idea::File { path, .. } => self
                 .agent_file_root(path)
                 .and_then(|root| Some(format!("Editor · {}", path.strip_prefix(root).ok()?.display()))),
-            Idea::Data { .. } | Idea::Task => None,
+            Idea::Data { .. } | Idea::Boards { .. } | Idea::Task => None,
         };
         let attached = label.is_some() && self.agent_chat.active().attachments.iter().any(|item| Some(&item.label) == label.as_ref());
         if !attached {
@@ -324,7 +406,7 @@ impl Workbench {
                 Idea::File { path, .. } => self.attach_agent_file(path, cx),
                 // The first screen may be older than the connection, so it is looked up again.
                 Idea::Data { source, .. } => self.connect_agent_source(source, false, None, window, cx),
-                Idea::Task => (),
+                Idea::Boards { .. } | Idea::Task => (),
             }
         }
         // Context that cannot be attached left its reason, and a draft without it would ask about nothing.
@@ -411,7 +493,21 @@ impl Workbench {
             .map(|session| (session.label(), provider_name(session.provider)))
             .collect();
         let focused = self.agent_chat.start.focus.is_focused(window);
-        let first_recent = ideas.len();
+        let boards: Vec<_> = self.agent_chat.listed[..self.agent_start_boards(columns, ideas.len())]
+            .iter()
+            .map(|board| (board.title.clone(), count(board.cards, "card")))
+            .collect();
+        let first_board = ideas.len();
+        let first_recent = first_board + boards.len();
+        let heading = |text: &'static str| {
+            div()
+                .px(px(6.))
+                .pt(px(8.))
+                .text_size(px(11.))
+                .line_height(px(16.))
+                .text_color(muted)
+                .child(text)
+        };
         let mut grid = div().grid().flex_none().grid_cols(columns as u16).gap(px(GAP));
         for (row, idea) in ideas.iter().enumerate() {
             grid = grid.child(self.agent_start_row(row, idea.icon(), idea.title(), idea.detail(), true, focused, cx));
@@ -431,13 +527,19 @@ impl Workbench {
                 }
             }))
             .child(grid);
+        if !boards.is_empty() {
+            rows = rows.child(heading("Boards"));
+        }
+        for (index, (title, detail)) in boards.into_iter().enumerate() {
+            rows = rows.child(self.agent_start_row(first_board + index, "dashboard", title, detail, false, focused, cx));
+        }
         if !recent.is_empty() {
-            rows = rows.child(div().px(px(6.)).pt(px(8.)).text_size(px(11.)).line_height(px(16.)).text_color(muted).child("Recent Chats"));
+            rows = rows.child(heading("Recent Chats"));
         }
         for (index, (label, provider)) in recent.into_iter().enumerate() {
             rows = rows.child(self.agent_start_row(first_recent + index, "comment-discussion", label, provider.into(), false, focused, cx));
         }
-        let chips = !session.attachments.is_empty() || session.source.is_some() || session.connecting.is_some();
+        let chips = !session.attachments.is_empty() || !session.sources.is_empty() || session.connecting.is_some();
         let titled = !chips || self.agent_place().1 >= SHORT;
         let title = titled.then(|| {
             div()

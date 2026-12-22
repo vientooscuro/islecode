@@ -19,7 +19,7 @@ pub(super) use media::ImageAttachment;
 mod capabilities;
 pub(super) use capabilities::provider_status;
 mod data;
-pub(super) use data::{DataRequest, Query, Source, ViewKind, hidden};
+pub(super) use data::{DataRequest, Input, Presentation, Query, Source, ViewKind, check as check_query, hidden};
 mod sql;
 pub(super) use sql::{Line as QueryLine, lines as query_lines};
 mod steps;
@@ -42,8 +42,8 @@ pub(super) struct Request {
     pub worktree: Option<PathBuf>,
     pub session_key: String,
     pub replay: Option<String>,
-    /// The connected database whose actions this request offers.
-    pub source: Option<Source>,
+    /// The connected databases whose actions this request offers.
+    pub sources: Vec<Source>,
 }
 
 pub(super) enum Event {
@@ -136,7 +136,7 @@ impl Cli {
 impl Request {
     /// The provider answers with schema actions that IsleCode runs.
     fn structured(&self) -> bool {
-        self.worktree.is_some() || self.source.is_some()
+        self.worktree.is_some() || !self.sources.is_empty()
     }
 
     fn prepare_shared(&mut self) -> Result<(), String> {
@@ -464,8 +464,8 @@ fn response_schema(request: &Request) -> String {
             actions.push("shell");
         }
     }
-    if request.source.is_some() {
-        actions.extend(["tables", "describe", "query"]);
+    if !request.sources.is_empty() {
+        actions.extend(["tables", "describe", "query", "combine"]);
     }
     actions.push("answer");
     let text = serde_json::json!({ "type": "string" });
@@ -713,7 +713,7 @@ mod tests {
             shared_root: None,
             worktree: None,
             replay: Some("local context".into()),
-            source: None,
+            sources: Vec::new(),
         };
         let mut rotated = None;
         let scratch = Scratch::for_request(&mut request, &mut |event| {
@@ -774,7 +774,7 @@ mod tests {
                 shared_root: Some(project.0.clone()),
                 worktree: None,
                 replay: Some("old messages".into()),
-                source: None,
+                sources: Vec::new(),
             };
             request.prepare_shared().unwrap();
             request.bind_origin(&Origin::Extension("extension".into())).unwrap();
@@ -820,7 +820,7 @@ mod tests {
             shared_root: None,
             worktree: None,
             replay: Some("local transcript".into()),
-            source: None,
+            sources: Vec::new(),
         };
         request.bind_origin(&Origin::Standalone(0)).unwrap();
         assert!(request.resume.is_some());
@@ -880,7 +880,7 @@ fn live_cancellation_stops_both_provider_processes() {
             persist: false,
             resume: None,
             replay: None,
-            source: None,
+            sources: Vec::new(),
             shared_root: None,
             worktree: None,
         };

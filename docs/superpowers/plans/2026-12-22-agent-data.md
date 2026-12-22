@@ -85,10 +85,25 @@ Found with background screenshots of a small Python project on 2026-12-22.
 
 Two to six inputs, each a read-only query with the same checks as `query`, up to 50,000 rows and 32 MiB in all. `name` is an identifier and becomes a table; `text` is one SQLite SELECT over these tables. A truncated input is reported, because a total over it would be wrong. `check` takes the same shape without running anything.
 
+Decided while building the workbench side:
+
+- The provider learns aliases (db1, db2) with the engines. The alias goes before a colon in `path`. A chat with one source may leave it out.
+- `combine` puts its inputs as JSON into `text`, so the response schema keeps its shape for Codex and Claude Code.
+- "Share Rows This Turn" on a join covers each of its sources. One production source removes that answer.
+- A source that is attached twice under one name and engine is the same source with a new login.
+
 ## Iteration 5: boards
 
 - "Pin to Board" on a card. A board is a file in the project, `.islecode/boards/<name>.json`, with queries, titles, views and source names, never rows or credentials, so it can be reviewed and shared in Git.
 - A board opens as an editor tab with a grid of the same cards, refreshes on open and by a button, and asks to connect a missing source.
+
+Decided while building it:
+
+- The approval is a fingerprint per query, not per file, so only new and changed queries are asked about. The question is a page of the board that shows the queries, not a dialog.
+- Opening an approved board reads the connected sources except production. A board restored with the window reads nothing.
+- A new board is written at once and each edit saves, so a board is never dirty. An edit over a file that changed meanwhile is refused.
+- A connection whose name holds an address cannot be pinned until it is renamed.
+- Up to 24 cards on a board. They share the budget for rows of one chat.
 
 ## Iteration 6: agent activity and turn checkpoints
 

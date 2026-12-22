@@ -9,7 +9,7 @@ const ROW_PADDING: f32 = 8.;
 const MAX_INLINE: usize = 16 * 1024;
 
 impl Workbench {
-    fn agent_icon(
+    pub(super) fn agent_icon(
         &self,
         id: &'static str,
         icon: &str,
@@ -382,7 +382,7 @@ impl Workbench {
             row = self.agent_card_reveal(row, index, card + 2);
         }
         for card in &turn.cards {
-            row = row.child(self.agent_card(card, window, cx));
+            row = row.child(self.agent_card(card, super::card_view::Look::Chat, window, cx));
         }
         if turn.complete && answer.len() <= MAX_INLINE {
             let blocks = turn.markdown.get_or_init(|| {
@@ -480,7 +480,7 @@ impl Workbench {
             let selection = self.selectable_text(DETAIL, content.layout(), text.clone(), "");
             div().relative().child(selection).child(content)
         } else {
-            self.agent_query_blocks(query, window)
+            self.agent_query_blocks(DETAIL, query, window)
         };
         let preview = self
             .agent_chat
@@ -590,7 +590,7 @@ impl Workbench {
         let outline = self.color("contrastActiveBorder");
         let foreground = self.foreground_or("foreground");
         // As in chatInputPart.ts, attachments belong above the editor.
-        if !session.attachments.is_empty() || session.source.is_some() || session.connecting.is_some() {
+        if !session.attachments.is_empty() || !session.sources.is_empty() || session.connecting.is_some() {
             let mut files = div()
                 .id("agents-attachments")
                 // Three rows of chips leave the message field in a short panel.
@@ -602,7 +602,7 @@ impl Workbench {
                 .flex_wrap()
                 .items_center()
                 .gap(px(4.))
-                .children(session.source.as_ref().map(|source| self.agent_source_chip(source, cx)))
+                .children(session.sources.iter().enumerate().map(|(index, source)| self.agent_source_chip(index, source, cx)))
                 .children(session.connecting.as_ref().map(|connecting| self.agent_connecting_chip(connecting, cx)));
             for (index, item) in session.attachments.iter().enumerate() {
                 let label: SharedString = match item.path {
@@ -701,10 +701,10 @@ impl Workbench {
         } else {
             chat.input_view.agent_draft_layout()
         };
-        let placeholder = match (&session.root, &session.source) {
+        let placeholder = match (&session.root, session.sources.is_empty()) {
             (Some(_), _) => "Describe a change",
-            (None, Some(_)) => "Ask about your data",
-            (None, None) => "Ask a question",
+            (None, false) => "Ask about your data",
+            (None, true) => "Ask a question",
         };
         let input = div()
             .id("agents-input")

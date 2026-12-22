@@ -1,7 +1,6 @@
 //! A query as the user reads it: broken before its clauses, colored as the editor colors it, wrapped, and copied as
 //! it was written.
 use super::super::{HoverContent, HoverOptions, editor_options::FONT_FAMILY, editor_view::font_info::resolve_family};
-use super::view::DETAIL;
 use super::*;
 use agent_runtime::{Query, QueryLine, Source, query_lines};
 use gpui::{Div, ElementId, HighlightStyle, Role, StyledText};
@@ -36,12 +35,49 @@ pub(super) struct Block {
     pub text: SharedString,
 }
 
-pub(super) fn blocks(query: &Query, source: &Source) -> Vec<Block> {
-    vec![Block {
-        label: None,
-        engine: source.engine.clone(),
+/// The inputs in their order, then the query over them.
+pub(super) fn blocks(query: &Query, sources: &[Source]) -> Vec<Block> {
+    let mut blocks = Vec::new();
+    for input in &query.inputs {
+        let Some(source) = sources.get(input.source) else { continue };
+        let item = input.item.as_ref().map(|item| format!(" · {item}")).unwrap_or_default();
+        blocks.push(Block {
+            label: Some(format!("{} · {} · {}{item}", input.name, source.name, source.engine_label())),
+            engine: source.engine.clone(),
+            text: input.text.clone().into(),
+        });
+    }
+    let joined = !blocks.is_empty();
+    blocks.push(Block {
+        label: joined.then(|| "Final Query · SQLite on This Computer".into()),
+        engine: if joined {
+            "sqlite".into()
+        } else {
+            sources.first().map(|source| source.engine.clone()).unwrap_or_default()
+        },
         text: query.text.clone().into(),
-    }]
+    });
+    blocks
+}
+
+/// The whole query as one text, for the steps and the clipboard.
+pub(super) fn query_text(query: &Query, sources: &[Source]) -> String {
+    let part = |block: Block| match block.label {
+        Some(label) => format!("-- {label}\n{}", block.text),
+        None => block.text.to_string(),
+    };
+    blocks(query, sources).into_iter().map(part).collect::<Vec<_>>().join("\n\n")
+}
+
+/// What a query reads, for a decision: the databases and the collection.
+pub(super) fn source_line(query: &Query, sources: &[Source]) -> String {
+    let item = query.item.as_ref().map(|item| format!(" · {item}")).unwrap_or_default();
+    source_names(sources) + &item
+}
+
+/// The people's names of the databases a query reads.
+pub(super) fn source_names(sources: &[Source]) -> String {
+    sources.iter().map(|source| source.name.as_str()).collect::<Vec<_>>().join(" + ")
 }
 
 impl Workbench {
@@ -80,8 +116,8 @@ impl Workbench {
         lines
     }
 
-    /// The boxes of `blocks`, whose texts are one selection of `DETAIL`. The caller began the surface.
-    pub(super) fn agent_query_blocks(&self, blocks: &[Block], window: &Window) -> Div {
+    /// The boxes of `blocks`, whose texts are one selection of `surface`. The caller began it.
+    pub(super) fn agent_query_blocks(&self, surface: &'static str, blocks: &[Block], window: &Window) -> Div {
         let muted = self.foreground_or("descriptionForeground");
         let hover = self.color("toolbar.hoverBackground");
         let family = resolve_family(&self.global_editor_option(&FONT_FAMILY), window);
@@ -101,7 +137,7 @@ impl Workbench {
             for (row, colored) in self.agent_query_lines(&block.text, &block.engine).iter().enumerate() {
                 let content = StyledText::new(colored.text.clone()).with_highlights(colored.styles.iter().cloned());
                 let gap = if row > 0 || index == 0 { colored.line.gap } else { "\n\n" };
-                let selection = self.selectable_text(DETAIL, content.layout(), colored.text.clone(), gap);
+                let selection = self.selectable_text(surface, content.layout(), colored.text.clone(), gap);
                 code = code.child(
                     div()
                         .relative()
@@ -116,11 +152,11 @@ impl Workbench {
                 div()
                     .flex()
                     .items_center()
-                    .h(px(22.))
+                    .min_h(px(22.))
                     .px(px(2.))
                     .text_size(px(12.))
                     .text_color(muted)
-                    .child(div().flex_1().min_w_0().truncate().child(label))
+                    .child(div().flex_1().min_w_0().child(label))
                     .child(
                         div()
                             .id(("agents-query-copy", index))

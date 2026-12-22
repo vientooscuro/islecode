@@ -1,4 +1,4 @@
-//! The app-specific password for Apple's altool, one for each Apple ID, which goes when the user signs out.
+//! The app-specific password for Apple's altool, one for each Apple ID, which goes when the user signs out of it.
 
 use apple_id::Secret;
 use security_framework::base::Error;
@@ -13,6 +13,8 @@ pub trait AppPasswords: Send + Sync {
     /// The password of this Apple ID, and of no other.
     fn read(&self, apple_id: &str) -> Result<Option<Secret>, String>;
     fn write(&self, apple_id: &str, password: &Secret) -> Result<(), String>;
+    /// Deletes the password of this Apple ID.
+    fn delete(&self, apple_id: &str) -> Result<(), String>;
     /// Deletes the passwords of every Apple ID.
     fn delete_all(&self) -> Result<(), String>;
 }
@@ -41,6 +43,19 @@ fn delete_until_gone(mut delete: impl FnMut() -> Result<(), Error>) -> Result<()
 }
 
 impl KeychainPasswords {
+    /// All items of the service, or the one of an account.
+    fn delete_items(&self, account: Option<&str>) -> Result<(), String> {
+        let mut options = ItemSearchOptions::new();
+        options.class(ItemClass::generic_password()).service(&self.service).limit(Limit::All);
+        if let Some(account) = account {
+            options.account(account);
+        }
+        if let Some(keychain) = &self.keychain {
+            options.keychains(std::slice::from_ref(keychain));
+        }
+        delete_until_gone(|| options.delete())
+    }
+
     #[cfg_attr(test, allow(dead_code, reason = "The tests keep out of the login Keychain"))]
     pub fn new(service: String) -> Self {
         KeychainPasswords { service, keychain: None }
@@ -70,13 +85,12 @@ impl AppPasswords for KeychainPasswords {
         written.map_err(|error| error.to_string())
     }
 
+    fn delete(&self, apple_id: &str) -> Result<(), String> {
+        self.delete_items(Some(&apple_id.to_lowercase()))
+    }
+
     fn delete_all(&self) -> Result<(), String> {
-        let mut options = ItemSearchOptions::new();
-        options.class(ItemClass::generic_password()).service(&self.service).limit(Limit::All);
-        if let Some(keychain) = &self.keychain {
-            options.keychains(std::slice::from_ref(keychain));
-        }
-        delete_until_gone(|| options.delete())
+        self.delete_items(None)
     }
 }
 
@@ -104,6 +118,8 @@ mod tests {
             other.write(owner, &password).unwrap();
         }
         assert_eq!(ours.read("other@example.com").unwrap().unwrap().expose(), password.expose());
+        ours.delete("OTHER@example.com").unwrap();
+        assert!(ours.read("other@example.com").unwrap().is_none() && ours.read("dev@example.com").unwrap().is_some(), "one Apple ID only");
         ours.delete_all().unwrap();
         for owner in ["dev@example.com", "other@example.com", "third@example.com"] {
             assert!(ours.read(owner).unwrap().is_none() && other.read(owner).unwrap().is_some(), "{owner}");

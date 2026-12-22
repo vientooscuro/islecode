@@ -429,7 +429,7 @@ pub struct Workbench {
     pub xcode_developer_dir: Option<String>,
     /// The same one in every window.
     #[cfg(target_os = "macos")]
-    pub(crate) apple_account: crate::apple_account::AppleAccount,
+    pub(crate) apple_accounts: crate::apple_account::accounts::AppleAccounts,
     #[cfg(target_os = "macos")]
     pub(crate) xcode_signing: crate::xcode_signing::Kit,
     /// The window's `--inspect[-brk]-extensions`, `--debugId` and `--extensionEnvironment`.
@@ -956,7 +956,7 @@ impl Workbench {
             #[cfg(target_os = "macos")]
             xcode_developer_dir: None,
             #[cfg(target_os = "macos")]
-            apple_account: crate::apple_account::AppleAccount::of_app(),
+            apple_accounts: crate::apple_account::accounts::AppleAccounts::of_app(),
             #[cfg(target_os = "macos")]
             xcode_signing: crate::xcode_signing::Kit::of_app(),
             extension_host_debug: Default::default(),
@@ -1488,6 +1488,9 @@ impl Workbench {
         if path.to_string_lossy().ends_with(crate::search_editor::SEARCH_EDITOR_EXT) {
             return self.open_search_editor_file(path, pinned, window, cx);
         }
+        if self.open_board_file(scheme, &path, window, cx) {
+            return;
+        }
         if self.custom_editor_for(scheme, &path).is_some() {
             let options = serde_json::json!({ "pinned": pinned, "preserveFocus": !pinned });
             drop(self.open_with_resolver(&crate::editor::uri_value(scheme, &path), None, options, window, cx));
@@ -1537,6 +1540,7 @@ impl Workbench {
             self.remember_closed_editor(closed);
         }
         self.release_closed_wait_files();
+        self.release_agent_pages();
         self.record_navigation(None);
         self.editors.panel_editor_shown = self.output_view_visible() && self.output_editor().is_some();
         self.open_editors_focused_row = None;

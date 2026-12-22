@@ -51,14 +51,14 @@ pub(super) fn run(launch: &Launch<'_>, cancel: &AtomicBool, emit: &mut impl FnMu
         emit,
         |prompt, resume, emit| turn(launch, prompt, resume, cancel, emit),
         |action, emit| {
-            if let Some(source) = request.source.as_ref().filter(|_| data::handles(&action.action)) {
-                return data::execute(action, source, launch.started, cancel, emit);
+            if !request.sources.is_empty() && data::handles(&action.action) {
+                return data::execute(action, &request.sources, launch.started, cancel, emit);
             }
             #[cfg(unix)]
             if let Some((path, root)) = &worktree {
                 return tools::execute(action, root, request.autonomous.then_some(*path), launch.started, cancel, emit);
             }
-            Ok("Unknown action. Use tables, describe, query or a nonempty answer.".into())
+            Ok("Unknown action. Use tables, describe, query, combine or a nonempty answer.".into())
         },
     )
 }
@@ -69,12 +69,12 @@ fn instructions(request: &Request) -> String {
     if request.worktree.is_some() {
         text = tools::instructions(request.autonomous);
     }
-    if let Some(source) = &request.source {
+    if !request.sources.is_empty() {
         if text.is_empty() {
             text.push_str(data::INTRODUCTION);
         }
         text.push('\n');
-        text.push_str(&data::instructions(source));
+        text.push_str(&data::instructions(&request.sources));
     }
     text
 }

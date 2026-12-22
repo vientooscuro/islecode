@@ -17,7 +17,7 @@ use std::sync::{Arc, Mutex};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
-use apple_id::portal::{AppId, Capability, Certificate, CertificateKind, Device, InstalledProfile, Mismatch, NewProfile, Platform, PortalTeam, Profile, ProfileKind, SigningNeed, choose_profile};
+use apple_id::portal::{AppId, Capability, Certificate, CertificateKind, Device, InstalledProfile, Mismatch, NewProfile, Platform, Profile, ProfileKind, SigningNeed, choose_profile};
 use apple_id::{Error, Session};
 use serde_json::{Map, Value, json};
 
@@ -224,20 +224,6 @@ pub fn valid_identities(kit: &Kit) -> Result<Vec<Identity>, String> {
     let mut identities = kit.keys.identities()?;
     identities.retain(|identity| listed.contains(&identity.fingerprint));
     Ok(identities)
-}
-
-/// The team of the project, or the only active one of the account. Ok(None) when the account is not in the project's.
-pub fn find_team(session: &mut Session, wanted: Option<&str>) -> apple_id::Result<Result<Option<PortalTeam>, String>> {
-    let mut teams = session.portal_teams()?;
-    if let Some(wanted) = wanted {
-        return Ok(Ok(teams.into_iter().find(|team| team.id == wanted)));
-    }
-    teams.retain(|team| team.active);
-    Ok(match teams.len() {
-        1 => Ok(Some(teams.remove(0))),
-        0 => Err("The signed-in Apple Account has no active team of the Apple Developer Program.".into()),
-        _ => Err("The project has no team, and the Apple Account has several. Choose a team in Target Settings.".into()),
-    })
 }
 
 /// A certificate of the team whose private key is on this Mac.

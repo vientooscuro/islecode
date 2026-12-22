@@ -3,6 +3,7 @@ use std::sync::atomic::Ordering;
 use super::*;
 use crate::apple_account::tests::{Apple, Memory, PASSWORD, account};
 use crate::apple_account::State;
+use crate::apple_account::accounts::AppleAccounts;
 use crate::secure_input::GUARDS;
 
 const PAGE: &str = "build/xcode/accounts";
@@ -17,7 +18,7 @@ struct Page<'a> {
 
 impl Page<'_> {
     fn state(&mut self) -> State {
-        self.workbench.read_with(self.cx, |workbench, _| workbench.apple_account.state())
+        self.workbench.read_with(self.cx, |workbench, _| workbench.apple_accounts.places()[0].state())
     }
 
     fn error(&mut self) -> String {
@@ -73,7 +74,7 @@ fn page<'a>(folder: &Folder, memory: &Memory, prepare: impl FnOnce(&Apple), cx: 
     let tools = Arc::new(FakeTools::new());
     workbench.update(cx, |workbench, _| {
         *workbench.settings.lock().unwrap() = settings;
-        workbench.apple_account = account;
+        workbench.apple_accounts = AppleAccounts::new(vec![account]);
         let xcode = &mut workbench.settings_editor.xcode;
         (xcode.tools, xcode.home) = (tools.clone(), folder.0.clone());
     });
@@ -336,7 +337,7 @@ fn a_created_key_is_saved_for_the_builds(cx: &mut TestAppContext) {
     page.apple.finish();
     page.click("account-submit");
     let detail = page.workbench.read_with(page.cx, |workbench, _| workbench.dialog_texts().unwrap().1);
-    assert!(detail.starts_with("The role of the key is App Manager."), "{detail}");
+    assert!(detail.starts_with("Apple Account: dev@example.com\n\nThe role of the key is App Manager."), "{detail}");
     answer(&page.workbench, question, 1, page.cx);
     assert!(page.apple.finish().is_empty(), "Cancel creates nothing");
     new_key(&page.apple, 200);
@@ -399,4 +400,106 @@ fn a_key_file_is_checked_with_apple_before_it_counts(cx: &mut TestAppContext) {
     choose(&mut page);
     page.keys("escape");
     assert_eq!(page.setting("rscode.xcode.distribution.apiKeyId"), "ABC123DEF4", "Escape keeps the old one");
+}
+
+#[gpui::test]
+fn a_second_account_is_added_chosen_and_signed_out(cx: &mut TestAppContext) {
+    let folder = Folder::new("account-second");
+    let mut page = page(&folder, &Memory::of("first@example.com"), |_| {}, cx);
+    let (second, place) = account(&Memory::default());
+    let places = page.workbench.update(page.cx, |workbench, cx| {
+        let accounts = AppleAccounts::new(vec![workbench.apple_accounts.places()[0].clone(), place]);
+        workbench.apple_accounts = accounts.clone();
+        workbench.load_apple_accounts(cx);
+        accounts
+    });
+    page.cx.run_until_parked();
+    assert!(page.shows("account-card-signed-in") && !page.shows("account-card-list"), "one account needs no list");
+    page.click("account-add");
+    assert!(page.shows("account-card-sign-in") && !page.shows("account-card-signed-in"));
+    page.keys("escape");
+    assert!(page.shows("account-card-signed-in"), "back at the first account");
+
+    page.click("account-add");
+    page.cx.simulate_input("first@example.com");
+    page.keys("tab");
+    page.cx.simulate_input(PASSWORD);
+    page.keys("enter");
+    assert_eq!((page.error().as_str(), second.finish().len()), ("This Apple Account is signed in already.", 0));
+    page.keys("cmd-a");
+    page.cx.simulate_input("dev@example.com");
+    second.asks_for_code();
+    page.keys("enter");
+    assert!(page.shows("account-card-code") && !page.shows("account-card-list"));
+    page.cx.simulate_input("123456");
+    second.code_check("trusteddevice", 204);
+    second.session(&["ADMIN"]);
+    page.keys("enter");
+    assert!(page.shows("account-card-list") && page.shows("account-create-key") && !page.shows("account-add"), "both show, and no place is left");
+    assert_eq!(places.known().count(), 2);
+
+    page.click("account-0");
+    assert!(!page.shows("account-create-key"), "the first is a Developer");
+    page.click("account-1");
+    page.click("account-sign-out");
+    answer(&page.workbench, "Sign out of dev@example.com?", 0, page.cx);
+    assert_eq!(places.known().map(|(_, account, _)| account.email.clone()).collect::<Vec<_>>(), ["first@example.com"]);
+    assert!(page.shows("account-card-signed-in") && !page.shows("account-card-list") && page.shows("account-add"));
+}
+
+/// Both windows press Add Account and get the same place. The other one is faster.
+#[gpui::test]
+fn another_window_takes_the_free_place_first(cx: &mut TestAppContext) {
+    let folder = Folder::new("account-race");
+    let mut page = page(&folder, &Memory::of("first@example.com"), |_| {}, cx);
+    let (second, place) = account(&Memory::default());
+    let (third, last) = account(&Memory::default());
+    let places = page.workbench.update(page.cx, |workbench, cx| {
+        let accounts = AppleAccounts::new(vec![workbench.apple_accounts.places()[0].clone(), place, last]);
+        workbench.apple_accounts = accounts.clone();
+        workbench.load_apple_accounts(cx);
+        accounts
+    });
+    page.cx.run_until_parked();
+    page.click("account-add");
+    second.asks_for_code();
+    places.sign_in(1, "other@example.com", apple_id::Secret::new(PASSWORD.into())).unwrap();
+    page.cx.run_until_parked();
+    assert!(page.shows("account-card-sign-in") && !page.shows("account-card-code"), "the code of the other window is not asked for here");
+    page.keys("escape");
+    assert!(matches!(places.places()[1].state(), State::NeedsCode(_)), "and Escape ends nothing there");
+
+    page.click("account-add");
+    third.password_check(200, json!({}));
+    third.session(&["ADMIN"]);
+    page.cx.simulate_input("dev@example.com");
+    page.keys("tab");
+    page.cx.simulate_input(PASSWORD);
+    page.keys("enter");
+    assert!(matches!(places.places()[2].state(), State::SignedIn(_)) && page.shows("account-card-signed-in"));
+}
+
+/// Both accounts are in the team, and the one of the question signs out in another window.
+#[gpui::test]
+fn a_key_is_made_by_the_account_of_the_question_or_not_at_all(cx: &mut TestAppContext) {
+    let folder = Folder::new("account-key-owner");
+    let mut page = page(&folder, &Memory::with_session(&["ADMIN"]), |apple| apple.session(&["ADMIN"]), cx);
+    let other = Memory::with_session(&["ADMIN"]);
+    let renamed = other.saved.lock().unwrap().as_ref().unwrap().replace("dev@", "other@");
+    *other.saved.lock().unwrap() = Some(renamed);
+    let (second, place) = account(&other);
+    let places = page.workbench.update(page.cx, |workbench, cx| {
+        let accounts = AppleAccounts::new(vec![workbench.apple_accounts.places()[0].clone(), place]);
+        workbench.apple_accounts = accounts.clone();
+        accounts.load().unwrap();
+        cx.notify();
+        accounts
+    });
+    page.cx.run_until_parked();
+    page.click("account-create-key");
+    page.click("account-submit");
+    let _ = places.sign_out(0);
+    page.cx.run_until_parked();
+    answer(&page.workbench, &format!("Create the API key \"{}\" in the team Example Team?", config::product::name_long()), 0, page.cx);
+    assert_eq!((page.error().as_str(), second.finish().len()), ("No Apple Account is signed in.", 0));
 }
