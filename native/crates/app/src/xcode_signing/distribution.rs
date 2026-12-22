@@ -1,18 +1,20 @@
-//! Archives, exported builds and the password for `altool`: what an export needs a profile for, and what is in the build
-//! that goes to App Store Connect, read from the files themselves.
+//! Archives and exported builds: what an export needs a profile for, and what is in the build that goes to App Store
+//! Connect, read from the private copies themselves.
 
 use std::path::{Path, PathBuf};
+use std::sync::Mutex;
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 
 use apple_id::Secret;
 use apple_id::portal::{Platform, ProfileKind};
 use apple_id::upload::BuildPlatform;
+use futures::future::AbortHandle;
 use plist::Value as Plist;
-use serde_json::{Map, Value};
+use serde_json::{Map, Value, json};
 
-use super::{Entitlements, Kit, MAX_TARGETS, Request, Target, inside, is_bundle_id, is_team, quoted};
-use crate::apple_account::Vault;
-use crate::xcode_settings::{Call, Tools};
+use super::staging::{Sealed, Staging};
+use super::{Kit, MAX_TARGETS, Request, Signing, Target, inside, ipa, is_bundle_id, is_team};
+use crate::xcode_settings::{Call, Developer, Event, Tools};
 
 /// CloudKit's environment is chosen at the export, not by the profile.
 const ICLOUD_ENVIRONMENT: &str = "com.apple.developer.icloud-container-environment";
@@ -40,18 +42,22 @@ fn archive_folders(kit: &Kit, workspace: &[PathBuf]) -> Vec<PathBuf> {
     workspace.iter().cloned().chain([kit.home.join("Library/Developer/Xcode/Archives")]).chain(custom).collect()
 }
 
+/// The archive a request names, at its real path.
+pub fn find_archive(kit: &Kit, path: &str, workspace: &[PathBuf]) -> Result<PathBuf, String> {
+    let archive = inside(Path::new(path), &archive_folders(kit, workspace)).filter(|path| path.extension().is_some_and(|extension| extension == "xcarchive"));
+    archive.ok_or_else(|| "The archive is neither in the workspace nor in Xcode's Archives folder.".into())
+}
+
 impl Export {
-    /// Reads the archive at `path` for a method of `xcodebuild -exportArchive`.
-    pub fn read(kit: &Kit, path: &str, method: &str, workspace: &[PathBuf]) -> Result<Self, String> {
+    /// Reads an archive, the private copy, for a method of `xcodebuild -exportArchive`.
+    pub fn read(kit: &Kit, archive: &Path, method: &str) -> Result<Self, String> {
         let kind = match method {
             "app-store-connect" | "validation" => ProfileKind::AppStore,
             "release-testing" => ProfileKind::AdHoc,
             "debugging" => ProfileKind::Development,
             _ => return Err("The Apple Account cannot export with this method.".into()),
         };
-        let archive = inside(Path::new(path), &archive_folders(kit, workspace)).filter(|path| path.extension().is_some_and(|extension| extension == "xcarchive"));
-        let archive = archive.ok_or("The archive is neither in the workspace nor in Xcode's Archives folder.")?;
-        let broken = || format!("The archive {} cannot be read.", quoted(&archive.file_name().unwrap_or_default().to_string_lossy()));
+        let broken = || "The archive cannot be read.".to_owned();
         let info = dictionary(&archive.join("Info.plist")).and_then(|info| info.get("ApplicationProperties")?.as_dictionary().cloned()).ok_or_else(broken)?;
         let products = archive.join("Products");
         let app = text(&info, "ApplicationPath").and_then(|path| inside(&products.join(path), std::slice::from_ref(&products))).ok_or_else(broken)?;
@@ -67,7 +73,7 @@ impl Export {
             let id = dictionary(&bundle.join("Info.plist")).and_then(|info| text(&info, "CFBundleIdentifier")).filter(|id| is_bundle_id(id)).ok_or_else(broken)?;
             let mut entitlements = signed_entitlements(&*kit.tools, &bundle)?;
             cloud_kit |= entitlements.remove(ICLOUD_ENVIRONMENT).is_some();
-            Ok(Target { bundle_id: id.clone(), setting: id, entitlements: Entitlements::Read(entitlements) })
+            Ok(Target { bundle_id: id.clone(), setting: id, entitlements })
         });
         let targets = targets.collect::<Result<_, String>>()?;
         let team = text(&info, "Team").filter(|team| is_team(team));
@@ -99,33 +105,29 @@ fn signed_entitlements(tools: &dyn Tools, bundle: &Path) -> Result<Map<String, V
     super::profile::json(&value).as_object().cloned().ok_or_else(|| "The entitlements in the archive cannot be read.".into())
 }
 
-/// A new folder for one exported build, which only the user can read. An upload takes a build from such a folder only.
-pub fn new_export_folder(kit: &Kit) -> Result<PathBuf, String> {
-    let name = getrandom::u64().map_err(|error| error.to_string())?;
-    let folder = std::env::temp_dir().join(format!("rscode-xcode-export-{name:016x}"));
-    std::os::unix::fs::DirBuilderExt::mode(&mut std::fs::DirBuilder::new(), 0o700).create(&folder).map_err(|error| error.to_string())?;
-    let folder = std::fs::canonicalize(folder).map_err(|error| error.to_string())?;
-    kit.exports.lock().unwrap().push(folder.clone());
-    Ok(folder)
-}
-
-/// Whether [`new_export_folder`] made the folder.
-pub fn is_export_folder(kit: &Kit, folder: &Path) -> bool {
-    kit.exports.lock().unwrap().iter().any(|known| known == folder)
-}
-
-pub fn remove_export_folder(kit: &Kit, folder: &Path) {
-    let mut exports = kit.exports.lock().unwrap();
-    if let Some(index) = exports.iter().position(|known| known == folder) {
-        exports.remove(index);
-        let _ = std::fs::remove_dir_all(folder);
+/// The options of `xcodebuild -exportArchive`, always into a file. Uploading is a step of its own, after its question.
+pub fn export_options(method: &str, signing: &Signing, cloud_kit: bool) -> Vec<u8> {
+    let mut options = plist::Dictionary::new();
+    // Validation reads the build of an upload.
+    let method = if method == "validation" { "app-store-connect" } else { method };
+    for (name, value) in [("method", method), ("destination", "export"), ("signingStyle", "manual"), ("teamID", &signing.team), ("signingCertificate", &signing.certificate)] {
+        options.insert(name.into(), value.into());
     }
+    if cloud_kit {
+        // Xcode asks for it when it does not sign by itself.
+        options.insert("iCloudContainerEnvironment".into(), if method == "debugging" { "Development" } else { "Production" }.into());
+    }
+    let profiles: plist::Dictionary = signing.profiles.iter().map(|(_, bundle_id, uuid)| (bundle_id.clone(), Plist::from(uuid.as_str()))).collect();
+    options.insert("provisioningProfiles".into(), profiles.into());
+    let mut file = Vec::new();
+    Plist::from(options).to_writer_xml(&mut file).expect("a property list in memory");
+    file
 }
 
-/// An exported build, as its own Info.plist describes it.
-#[derive(Clone, Debug, PartialEq)]
+/// An exported build, as its own Info.plist describes it. The question, the upload and altool all go by this one value.
+#[derive(Debug)]
 pub struct Build {
-    pub file: PathBuf,
+    pub sealed: Sealed,
     pub name: String,
     pub bundle_id: String,
     pub version: String,
@@ -133,24 +135,15 @@ pub struct Build {
     pub platform: BuildPlatform,
 }
 
-/// The one `.ipa` in a folder of [`new_export_folder`].
-pub fn exported_build(kit: &Kit, folder: &Path) -> Result<Build, String> {
+/// The one `.ipa` in the folder of an export.
+pub fn exported_build(folder: &Path) -> Result<Build, String> {
     let entries = std::fs::read_dir(folder).map_err(|error| error.to_string())?.flatten();
-    let files: Vec<PathBuf> = entries.filter(|entry| entry.file_type().is_ok_and(|kind| kind.is_file())).map(|entry| entry.path()).filter(|path| path.extension().is_some_and(|extension| extension == "ipa")).collect();
+    let files: Vec<PathBuf> = entries.map(|entry| entry.path()).filter(|path| path.extension().is_some_and(|extension| extension == "ipa")).collect();
     let [file] = files.as_slice() else { return Err("The export has no single .ipa file.".into()) };
-    let path = file.to_string_lossy().into_owned();
-    let listed = kit.tools.run(&Call::new("/usr/bin/unzip", ["-Z1", &path]))?;
-    // `Payload/App.app/Info.plist`, and not the one of a watch app inside.
-    let info = listed.lines().find(|name| matches!(name.split('/').collect::<Vec<_>>()[..], ["Payload", app, "Info.plist"] if app.ends_with(".app"))).ok_or("The export has no app.")?;
-    let pattern: String = info.chars().flat_map(|character| matches!(character, '[' | ']' | '*' | '?' | '\\').then_some('\\').into_iter().chain([character])).collect();
-    let target = folder.join("info");
-    kit.tools.run(&Call::new("/usr/bin/unzip", ["-o", "-j", "-qq", &path, &pattern, "-d", &target.to_string_lossy()]))?;
-    let info = dictionary(&target.join("Info.plist"));
-    let _ = std::fs::remove_dir_all(&target);
-    let info = info.ok_or("The app in the export cannot be read.")?;
+    let sealed = Sealed::open(file.clone())?;
+    let info = plist::from_bytes::<Plist>(&ipa::info_plist(&sealed.file)?).ok().and_then(Plist::into_dictionary).ok_or("The app in the export cannot be read.")?;
     let number = |name: &str| text(&info, name).filter(|value| (1..=32).contains(&value.len()) && value.bytes().all(|byte| byte.is_ascii_alphanumeric() || byte == b'.')).ok_or_else(|| format!("The app has no usable {name}."));
     Ok(Build {
-        file: file.clone(),
         name: text(&info, "CFBundleDisplayName").or_else(|| text(&info, "CFBundleName")).unwrap_or_default(),
         bundle_id: text(&info, "CFBundleIdentifier").filter(|id| is_bundle_id(id)).ok_or("The app has no usable bundle ID.")?,
         version: number("CFBundleShortVersionString")?,
@@ -161,23 +154,114 @@ pub fn exported_build(kit: &Kit, folder: &Path) -> Result<Build, String> {
             Some("xros") => BuildPlatform::VisionOs,
             _ => return Err("The platform of the app is not known.".into()),
         },
+        sealed,
     })
 }
 
-/// How far the running upload is, for the extension's progress, and its Cancel.
+/// Moves an export to where the user keeps them, beside the earlier ones.
+pub fn keep_export(kit: &Kit, export: &Path, archive: &str, method: &str) -> Result<PathBuf, String> {
+    let failed = |error: std::io::Error| format!("The export cannot be kept: {error}");
+    let root = kit.home.join("Library/Application Support").join(crate::product::name_long()).join("Xcode Exports");
+    std::fs::create_dir_all(&root).map_err(failed)?;
+    let name: String = archive.chars().map(|character| if character.is_alphanumeric() || matches!(character, ' ' | '-' | '_') { character } else { '_' }).take(80).collect();
+    for number in 1..1000 {
+        let folder = root.join(if number == 1 { format!("{name} {method}") } else { format!("{name} {method} {number}") });
+        // The new empty folder is ours, and a rename takes its place.
+        match std::fs::create_dir(&folder) {
+            Err(error) if error.kind() == std::io::ErrorKind::AlreadyExists => continue,
+            made => made.map_err(failed)?,
+        }
+        std::fs::rename(export, &folder).map_err(failed)?;
+        return Ok(folder);
+    }
+    Err("There are too many exports of this archive.".into())
+}
+
+/// How far the running request is, and its Cancel.
 #[derive(Default)]
-pub struct UploadProgress {
+pub struct Progress {
     pub sent: AtomicU64,
     pub total: AtomicU64,
     pub cancel: AtomicBool,
+    export: Mutex<Option<AbortHandle>>,
+    /// What xcodebuild printed, for the output channel, without the path of the private folder.
+    lines: Mutex<Vec<String>>,
 }
 
-impl UploadProgress {
+const MAX_LINES: usize = 10_000;
+
+impl Progress {
     pub fn reset(&self) {
         self.sent.store(0, Ordering::Relaxed);
         self.total.store(0, Ordering::Relaxed);
         self.cancel.store(false, Ordering::Relaxed);
+        self.lines.lock().unwrap().clear();
     }
+
+    pub fn stop(&self) {
+        self.cancel.store(true, Ordering::Relaxed);
+        if let Some(export) = self.export.lock().unwrap().take() {
+            export.abort();
+        }
+    }
+
+    pub fn is_stopped(&self) -> bool {
+        self.cancel.load(Ordering::Relaxed)
+    }
+
+    fn line(&self, line: String) {
+        let mut lines = self.lines.lock().unwrap();
+        if lines.len() < MAX_LINES {
+            lines.push(line);
+        }
+    }
+
+    pub fn json(&self, from: usize) -> Value {
+        let lines = self.lines.lock().unwrap();
+        json!({ "sent": self.sent.load(Ordering::Relaxed), "total": self.total.load(Ordering::Relaxed), "lines": lines.get(from..).unwrap_or_default() })
+    }
+}
+
+/// The private copy of an archive. On one disk it is a clone, which takes no room.
+pub fn copy_archive(kit: &Kit, archive: &Path, staging: &Staging) -> Result<PathBuf, String> {
+    let copy = staging.path().join("App.xcarchive");
+    let args = ["-cRP", &archive.to_string_lossy(), &copy.to_string_lossy()];
+    kit.tools.run(&Call::new("/bin/cp", args).unlimited()).map_err(|error| format!("The archive cannot be copied: {error}"))?;
+    if is_real_folder(&copy) { Ok(copy) } else { Err("The archive is no folder.".into()) }
+}
+
+fn is_real_folder(path: &Path) -> bool {
+    std::fs::symlink_metadata(path).is_ok_and(|metadata| metadata.is_dir())
+}
+
+/// Exports the copy with `options`, and gives the folder with the result.
+pub async fn export(kit: &Kit, staging: &Staging, copy: &Path, options: &[u8], developer: Option<String>) -> Result<PathBuf, String> {
+    let (folder, file) = (staging.path().join("export"), staging.path().join("ExportOptions.plist"));
+    std::fs::write(&file, options).map_err(|error| error.to_string())?;
+    let args = ["-exportArchive".into(), "-archivePath".into(), copy.to_string_lossy(), "-exportPath".into(), folder.to_string_lossy(), "-exportOptionsPlist".into(), file.to_string_lossy()];
+    let call = Call::new("/usr/bin/xcodebuild", args.map(|arg: std::borrow::Cow<str>| arg.into_owned())).developer(developer.map_or(Developer::Inherited, Developer::Folder)).unlimited();
+    let (abort, _) = AbortHandle::new_pair();
+    *kit.progress.export.lock().unwrap() = Some(abort.clone());
+    if kit.progress.is_stopped() {
+        abort.abort();
+    }
+    let mut events = kit.tools.follow(call, abort);
+    let private = staging.path().to_string_lossy().into_owned();
+    let mut problem = None;
+    while let Some(event) = futures::StreamExt::next(&mut events).await {
+        match event {
+            Event::Line(line) => {
+                let line = line.replace(&private, "…");
+                if problem.is_none() && line.contains("error:") {
+                    problem = Some(line.clone());
+                }
+                kit.progress.line(line);
+            }
+            Event::Done(Ok(())) => return Ok(folder),
+            Event::Done(Err(last)) => return Err(format!("The export failed. {}", problem.unwrap_or_else(|| last.replace(&private, "…")))),
+        }
+    }
+    Err("The export ended without a result.".into())
 }
 
 /// `altool` with the Apple ID. The password goes to its standard input, which it reads when `-p` is missing.
@@ -203,47 +287,4 @@ pub fn altool(action: Altool, file: &Path, apple_id: &str, provider: Option<&str
 pub fn is_app_specific(password: &str) -> bool {
     let parts: Vec<&str> = password.split('-').collect();
     parts.len() == 4 && parts.iter().all(|part| part.len() == 4 && part.bytes().all(|byte| byte.is_ascii_lowercase()))
-}
-
-/// The app-specific password beside the Apple ID it belongs to.
-pub fn saved_password(vault: &dyn Vault, apple_id: &str) -> Option<Secret> {
-    let saved = vault.read().ok()??;
-    let (owner, password) = saved.expose().split_once('\n')?;
-    owner.eq_ignore_ascii_case(apple_id).then(|| Secret::new(password.to_owned()))
-}
-
-pub fn save_password(vault: &dyn Vault, apple_id: &str, password: &Secret) -> Result<(), String> {
-    vault.write(&Secret::new(format!("{apple_id}\n{}", password.expose())))
-}
-
-/// The login Keychain, under a service of its own: `apple_account.rs` keeps the session under another, and the secrets
-/// of extensions have a third that they cannot leave.
-pub struct PasswordVault;
-
-const ITEM_NOT_FOUND: i32 = -25300;
-const KEYCHAIN_ACCOUNT: &str = "altool";
-
-fn service() -> String {
-    config::product::credential_service("App-Specific Password")
-}
-
-impl Vault for PasswordVault {
-    fn read(&self) -> Result<Option<Secret>, String> {
-        match security_framework::passwords::get_generic_password(&service(), KEYCHAIN_ACCOUNT) {
-            Ok(bytes) => Ok(String::from_utf8(bytes).map_err(|error| drop(zeroize::Zeroizing::new(error.into_bytes()))).ok().map(Secret::new)),
-            Err(error) if error.code() == ITEM_NOT_FOUND => Ok(None),
-            Err(error) => Err(error.to_string()),
-        }
-    }
-
-    fn write(&self, password: &Secret) -> Result<(), String> {
-        security_framework::passwords::set_generic_password(&service(), KEYCHAIN_ACCOUNT, password.expose().as_bytes()).map_err(|error| error.to_string())
-    }
-
-    fn delete(&self) -> Result<(), String> {
-        match security_framework::passwords::delete_generic_password(&service(), KEYCHAIN_ACCOUNT) {
-            Err(error) if error.code() != ITEM_NOT_FOUND => Err(error.to_string()),
-            _ => Ok(()),
-        }
-    }
 }

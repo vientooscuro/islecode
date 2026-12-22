@@ -4,6 +4,7 @@
 //! [`AppleAccount::state`] never waits. Every other call that says "blocking" asks Apple or the Keychain, one at a time:
 //! run it on the background executor, or through [`AppleAccount::run`].
 
+pub mod app_password;
 #[cfg(test)]
 pub(crate) mod tests;
 
@@ -13,6 +14,8 @@ use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 use apple_id::{Account, CodeTarget, Error, Phone, Progress, SecondFactor, Secret, Session, SignIn, Transport};
 use futures::channel::mpsc::{UnboundedReceiver, UnboundedSender, unbounded};
 use storage::Storage;
+
+use self::app_password::AppPasswords;
 
 /// Name, email and teams, to show before the Keychain is read. The session is in the Keychain only.
 const STORAGE_KEY: &str = "rscode.appleAccount";
@@ -69,6 +72,10 @@ pub enum Failure {
     Canceled,
     Apple(Error),
     Keychain(String),
+    /// An app-specific password is still in the Keychain, and the account still signed in.
+    Password(String),
+    /// The Keychain did not give or take an app-specific password.
+    AppPassword(String),
 }
 
 impl fmt::Display for Failure {
@@ -79,6 +86,8 @@ impl fmt::Display for Failure {
             Failure::Canceled => f.write_str("The sign-in was canceled."),
             Failure::Apple(error) => error.fmt(f),
             Failure::Keychain(message) => write!(f, "The Keychain refused the session: {message}"),
+            Failure::Password(message) => write!(f, "You are still signed in, because the Keychain did not delete the app-specific password: {message}. Try again."),
+            Failure::AppPassword(message) => write!(f, "The Keychain refused the app-specific password: {message}"),
         }
     }
 }
@@ -134,6 +143,7 @@ pub struct AppleAccount(Arc<Inner>);
 struct Inner {
     transport: Arc<dyn Transport>,
     vault: Box<dyn Vault>,
+    passwords: Arc<dyn AppPasswords>,
     /// Locked for a moment only.
     shared: Mutex<Shared>,
     /// Locked while Apple or the Keychain answers. Take it before `shared`, never after.
@@ -169,15 +179,56 @@ impl AppleAccount {
         {
             static ACCOUNT: std::sync::LazyLock<AppleAccount> = std::sync::LazyLock::new(|| {
                 let transport = apple_id::CurlTransport::new(|url| apple_id::Proxy { pac: exthost::request::resolve_proxy(url), authorization: exthost::request::proxy_authorization() });
-                AppleAccount::new(Arc::new(transport), Box::new(Keychain { service: config::product::credential_service("Apple Account") }))
+                let passwords = app_password::KeychainPasswords::new(config::product::credential_service("App-Specific Password"));
+                AppleAccount::new(Arc::new(transport), Box::new(Keychain { service: config::product::credential_service("Apple Account") }), Arc::new(passwords))
             });
             ACCOUNT.clone()
         }
     }
 
-    pub fn new(transport: Arc<dyn Transport>, vault: Box<dyn Vault>) -> Self {
+    pub fn new(transport: Arc<dyn Transport>, vault: Box<dyn Vault>, passwords: Arc<dyn AppPasswords>) -> Self {
         let shared = Shared { state: State::Unread, resting: State::Unread, attempt: 0, keychain_error: None, listeners: Vec::new() };
-        AppleAccount(Arc::new(Inner { transport, vault, shared: Mutex::new(shared), work: Mutex::default() }))
+        AppleAccount(Arc::new(Inner { transport, vault, passwords, shared: Mutex::new(shared), work: Mutex::default() }))
+    }
+
+    /// Fails unless this Apple ID is signed in now. Blocking.
+    pub fn check_owner(&self, apple_id: &str) -> Result<(), Failure> {
+        self.owned(apple_id, &mut self.work())
+    }
+
+    /// The app-specific password of the signed-in Apple ID. Blocking.
+    pub fn app_password(&self, apple_id: &str) -> Result<Option<Secret>, Failure> {
+        let mut work = self.work();
+        self.owned(apple_id, &mut work)?;
+        self.0.passwords.read(apple_id).map_err(Failure::AppPassword)
+    }
+
+    /// Keeps it until the sign-out. The lock is the one of the sign-in and the sign-out, so none of them can come between
+    /// the check and the write, and nothing is written after a sign-out. Blocking.
+    pub fn keep_app_password(&self, apple_id: &str, password: &Secret) -> Result<(), Failure> {
+        let mut work = self.work();
+        self.owned(apple_id, &mut work)?;
+        self.0.passwords.write(apple_id, password).map_err(Failure::AppPassword)
+    }
+
+    /// Deletes them without signing out: Apple refused one. Blocking.
+    pub fn forget_app_passwords(&self) -> Result<(), Failure> {
+        let _work = self.work();
+        self.0.passwords.delete_all().map_err(Failure::AppPassword)
+    }
+
+    fn owned(&self, apple_id: &str, work: &mut Work) -> Result<(), Failure> {
+        self.read(work)?;
+        if work.expired {
+            return Err(Error::SessionExpired.into());
+        }
+        let session = work.session.as_ref().ok_or(Failure::SignedOut)?;
+        if session.account().email.eq_ignore_ascii_case(apple_id) { Ok(()) } else { Err(Error::OtherAccount.into()) }
+    }
+
+    /// For the parts of a build, which go to Apple's storage without the session.
+    pub fn transport(&self) -> &dyn Transport {
+        &*self.0.transport
     }
 
     pub fn state(&self) -> State {
@@ -324,10 +375,13 @@ impl AppleAccount {
         }
     }
 
-    /// Forgets the session here, then ends it at Apple. An error of Apple does not keep the account. Blocking.
+    /// Forgets the app-specific passwords and the session here, then ends the session at Apple. An error of Apple does not
+    /// keep the account. One of the Keychain does, so that it shows and the next try deletes what is left. Blocking.
     pub fn sign_out(&self) -> Result<(), Failure> {
         self.cancel_sign_in();
         let mut work = self.work();
+        // First, and whatever the session is worth.
+        self.0.passwords.delete_all().map_err(Failure::Password)?;
         // Also a session that was never read goes.
         self.0.vault.delete().map_err(Failure::Keychain)?;
         let session = work.session.take().filter(|_| !work.expired);

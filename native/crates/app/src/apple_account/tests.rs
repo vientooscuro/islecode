@@ -115,6 +115,32 @@ impl Memory {
     }
 }
 
+/// App-specific passwords in memory, by Apple ID.
+#[derive(Clone, Default)]
+pub(crate) struct Passwords {
+    pub(crate) saved: Arc<Mutex<std::collections::BTreeMap<String, String>>>,
+    pub(crate) broken: Arc<AtomicBool>,
+}
+
+impl AppPasswords for Passwords {
+    fn read(&self, apple_id: &str) -> Result<Option<Secret>, String> {
+        Ok(self.saved.lock().unwrap().get(&apple_id.to_lowercase()).cloned().map(Secret::new))
+    }
+
+    fn write(&self, apple_id: &str, password: &Secret) -> Result<(), String> {
+        self.saved.lock().unwrap().insert(apple_id.to_lowercase(), password.expose().to_owned());
+        Ok(())
+    }
+
+    fn delete_all(&self) -> Result<(), String> {
+        if self.broken.load(Ordering::Relaxed) {
+            return Err("locked".into());
+        }
+        self.saved.lock().unwrap().clear();
+        Ok(())
+    }
+}
+
 impl Vault for Memory {
     fn read(&self) -> Result<Option<Secret>, String> {
         self.check()?;
@@ -135,12 +161,12 @@ impl Vault for Memory {
 }
 
 pub(crate) fn nobody() -> AppleAccount {
-    AppleAccount::new(Arc::new(Apple::default()), Box::new(Memory::default()))
+    AppleAccount::new(Arc::new(Apple::default()), Box::new(Memory::default()), Arc::new(Passwords::default()))
 }
 
 pub(crate) fn account(memory: &Memory) -> (Arc<Apple>, AppleAccount) {
     let apple = Arc::new(Apple::default());
-    (apple.clone(), AppleAccount::new(apple, Box::new(memory.clone())))
+    (apple.clone(), AppleAccount::new(apple, Box::new(memory.clone()), Arc::new(Passwords::default())))
 }
 
 fn password() -> Secret {
@@ -331,4 +357,55 @@ fn the_profile_keeps_who_and_nothing_of_the_session() {
     remember(&mut storage, &State::SignedOut);
     assert!(remembered(&storage).is_none());
     assert!(!format!("{state:?}").contains("Example"));
+}
+
+/// Without a window, before the state was read, for an expired session, and when Apple does not answer.
+#[test]
+fn sign_out_always_deletes_the_app_specific_passwords() {
+    for expired in [false, true] {
+        let passwords = Passwords::default();
+        for owner in ["dev@example.com", "other@example.com"] {
+            passwords.write(owner, &Secret::new("abcd-efgh-ijkl-mnop".into())).unwrap();
+        }
+        let account = AppleAccount::new(Arc::new(Apple::default()), Box::new(Memory::with_session(&[])), Arc::new(passwords.clone()));
+        if expired {
+            let _ = account.with_session(|_| Err::<(), _>(Error::SessionExpired));
+        }
+        let _ = account.sign_out();
+        assert_eq!((account.state(), passwords.saved.lock().unwrap().len()), (State::SignedOut, 0), "expired: {expired}");
+    }
+}
+
+#[test]
+fn a_password_that_stays_in_the_keychain_keeps_the_account_and_is_told() {
+    let passwords = Passwords::default();
+    passwords.broken.store(true, Ordering::Relaxed);
+    let account = AppleAccount::new(Arc::new(Apple::default()), Box::new(Memory::with_session(&[])), Arc::new(passwords.clone()));
+    account.load().unwrap();
+    let failure = account.sign_out().unwrap_err();
+    assert!(failure.to_string().contains("still signed in") && failure.to_string().contains("locked"));
+    assert!(matches!(account.state(), State::SignedIn(_)));
+    passwords.broken.store(false, Ordering::Relaxed);
+    let _ = account.sign_out();
+    assert_eq!(account.state(), State::SignedOut);
+}
+
+#[test]
+fn a_password_belongs_to_one_apple_id() {
+    let passwords = Passwords::default();
+    passwords.write("Dev@example.com", &Secret::new("abcd-efgh-ijkl-mnop".into())).unwrap();
+    assert!(passwords.read("dev@example.com").unwrap().is_some() && passwords.read("other@example.com").unwrap().is_none());
+}
+
+#[test]
+fn only_the_signed_in_apple_id_keeps_and_reads_a_password() {
+    let passwords = Passwords::default();
+    let account = AppleAccount::new(Arc::new(Apple::default()), Box::new(Memory::with_session(&[])), Arc::new(passwords.clone()));
+    let password = Secret::new("abcd-efgh-ijkl-mnop".into());
+    account.keep_app_password("Dev@example.com", &password).unwrap();
+    assert!(account.app_password("dev@example.com").unwrap().is_some());
+    assert_eq!(account.keep_app_password("other@example.com", &password), Err(Failure::Apple(Error::OtherAccount)));
+    let _ = account.sign_out();
+    assert_eq!(account.keep_app_password("dev@example.com", &password), Err(Failure::SignedOut));
+    assert_eq!((account.check_owner("dev@example.com"), passwords.saved.lock().unwrap().len()), (Err(Failure::SignedOut), 0));
 }

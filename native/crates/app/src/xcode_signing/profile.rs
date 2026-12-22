@@ -52,12 +52,18 @@ pub(super) fn json(value: &Plist) -> Value {
     }
 }
 
-/// The entitlements file of a target with the build settings Xcode's templates use filled in.
-pub fn entitlements(file: &Path, team: &str, bundle_id: &str) -> Result<Map<String, Value>, String> {
+/// An entitlements file as it is.
+pub fn read_entitlements(file: &Path) -> Result<Map<String, Value>, String> {
     let name = || super::quoted(&file.file_name().unwrap_or_default().to_string_lossy());
     let value = plist::from_file::<_, Plist>(file).map_err(|_| format!("The entitlements {} cannot be read.", name()))?;
     let Value::Object(entries) = json(&value) else { return Err(format!("The entitlements {} are no dictionary.", name())) };
-    entries.into_iter().map(|(key, value)| Ok((key, fill(value, team, bundle_id).ok_or_else(|| format!("The entitlements {} use a build setting that is not known here.", name()))?))).collect()
+    Ok(entries)
+}
+
+/// The entitlements with the build settings Xcode's templates use filled in.
+pub fn fill_entitlements(entries: &Map<String, Value>, team: &str, bundle_id: &str) -> Result<Map<String, Value>, String> {
+    let filled = |(key, value): (&String, &Value)| Ok((key.clone(), fill(value.clone(), team, bundle_id).ok_or_else(|| format!("The entitlement {} uses a build setting that is not known here.", super::quoted(key)))?));
+    entries.iter().map(filled).collect()
 }
 
 fn fill(value: Value, team: &str, bundle_id: &str) -> Option<Value> {

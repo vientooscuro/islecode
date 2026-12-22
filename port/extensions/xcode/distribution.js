@@ -96,65 +96,42 @@ function authOrExplain() {
 	return auth;
 }
 
-/** Runs a command of the app, whose errors are sentences for the user. Undefined after an error, or when the user chose Cancel. */
-async function askApp(id, argument) {
-	try {
-		const answer = await vscode.commands.executeCommand(`_rscode.xcode.${id}`, argument);
-		return answer?.canceled ? undefined : answer;
-	} catch (error) {
-		vscode.window.showErrorMessage(error.message);
-		return undefined;
-	}
-}
-
 /** The signed-in Apple Account exports when there is no API key: a complete one goes first, and an incomplete one is explained. */
 const usesAccount = async auth => auth.source === 'Xcode account' && allowsProvisioning() && require('./signing-source').hasAccount();
 
 /**
- * Exports with the certificate and the profiles of the app. `use` gets the folder with the build, which is deleted after
- * it. Answers { source: 'xcode' } when the user goes on with Xcode's account, and undefined when the export ended early.
+ * The app exports, validates or uploads the archive itself, in a private copy, and asks what has to be asked: this only
+ * shows how far it is. Answers { done, path }, { source: 'xcode' } when the user goes on with Xcode's account, and
+ * undefined after a Cancel or an error, which is told here.
  */
-async function exportWithAccount(env, summary, { method, title }, use) {
-	const prepared = await askApp('prepareExport', { archive: summary.path, method });
-	if (!prepared || prepared.source === 'xcode') return prepared;
-	const { exportPath } = prepared;
-	const folder = await fs.promises.mkdtemp(path.join(os.tmpdir(), 'rscode-xcode-export-'));
-	try {
-		const optionsPath = path.join(folder, 'ExportOptions.plist');
-		// Validation reads the build of an upload.
-		const plistOptions = { method: method === 'validation' ? 'app-store-connect' : method, destination: 'export', teamId: prepared.team, manual: { certificate: prepared.certificate, cloudKit: prepared.cloudKit, profiles: prepared.targets } };
-		await fs.promises.writeFile(optionsPath, archive.exportOptionsPlist(plistOptions));
-		env.output.appendLine('Signing with the signed-in Apple Account.');
-		const result = await stream(env, title, archive.exportArgs({ archivePath: summary.path, exportPath, optionsPath }));
-		if (result.aborted) return undefined;
-		if (result.code !== 0) {
-			vscode.window.showErrorMessage(`The export failed (exit ${result.code}). See the Xcode output.`);
-			return undefined;
-		}
-		return await use(exportPath);
-	} finally {
-		await fs.promises.rm(folder, { recursive: true, force: true });
-		await askApp('forgetExport', { exportPath });
-	}
-}
-
-const keepFolder = (env, summary, method) => path.join(env.context.globalStorageUri.fsPath, 'exports', `${path.basename(summary.path, '.xcarchive')}-${method}`.replace(/[^\w.-]+/g, '_'));
-
-/** The app asks, sends the build and says how it went. The progress here only shows the bytes and has the Cancel. */
-function uploadWithApp(env, summary, exportPath) {
-	return vscode.window.withProgress({ location: vscode.ProgressLocation.Notification, title: `Uploading ${summary.name}`, cancellable: true }, async (progress, token) => {
-		token.onCancellationRequested(() => askApp('cancelUpload'));
+async function distributeWithAccount(env, summary, action, title, method) {
+	const app = (id, argument) => vscode.commands.executeCommand(`_rscode.xcode.${id}`, argument);
+	env.output.appendLine('Signing with the signed-in Apple Account.');
+	return vscode.window.withProgress({ location: vscode.ProgressLocation.Notification, title, cancellable: true }, async (progress, token) => {
+		let from = 0;
 		let shown = 0;
-		const timer = setInterval(async () => {
-			const state = await askApp('uploadProgress');
-			const percent = state?.total ? Math.floor(state.sent / state.total * 100) : 0;
+		token.onCancellationRequested(() => app('cancelDistribution'));
+		const show = async () => {
+			const start = from;
+			const state = await app('distributionProgress', { from: start });
+			// A slow answer must not print its lines twice.
+			if (!state || start !== from) return;
+			state.lines.forEach(line => env.output.appendLine(line));
+			from += state.lines.length;
+			const percent = state.total ? Math.floor(state.sent / state.total * 100) : 0;
 			if (percent > shown) progress.report({ message: `${percent}%`, increment: percent - shown });
 			shown = Math.max(shown, percent);
-		}, 1000);
+		};
+		const timer = setInterval(() => show().catch(() => {}), 1000);
 		try {
-			return await askApp('uploadExport', { exportPath });
+			const answer = await app('distribute', { archive: summary.path, action, method });
+			return answer?.canceled ? undefined : answer;
+		} catch (error) {
+			vscode.window.showErrorMessage(error.message);
+			return undefined;
 		} finally {
 			clearInterval(timer);
+			await show().catch(() => {});
 		}
 	});
 }
@@ -168,7 +145,7 @@ async function runExport(env, summary, { method, destination, title, keep }) {
 	try {
 		const optionsPath = path.join(folder, 'ExportOptions.plist');
 		await fs.promises.writeFile(optionsPath, archive.exportOptionsPlist({ method, destination, teamId: summary.team || undefined }));
-		const exportPath = keep ? keepFolder(env, summary, method) : path.join(folder, 'out');
+		const exportPath = keep ? path.join(env.context.globalStorageUri.fsPath, 'exports', `${path.basename(summary.path, '.xcarchive')}-${method}`.replace(/[^\w.-]+/g, '_')) : path.join(folder, 'out');
 		await fs.promises.mkdir(exportPath, { recursive: true });
 		const result = await stream(env, title, archive.exportArgs({ archivePath: summary.path, exportPath, optionsPath, auth: auth.args }));
 		return { ...result, exportPath, source: auth.source };
@@ -249,15 +226,10 @@ async function exportCommand(env, known) {
 	const auth = authOrExplain();
 	if (!auth) return;
 	if (await usesAccount(auth)) {
-		const kept = keepFolder(env, summary, method.method);
-		const exported = await exportWithAccount(env, summary, { method: method.method, title: `Exporting ${summary.name}` }, async folder => {
-			await fs.promises.mkdir(kept, { recursive: true });
-			await fs.promises.cp(folder, kept, { recursive: true });
-			return { kept };
-		});
-		if (exported?.kept) {
-			vscode.window.showInformationMessage(`Exported ${summary.name} to ${kept}.`);
-			await ui.runner(env).capture('open', ['-R', kept], {});
+		const exported = await distributeWithAccount(env, summary, 'export', `Exporting ${summary.name}`, method.method);
+		if (exported?.path) {
+			vscode.window.showInformationMessage(`Exported ${summary.name} to ${exported.path}.`);
+			await ui.runner(env).capture('open', ['-R', exported.path], {});
 		}
 		if (exported?.source !== 'xcode') return;
 	}
@@ -282,8 +254,8 @@ async function validateCommand(env, known) {
 	const auth = authOrExplain();
 	if (!auth) return;
 	if (await usesAccount(auth)) {
-		const checked = await exportWithAccount(env, summary, { method: 'validation', title: `Validating ${summary.name}` }, exportPath => ui.withProgress(env, `Validating ${summary.name}`, () => askApp('validateExport', { exportPath })));
-		if (checked?.valid) vscode.window.showInformationMessage(`${summary.name} passed validation.`);
+		const checked = await distributeWithAccount(env, summary, 'validate', `Validating ${summary.name}`);
+		if (checked?.done) vscode.window.showInformationMessage(`${summary.name} passed validation.`);
 		if (checked?.source !== 'xcode') return;
 	}
 	const result = await runExport(env, summary, { method: 'validation', destination: 'export', title: `Validating ${summary.name}`, keep: false });
@@ -304,9 +276,9 @@ async function uploadCommand(env, known) {
 	if (!summary) {
 		return;
 	}
-	// The app has its own question, over what is in the exported build.
+	// The app asks by itself, over what is in the exported build.
 	if (await usesAccount(auth)) {
-		const uploaded = await exportWithAccount(env, summary, { method: 'app-store-connect', title: `Exporting ${summary.name}` }, exportPath => uploadWithApp(env, summary, exportPath));
+		const uploaded = await distributeWithAccount(env, summary, 'upload', `Uploading ${summary.name}`);
 		if (uploaded?.source !== 'xcode') return;
 	}
 	const upload = 'Upload';

@@ -5,7 +5,9 @@
 //! the questions say only what the app read or checked itself, with foreign names in quotes, and Return answers Cancel.
 //! No session, password or key goes back: only a certificate's hash, profile UUIDs and paths that the app chose.
 
-use apple_id::Session;
+use std::sync::{Arc, Mutex};
+
+use apple_id::{Error, Session};
 use apple_id::portal::{AppId, Certificate, CertificateKind, Mismatch, PortalTeam, ProfileKind};
 use futures::channel::oneshot;
 use gpui::{AsyncWindowContext, Context, WeakEntity, Window};
@@ -53,6 +55,8 @@ pub(super) struct Job {
     pub(super) workbench: WeakEntity<Workbench>,
     pub(super) kit: Kit,
     pub(super) account: AppleAccount,
+    /// The Apple ID of the first call. The questions are about this account, so no later call may use another.
+    owner: Arc<Mutex<Option<String>>>,
     _busy: Busy,
 }
 
@@ -72,11 +76,9 @@ impl Workbench {
             Outcome::Pending(receiver)
         });
         self.commands.register(PREPARE, |workbench, args, window, cx| {
-            let request = match Request::of_build(args.first().unwrap_or(&Value::Null), &workbench.workspace_folders()) {
-                Ok(request) => request,
-                Err(message) => return Outcome::error(message),
-            };
+            let (argument, folders) = (args.into_iter().next().unwrap_or(Value::Null), workbench.workspace_folders());
             workbench.run_signing_job(window, cx, async move |job, cx| {
+                let request = cx.background_executor().spawn(async move { Request::of_build(&argument, &folders) }).await?;
                 match job.sign(cx, &request).await {
                     Ok(signing) => Ok(signing.json()),
                     Err(stop) => job.go_on(cx, stop, "The Apple Account could not sign the build", "Xcode's own account can sign this build instead, if you are signed in there.").await,
@@ -91,7 +93,7 @@ impl Workbench {
             return Outcome::error("Signing needs a trusted workspace.");
         }
         let Some(busy) = self.xcode_signing.begin() else { return Outcome::error("Another build is being signed. Answer its question first.") };
-        let job = Job { workbench: cx.entity().downgrade(), kit: self.xcode_signing.clone(), account: self.apple_account.clone(), _busy: busy };
+        let job = Job { workbench: cx.entity().downgrade(), kit: self.xcode_signing.clone(), account: self.apple_account.clone(), owner: Arc::default(), _busy: busy };
         let (reply, receiver) = oneshot::channel();
         cx.spawn_in(window, async move |_, cx| {
             let answer = run(&job, cx).await;
@@ -120,7 +122,15 @@ impl Job {
 
     /// A call to Apple.
     pub(super) async fn apple<T: Send + 'static>(&self, cx: &AsyncWindowContext, call: impl FnOnce(&mut Session) -> apple_id::Result<T> + Send + 'static) -> Result<T, Failure> {
-        self.account.run(cx.background_executor(), call).await
+        let owner = self.owner.clone();
+        let checked = move |session: &mut Session| {
+            let email = session.account().email.clone();
+            if *owner.lock().unwrap().get_or_insert_with(|| email.clone()) != email {
+                return Err(Error::OtherAccount);
+            }
+            call(session)
+        };
+        self.account.run(cx.background_executor(), checked).await
     }
 
     /// Signs with what is installed, or makes what is missing, one question for each object.

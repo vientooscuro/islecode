@@ -11,7 +11,7 @@ use futures::future::AbortHandle;
 use super::keychain::PendingKey;
 use super::*;
 use crate::apple_account::AppleAccount;
-use crate::apple_account::tests::Memory;
+use crate::apple_account::tests::{Memory, Passwords};
 use crate::xcode_settings::Event;
 
 pub(crate) const TEAM: &str = "TEAM123456";
@@ -38,6 +38,9 @@ pub(crate) struct Portal {
     pub(crate) commits: usize,
     pub(crate) uploads: Vec<Value>,
     pub(crate) reservations: usize,
+    pub(crate) email: Option<&'static str>,
+    /// Runs while the file is on its way.
+    pub(crate) meanwhile: Option<Box<dyn FnOnce() + Send>>,
     pub(crate) no_uploads: bool,
     /// The session ends once the file is there.
     pub(crate) expires_after_parts: bool,
@@ -59,7 +62,7 @@ impl Portal {
             ("GET", "/logout") => (500, json!({})),
             ("GET", "/olympus/v1/session") => {
                 let team = json!({ "providerId": 4321, "publicProviderId": "12345678-1234-1234-1234-123456789012", "name": "Example Team" });
-                (200, json!({ "user": { "fullName": "Dev Example", "emailAddress": "dev@example.com" }, "provider": team, "availableProviders": [team], "roles": ["DEVELOPER"] }))
+                (200, json!({ "user": { "fullName": "Dev Example", "emailAddress": self.email.unwrap_or("dev@example.com") }, "provider": team, "availableProviders": [team], "roles": ["DEVELOPER"] }))
             }
             ("GET", path) if path.starts_with("/iris/v1/apps?") => (200, json!({ "data": [{ "type": "apps", "id": "1234", "attributes": { "name": "Example \"App\"", "bundleId": APP } }] })),
             ("GET", path) if path.starts_with("/iris/v1/apps/1234/buildUploads") => (200, json!({ "data": self.uploads })),
@@ -204,7 +207,11 @@ impl Transport for Apple {
 
     fn send_part(&self, request: &apple_id::Request, body: &mut (dyn Read + Send), _: u64, _: &AtomicBool) -> Result<Response, TransportError> {
         assert!(request.headers.is_empty(), "no cookie goes to the storage");
-        body.read_to_end(&mut self.0.lock().unwrap().parts).unwrap();
+        let mut portal = self.0.lock().unwrap();
+        body.read_to_end(&mut portal.parts).unwrap();
+        if let Some(meanwhile) = portal.meanwhile.take() {
+            meanwhile();
+        }
         Ok(Response { status: 200, headers: Vec::new(), body: Vec::new().into() })
     }
 }
@@ -221,6 +228,9 @@ pub(crate) struct Mac {
     /// What altool was asked, and its answer when it fails.
     pub(crate) altool: Arc<Mutex<Vec<Call>>>,
     pub(crate) altool_error: Arc<Mutex<Option<String>>>,
+    /// The options of each export, and the error of the next.
+    pub(crate) exports: Arc<Mutex<Vec<plist::Dictionary>>>,
+    pub(crate) export_error: Arc<Mutex<Option<String>>>,
 }
 
 pub(crate) fn own(serial: &str) -> Identity {
@@ -258,13 +268,13 @@ impl Keys for Mac {
 impl Tools for Mac {
     fn run(&self, call: &Call) -> Result<String, String> {
         match call.program {
-            "/usr/bin/unzip" => return SystemTools.run(call),
+            "/bin/cp" => return SystemTools.run(call),
             "/usr/bin/defaults" => return Err("does not exist".into()),
             // `entitlements.xml` beside the Info.plist of the bundle stands for its signature.
             "/usr/bin/codesign" => return Ok(std::fs::read_to_string(Path::new(call.args.last().unwrap()).join("entitlements.xml")).unwrap_or_default()),
             "/usr/bin/xcrun" => {
                 self.altool.lock().unwrap().push(call.clone());
-                return self.altool_error.lock().unwrap().clone().map_or(Ok(String::new()), Err);
+                return self.altool_error.lock().unwrap().clone().map_or(Ok(String::new()), |error| Err(format!("{error}: {}", call.args[2])));
             }
             _ => {}
         }
@@ -272,8 +282,25 @@ impl Tools for Mac {
         Ok(self.identities.lock().unwrap().iter().map(|identity| format!("  1) {} \"Apple Development\"\n", identity.fingerprint)).collect())
     }
 
-    fn follow(&self, _: Call, _: AbortHandle) -> UnboundedReceiver<Event> {
-        panic!("signing follows no tool")
+    /// xcodebuild, which exports the version of the archive it was given.
+    fn follow(&self, call: Call, _: AbortHandle) -> UnboundedReceiver<Event> {
+        assert_eq!((call.program, call.args[0].as_str()), ("/usr/bin/xcodebuild", "-exportArchive"));
+        let value = |name: &str| PathBuf::from(&call.args[call.args.iter().position(|arg| arg == name).unwrap() + 1]);
+        let (archive, folder) = (value("-archivePath"), value("-exportPath"));
+        self.exports.lock().unwrap().push(plist::from_file::<_, plist::Value>(value("-exportOptionsPlist")).unwrap().into_dictionary().unwrap());
+        let (sender, receiver) = futures::channel::mpsc::unbounded();
+        sender.unbounded_send(Event::Line(format!("Exported App to: {}", folder.display()))).unwrap();
+        if let Some(error) = self.export_error.lock().unwrap().take() {
+            sender.unbounded_send(Event::Line(error)).unwrap();
+            sender.unbounded_send(Event::Done(Err("** EXPORT FAILED **".into()))).unwrap();
+            return receiver;
+        }
+        let app = std::fs::read(archive.join("Products/Applications/App.app/Info.plist")).unwrap();
+        std::fs::create_dir(&folder).unwrap();
+        let files: [(&str, &[u8]); 2] = [("Payload/App.app/Watch/W.app/Info.plist", b"watch"), ("Payload/App.app/Info.plist", &app)];
+        std::fs::write(folder.join("App.ipa"), exthost::zip::write_stored(&files)).unwrap();
+        sender.unbounded_send(Event::Done(Ok(()))).unwrap();
+        receiver
     }
 
     fn applications(&self) -> Vec<PathBuf> {
@@ -281,8 +308,17 @@ impl Tools for Mac {
     }
 }
 
-pub(crate) fn account(apple: &Apple) -> AppleAccount {
-    AppleAccount::new(Arc::new(apple.clone()), Box::new(Memory::with_session(&["DEVELOPER"])))
+/// Waits for what another thread does.
+pub(crate) fn wait_for(done: impl Fn() -> bool) {
+    let started = std::time::Instant::now();
+    while !done() {
+        assert!(started.elapsed().as_secs() < 10, "it did not happen");
+        std::thread::sleep(std::time::Duration::from_millis(5));
+    }
+}
+
+pub(crate) fn account(apple: &Apple, passwords: &Passwords) -> AppleAccount {
+    AppleAccount::new(Arc::new(apple.clone()), Box::new(Memory::with_session(&["DEVELOPER"])), Arc::new(passwords.clone()))
 }
 
 pub(crate) struct Folder(pub(crate) PathBuf);
@@ -310,8 +346,8 @@ pub(crate) fn build() -> Value {
 fn a_request_takes_only_plain_values_and_files_of_the_workspace() {
     let folder = Folder::new("request");
     let workspace = [folder.0.join("ws")];
-    std::fs::write(folder.0.join("ws/App.entitlements"), "").unwrap();
-    std::fs::write(folder.0.join("outside.entitlements"), "").unwrap();
+    std::fs::write(folder.0.join("ws/App.entitlements"), info(&[("aps-environment", "development")])).unwrap();
+    std::fs::write(folder.0.join("outside.entitlements"), info(&[("aps-environment", "development")])).unwrap();
     std::os::unix::fs::symlink(folder.0.join("outside.entitlements"), folder.0.join("ws/link.entitlements")).unwrap();
     let parse = |change: &dyn Fn(&mut Value)| {
         let mut value = build();
@@ -319,7 +355,7 @@ fn a_request_takes_only_plain_values_and_files_of_the_workspace() {
         Request::of_build(&value, &workspace)
     };
     let request = parse(&|value| value["targets"][0]["entitlements"] = json!(folder.0.join("ws/App.entitlements"))).unwrap();
-    assert_eq!(request.targets[0].entitlements, Entitlements::File(Some(folder.0.join("ws/App.entitlements"))));
+    assert_eq!(request.targets[0].entitlements.len(), 1);
     assert_eq!(parse(&|value| value["team"] = json!("")).unwrap().team, None);
     let refused: [&dyn Fn(&mut Value); 11] = [
         &|value| value["device"]["udid"] = json!("A1B2C3D4-1111-2222-3333-444455556666"),
@@ -354,8 +390,14 @@ fn profiles_are_read_from_disk_and_one_certificate_signs_all_targets() {
     install_one(1, APP, &["A"]);
     install_one(2, "com.example.app.widget", &["B"]);
     install_one(3, APP, &["A", "B"]);
-    // The same profile again is no error.
-    install_one(3, APP, &["A", "B"]);
+    // The same profile again is no error, and another file under its name is.
+    let third = profile(3, APP, ProfileKind::Development, &serials(&["A", "B"]), &devices, &[]);
+    let path = profile::folders(&folder.0)[0].join(format!("{}.mobileprovision", uuid(3)));
+    std::fs::write(&path, &third).unwrap();
+    assert!(install(&folder.0, &third, Platform::Ios).is_ok());
+    std::fs::write(&path, "planted").unwrap();
+    assert!(install(&folder.0, &third, Platform::Ios).unwrap_err().contains("Another file"));
+    std::fs::write(&path, &third).unwrap();
     let [new, old] = profile::folders(&folder.0);
     std::fs::create_dir_all(&old).unwrap();
     std::fs::write(old.join("broken.mobileprovision"), "<?xml no profile </plist>").unwrap();
@@ -377,9 +419,10 @@ fn entitlements_fill_in_the_settings_of_the_templates_and_refuse_others() {
     let file = folder.0.join("App.entitlements");
     let write = |value: &str| std::fs::write(&file, format!("<?xml version=\"1.0\"?><plist version=\"1.0\"><dict><key>keychain-access-groups</key><array><string>{value}</string></array></dict></plist>")).unwrap();
     write("$(AppIdentifierPrefix)${PRODUCT_BUNDLE_IDENTIFIER}");
-    assert_eq!(Value::Object(profile::entitlements(&file, TEAM, APP).unwrap()), json!({ "keychain-access-groups": [format!("{TEAM}.{APP}")] }));
+    let entitlements = || profile::fill_entitlements(&profile::read_entitlements(&file).unwrap(), TEAM, APP);
+    assert_eq!(Value::Object(entitlements().unwrap()), json!({ "keychain-access-groups": [format!("{TEAM}.{APP}")] }));
     write("$(MY_GROUP)");
-    assert!(profile::entitlements(&file, TEAM, APP).unwrap_err().contains("build setting"));
+    assert!(entitlements().unwrap_err().contains("build setting"));
 }
 
 #[test]
@@ -402,7 +445,7 @@ pub(crate) fn archive(folder: &Path, platform: &str) -> PathBuf {
     for (bundle, id) in [("", APP), ("PlugIns/Share.appex", "com.example.app.share"), ("PlugIns/Widget.appex", "com.example.app.widget"), ("Watch/Watch.app", "com.example.app.watch"), ("Watch/Watch.app/PlugIns/Face.appex", "com.example.app.watch.face")] {
         let bundle = app.join(bundle);
         std::fs::create_dir_all(&bundle).unwrap();
-        std::fs::write(bundle.join("Info.plist"), info(&[("CFBundleIdentifier", id), ("DTPlatformName", platform)])).unwrap();
+        std::fs::write(bundle.join("Info.plist"), info(&[("CFBundleIdentifier", id), ("CFBundleName", "Example"), ("CFBundleShortVersionString", "1.2"), ("CFBundleVersion", "7"), ("DTPlatformName", platform)])).unwrap();
     }
     std::fs::write(app.join("entitlements.xml"), info(&[("application-identifier", "TEAM123456.com.example.app"), ("com.apple.developer.icloud-container-environment", "Development")])).unwrap();
     let properties = String::from_utf8(info(&[("ApplicationPath", "Applications/App.app"), ("Team", TEAM)])).unwrap();
@@ -413,37 +456,44 @@ pub(crate) fn archive(folder: &Path, platform: &str) -> PathBuf {
 
 pub(crate) fn kit(folder: &Folder) -> Kit {
     let mac = Mac::default();
-    Kit::new(Arc::new(mac.clone()), Arc::new(mac), folder.0.clone(), Arc::new(Memory::default()), Arc::new(Apple::default()))
+    Kit::new(Arc::new(mac.clone()), Arc::new(mac), folder.0.clone())
 }
 
 #[test]
 fn an_archive_needs_a_profile_for_every_bundle_in_it() {
-    use distribution::Export;
+    use distribution::{Export, export_options, find_archive};
     let folder = Folder::new("archive");
     let (kit, workspace) = (kit(&folder), [folder.0.join("ws")]);
     let path = archive(&workspace[0], "iphoneos");
-    let export = Export::read(&kit, path.to_str().unwrap(), "app-store-connect", &workspace).unwrap();
+    let export = Export::read(&kit, &path, "app-store-connect").unwrap();
     let ids: Vec<&str> = export.request.targets.iter().map(|target| target.bundle_id.as_str()).collect();
     assert_eq!(ids, [APP, "com.example.app.share", "com.example.app.widget", "com.example.app.watch", "com.example.app.watch.face"]);
     assert_eq!((export.request.kind, export.request.team.as_deref(), export.cloud_kit), (ProfileKind::AppStore, Some(TEAM), true));
-    assert_eq!(export.request.targets[0].entitlements, Entitlements::Read(json!({ "application-identifier": "TEAM123456.com.example.app" }).as_object().unwrap().clone()));
-    let read = |path: &Path, method: &str| Export::read(&kit, path.to_str().unwrap(), method, &workspace).unwrap_err();
-    assert!(read(&path, "enterprise").contains("method"));
-    assert!(read(&path.join("Products"), "debugging").contains("neither"));
+    assert_eq!(Value::Object(export.request.targets[0].entitlements.clone()), json!({ "application-identifier": "TEAM123456.com.example.app" }));
+    let signing = Signing { team: TEAM.into(), certificate: own("A").fingerprint, profiles: ids.iter().enumerate().map(|(index, id)| (id.to_string(), id.to_string(), uuid(index))).collect() };
+    let options = plist::from_bytes::<plist::Value>(&export_options("app-store-connect", &signing, true)).unwrap().into_dictionary().unwrap();
+    let text = |name: &str| options[name].as_string().unwrap().to_owned();
+    assert_eq!(["method", "destination", "signingStyle", "teamID", "signingCertificate", "iCloudContainerEnvironment"].map(text), ["app-store-connect", "export", "manual", TEAM, &own("A").fingerprint, "Production"].map(str::to_owned));
+    let profiles = options["provisioningProfiles"].as_dictionary().unwrap();
+    assert_eq!((profiles.len(), profiles["com.example.app.watch.face"].as_string()), (5, Some(uuid(4).as_str())));
+
+    assert!(Export::read(&kit, &path, "enterprise").unwrap_err().contains("method"));
+    assert!(Export::read(&kit, &archive(&workspace[0], "macosx"), "app-store-connect").unwrap_err().contains("only"));
+    let find = |path: &Path, workspace: &[PathBuf]| find_archive(&kit, path.to_str().unwrap(), workspace);
     let outside = archive(&folder.0, "iphoneos");
-    assert!(read(&outside, "debugging").contains("neither"));
     std::os::unix::fs::symlink(&outside, workspace[0].join("Link.xcarchive")).unwrap();
-    assert!(read(&workspace[0].join("Link.xcarchive"), "debugging").contains("neither"));
-    assert!(read(&archive(&workspace[0], "macosx"), "app-store-connect").contains("only"));
+    for refused in [path.join("Products"), outside, workspace[0].join("Link.xcarchive"), workspace[0].join("../App.xcarchive")] {
+        assert!(find(&refused, &workspace).unwrap_err().contains("neither"), "{}", refused.display());
+    }
     // Xcode's own folder counts without a workspace.
     let xcode = folder.0.join("Library/Developer/Xcode/Archives/2026-12-22");
     std::fs::create_dir_all(&xcode).unwrap();
-    assert!(Export::read(&kit, archive(&xcode, "iphoneos").to_str().unwrap(), "release-testing", &[]).is_ok());
+    assert!(find(&path, &workspace).is_ok() && find(&archive(&xcode, "iphoneos"), &[]).is_ok());
 }
 
 #[test]
 fn altool_gets_the_password_only_on_its_input() {
-    use distribution::{Altool, altool, is_app_specific, save_password, saved_password};
+    use distribution::{Altool, altool, is_app_specific};
     let password = apple_id::Secret::new("abcd-efgh-ijkl-mnop".into());
     let call = altool(Altool::Upload, Path::new("/e/App.ipa"), "dev@example.com", Some("P1"), &password);
     assert_eq!((call.program, call.args.join(" ").as_str()), ("/usr/bin/xcrun", "altool --upload-package /e/App.ipa --username dev@example.com --provider-public-id P1"));
@@ -452,8 +502,4 @@ fn altool_gets_the_password_only_on_its_input() {
     for other in ["correct horse", "abcd-efgh-ijkl", "ABCD-efgh-ijkl-mnop", "abcd-efgh-ijkl-mno1", ""] {
         assert!(!is_app_specific(other), "{other}");
     }
-    let vault = Memory::default();
-    save_password(&vault, "dev@example.com", &password).unwrap();
-    assert_eq!(saved_password(&vault, "DEV@example.com").unwrap().expose(), password.expose());
-    assert!(saved_password(&vault, "other@example.com").is_none(), "a password belongs to one Apple ID");
 }

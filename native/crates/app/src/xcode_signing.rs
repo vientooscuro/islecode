@@ -5,23 +5,25 @@
 //! The requests come from extensions, so every value is checked here. Blocking, apart from the parsing.
 
 pub mod distribution;
+pub mod ipa;
 pub mod keychain;
 pub mod profile;
+pub mod staging;
 #[cfg(test)]
 pub(crate) mod tests;
 
 use std::path::{Path, PathBuf};
-use std::sync::{Arc, Mutex};
+use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::{SystemTime, UNIX_EPOCH};
 
 use apple_id::portal::{AppId, Capability, Certificate, CertificateKind, Device, InstalledProfile, Mismatch, NewProfile, Platform, PortalTeam, Profile, ProfileKind, SigningNeed, choose_profile};
-use apple_id::{Error, Session, Transport};
+use apple_id::{Error, Session};
 use serde_json::{Map, Value, json};
 
-use crate::apple_account::{Failure, Vault};
+use crate::apple_account::Failure;
 use crate::xcode_settings::{Call, SystemTools, Tools};
-use distribution::{PasswordVault, UploadProgress};
+use distribution::Progress;
 use keychain::{Identity, Keys, SystemKeys, serial};
 
 const MAX_TARGETS: usize = 64;
@@ -32,25 +34,17 @@ pub struct Kit {
     pub tools: Arc<dyn Tools>,
     pub keys: Arc<dyn Keys>,
     pub home: PathBuf,
-    /// The app-specific password for `altool`.
-    pub password: Arc<dyn Vault>,
-    /// For the parts of a build, which go to Apple's storage without the session.
-    pub transport: Arc<dyn Transport>,
-    pub upload: Arc<UploadProgress>,
-    exports: Arc<Mutex<Vec<PathBuf>>>,
+    pub progress: Arc<Progress>,
     busy: Arc<AtomicBool>,
 }
 
 impl Kit {
-    pub fn new(tools: Arc<dyn Tools>, keys: Arc<dyn Keys>, home: PathBuf, password: Arc<dyn Vault>, transport: Arc<dyn Transport>) -> Self {
-        Kit { tools, keys, home, password, transport, upload: Arc::default(), exports: Arc::default(), busy: Arc::default() }
+    pub fn new(tools: Arc<dyn Tools>, keys: Arc<dyn Keys>, home: PathBuf) -> Self {
+        Kit { tools, keys, home, progress: Arc::default(), busy: Arc::default() }
     }
 
     pub fn of_app() -> Self {
-        static KIT: std::sync::LazyLock<Kit> = std::sync::LazyLock::new(|| {
-            let transport = apple_id::CurlTransport::new(|url| apple_id::Proxy { pac: exthost::request::resolve_proxy(url), authorization: exthost::request::proxy_authorization() });
-            Kit::new(Arc::new(SystemTools), Arc::new(SystemKeys::default()), crate::home_dir().unwrap_or_default(), Arc::new(PasswordVault), Arc::new(transport))
-        });
+        static KIT: std::sync::LazyLock<Kit> = std::sync::LazyLock::new(|| Kit::new(Arc::new(SystemTools), Arc::new(SystemKeys::default()), crate::home_dir().unwrap_or_default()));
         KIT.clone()
     }
 
@@ -79,18 +73,12 @@ pub fn quoted(text: &str) -> String {
 }
 
 #[derive(Clone, Debug, PartialEq)]
-pub enum Entitlements {
-    /// A file with build settings to fill in, or none.
-    File(Option<PathBuf>),
-    Read(Map<String, Value>),
-}
-
-#[derive(Clone, Debug, PartialEq)]
 pub struct Target {
     pub bundle_id: String,
     /// `PRODUCT_BUNDLE_IDENTIFIER`, by which the xcconfig finds the profile.
     pub setting: String,
-    pub entitlements: Entitlements,
+    /// As the file has them, with build settings to fill in. Read once, so that a later change of the file counts for nothing.
+    pub entitlements: Map<String, Value>,
 }
 
 /// What has to be signed. All targets of a request have one team and one platform.
@@ -152,7 +140,7 @@ pub fn inside(path: &Path, folders: &[PathBuf]) -> Option<PathBuf> {
 
 impl Request {
     /// The request of a build for a device: `{ team, platform, device: { name, udid }, targets: [{ bundleId, setting,
-    /// entitlements }] }`. `platform` is Xcode's `PLATFORM_NAME`.
+    /// entitlements }] }`. `platform` is Xcode's `PLATFORM_NAME`. Reads the files: blocking.
     pub fn of_build(value: &Value, folders: &[PathBuf]) -> Result<Self, String> {
         let refuse = |what: &str| format!("The signing request has {what}.");
         let platform = match value["platform"].as_str() {
@@ -172,11 +160,11 @@ impl Request {
         let targets = value["targets"].as_array().filter(|targets| (1..=MAX_TARGETS).contains(&targets.len())).ok_or_else(|| refuse("no targets, or too many"))?;
         let targets = targets.iter().map(|target| {
             let id = |name: &str| target[name].as_str().filter(|id| is_bundle_id(id)).map(str::to_owned).ok_or_else(|| refuse("a target without a usable bundle ID"));
-            let file = match target["entitlements"].as_str() {
-                Some(path) => Some(inside(Path::new(path), folders).ok_or_else(|| refuse("an entitlements file outside the workspace"))?),
-                None => None,
+            let entitlements = match target["entitlements"].as_str() {
+                Some(path) => profile::read_entitlements(&inside(Path::new(path), folders).ok_or_else(|| refuse("an entitlements file outside the workspace"))?)?,
+                None => Map::new(),
             };
-            Ok(Target { bundle_id: id("bundleId")?, setting: id("setting")?, entitlements: Entitlements::File(file) })
+            Ok(Target { bundle_id: id("bundleId")?, setting: id("setting")?, entitlements })
         });
         Ok(Request { kind: ProfileKind::Development, team: team.map(str::to_owned), platform, device, targets: targets.collect::<Result<_, String>>()? })
     }
@@ -191,11 +179,7 @@ impl Request {
 
     pub fn needs(&self, team: &str) -> Result<Vec<Need>, String> {
         let read = |target: &Target| {
-            let entitlements = match &target.entitlements {
-                Entitlements::File(Some(file)) => profile::entitlements(file, team, &target.bundle_id)?,
-                Entitlements::File(None) => Map::new(),
-                Entitlements::Read(entitlements) => entitlements.clone(),
-            };
+            let entitlements = profile::fill_entitlements(&target.entitlements, team, &target.bundle_id)?;
             Ok(Need { bundle_id: target.bundle_id.clone(), setting: target.setting.clone(), entitlements })
         };
         self.targets.iter().map(read).collect()
@@ -317,13 +301,16 @@ pub fn install(home: &Path, file: &[u8], platform: Platform) -> Result<Installed
     }
     let [folder, _] = profile::folders(home);
     let extension = if platform == Platform::MacOs { "provisionprofile" } else { "mobileprovision" };
+    let path = folder.join(format!("{}.{extension}", profile.uuid));
     let write = || {
         std::fs::create_dir_all(&folder)?;
-        std::io::Write::write_all(&mut std::fs::File::create_new(folder.join(format!("{}.{extension}", profile.uuid)))?, file)
+        std::io::Write::write_all(&mut std::fs::File::create_new(&path)?, file)
     };
     match write() {
-        Err(error) if error.kind() != std::io::ErrorKind::AlreadyExists => Err(format!("The provisioning profile cannot be installed: {error}")),
-        _ => Ok(profile),
+        Ok(()) => Ok(profile),
+        Err(error) if error.kind() == std::io::ErrorKind::AlreadyExists && std::fs::read(&path).is_ok_and(|known| known == file) => Ok(profile),
+        Err(error) if error.kind() == std::io::ErrorKind::AlreadyExists => Err(format!("Another file has the name of the provisioning profile {}. Delete it, then build again.", profile.uuid)),
+        Err(error) => Err(format!("The provisioning profile cannot be installed: {error}")),
     }
 }
 

@@ -81,13 +81,3 @@ test('the key goes beside the provisioning updates of a build, and nothing else 
 	expect(a.withKey(args, { keyPath: '/k' }).error).toMatch(/apiKeyId.*apiKeyIssuerId/);
 	for (const other of [['-scheme', 'A', 'build'], ['-allowProvisioningUpdates', '-authenticationKeyPath', '/mine', 'build']]) expect(a.withKey(other, key)).toEqual({ args: other });
 });
-
-test('a manual export names the certificate and a profile for the app and both extensions', () => {
-	const uuid = (digit: string) => `${digit.repeat(8)}-1111-1111-1111-111111111111`;
-	const manual = { certificate: 'C3ABFA6149447DFA2D65CE68D5A4631A9F1B8AAA', profiles: ['com.example.app', 'com.example.app.widget', 'com.example.app.share'].map((bundleId, index) => ({ bundleId, uuid: uuid(String(index)) })) };
-	const options = require('../lib/xmlplist').toJs(require('../lib/xmlplist').parse(a.exportOptionsPlist({ method: 'app-store-connect', destination: 'export', teamId: 'TEAM123456', manual })).root);
-	expect(options).toEqual({ method: 'app-store-connect', destination: 'export', signingStyle: 'manual', teamID: 'TEAM123456', signingCertificate: manual.certificate, provisioningProfiles: { 'com.example.app': uuid('0'), 'com.example.app.widget': uuid('1'), 'com.example.app.share': uuid('2') } });
-	for (const broken of [{ ...manual, certificate: 'Apple Distribution' }, { ...manual, profiles: [] }, { ...manual, profiles: [{ bundleId: 'a</key>', uuid: uuid('0') }] }, { ...manual, profiles: [{ bundleId: 'com.a', uuid: 'Name' }] }]) {
-		expect(() => a.exportOptionsPlist({ method: 'app-store-connect', destination: 'export', teamId: 'TEAM123456', manual: broken })).toThrow(/certificate/);
-	}
-});

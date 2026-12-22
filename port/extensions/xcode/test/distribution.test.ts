@@ -145,47 +145,45 @@ test('Show Archives lists the archives folder and the one picked is read for its
 	(vscode.window as any).showQuickPick = async (items: any[]) => items[0];
 });
 
-// The app's commands, over the same stub of xcodebuild.
-const asked: [string, any][] = [];
-async function withAccount(answers: Record<string, any>, run: () => Promise<void>) {
+// The app's commands. It runs xcodebuild itself, so the stub must stay quiet.
+const asked: any[] = [];
+async function withAccount(answer: any, run: (output: string[]) => Promise<void>) {
 	const { executeCommand } = vscode.commands;
+	const output: string[] = [];
 	asked.length = 0;
 	(vscode.commands as any).executeCommand = async (id: string, argument: any) => {
-		const name = id.replace('_rscode.xcode.', '');
-		if (name === 'signingSource') return 'account';
-		if (name in answers || name === 'forgetExport') asked.push([name, argument]);
-		if (answers[name] instanceof Error) throw answers[name];
-		return answers[name];
+		if (id === '_rscode.xcode.signingSource') return 'account';
+		if (id === '_rscode.xcode.distributionProgress') return { sent: 5, total: 10, lines: ['one', 'two'].slice(argument.from) };
+		if (id !== '_rscode.xcode.distribute') return;
+		asked.push(argument);
+		if (answer instanceof Error) throw answer;
+		return answer;
 	};
 	try {
-		await run();
+		await run(output);
 	} finally {
 		(vscode.commands as any).executeCommand = executeCommand;
 	}
 }
-const uuid = '11111111-1111-1111-1111-111111111111';
-const prepared = (folder: string) => ({ source: 'account', team: 'TEAM123456', certificate: 'C3ABFA6149447DFA2D65CE68D5A4631A9F1B8AAA', cloudKit: true, targets: [{ bundleId: 'dev.example.app', uuid }, { bundleId: 'dev.example.app.share', uuid }], exportPath: folder });
+const accountEnvironment = (output: string[]) => ({ ...environment(), output: { appendLine: (line: string) => output.push(line), show() {} } });
 
-test('the signed-in account uploads the export of the app, which asks by itself', async () => {
-	const folder = join(dir, 'out');
-	await withAccount({ prepareExport: prepared(folder), uploadExport: { uploaded: true } }, () => distribution().uploadCommand(environment(), archivePath));
-	expect(asked).toEqual([['prepareExport', { archive: archivePath, method: 'app-store-connect' }], ['uploadExport', { exportPath: folder }], ['forgetExport', { exportPath: folder }]]);
-	const [call] = calls().filter(line => line.includes('-exportArchive'));
-	expect(call).toContain(`-exportPath ${folder}`);
-	expect(call).not.toMatch(/allowProvisioningUpdates|authenticationKey/);
-	const text = readFileSync(log, 'utf8');
-	for (const part of ['<string>manual</string>', '<key>destination</key>\n\t<string>export</string>', '<key>iCloudContainerEnvironment</key>\n\t<string>Production</string>', `<key>dev.example.app.share</key>\n\t\t<string>${uuid}</string>`]) expect(text).toContain(part);
-	expect(warnings).toEqual([]);
+test('with the signed-in account the app does it all, and the extension only shows its output', async () => {
+	for (const [run, action] of [['uploadCommand', 'upload'], ['validateCommand', 'validate']]) {
+		await withAccount({ done: true, path: null }, async output => {
+			await distribution()[run](accountEnvironment(output), archivePath);
+			expect(output).toEqual(['Signing with the signed-in Apple Account.', 'one', 'two']);
+		});
+		expect(asked).toEqual([{ archive: archivePath, action, method: undefined }]);
+	}
+	expect([calls().filter(line => line.includes('-exportArchive')), warnings, state.messages]).toEqual([[], [], ['App passed validation.']]);
 });
 
-test('Cancel in the app ends the export, a failed upload is told once, and Xcode\'s account keeps its own modal', async () => {
-	await withAccount({ prepareExport: { canceled: true } }, () => distribution().uploadCommand(environment(), archivePath));
+test('Cancel in the app ends the upload, an error is told once, and Xcode\'s account keeps its own modal', async () => {
+	await withAccount({ canceled: true }, output => distribution().uploadCommand(accountEnvironment(output), archivePath));
 	expect([calls(), warnings, state.messages]).toEqual([[], [], []]);
-	await withAccount({ prepareExport: prepared(join(dir, 'out')), uploadExport: new Error('Apple said no.') }, () => distribution().uploadCommand(environment(), archivePath));
-	expect(state.messages).toEqual(['Apple said no.']);
-	expect(asked.at(-1)![0]).toBe('forgetExport');
-	writeFileSync(log, '');
-	await withAccount({ prepareExport: { source: 'xcode' } }, () => distribution().uploadCommand(environment(), archivePath));
+	await withAccount(new Error('Apple said no.'), output => distribution().uploadCommand(accountEnvironment(output), archivePath));
+	expect([warnings, state.messages]).toEqual([[], ['Apple said no.']]);
+	await withAccount({ source: 'xcode' }, output => distribution().uploadCommand(accountEnvironment(output), archivePath));
 	expect(warnings[0].options.detail).toContain('Xcode account');
 	expect(calls()).toEqual([]);
 });
@@ -193,15 +191,7 @@ test('Cancel in the app ends the export, a failed upload is told once, and Xcode
 test('a complete API key goes before the account', async () => {
 	answer = 'Upload';
 	for (const [name, value] of [['apiKeyPath', '/k.p8'], ['apiKeyId', 'K1'], ['apiKeyIssuerId', 'I1']]) state.config[`rscode.xcode.distribution.${name}`] = value;
-	await withAccount({ prepareExport: new Error('unexpected') }, () => distribution().uploadCommand(environment(), archivePath));
+	await withAccount(new Error('unexpected'), output => distribution().uploadCommand(accountEnvironment(output), archivePath));
 	expect(asked).toEqual([]);
 	expect(calls().find(line => line.includes('-exportArchive'))).toContain('-authenticationKeyID K1');
-});
-
-test('validation with the account checks an upload build with altool of the app', async () => {
-	const folder = join(dir, 'out');
-	await withAccount({ prepareExport: prepared(folder), validateExport: { valid: true } }, () => distribution().validateCommand(environment(), archivePath));
-	expect(asked.map(([name]) => name)).toEqual(['prepareExport', 'validateExport', 'forgetExport']);
-	expect(readFileSync(log, 'utf8')).toContain('<string>app-store-connect</string>');
-	expect(state.messages).toEqual(['App passed validation.']);
 });

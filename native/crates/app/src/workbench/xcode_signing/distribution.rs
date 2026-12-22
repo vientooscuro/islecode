@@ -1,7 +1,7 @@
 //! Export, Validate and Upload with the Apple Account. The app reads what a build is from the build itself, and one
 //! question names it before it goes to App Store Connect, whoever asked for the upload.
 
-use std::path::{Path, PathBuf};
+use std::path::PathBuf;
 use std::sync::atomic::Ordering;
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
@@ -12,116 +12,112 @@ use gpui::{AsyncWindowContext, Context};
 use serde_json::{Value, json};
 
 use super::{Job, Stop};
-use crate::apple_account::{Failure, State};
+use crate::apple_account::Failure;
 use crate::commands::Outcome;
 use crate::notifications::{Notification, Severity};
 use crate::workbench::Workbench;
 use crate::workbench::dialog_view::{CustomDialog, DialogButton, DialogInput};
-use crate::xcode_signing::distribution::{Altool, Build, Export, altool, exported_build, is_app_specific, is_export_folder, new_export_folder, remove_export_folder, save_password, saved_password};
+use crate::xcode_signing::distribution::{Altool, Build, Export, altool, copy_archive, export, export_options, exported_build, find_archive, is_app_specific, keep_export};
 use crate::xcode_signing::quoted;
+use crate::xcode_signing::staging::Staging;
 
-/// Makes the profiles to export `{ archive, method }`. Answers as `prepareSigning`, with `cloudKit`, and with the
-/// `exportPath` of a new folder of the app, the only place an upload takes a build from.
-const PREPARE_EXPORT: &str = "_rscode.xcode.prepareExport";
-/// Uploads the build in `{ exportPath }` after a question. Answers `{ uploaded }`, or `{ canceled: true }`.
-const UPLOAD: &str = "_rscode.xcode.uploadExport";
-/// Checks the build in `{ exportPath }` with altool. Answers `{ valid }`, `{ canceled: true }`.
-const VALIDATE: &str = "_rscode.xcode.validateExport";
-/// `{ sent, total }` in bytes of the running upload.
-const PROGRESS: &str = "_rscode.xcode.uploadProgress";
-const CANCEL: &str = "_rscode.xcode.cancelUpload";
-/// Deletes a folder of `prepareExport`.
-const FORGET: &str = "_rscode.xcode.forgetExport";
+/// Exports `{ archive, method, action }` with the Apple Account, where `action` is `export`, `validate` or `upload`. All of it
+/// happens in a private folder of the app, which the caller never learns. Answers `{ done: true }`, with the `path` of a
+/// kept export, `{ source: "xcode" }` when the user goes on with Xcode's account, or `{ canceled: true }`.
+const DISTRIBUTE: &str = "_rscode.xcode.distribute";
+/// `{ sent, total }` in bytes of the running upload, and the `lines` of the export after `{ from }`.
+const PROGRESS: &str = "_rscode.xcode.distributionProgress";
+const CANCEL: &str = "_rscode.xcode.cancelDistribution";
 
 const STATE_POLL: Duration = Duration::from_secs(20);
 const STATE_POLLS: usize = 90;
 
-impl Workbench {
-    pub(super) fn register_xcode_distribution(&mut self, cx: &mut Context<Self>) {
-        self.commands.register(PREPARE_EXPORT, |workbench, args, window, cx| {
-            let argument = args.into_iter().next().unwrap_or(Value::Null);
-            let folders = workbench.workspace_folders();
-            workbench.run_signing_job(window, cx, async move |job, cx| {
-                let (archive, method) = (argument["archive"].as_str().unwrap_or_default().to_owned(), argument["method"].as_str().unwrap_or_default().to_owned());
-                let prepared = async {
-                    let export = job.local(cx, move |kit| Export::read(kit, &archive, &method, &folders)).await?;
-                    let mut answer = job.sign(cx, &export.request).await?.json();
-                    answer["cloudKit"] = json!(export.cloud_kit);
-                    answer["exportPath"] = json!(job.local(cx, new_export_folder).await?);
-                    Ok(answer)
-                };
-                match prepared.await {
-                    Ok(answer) => Ok(answer),
-                    Err(stop) => job.go_on(cx, stop, "The Apple Account could not sign the export", "Xcode's own account can export it instead, if you are signed in there.").await,
-                }
-            })
-        });
-        self.commands.register(UPLOAD, |workbench, args, window, cx| {
-            let folder = export_path(&args);
-            workbench.run_signing_job(window, cx, async move |job, cx| {
-                job.kit.upload.reset();
-                match job.upload(cx, folder?).await {
-                    Ok(()) => Ok(json!({ "uploaded": true })),
-                    Err(Stop::Canceled) => Ok(json!({ "canceled": true })),
-                    Err(Stop::Failed(message)) => Err(message),
-                }
-            })
-        });
-        self.commands.register(VALIDATE, |workbench, args, window, cx| {
-            let folder = export_path(&args);
-            workbench.run_signing_job(window, cx, async move |job, cx| {
-                match job.validate(cx, folder?).await {
-                    Ok(()) => Ok(json!({ "valid": true })),
-                    Err(Stop::Canceled) => Ok(json!({ "canceled": true })),
-                    Err(Stop::Failed(message)) => Err(message),
-                }
-            })
-        });
-        self.commands.register(PROGRESS, |workbench, _, _, _| {
-            let progress = &workbench.xcode_signing.upload;
-            Outcome::Ready(Ok(json!({ "sent": progress.sent.load(Ordering::Relaxed), "total": progress.total.load(Ordering::Relaxed) })))
-        });
-        self.commands.register(CANCEL, |workbench, _, _, _| {
-            workbench.xcode_signing.upload.cancel.store(true, Ordering::Relaxed);
-            Outcome::done()
-        });
-        self.commands.register(FORGET, |workbench, args, _, cx| {
-            if let Ok(folder) = export_path(&args) {
-                let kit = workbench.xcode_signing.clone();
-                cx.background_executor().spawn(async move { remove_export_folder(&kit, &folder) }).detach();
-            }
-            Outcome::done()
-        });
-        self.forget_password_at_sign_out(cx);
-    }
-
-    /// Signing out takes the app-specific password along.
-    pub(super) fn forget_password_at_sign_out(&self, cx: &mut Context<Self>) {
-        let mut changes = self.apple_account.changes();
-        let account = self.apple_account.clone();
-        cx.spawn(async move |workbench, cx| {
-            let mut signed_in = false;
-            while futures::StreamExt::next(&mut changes).await.is_some() {
-                let state = account.state();
-                if state == State::SignedOut && std::mem::take(&mut signed_in) {
-                    let Ok(password) = workbench.read_with(cx, |workbench, _| workbench.xcode_signing.password.clone()) else { return };
-                    let deleted = cx.background_executor().spawn(async move { password.delete() }).await;
-                    if let Err(error) = deleted {
-                        let _ = workbench.update(cx, |workbench, cx| {
-                            workbench.notify_error(format!("The app-specific password is still in the Keychain: {error}"));
-                            cx.notify();
-                        });
-                    }
-                }
-                signed_in |= matches!(state, State::SignedIn(_) | State::Expired(_));
-            }
-        })
-        .detach();
-    }
+#[derive(Clone, Copy, PartialEq)]
+enum Action {
+    Export,
+    Validate,
+    Upload,
 }
 
-fn export_path(args: &[Value]) -> Result<PathBuf, String> {
-    args.first().and_then(|argument| argument["exportPath"].as_str()).map(PathBuf::from).ok_or_else(|| "The request names no export.".into())
+impl Workbench {
+    pub(super) fn register_xcode_distribution(&mut self, cx: &mut Context<Self>) {
+        // What a crash left. The tests have no folder of their own yet.
+        #[cfg(not(test))]
+        {
+            let home = self.xcode_signing.home.clone();
+            cx.background_executor().spawn(async move { crate::xcode_signing::staging::sweep(&home) }).detach();
+        }
+        #[cfg(test)]
+        let _ = cx;
+        self.commands.register(DISTRIBUTE, |workbench, args, window, cx| {
+            let argument = args.into_iter().next().unwrap_or(Value::Null);
+            let (folders, developer) = (workbench.workspace_folders(), workbench.xcode_developer_dir.clone());
+            workbench.run_signing_job(window, cx, async move |job, cx| {
+                let action = match argument["action"].as_str() {
+                    Some("export") => Action::Export,
+                    Some("validate") => Action::Validate,
+                    Some("upload") => Action::Upload,
+                    _ => return Err("The request has no action.".into()),
+                };
+                // Only the method that belongs to the action.
+                let method = match action {
+                    Action::Export => argument["method"].as_str().unwrap_or_default().to_owned(),
+                    Action::Validate => "validation".into(),
+                    Action::Upload => "app-store-connect".into(),
+                };
+                job.kit.progress.reset();
+                let path = argument["archive"].as_str().unwrap_or_default().to_owned();
+                let prepared = async {
+                    let (staging, archive, copy, export) = job
+                        .local(cx, {
+                            let method = method.clone();
+                            move |kit| {
+                                let archive = find_archive(kit, &path, &folders)?;
+                                let staging = Staging::new(&kit.home)?;
+                                let copy = copy_archive(kit, &archive, &staging)?;
+                                // From here on only the copy is read.
+                                let export = Export::read(kit, &copy, &method)?;
+                                Ok((staging, archive, copy, export))
+                            }
+                        })
+                        .await?;
+                    let signing = job.sign(cx, &export.request).await?;
+                    Ok((staging, archive, copy, export_options(&method, &signing, export.cloud_kit)))
+                };
+                let (staging, archive, copy, options) = match prepared.await {
+                    Ok(prepared) => prepared,
+                    Err(stop) => return job.go_on(cx, stop, "The Apple Account could not sign the export", "Xcode's own account can export it instead, if you are signed in there.").await,
+                };
+                let folder = export(&job.kit, &staging, &copy, &options, developer).await;
+                if job.kit.progress.is_stopped() {
+                    return Ok(json!({ "canceled": true }));
+                }
+                let folder = folder?;
+                let result = match action {
+                    Action::Export => {
+                        let name = archive.file_stem().unwrap_or_default().to_string_lossy().into_owned();
+                        job.local(cx, move |kit| keep_export(kit, &folder, &name, &method)).await.map(Some)
+                    }
+                    Action::Validate => job.validate(cx, folder).await.map(|()| None),
+                    Action::Upload => job.upload(cx, folder).await.map(|()| None),
+                };
+                drop(staging);
+                match result {
+                    Ok(path) => Ok(json!({ "done": true, "path": path })),
+                    Err(Stop::Canceled) => Ok(json!({ "canceled": true })),
+                    Err(Stop::Failed(message)) => Err(message),
+                }
+            })
+        });
+        self.commands.register(PROGRESS, |workbench, args, _, _| {
+            let from = args.first().and_then(|argument| argument["from"].as_u64()).unwrap_or(0);
+            Outcome::Ready(Ok(workbench.xcode_signing.progress.json(from as usize)))
+        });
+        self.commands.register(CANCEL, |workbench, _, _, _| {
+            workbench.xcode_signing.progress.stop();
+            Outcome::done()
+        });
+    }
 }
 
 /// The words of a build in a question: all of them come from its own Info.plist and from Apple.
@@ -138,8 +134,14 @@ impl Job {
         Ok(if agreed.is_ok() { json!({ "source": "xcode" }) } else { json!({ "canceled": true }) })
     }
 
-    async fn build(&self, cx: &AsyncWindowContext, folder: PathBuf) -> Result<Build, Stop> {
-        self.local(cx, move |kit| if is_export_folder(kit, &folder) { exported_build(kit, &folder) } else { Err("The build is not in a folder that the app made for an export.".into()) }).await
+    async fn build(&self, cx: &AsyncWindowContext, folder: PathBuf) -> Result<Arc<Build>, Stop> {
+        self.local(cx, move |_| exported_build(&folder).map(Arc::new)).await
+    }
+
+    /// Whether the build still is the one that was read and asked about.
+    async fn unchanged(&self, cx: &AsyncWindowContext, build: &Arc<Build>) -> Result<(), Stop> {
+        let build = build.clone();
+        self.local(cx, move |_| build.sealed.verify()).await
     }
 
     /// The Apple ID, and the team that App Store Connect works with now.
@@ -165,10 +167,11 @@ impl Job {
         let detail = format!("{}\n{who}\nWay: the signed-in Apple Account\n\nAn upload cannot be taken back: Apple takes a build number once.", describe(&build, Some(&app)));
         self.ask(cx, "Upload this build to App Store Connect?".into(), detail, "Upload").await?;
 
-        let (new, record, cancel) = (build.clone(), app.clone(), self.kit.upload.clone());
+        self.unchanged(cx, &build).await?;
+        let (new, record, progress) = (build.clone(), app.clone(), self.kit.progress.clone());
         let reserved = self.apple(cx, move |session| {
-            let new = NewBuild { app: &record, platform: new.platform, version: &new.version, build: &new.build, file: &new.file };
-            session.reserve_upload(&new, &cancel.cancel)
+            let new = NewBuild { app: &record, platform: new.platform, version: &new.version, build: &new.build, file: &new.sealed.path };
+            session.reserve_upload(&new, &progress.cancel)
         });
         let pending = match reserved.await {
             Ok(pending) => pending,
@@ -178,29 +181,34 @@ impl Job {
             }
             Err(failure) => return Err(ended(failure)),
         };
-        let kit = self.kit.clone();
+        // The reservation opened the file by its path: it has to be the same one.
+        self.unchanged(cx, &build).await?;
+        let (account, progress) = (self.account.clone(), self.kit.progress.clone());
         let sent = cx.background_executor().spawn(async move {
-            pending.send(&*kit.transport, &kit.upload.cancel, &mut |sent, total| {
-                kit.upload.total.store(total, Ordering::Relaxed);
-                kit.upload.sent.store(sent, Ordering::Relaxed);
+            pending.send(account.transport(), &progress.cancel, &mut |sent, total| {
+                progress.total.store(total, Ordering::Relaxed);
+                progress.sent.store(sent, Ordering::Relaxed);
             })
         });
         let sent = sent.await.map_err(|error| ended(error.into()))?;
+        self.unchanged(cx, &build).await?;
         let id = self.commit(cx, &app, &build, sent).await?;
         self.watch(cx, id, &build);
         Ok(())
     }
 
     /// Hands the build over. Only a commit that never left is tried again, and only when the user says so.
-    async fn commit(&self, cx: &mut AsyncWindowContext, app: &App, build: &Build, mut sent: SentUpload) -> Result<String, Stop> {
+    async fn commit(&self, cx: &mut AsyncWindowContext, app: &App, build: &Arc<Build>, mut sent: SentUpload) -> Result<String, Stop> {
         loop {
+            // Minutes can pass before a Try Again.
+            self.unchanged(cx, build).await?;
             // The build stays here when the call does not run at all, as after a sign-out.
             let held = Arc::new(Mutex::new(Some(sent)));
-            let (slot, cancel) = (held.clone(), self.kit.upload.clone());
+            let (slot, progress) = (held.clone(), self.kit.progress.clone());
             let result = self
                 .apple(cx, move |session| {
                     let sent = slot.lock().unwrap().take().expect("one call takes the build");
-                    Ok(session.commit_upload(sent, &cancel.cancel))
+                    Ok(session.commit_upload(sent, &progress.cancel))
                 })
                 .await;
             let (message, error, upload) = match result {
@@ -273,9 +281,9 @@ impl Job {
             .ok();
     }
 
-    async fn upload_with_altool(&self, cx: &mut AsyncWindowContext, build: &Build, apple_id: &str, provider: Option<&str>, detail: String) -> Result<(), Stop> {
+    async fn upload_with_altool(&self, cx: &mut AsyncWindowContext, build: &Arc<Build>, apple_id: &str, provider: Option<&str>, detail: String) -> Result<(), Stop> {
         let password = self.password(cx, apple_id, "Upload with an app-specific password?", detail, "Upload", true).await?;
-        self.altool(cx, Altool::Upload, &build.file, apple_id, provider, password).await?;
+        self.altool(cx, Altool::Upload, build, apple_id, provider, password).await?;
         let title = format!("{} {} ({})", quoted(&build.name), build.version, build.build);
         let _ = self.workbench.update(cx, |workbench, cx| {
             workbench.notify(Notification::new(Severity::Info, format!("altool delivered {title}. It shows in App Store Connect once Apple has processed it.")));
@@ -289,27 +297,33 @@ impl Job {
         let (apple_id, _, _, public_id) = self.provider(cx).await?;
         let detail = format!("Apple's altool checks a build with an app-specific password.\n\n{}\nApple Account: {}", describe(&build, None), quoted(&apple_id));
         let password = self.password(cx, &apple_id, "Validate with an app-specific password?", detail, "Validate", false).await?;
-        self.altool(cx, Altool::Validate, &build.file, &apple_id, public_id.as_deref(), password).await
+        self.altool(cx, Altool::Validate, &build, &apple_id, public_id.as_deref(), password).await
     }
 
-    async fn altool(&self, cx: &AsyncWindowContext, action: Altool, file: &Path, apple_id: &str, provider: Option<&str>, password: Secret) -> Result<(), Stop> {
-        let call = altool(action, file, apple_id, provider, &password);
+    async fn altool(&self, cx: &AsyncWindowContext, action: Altool, build: &Arc<Build>, apple_id: &str, provider: Option<&str>, password: Secret) -> Result<(), Stop> {
+        let call = altool(action, &build.sealed.path, apple_id, provider, &password);
+        let (build, account, owner) = (build.clone(), self.account.clone(), apple_id.to_owned());
         let run = self.local(cx, move |kit| {
+            // Signing out, or in with another account, takes back the consent of the question.
+            account.check_owner(&owner).map_err(|failure| failure.to_string())?;
+            build.sealed.verify()?;
             let result = kit.tools.run(&call);
             if result.as_ref().is_err_and(|message| is_wrong_password(message)) {
                 // The next time asks for a new one.
-                let _ = kit.password.delete();
+                let _ = account.forget_app_passwords();
             }
-            // Whatever altool prints, the password is no part of it.
-            result.map_err(|message| message.replace(password.expose(), "****"))
+            // Whatever altool prints, the password and the private path are no part of it.
+            let private = build.sealed.path.to_string_lossy().into_owned();
+            result.map_err(|message| message.replace(password.expose(), "****").replace(&private, "the build"))?;
+            build.sealed.verify()
         });
-        run.await.map(drop)
+        run.await
     }
 
     /// The saved app-specific password, or the one the user types. `confirm` asks also when one is saved.
     async fn password(&self, cx: &mut AsyncWindowContext, apple_id: &str, title: &str, detail: String, action: &str, confirm: bool) -> Result<Secret, Stop> {
-        let owner = apple_id.to_owned();
-        if let Some(password) = self.local(cx, move |kit| Ok(saved_password(&*kit.password, &owner))).await? {
+        let (owner, account) = (apple_id.to_owned(), self.account.clone());
+        if let Some(password) = self.local(cx, move |_| account.app_password(&owner).map_err(|failure| failure.to_string())).await? {
             if confirm {
                 self.ask(cx, title.to_owned(), detail, action).await?;
             }
@@ -339,8 +353,8 @@ impl Job {
                 continue;
             }
             let password = Secret::new(typed.expose().trim().to_owned());
-            let (owner, kept) = (apple_id.to_owned(), password.clone());
-            self.local(cx, move |kit| save_password(&*kit.password, &owner, &kept)).await?;
+            let (owner, kept, account) = (apple_id.to_owned(), password.clone(), self.account.clone());
+            self.local(cx, move |_| account.keep_app_password(&owner, &kept).map_err(|failure| failure.to_string())).await?;
             return Ok(password);
         }
     }
