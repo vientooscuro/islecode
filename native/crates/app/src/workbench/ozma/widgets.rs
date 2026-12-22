@@ -4,10 +4,14 @@ use super::{
     View, Workbench,
     model::{Model, label},
 };
+use super::design::{CAPTION, FIELD_RADIUS, SMALL, Typeset};
 use crate::theme::color_mix;
 use crate::workbench::markdown_view::MarkdownStyle;
 use gpui::{AnyElement, ClickEvent, Context, FontWeight, Role, TextAlign, Window, div, prelude::*, px, rgb};
 use serde_json::Value;
+
+// One shape for options, statuses and tags. It leaves 5px over and under it in a compact row.
+const CHIP_HEIGHT: f32 = 20.;
 
 impl Model {
     // FormControl.vue::customHeight accepts numbers encoded as strings.
@@ -446,10 +450,10 @@ impl Workbench {
                         .gap(px(3.))
                         .when_some(neutral.fill, |el, color| el.bg(color))
                         .when_some(neutral.ink, |el, color| el.text_color(color))
-                        .rounded(px(6.))
-                        .px(px(7.))
-                        .h(px(21.))
-                        .text_size(px(12.))
+                        .rounded(px(FIELD_RADIUS))
+                        .px(px(SMALL))
+                        .h(px(CHIP_HEIGHT))
+                        .type_size(CAPTION)
                         .child(div().truncate().child(name));
                     if array_link && link.get("action").is_none() && link["new"] != true && item.is_i64() {
                         let mut target = link.clone();
@@ -492,10 +496,10 @@ impl Workbench {
                         .items_center()
                         .min_w_0()
                         .gap(px(6.))
-                        .rounded(px(6.))
-                        .px(px(8.))
-                        .h(px(21.))
-                        .text_size(px(12.))
+                        .rounded(px(FIELD_RADIUS))
+                        .px(px(SMALL))
+                        .h(px(CHIP_HEIGHT))
+                        .type_size(CAPTION)
                         .font_weight(FontWeight::MEDIUM)
                         .when_some(chip.fill, |el, color| el.bg(color))
                         .when_some(chip.edge.filter(|_| self.ozma_web_look() || option.as_str().is_some_and(|name| name.starts_with("outline-"))), |el, color| el.border_1().border_color(color))

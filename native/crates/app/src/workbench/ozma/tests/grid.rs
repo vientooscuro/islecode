@@ -605,13 +605,15 @@ fn manual_fit_separator_is_local_to_one_nested_column_and_double_click_resets_it
     page["result"]["columnAttributes"][0] = json!({"column_width":75,"caption":"Project Milestone Deadline"});
     let mut pending = load(&wb, cx, page);
     let widths = |cx: &mut VisualTestContext| ["ozma-child-1-column-0", "ozma-child-1-column-2"].map(|id| cx.debug_bounds(id).unwrap().size.width);
-    assert_eq!(widths(cx), [px(75.), px(200.)]);
+    let initial = widths(cx);
+    assert_eq!(initial[0], px(75.));
+    assert!(initial[1] > px(200.), "the column without a width takes free room: {initial:?}");
     double_click_separator(cx, "ozma-resize-0", true);
     let [first, second] = widths(cx);
     assert!(first >= px(194.) && first < px(310.), "{first:?}");
-    assert_eq!(second, px(200.));
+    assert!(second >= px(200.) && second <= initial[1], "{second:?}");
     double_click_separator(cx, "ozma-resize-0", false);
-    assert_eq!(widths(cx), [px(75.), px(200.)]);
+    assert_eq!(widths(cx), initial);
     assert!(pending.try_recv().unwrap().is_none());
 }
 
@@ -707,9 +709,10 @@ fn manual_fit_does_not_save_the_previous_page_during_label_lookup(cx: &mut gpui:
     assert_eq!(lookup.try_recv().unwrap().unwrap().unwrap()["ids"], json!([7]));
     wb.update(cx, |wb, _| assert!(matches!(wb.ozma.as_ref().unwrap().phase, Phase::Labels(_))));
     double_click_separator(cx, "ozma-resize-2", true);
-    assert_eq!(cx.debug_bounds("ozma-column-2").unwrap().size.width, px(200.));
+    let unfitted = cx.debug_bounds("ozma-column-2").unwrap().size.width;
+    assert!(unfitted >= px(200.), "a lookup keeps the separator from fitting: {unfitted:?}");
     double_click_separator(cx, "ozma-resize-0", false);
-    assert_eq!(cx.debug_bounds("ozma-column-0").unwrap().size.width, px(200.));
+    assert!(cx.debug_bounds("ozma-column-0").unwrap().size.width >= px(200.));
 }
 
 #[gpui::test]

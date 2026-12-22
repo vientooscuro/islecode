@@ -1851,6 +1851,7 @@ fn islands_queues_a_live_patch_while_a_column_separator_is_moving(cx: &mut gpui:
     let left = |cx: &mut VisualTestContext| cx.debug_bounds("ozma-column-0").unwrap().size.width;
     let initial = left(cx);
     assert!(initial > px(150.));
+    let dragged = cx.debug_bounds("ozma-column-2").unwrap().size.width;
     let grab = cx.debug_bounds("ozma-resize-2").unwrap().center();
     cx.simulate_mouse_down(grab, MouseButton::Left, Modifiers::none());
     // The gesture is active one event before GPUI delivers the first DragMoveEvent.
@@ -1871,6 +1872,6 @@ fn islands_queues_a_live_patch_while_a_column_separator_is_moving(cx: &mut gpui:
         "rowPatch":{"base":FIRST,"length":1,"moves":[],"indices":[0]}
     }));
     assert_eq!(left(cx), px(75.));
-    assert_eq!(cx.debug_bounds("ozma-column-2").unwrap().size.width, px(260.));
+    assert_eq!(cx.debug_bounds("ozma-column-2").unwrap().size.width, dragged + px(60.));
     assert!(next.try_recv().unwrap().is_none());
 }

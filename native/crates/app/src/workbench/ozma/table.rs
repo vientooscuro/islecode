@@ -6,9 +6,10 @@ mod skeleton;
 pub(super) use fit::may_clip;
 pub(super) mod range;
 use super::colors::Tint;
+use super::design::{self, Typeset};
 use super::{Model, PageQuery, View, Workbench, model::label, pages::PageMove};
 use crate::workbench::hover::HoverOptions;
-use gpui::{AnyElement, ClickEvent, Context, FontWeight, ListAlignment, ListState, Role, ScrollHandle, TextAlign, Window, div, list, prelude::*, px};
+use gpui::{AnyElement, ClickEvent, Context, ListAlignment, ListState, Role, ScrollHandle, TextAlign, Window, div, list, prelude::*, px};
 
 use indexmap::IndexSet;
 use serde_json::Value;
@@ -17,7 +18,7 @@ use std::{
     rc::Rc,
 };
 
-const TECHNICAL: f32 = 44.;
+const TECHNICAL: f32 = design::GLYPH_SLOT;
 
 pub(super) fn compact_cell(view: &View, width: f32) -> bool {
     width <= if view.design.native() { 80. } else { 64. }
@@ -832,7 +833,7 @@ impl Workbench {
         let align = column.align;
         // Leave the leading gutter for range selection, even at the 50px minimum.
         let (left, right) = if !compact_cell(view, w) {
-            (12., 12.)
+            (design::EDGE, design::EDGE)
         } else if view.design.native() {
             ((w - 49.).clamp(5., 6.), ((w - 60.) * 0.5).clamp(1., 6.))
         } else {
@@ -968,7 +969,7 @@ impl Workbench {
             .border_b_1()
             .border_color(if row.is_some() && !self.theme.kind.is_high_contrast() { crate::theme::color_mix(p.border, 0.6, bg) } else { p.border })
             .map(|el| tint.text(el))
-            .when(row.is_none(), |el| el.font_weight(FontWeight::SEMIBOLD).text_color(p.muted).text_size(px(12.)))
+            .when(row.is_none(), |el| el.font_weight(design::STRONG).text_color(p.muted).type_size(design::CAPTION))
             .when(row.is_none() && !footer && view.design.native(), |el| el.text_color(p.text))
             .when(deleted, |el| {
                 el.text_color(p.muted).bg(crate::theme::color_mix(self.color("errorForeground"), 0.08, p.surface))
@@ -1141,7 +1142,7 @@ impl Workbench {
             .bg(p.surface)
             .overflow_x_scroll()
             .track_scroll(&grid.scroll)
-            .when(islands && !grid.label_widths.is_empty(), |d| {
+            .when(islands, |d| {
                 d.child(gpui::canvas(
                     move |bounds, window, cx| {
                         if (f32::from(bounds.size.width) - previous).abs() > 0.5 {

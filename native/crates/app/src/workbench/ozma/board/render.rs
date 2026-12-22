@@ -1,5 +1,5 @@
 //! OzmaCRM kanban/{Board,Column,Card}.vue and views/board/RowCard.vue.
-use super::super::{Rule, View, Workbench, colors::Tint};
+use super::super::{Rule, View, Workbench, colors::Tint, design};
 use super::{Board, MIN_CARD_HEIGHT, Model, scroll};
 use crate::theme::{color_mix, contrast_ratio};
 use gpui::{
@@ -24,7 +24,7 @@ impl Render for DraggedCard {
             .py(px(12.))
             .max_w(px(300.))
             .text_size(px(16.))
-            .rounded(px(8.))
+            .rounded(px(design::PANEL_RADIUS))
             .shadow_lg()
             .bg(self.colors.bg)
             .text_color(self.colors.fg)
@@ -190,7 +190,7 @@ impl Workbench {
                 .pb(px(4.))
                 .w(px(board.width))
                 .max_h_full()
-                .rounded(px(if view.design.native() { crate::workbench::islands::CARD_RADIUS } else { 12. }))
+                .rounded(px(if view.design.native() { design::CARD_RADIUS } else { 12. }))
                 .when(view.design.native(), |d| d.border_1().border_color(p.card_border))
                 .bg(colors.bg)
                 .text_color(colors.fg)
@@ -215,7 +215,7 @@ impl Workbench {
                         .flex()
                         .items_center()
                         .justify_center()
-                        .rounded(px(8.))
+                        .rounded(px(design::PANEL_RADIUS))
                         .text_size(px(13.))
                         .text_color(muted)
                         .when(!hc, |d| d.bg(color_mix(colors.fg, 0.025, colors.bg)))
@@ -353,14 +353,14 @@ impl Workbench {
             .debug_selector(move || format!("ozma-board-card-{row}"))
             .role(Role::ListItem)
             .aria_label(label.clone())
-            .rounded(px(8.))
+            .rounded(px(design::PANEL_RADIUS))
             .bg(colors.bg)
             .text_color(colors.fg)
             .when(hc, |v| v.border_1().border_color(self.color("contrastBorder")))
             .when(!hc && native, |v| {
                 let edge = color_mix(colors.fg, 0.12, colors.bg);
                 // Over the card, so that the outline takes no room from its lines.
-                v.child(div().absolute().inset_0().rounded(px(8.)).border_1().border_color(edge)
+                v.child(div().absolute().inset_0().rounded(px(design::PANEL_RADIUS)).border_1().border_color(edge)
                     .group_hover("ozma-card", |v| v.border_color(color_mix(colors.fg, 0.28, colors.bg))))
             })
             .when(accepts_drop, |item| {
@@ -450,7 +450,7 @@ impl Workbench {
                 .gap(px(4.))
                 .px(px(4.))
                 .h(px(24.))
-                .rounded(px(8.))
+                .rounded(px(design::PANEL_RADIUS))
                 .when(line_index == 0, |d| d.font_weight(FontWeight::SEMIBOLD))
                 .when(line_index > 0, |d| d.text_size(px(if native { 13. } else { 14. })))
                 .text_color(line.fg)

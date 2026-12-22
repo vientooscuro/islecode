@@ -1,5 +1,6 @@
 //! Table.vue's column chooser and resize handles. Keep local overrides across page changes
 //! only while the same query and projection are active. Never reveal a metadata-hidden field.
+use super::super::design;
 use super::super::{Design, Ticket, chrome::label};
 use super::{Grid, Model, Projection, View, Workbench, fit::MANUAL_MAX};
 use gpui::{AnyElement, ClickEvent, Context, DragMoveEvent, MouseButton, MouseDownEvent, Render, Role, Window, div, prelude::*, px};
@@ -227,7 +228,7 @@ impl Workbench {
             .p(px(9.))
             .border_1()
             .border_color(p.border)
-            .rounded(px(9.));
+            .rounded(px(design::PANEL_RADIUS));
         for col in 0..model.columns.len() {
             if !model.column_visible(col) {
                 continue;
@@ -244,7 +245,7 @@ impl Workbench {
                 .flex()
                 .items_center()
                 .gap(px(5.))
-                .rounded(px(6.))
+                .rounded(px(design::FIELD_RADIUS))
                 .px(px(8.))
                 .py(px(5.))
                 .when(on, |d| d.bg(p.selected).text_color(p.accent))
