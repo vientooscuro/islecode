@@ -131,8 +131,9 @@ impl Workbench {
         );
         let current = chat.chats.iter().filter(|s| s.job.is_some() || s.unread).count();
         let untitled = session.turns.is_empty() && session.title.is_none() && session.root.is_none() && session.shared.is_none();
-        let (history_label, history_color) = if untitled {
-            ("Chat History".to_owned(), muted)
+        let browsing = chat.browser.open;
+        let (history_label, history_color) = if untitled || browsing {
+            ("Chat History".to_owned(), if browsing { self.foreground_or("foreground") } else { muted })
         } else {
             (session.label(), self.foreground_or("foreground"))
         };
@@ -141,6 +142,8 @@ impl Workbench {
             .debug_selector(|| "agents-history".into())
             .role(Role::Button)
             .aria_label("Switch Chat")
+            .aria_expanded(browsing)
+            .when(browsing, |button| button.bg(hover))
             .min_w_0()
             .h(px(CONTROL))
             .flex()
@@ -152,7 +155,7 @@ impl Workbench {
             .rounded(radius)
             .text_color(history_color)
             .hover(move |v| v.bg(hover))
-            .on_click(cx.listener(|wb, _, window, cx| wb.pick_agent_session(window, cx)))
+            .on_click(cx.listener(|wb, _, window, cx| wb.toggle_agent_history(window, cx)))
             .child(self.icon("history", 20., 14., muted))
             .child(div().min_w_0().truncate().child(history_label));
         if current > 0 {
@@ -858,6 +861,9 @@ impl Workbench {
             .text_size(px(13.))
             .line_height(px(19.))
             .child(self.agent_header(cx));
+        if self.agent_chat.browser.open {
+            return panel.child(self.agent_history(window, cx));
+        }
         if let Some(request) = session.job.as_ref().and_then(|j| j.permission.as_ref()) {
             return panel.child(match &request.reply {
                 Answer::File(_) => self.agent_permission(request, window, cx),

@@ -51,6 +51,7 @@ pub enum InputId {
     DebugView,
     BreakpointWidget,
     AgentChat,
+    AgentHistory,
     DebugConsole,
     TerminalFind,
     NotebookFind,
@@ -85,7 +86,7 @@ impl InputId {
     }
 }
 
-const INPUTS: [InputId; 43] = [
+const INPUTS: [InputId; 44] = [
     InputId::QuickInput,
     InputId::Explorer,
     InputId::ExplorerFind,
@@ -108,6 +109,7 @@ const INPUTS: [InputId; 43] = [
     InputId::DebugView,
     InputId::BreakpointWidget,
     InputId::AgentChat,
+    InputId::AgentHistory,
     InputId::DebugConsole,
     InputId::TerminalFind,
     InputId::NotebookFind,
@@ -611,6 +613,7 @@ impl Workbench {
             InputId::DebugConsoleFilter => &self.debug_console.filter_view,
             InputId::VariableFilter => &self.debug_view.variables.filter_view,
             InputId::AgentChat => &self.agent_chat.input_view,
+            InputId::AgentHistory => &self.agent_chat.browser.view,
             InputId::DebugConsole => &self.debug_console.input_view,
             InputId::TerminalFind => &self.terminal_view.find.view,
             InputId::NotebookFind => &self.notebook_views.find.find_view,
@@ -665,6 +668,7 @@ impl Workbench {
             InputId::DebugConsoleFilter => &mut self.debug_console.filter_view,
             InputId::VariableFilter => &mut self.debug_view.variables.filter_view,
             InputId::AgentChat => &mut self.agent_chat.input_view,
+            InputId::AgentHistory => &mut self.agent_chat.browser.view,
             InputId::DebugConsole => &mut self.debug_console.input_view,
             InputId::TerminalFind => &mut self.terminal_view.find.view,
             InputId::NotebookFind => &mut self.notebook_views.find.find_view,
@@ -725,6 +729,7 @@ impl Workbench {
             InputId::DebugConsoleFilter => &self.debug_console.filter_focus,
             InputId::VariableFilter => &self.debug_view.variables.filter_focus,
             InputId::AgentChat => &self.agent_chat.input_focus,
+            InputId::AgentHistory => &self.agent_chat.browser.focus,
             InputId::DebugConsole => &self.debug_console.input_focus,
             InputId::TerminalFind => &self.terminal_view.find.focus,
             InputId::NotebookFind => &self.notebook_views.find.find_focus,
@@ -776,6 +781,7 @@ impl Workbench {
             InputId::DebugConsoleFilter => Some(&self.debug_console.filter),
             InputId::VariableFilter => Some(&self.debug_view.variables.filter),
             InputId::AgentChat => Some(self.agent_chat.input()),
+            InputId::AgentHistory => Some(&self.agent_chat.browser.input),
             InputId::DebugConsole => Some(&self.debug_console.input),
             InputId::TerminalFind => Some(&self.terminal_view.find.input),
             InputId::NotebookFind => Some(&self.notebook_views.find.find_input),
@@ -976,6 +982,10 @@ impl Workbench {
                 self.edit_debug_console_filter(edit, window, cx);
                 Outcome::done()
             }
+            InputId::AgentHistory => {
+                self.edit_agent_history_search(edit, cx);
+                Outcome::done()
+            }
             InputId::AgentChat => {
                 self.agent_chat.edit_input(edit);
                 cx.notify();
@@ -1134,6 +1144,10 @@ impl Workbench {
         if matches!(id, InputId::Find | InputId::Replace) && keystroke.key == "enter" && modifiers == (Modifiers { control: true, ..Modifiers::default() }) {
             cx.stop_propagation();
             self.edit_input_box(id, window, cx, |input| input.insert(None, "\n"));
+            return;
+        }
+        if id == InputId::AgentHistory && self.agent_history_key(keystroke, window, cx) {
+            cx.stop_propagation();
             return;
         }
         if id == InputId::AgentChat && keystroke.key == "escape" && modifiers == Modifiers::default() && self.input_view(id).marked.is_none() && self.dismiss_agent_overlay(window, cx) {
@@ -1541,6 +1555,7 @@ impl Workbench {
                 InputId::DebugConsoleFilter => "debug-console-filter-text".into(),
                 InputId::VariableFilter => "isle-variable-filter-text".into(),
                 InputId::AgentChat => "agent-chat-input-text".into(),
+                InputId::AgentHistory => "agent-history-search-text".into(),
                 InputId::DebugConsole => "debug-console-input-text".into(),
                 InputId::TerminalFind => "terminal-find-text".into(),
                 InputId::NotebookFind => "notebook-find-text".into(),

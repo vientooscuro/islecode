@@ -1,7 +1,6 @@
 //! Provider logs are read-only. Only the provider CLI appends turns by UUID.
 use super::provider_log::{LogState, chat_title, read_chat, read_summary, within};
 use super::*;
-use futures::future::{Either, select};
 #[cfg(test)]
 use serde_json::Value;
 use std::{
@@ -23,14 +22,12 @@ const POLL_INTERVAL: Duration = Duration::from_secs(2);
 #[derive(Default)]
 pub(super) struct Imports {
     watcher: Option<Arc<()>>,
-    picker: Option<i64>,
-    generation: Arc<()>,
     items: Vec<Arc<Snapshot>>,
     #[cfg(test)]
     pub(super) directories: Option<(PathBuf, PathBuf)>,
 }
 
-struct Snapshot {
+pub(super) struct Snapshot {
     id: String,
     state: LogState,
     path: PathBuf,
@@ -47,7 +44,31 @@ enum Choice {
     Enable,
 }
 
-type HistoryRow = (String, String, Choice);
+/// A line of Chat History.
+pub(super) struct HistoryRow {
+    choice: Choice,
+    pub(super) title: String,
+    /// What the title, the provider and the time do not tell.
+    pub(super) state: Option<String>,
+    pub(super) icon: &'static str,
+    pub(super) color: Option<&'static str>,
+    pub(super) provider: Option<Provider>,
+    /// The time of the last message, which only provider logs keep.
+    pub(super) time: Option<SystemTime>,
+    /// The row's group. None takes the period of `time`.
+    pub(super) group: Option<&'static str>,
+    pub(super) current: bool,
+}
+
+impl HistoryRow {
+    pub(super) fn id(&self) -> &str {
+        match &self.choice {
+            Choice::Open(key) => key,
+            Choice::Provider(item) => &item.id,
+            Choice::Enable => "enable",
+        }
+    }
+}
 
 impl Snapshot {
     fn status(&self) -> Option<&'static str> {
@@ -67,24 +88,30 @@ impl Snapshot {
     }
 
     fn row(self: &Arc<Self>) -> HistoryRow {
-        let label = self.title().unwrap_or_else(|| "Interrupted Chat".into());
         let state = match self.state {
-            LogState::Indexed(_) => "Local",
-            LogState::Ready => "Shared",
-            LogState::Unverified => "Preview",
-            LogState::Busy => "In Progress",
+            LogState::Indexed(_) | LogState::Ready => None,
+            LogState::Unverified => Some("Preview"),
+            LogState::Busy => Some("In Progress"),
         };
-        (label, format!("{} · {state}", provider_name(self.provider)), Choice::Provider(self.clone()))
+        HistoryRow {
+            title: self.title().unwrap_or_else(|| "Interrupted Chat".into()),
+            state: state.map(Into::into),
+            icon: "comment-discussion",
+            color: None,
+            provider: Some(self.provider),
+            time: Some(self.modified),
+            group: None,
+            current: false,
+            choice: Choice::Provider(self.clone()),
+        }
     }
 }
 
 impl Workbench {
     pub(super) fn clear_agent_imports(&mut self) {
-        if let Some(input) = self.agent_chat.imports.picker.and_then(|id| self.quick_inputs.get_mut(id)) {
-            input.set_items(Vec::new());
-            input.busy = false;
-            input.placeholder = Some("Reopen Chat History to refresh project access".into());
-        }
+        let browser = &mut self.agent_chat.browser;
+        browser.scan = None;
+        browser.note = Some("Reopen Chat History to refresh project access.");
         self.agent_chat.imports = Imports::default();
     }
 
@@ -107,7 +134,7 @@ impl Workbench {
         } else if self.workspace_folders().iter().any(|root| self.agent_root_trusted(root)) {
             self.workspace_storage.lock().unwrap().set(SYNC, "true".into());
             self.agent_chat.active_mut().notice = None;
-            self.pick_agent_session(window, cx);
+            self.show_agent_history(window, cx);
             self.watch_shared_chat(cx);
         } else {
             self.agent_chat.active_mut().notice = Some("Open a trusted local folder to sync chat history.".into());
@@ -119,133 +146,85 @@ impl Workbench {
         session.shared.as_ref().is_none_or(|link| self.agent_root_trusted(&link.root))
     }
 
-    fn open_agent_rows(&self) -> Vec<HistoryRow> {
-        self.agent_chat
-            .chats
+    /// The open chats, the last used first, then the provider sessions that are not open, the newest first.
+    pub(super) fn agent_history_rows(&self) -> Vec<HistoryRow> {
+        let chats = &self.agent_chat.chats;
+        let active = &self.agent_chat.active().key;
+        let mut rows: Vec<_> = chats
             .iter()
-            .filter(|s| self.agent_session_visible(s))
-            .map(|s| {
-                let state = match &s.job {
-                    Some(job) if job.permission.is_some() => "Approval Needed",
-                    Some(job) => job.label.as_str(),
-                    None if s.unread => "Unread",
-                    None if s.root.is_some() => "Worktree",
-                    None if s.project_preview() => "Preview",
-                    None if s.shared.is_some() => "Shared",
-                    None if s.remote.is_some() => "Saved",
-                    _ => "Chat",
-                };
-                let label = if self.agent_chat.active().key == s.key {
-                    format!("$(check) {}", s.label())
-                } else {
-                    s.label()
-                };
-                (label, format!("{} · {state}", provider_name(s.provider)), Choice::Open(s.key.clone()))
-            })
-            .collect()
+            .filter(|s| s.listed() && self.agent_session_visible(s))
+            .map(|s| s.row(s.key == *active))
+            .collect();
+        let items = &self.agent_chat.imports.items;
+        rows.extend(items.iter().filter(|item| !chats.iter().any(|s| s.matches_log(item))).map(Snapshot::row));
+        if self.agent_chat.browser.note.is_none() && !self.agent_sync_enabled() {
+            rows.push(HistoryRow {
+                choice: Choice::Enable,
+                title: "Enable Provider History Sync".into(),
+                state: None,
+                icon: "sync",
+                color: Some("textLink.foreground"),
+                provider: None,
+                time: None,
+                group: Some("Provider History"),
+                current: false,
+            });
+        }
+        rows
     }
 
-    // Like quickInputController.ts::pick, show the picker before the provider results arrive.
-    // Opening the panel or starting a private chat never scans the user's provider directories.
-    pub(super) fn pick_agent_session(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        let mut rows = self.open_agent_rows();
-        let scope = Arc::new(());
+    /// Reads the provider logs for the open page. Opening the panel or starting a private chat never does.
+    pub(super) fn scan_agent_history(&mut self, cx: &mut Context<Self>) {
         let roots: Vec<_> = self.workspace_folders().into_iter().filter(|root| self.agent_root_trusted(root)).collect();
-        let mut placeholder = "Loading Codex and Claude Code chats…";
-        let scan = if !self.agent_chat.storage_ready {
-            placeholder = "Project storage is unavailable";
-            None
+        let directories = self.agent_chat.imports.directories();
+        let enabled = self.agent_sync_enabled();
+        let note = if !self.agent_chat.storage_ready {
+            Some("Project storage is unavailable.")
         } else if roots.is_empty() {
-            placeholder = "Open a trusted folder to see provider history";
-            None
-        } else if !self.agent_sync_enabled() {
-            placeholder = "Search open chats";
-            rows.push(("Enable Provider History Sync".into(), "Show Codex and Claude Code chats in this project".into(), Choice::Enable));
-            None
+            Some("Open a trusted folder to see provider history.")
+        } else if enabled && directories.is_none() {
+            Some("Provider history is unavailable.")
         } else {
-            let old = self.agent_chat.imports.items.clone();
-            let alive = Arc::downgrade(&scope);
-            let generation = Arc::downgrade(&self.agent_chat.imports.generation);
-            let directories = self.agent_chat.imports.directories();
-            if directories.is_none() {
-                placeholder = "Provider history is unavailable";
-            }
-            directories.map(|(codex, claude)| {
-                cx.background_spawn(async move {
-                    scan_dirs(&codex, &claude, &roots, old, || alive.strong_count() == 0 || generation.strong_count() == 0)
-                })
-            })
+            None
         };
-
-        let mut input = Self::agent_pick_input("Switch Chat", &rows);
-        input.placeholder = Some(placeholder.into());
-        input.busy = scan.is_some();
-        let picked = self.choose(input, window, cx);
-        let Some(id) = self.quick_inputs.current().map(|p| p.id) else { return };
-        self.agent_chat.imports.picker = Some(id);
-        let origin = self.agent_chat.active().generation.clone();
-        let generation = Arc::downgrade(&self.agent_chat.imports.generation);
-        cx.spawn_in(window, async move |wb, cx| {
-            // Keep handles and keys in the same order. An immediate choice or Escape cancels
-            // the read without waiting for it or reopening the picker after it was replaced.
-            let result = if let Some(scan) = scan {
-                match select(picked, scan).await {
-                    Either::Left((result, _)) => result,
-                    Either::Right((items, picked)) => {
-                        let _ = wb.update_in(cx, |wb, window, cx| {
-                            if wb.quick_inputs.current().is_some_and(|p| p.id == id)
-                                && Arc::ptr_eq(&origin, &wb.agent_chat.active().generation)
-                                && generation.strong_count() > 0
-                                && wb.agent_sync_enabled()
-                            {
-                                wb.populate_agent_history(&mut rows, items, window, cx);
-                            }
-                        });
-                        picked.await
-                    }
-                }
-            } else {
-                picked.await
-            };
-            drop(scope);
-            let Some(i) = result.ok().and_then(Result::ok).and_then(|v| v.as_u64()) else { return };
-            let Some((_, _, choice)) = rows.get(i as usize) else { return };
-            let _ = wb.update_in(cx, |wb, window, cx| {
-                if !Self::owns_window_focus(window, cx) || !Arc::ptr_eq(&origin, &wb.agent_chat.active().generation) || generation.strong_count() == 0 {
+        self.agent_chat.browser.note = note;
+        self.agent_chat.browser.scan = None;
+        let Some((codex, claude)) = directories.filter(|_| enabled && note.is_none()) else { return };
+        let scope = Arc::new(());
+        let alive = Arc::downgrade(&scope);
+        self.agent_chat.browser.scan = Some(scope);
+        let old = self.agent_chat.imports.items.clone();
+        let reading = alive.clone();
+        let scan = cx.background_spawn(async move { scan_dirs(&codex, &claude, &roots, old, || reading.strong_count() == 0) });
+        cx.spawn(async move |wb, cx| {
+            let mut items = scan.await;
+            let _ = wb.update(cx, |wb, cx| {
+                // Closing or reopening the page, turning sync off and a change of trust all end this read.
+                if alive.strong_count() == 0 || !wb.agent_sync_enabled() {
                     return;
                 }
-                match choice {
-                    Choice::Enable if !wb.agent_sync_enabled() => wb.toggle_agent_sync(window, cx),
-                    Choice::Open(key) if wb.agent_chat.find(key).is_some_and(|s| wb.agent_session_visible(s)) => {
-                        wb.agent_chat.select_key(key);
-                        wb.selected_agent_changed(window, cx);
-                    }
-                    Choice::Provider(item) if wb.agent_sync_enabled() && wb.agent_root_trusted(&item.root) => {
-                        wb.select_agent_history(item);
-                        wb.selected_agent_changed(window, cx);
-                    }
-                    _ => {}
-                }
+                items.retain(|item| wb.agent_root_trusted(&item.root));
+                wb.agent_chat.imports.items = items;
+                wb.agent_chat.browser.scan = None;
+                cx.notify();
             });
         })
         .detach();
     }
 
-    fn populate_agent_history(&mut self, rows: &mut Vec<HistoryRow>, mut items: Vec<Arc<Snapshot>>, window: &mut Window, cx: &mut Context<Self>) {
-        items.retain(|entry| self.agent_root_trusted(&entry.root));
-        rows.extend(items.iter().filter(|entry| !self.agent_chat.chats.iter().any(|s| s.matches_log(entry))).map(Snapshot::row));
-        let placeholder = if items.is_empty() { "No provider chats found in this project" } else { "Search chats in this project" };
-        self.agent_chat.imports.items = items;
-
-        let Some(input) = self.quick_inputs.current_mut() else { return };
-        let active = input.active_handles();
-        input.set_items(Self::agent_pick_entries(rows));
-        if !active.is_empty() {
-            input.set_active_items(&active);
+    pub(super) fn open_history_row(&mut self, row: HistoryRow, window: &mut Window, cx: &mut Context<Self>) {
+        match row.choice {
+            Choice::Enable if !self.agent_sync_enabled() => self.toggle_agent_sync(window, cx),
+            Choice::Open(key) if self.agent_chat.find(&key).is_some_and(|s| self.agent_session_visible(s)) => {
+                self.agent_chat.select_key(&key);
+                self.selected_agent_changed(window, cx);
+            }
+            Choice::Provider(item) if self.agent_sync_enabled() && self.agent_root_trusted(&item.root) => {
+                self.select_agent_history(&item);
+                self.selected_agent_changed(window, cx);
+            }
+            _ => {}
         }
-        input.busy = false;
-        input.placeholder = Some(placeholder.into());
-        self.flush_quick_input_events(window, cx);
     }
 
     fn select_agent_history(&mut self, item: &Arc<Snapshot>) {
@@ -660,6 +639,41 @@ impl Shared {
 }
 
 impl Session {
+    /// Whether the chat holds anything to come back to.
+    fn listed(&self) -> bool {
+        !self.turns.is_empty() || self.title.is_some() || self.root.is_some() || self.shared.is_some() || self.pending_history || self.job.is_some() || self.drafted()
+    }
+
+    fn drafted(&self) -> bool {
+        !self.input.value.trim().is_empty() || !self.attachments.is_empty()
+    }
+
+    fn row(&self, current: bool) -> HistoryRow {
+        let (state, icon, color) = match &self.job {
+            Some(job) if job.permission.is_some() => (Some("Approval Needed".into()), "bell-dot", Some("charts.yellow")),
+            Some(job) => (Some(job.label.clone()), "play-circle", Some("charts.green")),
+            None if self.unread => (Some("Unread".into()), "circle-filled", Some("textLink.foreground")),
+            None if self.project_preview() => (Some("Preview".into()), "comment-discussion", None),
+            None if self.root.is_some() => (Some("Worktree".into()), "git-branch", None),
+            None if self.drafted() => (Some("Draft".into()), "edit", None),
+            None => (None, "comment-discussion", None),
+        };
+        // An unsent message names its chat until there is a sent one.
+        let draft = self.input.value.lines().map(str::trim).find(|line| !line.is_empty());
+        let draft = draft.filter(|_| self.turns.is_empty() && self.title.is_none());
+        HistoryRow {
+            choice: Choice::Open(self.key.clone()),
+            title: draft.map_or_else(|| self.label(), |line| line.chars().take(60).collect()),
+            state,
+            icon: if current && color.is_none() { "check" } else { icon },
+            color,
+            provider: Some(self.provider),
+            time: self.shared.as_ref().and_then(|link| link.last.as_ref()).map(|log| log.modified),
+            group: Some("Open"),
+            current,
+        }
+    }
+
     pub(super) fn history_status(&self) -> Option<&'static str> {
         self.shared.as_ref()?.last.as_ref()?.status()
     }

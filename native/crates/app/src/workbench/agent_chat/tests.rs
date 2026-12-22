@@ -150,33 +150,39 @@ fn switch_chat_keeps_drafts_and_renders_only_visible_turns(cx: &mut gpui::TestAp
     assert_eq!(wb.read_with(cx, |wb, _| wb.agent_chat.input().value.clone()), "codex draft");
 }
 
+fn history(wb: &Workbench) -> Vec<String> {
+    assert!(wb.agent_chat.browser.open);
+    wb.agent_history_matches().into_iter().map(|row| row.title).collect()
+}
+
 #[gpui::test]
-fn provider_history_picker_updates_the_first_filtered_list(cx: &mut gpui::TestAppContext) {
+fn provider_sessions_join_the_filtered_chat_history(cx: &mut gpui::TestAppContext) {
     use super::super::islands::tests::shown;
-    let folder = Folder::new("agent-history-picker");
+    let folder = Folder::new("agent-history");
     let (wb, cx) = window(&folder, "islands", cx);
-    let (draft, picker, id) = wb.update_in(cx, |wb, window, cx| {
+    let (draft, id) = wb.update_in(cx, |wb, window, cx| {
         let id = prepare_provider_history(wb, &folder);
         let draft = wb.agent_chat.active().key.clone();
         wb.agent_chat.input_mut().insert(None, "unsent");
         drop(wb.execute_command("islecode.agents.history", Vec::new(), window, cx));
-        let picker = wb.quick_inputs.current_mut().unwrap();
-        picker.set_value("orchid".into());
-        (draft, picker.id, id)
+        assert_eq!(history(wb), ["unsent"], "the open chats show before the logs are read");
+        assert!(wb.agent_chat.browser.scan.is_some());
+        assert!(wb.quick_inputs.current().is_none());
+        (draft, id)
     });
     cx.run_until_parked();
     wb.read_with(cx, |wb, _| {
-        let input = wb.quick_inputs.current().unwrap();
-        assert_eq!(input.id, picker);
-        assert!(!input.busy);
-        assert_eq!(input.input_box.value, "orchid");
-        assert!(input.rows.iter().any(|row| row.item.label == "maple"));
-        assert!(input.rows.iter().any(|row| row.item.label == "orchid" && !row.hidden));
+        assert!(wb.agent_chat.browser.scan.is_none());
+        let rows = history(wb);
+        assert!(rows.len() == 3 && rows[0] == "unsent" && rows.iter().any(|row| row == "maple"), "{rows:?}");
     });
+    cx.simulate_input("CLAUDE orch");
+    assert_eq!(wb.read_with(cx, |wb, _| history(wb)), ["orchid"]);
     cx.simulate_keystrokes("enter");
     cx.run_until_parked();
     cx.simulate_input("next");
     wb.read_with(cx, |wb, _| {
+        assert!(!wb.agent_chat.browser.open);
         let session = wb.agent_chat.active();
         assert_eq!(session.provider, Provider::Claude);
         assert_eq!(session.remote.as_deref(), Some(id));
@@ -200,26 +206,50 @@ fn provider_history_picker_updates_the_first_filtered_list(cx: &mut gpui::TestAp
 }
 
 #[gpui::test]
-fn provider_history_picker_leaves_a_replacement_picker_alone(cx: &mut gpui::TestAppContext) {
-    let folder = Folder::new("agent-history-replaced");
+fn chat_history_opens_in_the_panel_and_answers_mouse_and_keys(cx: &mut gpui::TestAppContext) {
+    use super::super::islands::tests::{click, shown};
+    let folder = Folder::new("agent-history-keys");
     let (wb, cx) = window(&folder, "islands", cx);
-    let (id, items) = wb.update_in(cx, |wb, window, cx| {
-        prepare_provider_history(wb, &folder);
-        drop(wb.execute_command("islecode.agents.history", Vec::new(), window, cx));
-        wb.manage_agent_chat(window, cx);
-        let replacement = wb.quick_inputs.current().unwrap();
-        (replacement.id, replacement.items().to_vec())
+    run(&wb, "islecode.agents.focus", cx);
+    wb.update(cx, |wb, cx| {
+        for i in 0..20 {
+            wb.agent_chat.add(Provider::Claude);
+            wb.agent_chat.active_mut().turns.push(exchange(format!("Chat {i:02}"), "answer"));
+        }
+        cx.notify();
     });
     cx.run_until_parked();
+    click("agents-history", cx);
+    assert!(shown(cx, "agents-history-search").is_some() && shown(cx, "agents-input").is_none());
+    assert!(shown(cx, "agents-history-row-0").is_some());
+    let offset = |cx: &mut gpui::VisualTestContext| wb.read_with(cx, |wb, _| f32::from(wb.scrollable_handle("agents-history-list").offset().y));
+    cx.simulate_keystrokes("up");
+    cx.run_until_parked();
+    assert!(offset(cx) < 0., "the last row scrolls into view");
+    cx.simulate_keystrokes("down");
+    cx.run_until_parked();
+    assert_eq!(offset(cx), 0., "the first row brings its heading");
+    cx.simulate_keystrokes("escape");
+    cx.run_until_parked();
+    cx.simulate_input("draft");
     wb.read_with(cx, |wb, _| {
-        let input = wb.quick_inputs.current().unwrap();
-        assert_eq!(input.id, id);
-        assert_eq!(input.items(), items);
+        assert!(!wb.agent_chat.browser.open);
+        assert_eq!(wb.agent_chat.input().value, "draft", "Escape returns to the message field");
+        assert_eq!(wb.agent_chat.active().label(), "Chat 19");
     });
+    click("agents-history", cx);
+    click("agents-history-row-1", cx);
+    wb.read_with(cx, |wb, _| {
+        assert!(!wb.agent_chat.browser.open);
+        assert_eq!(wb.agent_chat.active().label(), "Chat 18");
+    });
+    click("agents-history", cx);
+    click("agents-history", cx);
+    assert!(shown(cx, "agents-input").is_some(), "the button closes the page too");
 }
 
 #[gpui::test]
-fn provider_history_picker_respects_project_opt_out_and_trust(cx: &mut gpui::TestAppContext) {
+fn chat_history_respects_project_opt_out_and_trust(cx: &mut gpui::TestAppContext) {
     use super::super::islands::tests::click;
     let folder = Folder::new("agent-history-opt-out");
     let (wb, cx) = window(&folder, "islands", cx);
@@ -231,18 +261,10 @@ fn provider_history_picker_respects_project_opt_out_and_trust(cx: &mut gpui::Tes
     });
     run(&wb, "islecode.agents.focus", cx);
     click("agents-history", cx);
-    wb.read_with(cx, |wb, _| {
-        let input = wb.quick_inputs.current().unwrap();
-        assert!(input.rows.iter().any(|row| row.item.label == "Enable Provider History Sync"));
-        assert!(!input.rows.iter().any(|row| row.item.label == "maple"));
-    });
-    cx.simulate_input("Enable Provider History Sync");
+    assert_eq!(wb.read_with(cx, |wb, _| history(wb)), ["Enable Provider History Sync"]);
     cx.simulate_keystrokes("enter");
     cx.run_until_parked();
-    wb.read_with(cx, |wb, _| {
-        let input = wb.quick_inputs.current().unwrap();
-        assert!(input.rows.iter().any(|row| row.item.label == "maple"));
-    });
+    assert!(wb.read_with(cx, |wb, _| history(wb)).contains(&"maple".to_owned()));
     cx.simulate_input("maple");
     cx.simulate_keystrokes("enter");
     cx.run_until_parked();
@@ -254,11 +276,11 @@ fn provider_history_picker_respects_project_opt_out_and_trust(cx: &mut gpui::Tes
         assert!(s.turns[0].question.contains("example.txt"));
         assert_eq!(s.turns[0].finished.as_deref(), Some("red"));
         assert!(s.shared.is_some() && s.history_status().is_none());
-        assert!(wb.quick_inputs.current().unwrap().rows.iter().any(|row| row.item.label.contains("maple")));
+        assert_eq!(history(wb).iter().filter(|row| *row == "maple").count(), 1, "an open session is listed once");
         wb.agent_chat.input_view.marked = Some(0..0);
         wb.workspace_trust.enabled = true;
         wb.cancel_agent_jobs();
-        assert!(wb.quick_inputs.current().unwrap().rows.is_empty());
+        assert!(history(wb).is_empty());
         assert!(wb.agent_chat.active().shared.is_none());
         wb.select_agent_provider(Provider::Codex);
         assert!(wb.agent_chat.active().shared.is_none());
@@ -277,10 +299,22 @@ fn provider_history_picker_respects_project_opt_out_and_trust(cx: &mut gpui::Tes
         assert!(wb.agent_chat.find(&private).is_none());
     });
     run(&wb, "islecode.agents.history", cx);
-    wb.read_with(cx, |wb, _| {
-        let input = wb.quick_inputs.current().unwrap();
-        assert!(!input.rows.iter().any(|row| row.item.label == "maple" || row.item.label == "orchid"));
+    let rows = wb.read_with(cx, |wb, _| history(wb));
+    assert!(!rows.iter().any(|row| row == "maple" || row == "orchid"), "{rows:?}");
+}
+
+#[gpui::test]
+fn revoking_trust_ends_a_running_history_read(cx: &mut gpui::TestAppContext) {
+    let folder = Folder::new("agent-history-revoked");
+    let (wb, cx) = window(&folder, "islands", cx);
+    wb.update_in(cx, |wb, window, cx| {
+        prepare_provider_history(wb, &folder);
+        drop(wb.execute_command("islecode.agents.history", Vec::new(), window, cx));
+        wb.workspace_trust.enabled = true;
+        wb.cancel_agent_jobs();
     });
+    cx.run_until_parked();
+    assert!(wb.read_with(cx, |wb, _| history(wb)).is_empty());
 }
 
 fn prepare_provider_history(wb: &mut Workbench, folder: &Folder) -> &'static str {

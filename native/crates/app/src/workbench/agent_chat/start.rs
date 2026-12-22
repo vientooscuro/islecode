@@ -121,7 +121,7 @@ impl Idea {
 
 impl Workbench {
     /// Where the chat's container stands, with its size.
-    fn agent_place(&self) -> (f32, f32) {
+    pub(super) fn agent_place(&self) -> (f32, f32) {
         let part = self.agent_part();
         self.part_grid
             .grid

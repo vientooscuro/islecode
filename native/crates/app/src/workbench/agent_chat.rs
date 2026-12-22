@@ -26,6 +26,7 @@ pub(super) use activity::{ChatRow, ChatState};
 pub(super) use activity::{log_directories, log_files, log_title, open_log, provider_label, resume_command};
 pub(crate) use actions::COMMANDS;
 mod attachments;
+mod browse;
 mod card;
 mod card_view;
 mod data;
@@ -407,6 +408,7 @@ pub(super) struct AgentChat {
     /// The databases as last asked, for the first screen.
     sources: source::Sources,
     pub(super) start: start::Start,
+    pub(super) browser: browse::Browser,
     /// The newest card, whose header stays in view until the user scrolls.
     reveal: std::rc::Rc<std::cell::Cell<Option<u64>>>,
     #[cfg(test)]
@@ -429,6 +431,7 @@ impl AgentChat {
             queries: Default::default(),
             sources: Default::default(),
             start: start::Start::new(cx),
+            browser: browse::Browser::new(cx),
             reveal: Default::default(),
             #[cfg(test)]
             drawn: Default::default(),
@@ -627,6 +630,8 @@ impl Workbench {
     }
 
     fn focus_agent_chat(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        // The message field shows only without the history.
+        self.agent_chat.browser.close();
         window.focus(&self.agent_chat.input_focus, cx);
         self.blink_caret(InputId::AgentChat, window, cx);
     }
