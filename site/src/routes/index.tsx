@@ -195,6 +195,12 @@ function Page() {
             . Browse Xcode projects, edit storyboards and asset catalogs, preview SwiftUI and debug
             apps on an iOS simulator.
           </p>
+          <p>
+            Its macOS settings manage Xcode's locations, simulator platforms and App Store Connect
+            API keys. You can also sign in to an Apple Account. The sign-in uses Apple's private web
+            protocol, so Apple can break it, and a free personal team cannot sign with it. Editing,
+            building and simulators need no account.
+          </p>
         </section>
       </main>
 

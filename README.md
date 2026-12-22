@@ -49,6 +49,20 @@ Install Xcode and an iOS Simulator runtime. The macOS bundle includes the Swift,
 - Choose a scheme and destination, then use Run or F5. On a simulator, inspect the call stack, filter variables, evaluate expressions in the LLDB console and follow the app's CPU, memory and I/O. Use **Show Preview** for SwiftUI or UIKit and **Debug View Hierarchy** to inspect a running or paused debug build.
 - Open a string catalog, asset catalog or Core Data model to edit it visually. In Storyboard and XIB files, use **Add Object**, select a component, then edit its attributes, size, traits and connections. Control-drag between views to set up a constraint or a connection. Undo works on the source document.
 - **Design** estimates UIKit layout. **Frames** shows stored rectangles. **Render** uses a simulator with standard UIKit classes. **Update Frames** writes the measured rectangles to the document. Use **Identity** > **Show in Text** to jump to the selected object's XML or **Open as Text** for the entire file.
+- **Clean Build Folder** (Cmd+Shift+K on macOS) cleans the project of the active file. An Xcode project loses its derived data after a question. Cargo, SwiftPM, Gradle, CMake and similar tools run their own clean. JavaScript and Python output goes only when Git ignores it. On macOS the key replaces Delete Line, and Push is Ctrl+Shift+K. On Linux and Windows, run it from the Command Palette or the Terminal menu.
+- **Settings** > **Build, Execution, Debugging** > **Xcode** has three pages. **Locations** sets Derived Data, Archives, the compilation cache, the command line tools and custom paths. **Components** downloads and deletes simulator platforms and the Metal toolchain. **Apple Accounts** holds the account and the App Store Connect API key.
+
+#### Apple Account
+
+You can sign in with an Apple ID, password and verification code. The sign-in uses the private web protocol of Apple's own sign-in page, so Apple can change or block it at any time. The password is not sent or stored: Apple gets a proof of it. The session is kept in the login Keychain. An account that has only security keys cannot sign in here.
+
+The page lists your teams. An Account Holder or Admin can create an App Store Connect API key there, which the Xcode commands use for archives, export and upload.
+
+A free personal team cannot sign here, because it is not in App Store Connect. Xcode still signs for it.
+
+Without signing in you can edit, build, run on simulators, debug and use Locations, Components and Clean Build Folder. **Add API Key...** takes a key somebody else created. Without a key, `xcodebuild` uses the accounts you added in Xcode.
+
+<!-- PLACEHOLDER: signing, export and upload with the signed-in account. Write this with the change that adds them. -->
 
 The [integration report](port/plans/swift-objc-support.md#integration-evidence) covers the tested workflows, simulator limits and checks requiring an Apple account or a physical device.
 
