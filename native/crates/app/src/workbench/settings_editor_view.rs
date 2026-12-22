@@ -8,6 +8,8 @@ mod list_widget;
 mod popup;
 mod sample;
 mod search_suggest;
+#[cfg(target_os = "macos")]
+mod xcode;
 #[cfg(test)]
 mod tests;
 
@@ -141,6 +143,8 @@ pub struct SettingsEditor {
     element: Option<&'static str>,
     /// The language whose `[language]` block the inspections show.
     language: Option<String>,
+    #[cfg(target_os = "macos")]
+    xcode: xcode::XcodePages,
 }
 
 impl SettingsEditor {
@@ -194,6 +198,8 @@ impl SettingsEditor {
             sample: None,
             element: None,
             language: None,
+            #[cfg(target_os = "macos")]
+            xcode: xcode::XcodePages::new(),
         }
     }
 
@@ -526,6 +532,8 @@ impl Workbench {
         editor.suggest = None;
         editor.search_view.reset();
         editor.value_view.reset();
+        #[cfg(target_os = "macos")]
+        editor.xcode.hide();
     }
 
     pub(super) fn settings_editor_focused(&self, window: &Window) -> bool {
@@ -631,12 +639,19 @@ impl Workbench {
         editor.toc = model::toc_rows(&editor.model, editor.results.as_deref(), editor.target, &editor.expanded);
         let rows = |category: Option<&str>| match category.filter(|_| pages) {
             Some(category) => model::page_rows(&editor.model, category, editor.target),
-            None => tree_rows(&editor.model, editor.results.as_deref(), category, editor.target),
+            None => {
+                let mut rows = tree_rows(&editor.model, editor.results.as_deref(), category, editor.target);
+                if islands && category.is_none() && !parsed.has_filters() {
+                    let found = model::islands::matching_pages(&editor.model.root, &parsed.query);
+                    rows.splice(0..0, found.into_iter().map(|(id, label)| Row::Link { id, label }));
+                }
+                rows
+            }
         };
         let shown = std::mem::replace(&mut editor.rows, rows(editor.category.as_deref()));
         // SettingsEditor2: a target can filter out the entire selected group,
         // e.g. Commonly Used has no settings that a layout can override.
-        if editor.results.is_none() && editor.rows.is_empty() && let Some(first) = editor.toc.first() {
+        if editor.results.is_none() && editor.rows.is_empty() && !model::find_group(&editor.model.root, editor.category.as_deref().unwrap_or_default()).is_some_and(|group| group.page.stands_alone()) && let Some(first) = editor.toc.first() {
             editor.category = Some(first.id.clone());
             editor.toc_focused = Some(0);
             editor.focused = None;
@@ -657,6 +672,8 @@ impl Workbench {
         let top = editor.toc_list.logical_scroll_top();
         editor.toc_list.reset(editor.toc.len());
         editor.toc_list.scroll_to(top);
+        #[cfg(target_os = "macos")]
+        self.xcode_page_shown(cx);
         cx.notify();
     }
 
@@ -905,6 +922,11 @@ impl Workbench {
         if !editor.tree_focus.is_focused(window) {
             return false;
         }
+        #[cfg(target_os = "macos")]
+        if self.xcode_page_key(key, window, cx) {
+            return true;
+        }
+        let editor = &mut self.settings_editor;
         let count = editor.rows.len();
         if count == 0 {
             return true;

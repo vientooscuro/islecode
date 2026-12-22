@@ -351,6 +351,20 @@ fn the_islands_settings_have_the_most_specific_page() {
     assert_eq!(page("files.trimTrailingWhitespace"), "editor/codeStyle");
 }
 
+/// The settings of the bundled Xcode extension are on the page that leads to Xcode's own.
+#[test]
+fn the_xcode_settings_are_beside_the_xcode_pages() {
+    let extension = exthost::scan::scan_extension(std::path::Path::new(concat!(env!("CARGO_MANIFEST_DIR"), "/../../../port/extensions/xcode")), true).unwrap();
+    let registry = Registry::with_extensions(&[(extension.id.as_str(), &*extension.description)]);
+    let model = Model::islands(&registered_groups(&registry, Target::UserLocal), true, |_| true, str::to_string);
+    let xcode = find_group(&model.root, "build/xcode").unwrap();
+    let mut settings = model.settings.iter().enumerate().filter(|(_, setting)| setting.key.starts_with("rscode.xcode.")).peekable();
+    assert!(settings.peek().is_some());
+    assert!(settings.all(|(index, _)| contains_setting(xcode, index)));
+    let pages: Vec<&str> = xcode.categories().map(|page| page.label.as_str()).collect();
+    assert_eq!(pages, if cfg!(target_os = "macos") { &["Locations", "Components"][..] } else { &[] });
+}
+
 /// A borrowed setting counts once in a search, and a language's page has only what its block can hold.
 #[test]
 fn borrowed_settings_are_found_once() {
