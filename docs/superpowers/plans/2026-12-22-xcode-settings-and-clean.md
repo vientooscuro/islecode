@@ -63,9 +63,27 @@ Part 2, branch `xcode-settings`, after 2, 3a and part 1:
 2. Before a build for a device, the app reads team, bundle id and entitlements of every signed target of the scheme, reuses an installed profile that fits (team, bundle id, device, certificate, entitlements, not expired) and creates only what is missing. The first creation of each kind asks and names it: certificate, device, app id.
 3. `xcodebuild` gets the result for this build only, by an xcconfig outside the project (`CODE_SIGN_STYLE = Manual`, team, identity, and a profile per target), so package and framework targets get no profile. The project files do not change.
 4. Order: a complete API key; else the signed-in account; else Xcode's own account as today. The build log names the one used. A project that is already on manual signing stays as it is.
-5. Distribution: Export and Upload keep the API key or Xcode's account. The page says so.
+5. Distribution is Task 3d.
 
 Checks: scripted transport for each call and refusal; profile matching on synthetic profiles; an xcconfig test on a sample project with an app, an extension, a framework and a package through `-showBuildSettings`, no device or account needed.
+
+## Task 3d: Export and Upload with the signed-in account (owner, 2026-12-22)
+
+Part 1, branch `xcode-accounts`:
+
+1. `portal`: distribution certificate from a CSR, App Store, ad hoc and Developer ID profiles (list, create, download), with the same rules: ask first, never revoke, a typed error for a missing right or a reached certificate limit.
+2. Module `upload`: find the app by bundle id, then `buildUploads` and `buildUploadFiles` (reserve, send the parts by `uploadOperations`, commit with the checksum, read the state and its errors), after Apple's documented App Store Connect API, over the web session's `iris/v1`. The file is read in parts, with progress and cancel. The upload hosts come from Apple's answer: https and an `apple.com` host only, and session cookies never go to them.
+3. That `iris/v1` takes these writes from a web session has no proof in open source. An answer that refuses the method is its own error, `UploadNotAvailable`.
+
+Part 2, branch `xcode-settings`, `port/extensions/xcode/distribution.js` and `lib/archive.js`:
+
+1. Export with the account: `ExportOptions.plist` with `signingStyle` manual, the team, the distribution identity of the Keychain and `provisioningProfiles` for every bundle id in the archive, extensions included. Without a distribution identity: ask, then create one; when the limit is reached or the right is missing, say who can help. Methods follow the member's rights.
+2. Upload with the account: export to a file, then the `upload` module. On `UploadNotAvailable`: `xcrun altool --upload-package` with the Apple ID and an app-specific password, which the user makes at account.apple.com and types once. It goes to the Keychain and reaches `altool` by stdin, never by an argument.
+3. The confirmation before an upload stays and names the app, version, build, team, account and way. After it, the state (processing, failed with Apple's messages, done) shows, and a second upload of the same build is not started by itself.
+4. Validate with the account uses `altool --validate-app` when an app-specific password is there, else says what it needs.
+5. Order as in Task 3c: API key, signed-in account, Xcode's account.
+
+Checks: scripted transport for reserve, parts, commit, refusal, cancel and a foreign upload host; the options plist for an app with two extensions; the arguments and stdin of `altool`. No agent uploads anything.
 
 ## Task 3b: Apple Accounts page (branch `xcode-settings`, after 2 and 3a)
 
