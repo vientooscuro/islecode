@@ -57,7 +57,28 @@ function parsePatch(patch) {
 	return files;
 }
 
-const found = files => files.flatMap(({ commit, file, lines }) => scan(lines, file).map(finding => ({ ...finding, file, commit })));
+const found = files => files.filter(({ lines }) => !lines.some(({ text }) => text.includes('\0'))).flatMap(({ commit, file, lines }) => scan(lines, file).map(finding => ({ ...finding, file, commit })));
+
+/**
+ * The secrets of a patch that `command` prints. The repository's attributes can call any file binary, which would hide
+ * it from the patch: `--text` shows every file, and those that hold a NUL are left out here.
+ */
+async function secretsOf(root, [command, ...args], options) {
+	const patch = text => git(root, [command, ...text, ...args], { ...options, maxBuffer: MAX_PATCH });
+	try {
+		return found(parsePatch(await patch(['--text'])));
+	} catch (error) {
+		if (error.code !== 'ERR_CHILD_PROCESS_STDIO_MAXBUFFER') {
+			throw error;
+		}
+		// Large binary files: what the rest holds still counts, but finding nothing there is no clean result.
+		const list = found(parsePatch(await patch([])));
+		if (!list.length) {
+			throw new Error('The change is too large to check.');
+		}
+		return list;
+	}
+}
 
 /** The root is spelled from `folder`, so that its files match the editor's even through a link. */
 async function repositoryOf(folder) {
@@ -76,7 +97,7 @@ async function base(root) {
 }
 
 async function staged(root, signal) {
-	return found(parsePatch(await git(root, ['diff', '--cached', ...PATCH, await base(root), '--'], { signal, maxBuffer: MAX_PATCH })));
+	return secretsOf(root, ['diff', '--cached', ...PATCH, await base(root), '--'], { signal });
 }
 
 /** The text of a regular file of the repository, not through a link, unless it is large or binary. */
@@ -91,7 +112,7 @@ async function readText(file, limit = MAX_FILE) {
 
 /** Secrets of the lines the working tree adds to HEAD, untracked files included. `cache` spares reading unchanged files. */
 async function working(root, { signal, cache = new Map() } = {}) {
-	const tracked = found(parsePatch(await git(root, ['diff', ...PATCH, await base(root), '--'], { signal, maxBuffer: MAX_PATCH })));
+	const tracked = await secretsOf(root, ['diff', ...PATCH, await base(root), '--'], { signal });
 	const untracked = (await git(root, ['ls-files', '--others', '--exclude-standard', '-z'], { signal })).split('\0').filter(Boolean);
 	for (const file of untracked.slice(0, MAX_UNTRACKED)) {
 		signal?.throwIfAborted();
@@ -121,8 +142,8 @@ async function unpushed(root, signal) {
 		return { commits: 0, found: [] };
 	}
 	const commits = Number(await git(root, ['rev-list', '--count', ...range], { signal }));
-	const patch = await git(root, ['log', `-${MAX_COMMITS}`, '--no-show-signature', '--diff-merges=remerge', '--format=%x00%h %s', '-p', ...PATCH, ...range, '--'], { signal, timeout: 120_000, maxBuffer: MAX_PATCH });
-	return { commits, limit: MAX_COMMITS, found: found(parsePatch(patch)) };
+	const list = await secretsOf(root, ['log', `-${MAX_COMMITS}`, '--no-show-signature', '--diff-merges=remerge', '--format=%x00%h %s', '-p', ...PATCH, ...range, '--'], { signal, timeout: 120_000 });
+	return { commits, limit: MAX_COMMITS, found: list };
 }
 
 const OBJECT = /^[0-9a-f]{40}(?:[0-9a-f]{24})?$/;
@@ -139,7 +160,7 @@ async function proposed(root, tree, bases, signal) {
 	objects([tree]);
 	const lists = [];
 	for (const parent of objects(bases)) {
-		lists.push(found(parsePatch(await git(root, ['diff', ...PATCH, parent, tree, '--'], { signal, maxBuffer: MAX_PATCH }))));
+		lists.push(await secretsOf(root, ['diff', ...PATCH, parent, tree, '--'], { signal }));
 	}
 	const place = one => `${one.file}\0${one.line}\0${one.start}`;
 	const others = lists.slice(1).map(list => new Set(list.map(place)));
@@ -149,7 +170,7 @@ async function proposed(root, tree, bases, signal) {
 /** Secrets that exactly these commits add. */
 async function inCommits(root, commits, signal) {
 	const input = `${objects(commits).join('\n')}\n`;
-	return found(parsePatch(await git(root, ['log', '--no-walk=unsorted', '--stdin', '--root', '--no-show-signature', '--diff-merges=remerge', '--format=%x00%H %s', '-p', ...PATCH], { input, signal, timeout: 120_000, maxBuffer: MAX_PATCH })));
+	return secretsOf(root, ['log', '--no-walk=unsorted', '--stdin', '--root', '--no-show-signature', '--diff-merges=remerge', '--format=%x00%H %s', '-p', ...PATCH], { input, signal, timeout: 120_000 });
 }
 
 /**

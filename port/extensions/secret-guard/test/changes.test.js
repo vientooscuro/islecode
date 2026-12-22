@@ -68,3 +68,35 @@ test('commits not pushed are scanned, and a value a remote holds is known', asyn
 	assert.equal(await changes.onRemote(root, published), true);
 	assert.equal(await changes.onRemote(root, local), false);
 });
+
+test('attributes cannot hide a file as binary, and real binary files stay out', async t => {
+	const repo = repository();
+	t.after(repo.remove);
+	const { root } = repo;
+	commit(root, 'readme.txt', 'one\n');
+	const parent = sh(root, 'rev-parse', 'HEAD').trim();
+	write(root, '.gitattributes', '*.js binary\nkeys.txt -diff\n');
+	write(root, 'config.js', `const key = "${f.awsKey()}";\n`);
+	write(root, 'keys.txt', `${f.githubToken()}\n`);
+	write(root, 'image.bin', `\0\n${f.stripeLive()}\n`);
+	sh(root, 'add', '-A');
+	const expected = ['config.js:0', 'keys.txt:0'];
+	assert.deepEqual(at(await changes.staged(root)), expected);
+	assert.deepEqual(at(await changes.proposed(root, sh(root, 'write-tree').trim(), [parent])), expected);
+	sh(root, 'commit', '-q', '-m', 'hidden');
+	assert.deepEqual(at(await changes.inCommits(root, [sh(root, 'rev-parse', 'HEAD').trim()])), expected);
+	assert.deepEqual(at((await changes.unpushed(root)).found), expected);
+});
+
+test('a change too large to read whole still tells its secrets, and is never called clean', async t => {
+	const repo = repository();
+	t.after(repo.remove);
+	const { root } = repo;
+	commit(root, 'readme.txt', 'one\n');
+	fs.writeFileSync(path.join(root, 'video.bin'), Buffer.alloc(70 * 1024 * 1024, 'x\0y'));
+	sh(root, 'add', '-A');
+	await assert.rejects(changes.staged(root), /too large/);
+	write(root, 'config.js', `const key = "${f.awsKey()}";\n`);
+	sh(root, 'add', '-A');
+	assert.deepEqual(at(await changes.staged(root)), ['config.js:0']);
+});
