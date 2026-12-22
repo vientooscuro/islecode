@@ -82,11 +82,16 @@ pub fn write_key(folder: &Path, id: &str, key: &Secret) -> io::Result<PathBuf> {
 
 /// Apple lets these members manage team keys. Without a role the answer is Apple's.
 pub fn may_create_keys(roles: &[String]) -> bool {
-    roles.is_empty() || roles.iter().any(|role| matches!(role.as_str(), "ADMIN" | "ACCOUNT_HOLDER"))
+    roles.is_empty() || roles.iter().any(|role| matches!(role.as_str(), "ADMIN" | "ACCOUNT_HOLDER" | "LEGAL"))
 }
 
-/// `APP_MANAGER` as App Manager.
+/// `APP_MANAGER` as App Manager. App Store Connect still calls the Account Holder by the role's old name, Legal.
 pub fn role_label(role: &str) -> String {
+    match role {
+        "LEGAL" => return "Account Holder".into(),
+        "CIPS" => return "Certificates, Identifiers & Profiles".into(),
+        _ => {}
+    }
     let word = |word: &str| word[..1].to_uppercase() + &word[1..].to_lowercase();
     role.split('_').filter(|part| !part.is_empty() && part.is_ascii()).map(word).collect::<Vec<_>>().join(" ")
 }
@@ -161,5 +166,6 @@ mod tests {
         assert!(may(&[]) && may(&["DEVELOPER", "ADMIN"]) && may(&["ACCOUNT_HOLDER"]));
         assert!(!may(&["DEVELOPER"]) && !may(&["APP_MANAGER"]));
         assert_eq!(["APP_MANAGER", "ADMIN", "", "_"].map(role_label), ["App Manager", "Admin", "", ""]);
+        assert_eq!(["LEGAL", "CIPS"].map(role_label), ["Account Holder", "Certificates, Identifiers & Profiles"]);
     }
 }

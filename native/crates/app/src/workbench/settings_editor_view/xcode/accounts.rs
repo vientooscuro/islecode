@@ -18,6 +18,7 @@ use crate::xcode_settings::accounts::{ApiKeyFile, ISSUER_ID, KEY_ID, KEY_PATH, i
 /// No icon of the app is Apple's logo, which is a trademark.
 const LOGO: &str = "account";
 const LABEL_WIDTH: f32 = 90.;
+/// Only for the signed-out page: Apple opens no session of App Store Connect for such a team.
 const PERSONAL_TEAM: &str = "A personal team without the paid Apple Developer Program cannot sign here. Xcode signs for it.";
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -913,7 +914,6 @@ impl Workbench {
         self.xcode_card("account-card-teams")
             .child(div().font_weight(FontWeight::SEMIBOLD).child("Teams"))
             .children(teams)
-            .child(self.account_note(PERSONAL_TEAM))
             .child(self.xcode_line())
             .children(create)
             .children(form)
