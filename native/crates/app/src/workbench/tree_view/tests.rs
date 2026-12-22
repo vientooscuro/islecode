@@ -616,3 +616,22 @@ fn expanded_items_get_their_children_again_after_a_full_refresh(cx: &mut TestApp
     assert_eq!(unasked.get(), 0, "children no request is under way for");
     assert!(renders(cx) >= before + 3, "each reply draws the side bar");
 }
+
+/// paneviewlet.css `.description { flex-shrink: 100000 }`: the title keeps its width and the description ellipsizes in
+/// what is left of the header.
+#[gpui::test]
+fn a_long_description_leaves_the_panes_title_whole(cx: &mut TestAppContext) {
+    let (workbench, cx, _receiver) = shown_tree("description", json!({}), &[(Value::Null, json!([[0, item("a", None, 0)]]))], false, cx);
+    let mut describe = |description: &str| {
+        workbench.update(cx, |workbench, cx| {
+            workbench.tree_views.trees.get_mut(VIEW).unwrap().description = Some(description.to_owned());
+            cx.notify();
+        });
+        draw(cx);
+        ["pane-title-test.tree", "pane-description-test.tree", "pane-header-test.tree"].map(|selector| cx.debug_bounds(selector).unwrap_or_else(|| panic!("{selector} draws")))
+    };
+    let [title, short, _] = describe("1");
+    let [cut_title, long, header] = describe(&"0 of 10 files reviewed ".repeat(20));
+    assert_eq!(cut_title, title);
+    assert!(short.size.width < long.size.width && long.right() <= header.right(), "{long:?} in {header:?}");
+}
