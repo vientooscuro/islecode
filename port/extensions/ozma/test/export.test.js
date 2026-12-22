@@ -1,12 +1,15 @@
 'use strict';
 
 const assert = require('node:assert/strict');
-const { test } = require('node:test');
+const { test, after } = require('node:test');
 const { EventEmitter } = require('node:events');
 const fs = require('node:fs/promises');
 const path = require('node:path');
 const { connect } = require('../driver');
 const { open } = require('../native');
+// Bun does not undo t.mock.method, and the next test files of the process would see these.
+const originals = Object.fromEntries(['open', 'link', 'rename', 'unlink', 'lstat'].map(name => [name, fs[name]]));
+after(() => Object.assign(fs, originals));
 
 const item = { kind: 'View', schema: 'crm', name: 'orders' };
 const csv = { type: 'export', format: 'csv', filename: 'Orders.csv', search: 'west', args: { status: 'open' } };
