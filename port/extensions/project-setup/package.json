@@ -1,0 +1,189 @@
+{
+	"name": "project-setup",
+	"displayName": "Project Setup",
+	"description": "What keeps this folder from running: tool versions, dependencies, variables, services and files a worktree lacks.",
+	"version": "1.0.0",
+	"publisher": "rscode",
+	"license": "LicenseRef-IsleCode-1.1",
+	"engines": {
+		"vscode": "^1.151.0"
+	},
+	"categories": [
+		"Other"
+	],
+	"main": "./extension.js",
+	"activationEvents": [
+		"onView:rscode.projectSetup.view",
+		"onCommand:rscode.projectSetup.check",
+		"onCommand:rscode.projectSetup.copyMissingFiles",
+		"onCommand:rscode.projectSetup.copyReport"
+	],
+	"capabilities": {
+		"untrustedWorkspaces": {
+			"supported": "limited",
+			"description": "In Restricted Mode only static checks run: no version probe, no Docker."
+		},
+		"virtualWorkspaces": false
+	},
+	"contributes": {
+		"commands": [
+			{
+				"command": "rscode.projectSetup.check",
+				"title": "Check Project Setup"
+			},
+			{
+				"command": "rscode.projectSetup.refresh",
+				"title": "Check Again",
+				"category": "Project Setup",
+				"icon": "$(refresh)"
+			},
+			{
+				"command": "rscode.projectSetup.copyReport",
+				"title": "Copy Setup Report",
+				"category": "Project Setup",
+				"icon": "$(clippy)"
+			},
+			{
+				"command": "rscode.projectSetup.copyMissingFiles",
+				"title": "Copy Missing Files...",
+				"category": "Project Setup",
+				"icon": "$(files)"
+			},
+			{
+				"command": "rscode.projectSetup.restoreDismissed",
+				"title": "Show Dismissed Findings",
+				"category": "Project Setup"
+			},
+			{
+				"command": "rscode.projectSetup.runInTerminal",
+				"title": "Run in Terminal",
+				"category": "Project Setup",
+				"icon": "$(terminal)"
+			},
+			{
+				"command": "rscode.projectSetup.openFile",
+				"title": "Open File",
+				"category": "Project Setup",
+				"icon": "$(go-to-file)"
+			},
+			{
+				"command": "rscode.projectSetup.addToEnv",
+				"title": "Add to .env",
+				"category": "Project Setup",
+				"icon": "$(add)"
+			},
+			{
+				"command": "rscode.projectSetup.dismiss",
+				"title": "Dismiss",
+				"category": "Project Setup",
+				"icon": "$(close)"
+			}
+		],
+		"viewsWelcome": [
+			{
+				"view": "rscode.projectSetup.view",
+				"contents": "No setup problems found.\n[Check Again](command:rscode.projectSetup.refresh)",
+				"when": "rscode.projectSetup.checked && !rscode.projectSetup.dismissed"
+			},
+			{
+				"view": "rscode.projectSetup.view",
+				"contents": "Only dismissed findings are left.\n[Show Dismissed Findings](command:rscode.projectSetup.restoreDismissed)",
+				"when": "rscode.projectSetup.checked && rscode.projectSetup.dismissed"
+			}
+		],
+		"menus": {
+			"view/title": [
+				{
+					"command": "rscode.projectSetup.refresh",
+					"when": "view == rscode.projectSetup.view",
+					"group": "navigation@1"
+				},
+				{
+					"command": "rscode.projectSetup.copyReport",
+					"when": "view == rscode.projectSetup.view",
+					"group": "navigation@2"
+				},
+				{
+					"command": "rscode.projectSetup.copyMissingFiles",
+					"when": "view == rscode.projectSetup.view",
+					"group": "1_worktree@1"
+				},
+				{
+					"command": "rscode.projectSetup.restoreDismissed",
+					"when": "view == rscode.projectSetup.view",
+					"group": "2_dismissed@1"
+				}
+			],
+			"view/item/context": [
+				{
+					"command": "rscode.projectSetup.runInTerminal",
+					"when": "view == rscode.projectSetup.view && viewItem == finding.terminal",
+					"group": "inline@1"
+				},
+				{
+					"command": "rscode.projectSetup.openFile",
+					"when": "view == rscode.projectSetup.view && viewItem == finding.open",
+					"group": "inline@1"
+				},
+				{
+					"command": "rscode.projectSetup.copyMissingFiles",
+					"when": "view == rscode.projectSetup.view && viewItem == finding.copy",
+					"group": "inline@1"
+				},
+				{
+					"command": "rscode.projectSetup.addToEnv",
+					"when": "view == rscode.projectSetup.view && viewItem == finding.addEnv",
+					"group": "inline@1"
+				},
+				{
+					"command": "rscode.projectSetup.dismiss",
+					"when": "view == rscode.projectSetup.view && viewItem =~ /^finding\\./",
+					"group": "inline@2"
+				},
+				{
+					"command": "rscode.projectSetup.openFile",
+					"when": "view == rscode.projectSetup.view && viewItem =~ /^finding\\./",
+					"group": "1_open@1"
+				}
+			],
+			"commandPalette": [
+				{
+					"command": "rscode.projectSetup.refresh",
+					"when": "false"
+				},
+				{
+					"command": "rscode.projectSetup.restoreDismissed",
+					"when": "false"
+				},
+				{
+					"command": "rscode.projectSetup.runInTerminal",
+					"when": "false"
+				},
+				{
+					"command": "rscode.projectSetup.openFile",
+					"when": "false"
+				},
+				{
+					"command": "rscode.projectSetup.addToEnv",
+					"when": "false"
+				},
+				{
+					"command": "rscode.projectSetup.dismiss",
+					"when": "false"
+				},
+				{
+					"command": "rscode.projectSetup.check",
+					"when": "workspaceFolderCount > 0"
+				},
+				{
+					"command": "rscode.projectSetup.copyReport",
+					"when": "workspaceFolderCount > 0"
+				},
+				{
+					"command": "rscode.projectSetup.copyMissingFiles",
+					"when": "workspaceFolderCount > 0"
+				}
+			]
+		}
+	}
+}
