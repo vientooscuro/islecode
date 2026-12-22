@@ -1,6 +1,6 @@
 # App Log
 
-The console of the app you run or debug, in a panel next to Output, with event lines (analytics and the like) grouped, counted and filtered by name, so that they no longer bury the rest of the log.
+The console of the app you run or debug, in a panel next to Output, with event lines (analytics and the like) grouped, counted and filtered by name, so that they no longer bury the rest of the log. It shows in a workspace with an Xcode project or workspace, a Podfile or a Package.swift, and in any other once one of its commands runs or a debugged app prints a line.
 
 ## Sources
 

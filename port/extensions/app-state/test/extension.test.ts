@@ -51,7 +51,7 @@ test('the manifest contributes the panel view, its commands and settings, as its
 	expect(manifest.publisher).toBe('rscode');
 	expect(manifest.engines.vscode).toBe('^1.148.0');
 	expect(manifest.license).toBe(require('../../app-log/package.json').license);
-	expect(manifest.contributes.views['rscode-appState']).toEqual([{ id: 'rscode.appState.view', name: 'App State', type: 'webview', when: 'isMac' }]);
+	expect(manifest.contributes.views['rscode-appState']).toEqual([{ id: 'rscode.appState.view', name: 'App State', type: 'webview', when: 'isMac && (rscode.xcode.active || rscode.environment.active || rscode.appState.shown)' }]);
 	const commands = manifest.contributes.commands.map((command: any) => command.command);
 	expect(commands).toEqual(['rscode.appState.show', 'rscode.appState.refresh', 'rscode.appState.selectApp', 'rscode.appState.saveSnapshot', 'rscode.appState.restoreSnapshot', 'rscode.appState.resetAppData']);
 	for (const command of manifest.contributes.commands) expect(command.title).toMatch(/^[A-Z][a-z]*( [A-Z][a-z]*)*(\.\.\.)?$/);
@@ -112,7 +112,8 @@ test('Choose App picks from the booted simulators\u2019 apps and shows them in t
 	state.providers.get('rscode.appState.view').resolveWebviewView(view);
 	await view.send({ type: 'ready' });
 	await state.commands.get('rscode.appState.selectApp')!();
-	expect(state.executed).toContainEqual(['rscode.appState.view.focus']);
+	// The view is hidden outside an Apple project, so the key comes before the focus.
+	expect(state.executed.slice(-2)).toEqual([['setContext', 'rscode.appState.shown', true], ['rscode.appState.view.focus']]);
 	const apps = view.posted.filter(message => message.type === 'apps').at(-1);
 	expect(apps.selected).toEqual({ udid: '77777777-2222-3333-4444-555555555555', bundleId: 'dev.example.alpha' });
 });

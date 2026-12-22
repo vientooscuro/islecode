@@ -170,3 +170,22 @@ test('a hidden view gets nothing, and shows the frames again when it comes back'
 	expect(view.posted.at(-1)).toMatchObject({ type: 'reset' });
 	expect(view.posted.at(-1).frames.length).toBe(5);
 });
+
+test('the panel stays out of other projects until a command or a frame time needs it', async () => {
+	const shown = ['setContext', 'rscode.frameBudget.shown', true];
+	expect(manifest.contributes.views['rscode-frameBudget'][0].when).toBe('rscode.xcode.active || rscode.environment.active || rscode.frameBudget.shown');
+	await activate();
+	runListener!({ text: 'a line without a frame time' });
+	expect(state.executed).not.toContainEqual(shown);
+	runListener!({ text: '[perf] frame=1 detector: 10ms' });
+	expect(state.executed).toContainEqual(shown);
+	reset();
+	await activate();
+	await state.commands.get('rscode.frameBudget.clear')!();
+	expect(state.executed).toContainEqual(shown);
+	reset();
+	state.projects.push('/w/App.xcodeproj/project.pbxproj');
+	extension.activate(context, 'linux');
+	await wait(0);
+	expect(state.executed).toContainEqual(shown);
+});
