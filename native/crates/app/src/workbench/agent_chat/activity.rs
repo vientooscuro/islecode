@@ -28,10 +28,12 @@ pub(in crate::workbench) fn provider_label(provider: Provider) -> &'static str {
     provider_name(provider)
 }
 
-pub(in crate::workbench) fn resume_command(provider: Provider, id: &str) -> String {
+/// None for a provider that keeps no chats.
+pub(in crate::workbench) fn resume_command(provider: Provider, id: &str) -> Option<String> {
     match provider {
-        Provider::Codex => format!("codex resume {id}"),
-        Provider::Claude => format!("claude --resume {id}"),
+        Provider::Codex => Some(format!("codex resume {id}")),
+        Provider::Claude => Some(format!("claude --resume {id}")),
+        Provider::Cursor | Provider::Local => None,
     }
 }
 

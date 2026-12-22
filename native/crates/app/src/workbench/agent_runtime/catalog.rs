@@ -103,8 +103,11 @@ fn codex(catalog: &Value) -> Vec<Model> {
 }
 
 pub(in crate::workbench) fn models(provider: Provider, cli: Cli) -> Result<Vec<Model>, String> {
-    if provider == Provider::Claude {
-        return Ok(claude());
+    match provider {
+        Provider::Claude => return Ok(claude()),
+        Provider::Cursor => return cursor::models(&cli),
+        Provider::Local => return local::models(&cli.servers),
+        Provider::Codex => {}
     }
     // The CLI's bundled catalog avoids contacting the account or starting an app-server with user connectors.
     let mut nonce = [0; 16];

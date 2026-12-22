@@ -96,7 +96,13 @@ impl Workbench {
             .rounded(radius)
             .bg(hover)
             .p(px(2.));
-        for (id, provider) in [("agents-codex", Provider::Codex), ("agents-claude", Provider::Claude)] {
+        for provider in self.agent_providers() {
+            let id = match provider {
+                Provider::Codex => "agents-codex",
+                Provider::Claude => "agents-claude",
+                Provider::Cursor => "agents-cursor",
+                Provider::Local => "agents-local",
+            };
             let selected = session.provider == provider;
             let name = provider_name(provider);
             tabs = tabs.child(

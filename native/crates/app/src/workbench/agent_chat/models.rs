@@ -26,8 +26,11 @@ pub(super) fn effort_name(effort: &str) -> String {
 fn entries(models: &[Model], provider: Provider, chosen: Option<&str>) -> Vec<Entry> {
     let mut entries = vec![Entry::Item(Item {
         handle: DEFAULT,
-        label: "CLI Default".into(),
-        detail: Some(format!("{} chooses the model", provider_name(provider))),
+        label: if provider == Provider::Local { "First Available" } else { "CLI Default" }.into(),
+        detail: Some(match provider {
+            Provider::Local => "The first model your servers list".into(),
+            _ => format!("{} chooses the model", provider_name(provider)),
+        }),
         picked: chosen.is_none(),
         ..Default::default()
     })];
@@ -92,6 +95,9 @@ impl Workbench {
     /// The levels the chat's model takes. For a model the CLI chooses, those that all of them take.
     pub(super) fn agent_efforts(&self) -> Vec<String> {
         let session = self.agent_chat.active();
+        if !session.provider.takes_effort() {
+            return Vec::new();
+        }
         let models = self.agent_models(session.provider);
         let common = || COMMON.map(str::to_owned).to_vec();
         match &session.model {
@@ -243,10 +249,15 @@ impl Workbench {
         let muted = self.foreground_or("descriptionForeground");
         let surface = self.color("quickInput.background");
         let line = crate::theme::color_mix(foreground, 0.13, surface);
+        let fixed = match session.provider {
+            Provider::Cursor => Some("Part of the Model's Name"),
+            Provider::Local => Some("Set on the Server"),
+            _ => None,
+        };
         let levels = std::iter::once(None).chain(self.agent_efforts().into_iter().map(Some));
         let segments = levels.enumerate().map(|(index, effort)| {
             let selected = session.effort == effort;
-            let label = effort.as_deref().map_or_else(|| "Auto".into(), effort_name);
+            let label = effort.as_deref().map_or_else(|| fixed.unwrap_or("Auto").into(), effort_name);
             let (on, ink) = (self.color("quickInputList.focusBackground"), self.foreground_or("quickInputList.focusForeground"));
             div()
                 .id(("agents-effort", index))

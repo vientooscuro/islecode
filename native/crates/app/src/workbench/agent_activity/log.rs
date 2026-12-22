@@ -226,6 +226,7 @@ impl Reader {
         match self.log.provider {
             Provider::Claude => serde_json::from_slice(line).map_or(true, |row| self.claude(row, roots)),
             Provider::Codex => serde_json::from_slice(line).map_or(true, |row| self.codex(row, roots)),
+            Provider::Cursor | Provider::Local => true,
         }
     }
 
@@ -568,6 +569,8 @@ fn irrelevant(provider: Provider, line: &[u8]) -> bool {
             let head = &line[..line.len().min(160)];
             [&b"\"type\":\"world_state\""[..], b"\"payload\":{\"type\":\"reasoning\"", b"\"payload\":{\"type\":\"message\""].iter().any(|kind| head.windows(kind.len()).any(|part| part == *kind))
         }
+        // They leave no logs to read.
+        Provider::Cursor | Provider::Local => true,
     }
 }
 

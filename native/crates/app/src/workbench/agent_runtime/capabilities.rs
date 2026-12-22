@@ -16,6 +16,9 @@ fn probe(executable: &std::path::Path, scratch: &Scratch, args: &[&str]) -> Resu
 }
 
 pub(in crate::workbench) fn provider_status(provider: Provider, cli: Cli) -> Result<String, String> {
+    if provider == Provider::Local {
+        return local::status(&cli.servers);
+    }
     let scratch = Scratch::new(&exthost::main_thread_storage::generate_uuid().replace('-', ""))?;
     let (executable, origin) = provider.executable(&cli)?;
     let source = if matches!(origin, Origin::Extension(_)) {
@@ -68,6 +71,18 @@ pub(in crate::workbench) fn provider_status(provider: Provider, cli: Cli) -> Res
             "claude auth login",
             "--json-schema",
         ),
+        Provider::Cursor => (
+            probe(&executable, &scratch, &["--help"])?,
+            &["--print", "--mode", "--sandbox", "--trust", "--workspace", "--output-format", "--stream-partial-output"][..],
+            probe(&executable, &scratch, &["status", "--format", "json"])
+                .ok()
+                .and_then(|bytes| serde_json::from_slice::<Value>(&bytes).ok())
+                .is_some_and(|v| v["isAuthenticated"] == true),
+            "cursor-agent login",
+            // The prompt carries the schema.
+            "--mode",
+        ),
+        Provider::Local => unreachable!("answered above"),
     };
     let help = String::from_utf8_lossy(&help);
     let chat = supports(&help, required);
@@ -75,6 +90,7 @@ pub(in crate::workbench) fn provider_status(provider: Provider, cli: Cli) -> Res
         && match provider {
             Provider::Claude => supports(&help, &["--resume"]),
             Provider::Codex => probe(&executable, &scratch, &["exec", "resume", "--help"]).is_ok(),
+            Provider::Cursor | Provider::Local => false,
         };
     let label = |supported: bool| if supported { "Available" } else { "Unavailable" };
     let account = if login {

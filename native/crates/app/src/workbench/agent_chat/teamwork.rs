@@ -2,11 +2,17 @@
 use super::*;
 
 impl Provider {
+    /// The agent an answer goes to, and the reviewer where the two work together.
     pub(super) fn other(self) -> Self {
         match self {
-            Self::Codex => Self::Claude,
             Self::Claude => Self::Codex,
+            Self::Codex | Self::Cursor | Self::Local => Self::Claude,
         }
+    }
+
+    /// Codex and Claude Code review each other's plans. A question to a local model never goes on to another provider.
+    pub(super) fn has_peer(self) -> bool {
+        matches!(self, Self::Codex | Self::Claude)
     }
 }
 
@@ -14,6 +20,11 @@ impl Workbench {
     pub(super) fn confirm_agent_request(&mut self, team: bool, auto: bool, window: &mut Window, cx: &mut Context<Self>) {
         let session = self.agent_chat.active();
         if !session.available() {
+            return;
+        }
+        if team && !session.provider.has_peer() {
+            self.agent_chat.active_mut().notice = Some("Only Codex and Claude Code review each other. Select one of them first.".into());
+            cx.notify();
             return;
         }
         let question = match session.question() {

@@ -131,6 +131,8 @@ pub(super) fn sidebar(provider: Provider) -> &'static str {
     match provider {
         Provider::Codex => "chatgpt.openSidebar",
         Provider::Claude => "claude-vscode.sidebar.open",
+        // No command has an empty ID.
+        Provider::Cursor | Provider::Local => "",
     }
 }
 
@@ -461,7 +463,10 @@ impl Workbench {
                     s.loading = false;
                     s.detail = Some(Attachment {
                         label: format!("{} · Provider Status", provider_name(provider)),
-                        text: format!("{result}\n\n{} · {extension}", provider.extension_id()).into(),
+                        text: match provider.extension_id() {
+                            "" => result.into(),
+                            id => format!("{result}\n\n{id} · {extension}").into(),
+                        },
                         ..Default::default()
                     });
                     cx.notify();
@@ -500,7 +505,7 @@ impl Workbench {
             "Continue local provider sessions in this trusted project",
             Manage::Sync,
         );
-        if self.agent_sync_enabled() {
+        if self.agent_sync_enabled() && provider.keeps_chats() {
             for root in self.workspace_folders().into_iter().filter(|root| self.agent_root_trusted(root)) {
                 add(
                     &format!("New Shared {} Chat", provider_name(provider)),
@@ -510,19 +515,24 @@ impl Workbench {
             }
         }
         if session.available() && session.history_status().is_none() {
-            add("Send to Both Agents...", "Draft, peer review and final response", Manage::Team(true, false));
+            if provider.has_peer() {
+                add("Send to Both Agents...", "Draft, peer review and final response", Manage::Team(true, false));
+            }
             if cfg!(unix) && session.root.is_some() {
                 add("Run Autonomously...", "Allow shell commands for this request", Manage::Team(false, true));
-                add(
-                    "Run Both Agents Autonomously...",
-                    "Peer review, then autonomous execution by the selected agent",
-                    Manage::Team(true, true),
-                );
+                if provider.has_peer() {
+                    add(
+                        "Run Both Agents Autonomously...",
+                        "Peer review, then autonomous execution by the selected agent",
+                        Manage::Team(true, true),
+                    );
+                }
             }
         }
         add("Rename Chat...", "", Manage::Rename);
         if session.available() {
-            add("Provider Status", "CLI, sign-in and capabilities", Manage::Status);
+            let checked = if provider == Provider::Local { "Servers and their models" } else { "CLI, sign-in and capabilities" };
+            add("Provider Status", checked, Manage::Status);
             if session.prefer_extension || (cfg!(target_os = "macos") && self.agent_cli(cx).extension.is_some()) {
                 add(
                     if session.prefer_extension { "Use Default CLI" } else { "Use Extension CLI" },
@@ -531,12 +541,7 @@ impl Workbench {
                 );
             }
             if session.turns.last().is_some_and(|t| t.complete) {
-                let label = if provider == Provider::Codex {
-                    "Copy Last Answer to Claude Code"
-                } else {
-                    "Copy Last Answer to Codex"
-                };
-                add(label, "Attach to a new draft without sending", Manage::Transfer);
+                add(&format!("Copy Last Answer to {}", provider_name(provider.other())), "Attach to a new draft without sending", Manage::Transfer);
             }
             if session.turns.last().is_some_and(|t| !t.complete) && session.input.value.is_empty() && session.attachments.is_empty() {
                 add("Restore Last Prompt", "Return the interrupted request to the draft", Manage::RestorePrompt);
@@ -594,6 +599,7 @@ impl Workbench {
                 "claude-vscode.sideBar.history",
                 "Claude Session History",
             ),
+            Provider::Cursor | Provider::Local => ("", "", "", "", ""),
         };
         let open = sidebar(provider);
         if self.extension_action_available(open) {
@@ -625,7 +631,7 @@ impl Workbench {
                     Manage::Extension("claude-vscode.reviewSessionChanges"),
                 );
             }
-        } else {
+        } else if !extension.is_empty() {
             add("Find Extension...", extension, Manage::Find(extension));
         }
         // What people look for first stands first.
@@ -659,11 +665,7 @@ impl Workbench {
         }
         let roots = source.context_roots.clone();
         let label = format!("Answer from {}", provider_name(source.provider));
-        let target = if source.provider == Provider::Claude {
-            Provider::Codex
-        } else {
-            Provider::Claude
-        };
+        let target = source.provider.other();
         if self.agent_chat.add(target) {
             let dest = self.agent_chat.active_mut();
             dest.attachments.push(ContextItem {
@@ -815,10 +817,7 @@ impl Workbench {
                     && s.history_status().is_none()
                     && let Some(id) = s.remote.as_deref().filter(|id| agent_runtime::valid_id(id))
                 {
-                    let command = match s.provider {
-                        Provider::Codex => format!("codex resume {id}"),
-                        Provider::Claude => format!("claude --resume {id}"),
-                    };
+                    let Some(command) = super::activity::resume_command(s.provider, id) else { return };
                     cx.write_to_clipboard(gpui::ClipboardItem::new_string(command));
                 }
             }

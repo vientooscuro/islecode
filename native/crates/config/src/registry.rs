@@ -237,6 +237,34 @@ impl Registry {
             schema["section"] = json!({ "id": "rscode.languageServers", "title": "Language Servers" });
             registry.insert(key.into(), Property { scope: Scope::Application, restricted: false, default: Value::Null, default_default: Some(schema["default"].clone()), source: None, schema: Arc::new(schema) });
         }
+        for (key, mut schema) in [
+            ("rscode.agents.cursor.enabled", json!({
+                "type": "boolean",
+                "default": false,
+                "markdownDescription": "Show Cursor in the Agents panel, next to Codex and Claude Code. It needs the Cursor CLI: install `cursor-agent` in `~/.local/bin` and run `cursor-agent login` in a terminal. Cursor answers questions and never runs tools of its own there.",
+            })),
+            ("rscode.agents.localServers", json!({
+                "type": "object",
+                "default": {},
+                "additionalProperties": {
+                    "anyOf": [
+                        { "type": "string" },
+                        {
+                            "type": "object",
+                            "required": ["url"],
+                            "properties": { "url": { "type": "string" }, "apiKeyVariable": { "type": "string" } },
+                            "additionalProperties": false,
+                        },
+                    ],
+                },
+                "markdownDescription": "Servers with models of your own for the Agents panel: Ollama, LM Studio, llama.cpp, vLLM or any other with the chat completions API, on this computer or elsewhere. A key is the name to show, its value the address. For a server with an API key, `apiKeyVariable` names the environment variable that holds it. Example: `{ \"Ollama\": \"http://localhost:11434\", \"Team\": { \"url\": \"https://models.example.com/v1\", \"apiKeyVariable\": \"TEAM_MODELS_KEY\" } }`.",
+            })),
+        ] {
+            schema["scope"] = json!(1);
+            schema["tags"] = json!(["usesOnlineServices"]);
+            schema["section"] = json!({ "id": "rscode.agents", "title": "Agents" });
+            registry.insert(key.into(), Property { scope: Scope::Application, restricted: false, default: Value::Null, default_default: Some(schema["default"].clone()), source: None, schema: Arc::new(schema) });
+        }
         let price = json!({ "type": "number", "minimum": 0 });
         let schema = json!({
             "type": "object",

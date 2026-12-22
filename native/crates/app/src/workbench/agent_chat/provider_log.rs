@@ -190,6 +190,9 @@ fn identity(file: &mut fs::File, provider: Provider) -> Option<(PathBuf, String)
         source: Option<Value>,
         thread_source: Option<String>,
     }
+    if !provider.keeps_chats() {
+        return None;
+    }
     for line in BufReader::new(file.take(HEAD)).split(b'\n') {
         let Ok(row) = serde_json::from_slice::<Header>(&line.ok()?) else { continue };
         match provider {
@@ -319,6 +322,7 @@ fn messages(
                     _ => continue,
                 }
             }
+            Provider::Cursor | Provider::Local => return None,
         }
         let Some((is_user, text)) = visible(provider, &row) else { continue };
         if provider == Provider::Claude && !is_user {
@@ -429,6 +433,7 @@ fn visible(provider: Provider, row: &Value) -> Option<(bool, String)> {
             };
             (user, text)
         }
+        Provider::Cursor | Provider::Local => return None,
     };
     let shown = !text.trim().is_empty() || (user && image_blocks(provider, row).next().is_some());
     (shown && !text.contains('\0')).then_some((user, text))
@@ -488,6 +493,7 @@ mod tests {
                     json!({"type":"event_msg","payload":{"type":"item_completed","item":{"type":"AgentMessage","phase":"final_answer","content":[{"type":"Text","text":"answer"}]}}}),
                     json!({"type":"event_msg","payload":{"type":"task_complete"}}),
                 ],
+                Provider::Cursor | Provider::Local => unreachable!("they leave no logs"),
             };
             let data = rows.iter().map(Value::to_string).collect::<Vec<_>>().join("\n");
             fs::write(&path, &data).unwrap();

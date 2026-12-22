@@ -26,6 +26,9 @@ mod step;
 pub(super) use step::{Finished, Outcome as StepOutcome, Step, StepKind, Usage, patch};
 mod steps;
 mod catalog;
+mod cursor;
+mod local;
+pub(super) use local::{Server, servers};
 pub(super) use catalog::{Generation, Model, model_name, models, valid_effort};
 #[cfg(unix)]
 mod tools;
@@ -92,10 +95,14 @@ pub(super) enum Event {
 pub(super) enum Provider {
     Codex,
     Claude,
+    Cursor,
+    /// Models on the servers of the user's settings, without a CLI.
+    Local,
 }
 
 const MAX_LINE: usize = 2 * 1024 * 1024;
 const MAX_REPLY: usize = 512 * 1024;
+const MAX_PROMPT: usize = 1024 * 1024;
 const MAX_THOUGHT: usize = 256 * 1024;
 const TIMEOUT: Duration = Duration::from_secs(600);
 
@@ -107,6 +114,8 @@ pub(super) struct Cli {
     pub profile: Option<PathBuf>,
     pub prefer_extension: bool,
     pub approved_location: bool,
+    /// The servers of the user's settings, for local models.
+    pub servers: Vec<Server>,
 }
 
 // Only an origin label may be restored. The executable is always resolved afresh
@@ -157,6 +166,26 @@ impl Request {
         self.worktree.is_some() || !self.sources.is_empty()
     }
 
+    /// Without a chat of the provider the question takes the conversation along.
+    fn prepare_unkept(&mut self) -> Result<(), String> {
+        if self.provider.keeps_chats() {
+            return Ok(());
+        }
+        if self.shared_root.is_some() {
+            return Err("This provider keeps no chats to share.".into());
+        }
+        if !self.images.is_empty() {
+            return Err("This provider takes no images here. Remove them and send again.".into());
+        }
+        self.persist = false;
+        self.resume_origin = None;
+        self.effort = None;
+        if self.resume.take().is_some() {
+            self.prompt = self.replay.take().ok_or("Cannot continue without local context.")?;
+        }
+        Ok(())
+    }
+
     fn prepare_shared(&mut self) -> Result<(), String> {
         if let Some(root) = &self.shared_root {
             if !root.is_absolute() || !root.is_dir() || self.structured() || self.autonomous {
@@ -178,10 +207,22 @@ impl Request {
 }
 
 impl Provider {
+    /// The provider keeps a chat, so that the next question can go on from its ID.
+    pub(super) fn keeps_chats(self) -> bool {
+        !matches!(self, Self::Cursor | Self::Local)
+    }
+
+    /// The provider takes a level of reasoning. Cursor's is a part of the model, and a server has its own.
+    pub(super) fn takes_effort(self) -> bool {
+        !matches!(self, Self::Cursor | Self::Local)
+    }
+
     pub(super) fn extension_id(self) -> &'static str {
         match self {
             Self::Codex => "openai.chatgpt",
             Self::Claude => "anthropic.claude-code",
+            // They have no extension, and none has an empty ID.
+            Self::Cursor | Self::Local => "",
         }
     }
 
@@ -215,6 +256,8 @@ impl Provider {
         let name = match self {
             Self::Codex => "codex",
             Self::Claude => "claude",
+            Self::Cursor => "cursor-agent",
+            Self::Local => return local::curl().map(|path| (path, Origin::Standalone(0))).ok_or_else(|| "curl not found.".into()),
         };
         // GUI launches on macOS often lack Homebrew and the user's local bin directory on PATH.
         let mut dirs = Vec::new();
@@ -230,7 +273,10 @@ impl Provider {
             .enumerate()
             .find_map(|(slot, path)| path.canonicalize().ok().filter(|p| p.is_file()).map(|file| (file, Origin::Standalone(slot))))
             .or_else(|| self.bundled(cli))
-            .ok_or_else(|| format!("{self:?} CLI not found. Install {name} in ~/.local/bin or choose Use Extension CLI in Manage Chat."))
+            .ok_or_else(|| match self {
+                Self::Cursor => "Cursor CLI not found. Install cursor-agent in ~/.local/bin.".into(),
+                _ => format!("{self:?} CLI not found. Install {name} in ~/.local/bin or choose Use Extension CLI in Manage Chat."),
+            })
     }
 }
 
@@ -305,7 +351,7 @@ impl Drop for Running {
 }
 
 pub(super) fn valid_model(model: &str) -> bool {
-    model.len() <= 128 && model.starts_with(|c: char| c.is_ascii_alphanumeric()) && model.bytes().all(|b| b.is_ascii_alphanumeric() || b"._-:/[]".contains(&b))
+    model.len() <= 128 && model.starts_with(|c: char| c.is_ascii_alphanumeric()) && model.bytes().all(|b| b.is_ascii_alphanumeric() || b"._-:/[]@".contains(&b))
 }
 
 pub(super) fn valid_id(id: &str) -> bool {
@@ -318,6 +364,10 @@ pub(super) fn valid_id(id: &str) -> bool {
 
 struct Launch<'a> {
     media: media::Media,
+    /// Cursor's configuration, for the steps of one request.
+    cursor: Option<cursor::Home>,
+    /// The server of a local model, and its name there.
+    server: Option<(Server, String)>,
     request: &'a Request,
     scratch: &'a Scratch,
     binary: PathBuf,
@@ -425,8 +475,29 @@ fn command(launch: &Launch<'_>, resume: Option<&str>, images: bool) -> Result<Co
                 cmd.args(["--json-schema", &response_schema(request)]);
             }
         }
+        Provider::Cursor => launch.cursor.as_ref().ok_or("Missing Cursor configuration.")?.chat_args(&mut cmd, request.model.as_deref()),
+        Provider::Local => return Err("Local models have no CLI.".into()),
     }
     Ok(cmd)
+}
+
+/// The prompt for a provider without a flag for its tools or for the form of its reply.
+fn unaided(prompt: &str, request: &Request) -> String {
+    if request.structured() {
+        return format!(
+            "You have no tools of your own here. IsleCode runs one action for each reply. Reply with exactly one JSON object and no other text. It must match this JSON Schema:\n{}\n\n{prompt}",
+            response_schema(request)
+        );
+    }
+    format!("You have no tools here. Do not call any. Answer from the text of this message alone.\n\n{prompt}")
+}
+
+/// The JSON object of a reply that may stand in a code fence or between words.
+fn json_reply(reply: &str) -> &str {
+    match (reply.find('{'), reply.rfind('}')) {
+        (Some(start), Some(end)) if start < end => &reply[start..=end],
+        _ => reply,
+    }
 }
 
 fn response_schema(request: &Request) -> String {
@@ -460,35 +531,10 @@ struct Turn {
     usage: Usage,
 }
 
-fn turn(launch: &Launch<'_>, prompt: String, resume: Option<&str>, cancel: &AtomicBool, emit: &mut impl FnMut(Event)) -> Result<Turn, String> {
-    if prompt.len() > 1024 * 1024 {
-        return Err("Prompt exceeds 1 MiB. Start a new chat or shorten the selection.".into());
-    }
-    if cancel.load(Ordering::Relaxed) {
-        return Err("Stopped".into());
-    }
-    let request = launch.request;
-    let provider = request.provider;
-    let images = launch.media.include(request);
-    let prompt = if images && provider == Provider::Claude {
-        media::claude_stdin(&prompt, &request.images)
-    } else {
-        prompt
-    };
-    let mut child = Running(
-        command(launch, resume, images)?
-            .spawn()
-            .map_err(|e| format!("Could not start {provider:?}: {e}"))?,
-        false,
-    );
-    emit(Event::Round);
-    emit(Event::Status("Waiting for response…".into()));
-    if cancel.load(Ordering::Acquire) {
-        return Err("Stopped".into());
-    }
+/// Feeds the child and gives its lines. Neither pipe may block cancellation, including when a CLI stalls before consuming stdin.
+fn lines(child: &mut Running, prompt: String) -> Result<mpsc::Receiver<Result<String, &'static str>>, String> {
     let mut input = child.0.stdin.take().unwrap();
     let output = child.0.stdout.take().unwrap();
-    // Neither pipe may block cancellation, including when a CLI stalls before consuming stdin.
     let (tx, rx) = mpsc::sync_channel(8);
     let errors = tx.clone();
     thread::Builder::new()
@@ -518,7 +564,41 @@ fn turn(launch: &Launch<'_>, prompt: String, resume: Option<&str>, cancel: &Atom
             }
         })
         .map_err(|e| e.to_string())?;
+    Ok(rx)
+}
 
+fn turn(launch: &Launch<'_>, prompt: String, resume: Option<&str>, cancel: &AtomicBool, emit: &mut impl FnMut(Event)) -> Result<Turn, String> {
+    if prompt.len() > MAX_PROMPT {
+        return Err("Prompt exceeds 1 MiB. Start a new chat or shorten the selection.".into());
+    }
+    if cancel.load(Ordering::Relaxed) {
+        return Err("Stopped".into());
+    }
+    let request = launch.request;
+    let provider = request.provider;
+    if provider == Provider::Local {
+        return local::turn(launch, prompt, cancel, emit);
+    }
+    let images = launch.media.include(request);
+    let prompt = if images && provider == Provider::Claude {
+        media::claude_stdin(&prompt, &request.images)
+    } else if provider == Provider::Cursor {
+        unaided(&prompt, request)
+    } else {
+        prompt
+    };
+    let mut child = Running(
+        command(launch, resume, images)?
+            .spawn()
+            .map_err(|e| format!("Could not start {provider:?}: {e}"))?,
+        false,
+    );
+    emit(Event::Round);
+    emit(Event::Status("Waiting for response…".into()));
+    if cancel.load(Ordering::Acquire) {
+        return Err("Stopped".into());
+    }
+    let rx = lines(&mut child, prompt)?;
     let structured = request.structured();
     let mut turn = Turn {
         reply: String::new(),
@@ -529,7 +609,10 @@ fn turn(launch: &Launch<'_>, prompt: String, resume: Option<&str>, cancel: &Atom
     let mut bytes = 0;
     let mut thought = 0;
     let tick = Duration::from_millis(50);
-    let failed = || format!("{provider:?} request failed. Check the CLI version and sign-in status.");
+    let failed = || match provider {
+        Provider::Cursor => "Cursor request failed. Run cursor-agent login in a terminal, or check the CLI with Provider Status.".to_owned(),
+        _ => format!("{provider:?} request failed. Check the CLI version and sign-in status."),
+    };
     loop {
         if cancel.load(Ordering::Relaxed) {
             return Err("Stopped".into());
@@ -563,14 +646,17 @@ fn turn(launch: &Launch<'_>, prompt: String, resume: Option<&str>, cancel: &Atom
                     }
                     turn.session = Some(id.into());
                 }
-                if provider == Provider::Claude
+                if provider == Provider::Cursor {
+                    cursor::check_tool(&event)?;
+                }
+                if provider != Provider::Codex
                     && kind == "system"
                     && event["subtype"] == "init"
                     && let Some(model) = event["model"].as_str()
                 {
                     emit(Event::Model(model.to_owned()));
                 }
-                if (provider == Provider::Codex && kind == "turn.completed") || (provider == Provider::Claude && kind == "result" && event["is_error"] == false)
+                if (provider == Provider::Codex && kind == "turn.completed") || (provider != Provider::Codex && kind == "result" && event["is_error"] == false)
                 {
                     completed = true;
                     turn.usage = step::usage(provider, &event["usage"]);
@@ -579,6 +665,9 @@ fn turn(launch: &Launch<'_>, prompt: String, resume: Option<&str>, cancel: &Atom
                         if turn.reply.len() > MAX_REPLY {
                             return Err("Oversized tool response.".into());
                         }
+                    }
+                    if structured && provider == Provider::Cursor {
+                        turn.reply = json_reply(event["result"].as_str().unwrap_or_default()).to_owned();
                     }
                 }
                 if let Some(part) = step::thinking(provider, &event) {
@@ -600,7 +689,7 @@ fn turn(launch: &Launch<'_>, prompt: String, resume: Option<&str>, cancel: &Atom
                             emit(Event::Status("Receiving response…".into()));
                         }
                         // Codex sends whole messages, Claude Code parts of one.
-                        let gap = if first || provider == Provider::Claude { "" } else { "\n\n" };
+                        let gap = if first || provider != Provider::Codex { "" } else { "\n\n" };
                         emit(Event::Text(format!("{gap}{text}")));
                     } else if provider == Provider::Codex {
                         turn.reply = text.to_owned();
@@ -633,6 +722,9 @@ fn delta(provider: Provider, event: &Value, emitted: bool) -> Result<Option<&str
         (Provider::Codex, "item.completed") if event["item"]["type"] == "agent_message" => Ok(event["item"]["text"].as_str()),
         (Provider::Claude, "stream_event") if event["event"]["delta"]["type"] == "text_delta" => Ok(event["event"]["delta"]["text"].as_str()),
         (Provider::Claude, "result") if event["is_error"] == true => Err(()),
+        (Provider::Cursor, "assistant") => Ok(cursor::text(event)),
+        (Provider::Cursor, "result") if event["is_error"] == true => Err(()),
+        (Provider::Cursor, "result") if !emitted => Ok(event["result"].as_str()),
         // Claude repeats the full response after streaming, but some models only supply this final result.
         (Provider::Claude, "result") if !emitted => Ok(event["result"].as_str()),
         _ => Ok(None),
@@ -640,6 +732,7 @@ fn delta(provider: Provider, event: &Value, emitted: bool) -> Result<Option<&str
 }
 
 pub(super) fn run(mut request: Request, cancel: Arc<AtomicBool>, mut emit: impl FnMut(Event)) -> Result<Option<String>, String> {
+    request.prepare_unkept()?;
     request.prepare_shared()?;
     if request.resume.as_ref().is_some_and(|id| !request.persist || !valid_id(id)) {
         return Err("Invalid provider session ID.".into());
@@ -650,6 +743,14 @@ pub(super) fn run(mut request: Request, cancel: Arc<AtomicBool>, mut emit: impl 
         }
         emit(Event::Model(model.clone()));
     }
+    let server = match request.provider {
+        Provider::Local => {
+            let (server, model) = local::choose(&request.cli.servers, request.model.as_deref())?;
+            emit(Event::Model(model.clone()));
+            Some((server, model))
+        }
+        _ => None,
+    };
     if request.effort.as_deref().is_some_and(|effort| !valid_effort(effort)) {
         return Err("Invalid reasoning effort.".into());
     }
@@ -660,6 +761,8 @@ pub(super) fn run(mut request: Request, cancel: Arc<AtomicBool>, mut emit: impl 
     let scratch = Scratch::for_request(&mut request, &mut emit)?;
     let launch = Launch {
         media: media::Media::prepare(request.provider, &scratch, &request.images)?,
+        cursor: (request.provider == Provider::Cursor).then(|| cursor::Home::new(&scratch)).transpose()?,
+        server,
         request: &request,
         scratch: &scratch,
         binary,
@@ -776,6 +879,8 @@ mod tests {
             let binary = std::env::current_exe().unwrap();
             let launch = Launch {
                 media: Default::default(),
+                cursor: None,
+                server: None,
                 request: &request,
                 scratch: &stage,
                 modified: binary.metadata().unwrap().modified().unwrap(),

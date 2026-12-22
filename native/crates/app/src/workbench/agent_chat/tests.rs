@@ -150,6 +150,29 @@ fn switch_chat_keeps_drafts_and_renders_only_visible_turns(cx: &mut gpui::TestAp
     assert_eq!(wb.read_with(cx, |wb, _| wb.agent_chat.input().value.clone()), "codex draft");
 }
 
+#[gpui::test]
+fn cursor_and_local_servers_show_when_the_settings_name_them(cx: &mut gpui::TestAppContext) {
+    use super::super::islands::tests::{click, set, shown};
+    let folder = Folder::new("agent-providers");
+    let (wb, cx) = window(&folder, "islands", cx);
+    run(&wb, "islecode.agents.focus", cx);
+    let there = |id: &str, cx: &mut gpui::VisualTestContext| shown(cx, id).is_some();
+    assert!(there("agents-codex", cx) && !there("agents-cursor", cx) && !there("agents-local", cx));
+    set(&wb, CURSOR, serde_json::json!(true), cx);
+    set(&wb, LOCAL_SERVERS, serde_json::json!({ "Ollama": "http://localhost:11434" }), cx);
+    click("agents-local", cx);
+    assert_eq!(wb.read_with(cx, |wb, _| (wb.agent_chat.active().provider, wb.agent_efforts().len())), (Provider::Local, 0));
+    click("agents-cursor", cx);
+    set(&wb, CURSOR, serde_json::json!(false), cx);
+    assert!(there("agents-cursor", cx), "the open chat keeps its agent");
+    cx.simulate_input("question");
+    wb.update(cx, |wb, cx| {
+        wb.send_agent_message(cx);
+        assert!(wb.agent_chat.active().job.is_none());
+        assert!(wb.agent_chat.active().notice.as_deref().is_some_and(|notice| notice.contains("Turn on Cursor")));
+    });
+}
+
 fn history(wb: &Workbench) -> Vec<String> {
     assert!(wb.agent_chat.browser.open);
     wb.agent_history_matches().into_iter().map(|row| row.title).collect()
@@ -592,6 +615,7 @@ fn exercise_worktrees(cx: &mut gpui::TestAppContext, bundled: bool) {
                 for command in match provider {
                     Provider::Codex => ["chatgpt.addToThread", "chatgpt.addFileToThread"],
                     Provider::Claude => ["claude-vscode.insertAtMention", "claude-vscode.addToChat"],
+                    Provider::Cursor | Provider::Local => unreachable!("neither has an extension"),
                 } {
                     assert!(wb.extension_action_available(command), "missing extension contribution {command}");
                 }
