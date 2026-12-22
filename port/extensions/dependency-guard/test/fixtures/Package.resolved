@@ -1,0 +1,1 @@
+{"pins":[{"identity":"alamofire","location":"https://github.com/Alamofire/Alamofire.git","state":{"version":"5.9.1","revision":"a"}},{"identity":"moving","location":"https://github.com/acme/moving","state":{"branch":"main","revision":"b"}}],"version":2}
