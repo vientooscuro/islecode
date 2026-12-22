@@ -1,0 +1,342 @@
+//! The menu of the models, under its button: what each one is for, and how long it thinks.
+use super::actions::{BAR, Pick};
+use super::agent_runtime::{Generation, Model, model_name};
+use super::*;
+use crate::quick_input::{Entry, Item, Kind, Look, Popover, QuickInput};
+use gpui::{Div, FontWeight, Role};
+
+/// The levels every model takes, until the catalog tells more.
+const COMMON: [&str; 3] = ["low", "medium", "high"];
+const DEFAULT: i64 = 0;
+const EXACT: i64 = 1;
+/// The handle of the first model of the catalog.
+const FIRST: i64 = 2;
+
+pub(super) fn effort_name(effort: &str) -> String {
+    match effort {
+        "xhigh" => "X-High".into(),
+        other => {
+            let mut letters = other.chars();
+            letters.next().map(|first| first.to_ascii_uppercase().to_string() + letters.as_str()).unwrap_or_default()
+        }
+    }
+}
+
+/// The rows of the menu. What a provider calls old needs no second line: its section says it.
+fn entries(models: &[Model], provider: Provider, chosen: Option<&str>) -> Vec<Entry> {
+    let mut entries = vec![Entry::Item(Item {
+        handle: DEFAULT,
+        label: "CLI Default".into(),
+        detail: Some(format!("{} chooses the model", provider_name(provider))),
+        picked: chosen.is_none(),
+        ..Default::default()
+    })];
+    let mut generation = None;
+    for (index, model) in models.iter().enumerate() {
+        if generation.replace(model.generation) != Some(model.generation) {
+            entries.push(Entry::Separator(Some(
+                match model.generation {
+                    Generation::Latest => "Latest",
+                    Generation::Previous => "Previous Generation",
+                    Generation::Legacy => "Legacy",
+                }
+                .into(),
+            )));
+        }
+        let latest = model.generation == Generation::Latest;
+        let described = Some(model.description.clone()).filter(|text| !text.is_empty());
+        entries.push(Entry::Item(Item {
+            handle: FIRST + index as i64,
+            label: model.name.clone(),
+            detail: described.clone().filter(|_| latest),
+            tooltip: Some(match described.filter(|_| !latest) {
+                Some(text) => format!("{}\n{text}", model.id),
+                None => model.id.clone(),
+            }),
+            picked: chosen == Some(model.id.as_str()),
+            ..Default::default()
+        }));
+    }
+    entries.push(Entry::Separator(Some(if models.iter().any(|model| Some(model.id.as_str()) == chosen) || chosen.is_none() { "" } else { "Entered by You" }.into())));
+    if let Some(id) = chosen.filter(|id| !models.iter().any(|model| model.id == *id)) {
+        entries.push(Entry::Item(Item {
+            handle: -1,
+            label: model_name(id),
+            detail: Some(id.to_owned()).filter(|id| *id != model_name(id)),
+            picked: true,
+            ..Default::default()
+        }));
+    }
+    entries.push(Entry::Item(Item {
+        handle: EXACT,
+        label: "Enter Model ID...".into(),
+        icon: Some("edit".into()),
+        always_show: true,
+        ..Default::default()
+    }));
+    entries
+}
+
+impl Workbench {
+    fn agent_models(&self, provider: Provider) -> &[Model] {
+        self.agent_chat.models[provider as usize].as_ref().map_or(&[], |(_, models)| models)
+    }
+
+    /// The name of the chat's model, by the catalog where it is loaded.
+    pub(super) fn agent_model_label(&self, session: &Session) -> String {
+        let Some(id) = &session.model else { return "Default Model".into() };
+        let known = self.agent_models(session.provider).iter().find(|model| model.id == *id);
+        known.map_or_else(|| model_name(id), |model| model.name.clone())
+    }
+
+    /// The levels the chat's model takes. For a model the CLI chooses, those that all of them take.
+    pub(super) fn agent_efforts(&self) -> Vec<String> {
+        let session = self.agent_chat.active();
+        let models = self.agent_models(session.provider);
+        let common = || COMMON.map(str::to_owned).to_vec();
+        match &session.model {
+            Some(id) => models.iter().find(|model| model.id == *id).map_or_else(common, |model| model.efforts.clone()),
+            None => {
+                let Some((first, rest)) = models.split_first() else { return common() };
+                let shared = first.efforts.iter().filter(|effort| rest.iter().all(|model| model.efforts.contains(effort)));
+                shared.cloned().collect()
+            }
+        }
+    }
+
+    pub(super) fn pick_agent_model(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let session = self.agent_chat.active();
+        if !session.available() {
+            return;
+        }
+        let provider = session.provider;
+        let origin = session.generation.clone();
+        let cli = self.agent_cli(cx);
+        if !self.agent_chat.models[provider as usize].as_ref().is_some_and(|(source, _)| *source == cli) {
+            self.agent_chat.models[provider as usize] = None;
+        }
+        let loaded = self.agent_chat.models[provider as usize].is_some();
+        let mut input = QuickInput::new(0, Kind::QuickPick);
+        input.placeholder = Some("Search models".into());
+        input.match_on_detail = true;
+        input.busy = !loaded;
+        input.popover = Some(Popover {
+            look: Look::Models,
+            anchor: Some((BAR, "agents-model")),
+        });
+        input.set_items(entries(self.agent_models(provider), provider, self.agent_chat.active().model.as_deref()));
+        let picked = self.choose(input, window, cx);
+        let id = self.quick_inputs.current().map(|input| input.id);
+        // The menu is there at once, and the catalog fills it.
+        if !loaded {
+            let (origin, source) = (origin.clone(), cli.clone());
+            let models = cx.background_spawn(async move { agent_runtime::models(provider, source) });
+            cx.spawn_in(window, async move |wb, cx| {
+                let models = models.await;
+                let _ = wb.update_in(cx, |wb, window, cx| {
+                    if !Arc::ptr_eq(&origin, &wb.agent_chat.active().generation) || cli != wb.agent_cli(cx) {
+                        return;
+                    }
+                    match models {
+                        Ok(models) => wb.agent_chat.models[provider as usize] = Some((cli, models)),
+                        Err(error) => wb.agent_chat.active_mut().notice = Some(error),
+                    }
+                    let chosen = wb.agent_chat.active().model.clone();
+                    let items = entries(wb.agent_models(provider), provider, chosen.as_deref());
+                    if let Some(input) = wb.quick_inputs.current_mut().filter(|input| Some(input.id) == id) {
+                        // The active row stays, so Enter never takes one that just came.
+                        let active = input.active_handles();
+                        input.busy = false;
+                        input.set_items(items);
+                        if !active.is_empty() {
+                            input.set_active_items(&active);
+                        }
+                        wb.flush_quick_input_events(window, cx);
+                    }
+                    cx.notify();
+                });
+            })
+            .detach();
+        }
+        cx.spawn_in(window, async move |wb, cx| {
+            let Some(handle) = picked.await.ok().and_then(Result::ok).and_then(|value| value.as_i64()) else { return };
+            let _ = wb.update_in(cx, |wb, window, cx| {
+                if !Self::owns_window_focus(window, cx) || !Arc::ptr_eq(&origin, &wb.agent_chat.active().generation) {
+                    return;
+                }
+                match handle {
+                    DEFAULT => wb.change_agent_model(None),
+                    EXACT => wb.agent_ask("Model ID", "", window, cx, |wb, value, _, _| wb.change_agent_model(Some(value))),
+                    handle => {
+                        let model = usize::try_from(handle - FIRST).ok().and_then(|index| wb.agent_models(provider).get(index));
+                        if let Some(id) = model.map(|model| model.id.clone()) {
+                            wb.change_agent_model(Some(id));
+                        }
+                    }
+                }
+                cx.notify();
+            });
+        })
+        .detach();
+    }
+
+    pub(super) fn change_agent_model(&mut self, model: Option<String>) {
+        let session = self.agent_chat.active_mut();
+        if !session.available() {
+            return;
+        }
+        if model.as_ref().is_some_and(|m| !agent_runtime::valid_model(m)) {
+            session.notice = Some("Invalid model ID.".into());
+            return;
+        }
+        if session.model != model {
+            session.model = model;
+            if session.shared.is_none() {
+                session.remote = None;
+            }
+            session.notice = None;
+            // Another model may not know the level.
+            let efforts = self.agent_efforts();
+            let session = self.agent_chat.active_mut();
+            session.effort.take_if(|effort| !efforts.contains(effort));
+            self.store_agent_sessions();
+        }
+    }
+
+    fn change_agent_effort(&mut self, effort: Option<String>, cx: &mut Context<Self>) {
+        let session = self.agent_chat.active_mut();
+        if session.available() && session.effort != effort {
+            session.effort = effort;
+            self.store_agent_sessions();
+        }
+        cx.notify();
+    }
+
+    /// The levels as a list of their own, for the keyboard.
+    pub(super) fn pick_agent_effort(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let session = self.agent_chat.active();
+        if !session.available() {
+            return;
+        }
+        let chosen = session.effort.clone();
+        let mut rows = vec![("Default".to_owned(), "The model's own level".to_owned(), (None, chosen.is_none()))];
+        rows.extend(self.agent_efforts().into_iter().map(|effort| {
+            let picked = chosen.as_ref() == Some(&effort);
+            (effort_name(&effort), String::new(), (Some(effort), picked))
+        }));
+        let pick = Pick {
+            title: "Reasoning Effort".into(),
+            placeholder: "Select a reasoning effort",
+            loading: false,
+            decorate: |(_, picked): &(Option<String>, bool), item| item.picked = *picked,
+            section: |_| None,
+            anchor: Some((BAR, "agents-model")),
+            question: true,
+        };
+        self.agent_pick_with(pick, rows, std::future::ready(Vec::new()), window, cx, |wb, (effort, _), _, cx| wb.change_agent_effort(effort, cx));
+    }
+
+    /// The reasoning effort at the foot of the menu. A press keeps the menu open, so a model can follow.
+    pub(in crate::workbench) fn agent_effort_bar(&self, cx: &mut Context<Self>) -> Div {
+        let session = self.agent_chat.active();
+        let foreground = self.foreground_or("quickInput.foreground");
+        let muted = self.foreground_or("descriptionForeground");
+        let surface = self.color("quickInput.background");
+        let line = crate::theme::color_mix(foreground, 0.13, surface);
+        let levels = std::iter::once(None).chain(self.agent_efforts().into_iter().map(Some));
+        let segments = levels.enumerate().map(|(index, effort)| {
+            let selected = session.effort == effort;
+            let label = effort.as_deref().map_or_else(|| "Auto".into(), effort_name);
+            let (on, ink) = (self.color("quickInputList.focusBackground"), self.foreground_or("quickInputList.focusForeground"));
+            div()
+                .id(("agents-effort", index))
+                .debug_selector(move || format!("agents-effort-{index}"))
+                .role(Role::RadioButton)
+                .aria_label(label.clone())
+                .aria_selected(selected)
+                .flex_1()
+                .min_w_0()
+                .h(px(24.))
+                .flex()
+                .items_center()
+                .justify_center()
+                .rounded(px(7.))
+                .cursor_pointer()
+                .text_size(px(12.))
+                .line_height(px(16.))
+                .text_color(if selected { ink } else { muted })
+                .map(|segment| if selected { segment.bg(on).font_weight(FontWeight::MEDIUM) } else { segment.hover(move |segment| segment.text_color(foreground)) })
+                .child(div().truncate().child(label))
+                .on_mouse_down(gpui::MouseButton::Left, |_, window, _| window.prevent_default())
+                .on_click(cx.listener(move |wb, _, _, cx| {
+                    wb.change_agent_effort(effort.clone(), cx);
+                    wb.redraw_quick_input(cx);
+                }))
+        });
+        div()
+            .flex_none()
+            .h(px(super::super::popover::EFFORT_HEIGHT))
+            .mt(px(6.))
+            .px(px(8.))
+            .pt(px(7.))
+            .border_t_1()
+            .border_color(line)
+            .flex()
+            .flex_col()
+            .gap(px(5.))
+            .child(div().px(px(8.)).text_size(px(11.)).line_height(px(14.)).font_weight(FontWeight::SEMIBOLD).text_color(muted).child("Reasoning Effort"))
+            .child(
+                div()
+                    .id("agents-efforts")
+                    .role(Role::RadioGroup)
+                    .aria_label("Reasoning Effort")
+                    .flex()
+                    .p(px(2.))
+                    .gap(px(1.))
+                    .rounded(px(9.))
+                    .bg(crate::theme::color_mix(foreground, 0.07, surface))
+                    .children(segments),
+            )
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn model(id: &str, generation: Generation) -> Model {
+        Model {
+            id: id.into(),
+            name: id.to_uppercase(),
+            description: format!("About {id}"),
+            generation,
+            efforts: vec!["low".into()],
+        }
+    }
+
+    #[test]
+    fn the_menu_has_a_section_for_each_generation_and_marks_the_choice() {
+        let models = [model("a", Generation::Latest), model("b", Generation::Legacy)];
+        let shown = |chosen| {
+            entries(&models, Provider::Codex, chosen)
+                .into_iter()
+                .map(|entry| match entry {
+                    Entry::Item(item) => format!("{}{}{}", if item.picked { "*" } else { "" }, item.label, item.detail.map(|text| format!(" ({text})")).unwrap_or_default()),
+                    Entry::Separator(label) => format!("-- {}", label.unwrap_or_default()),
+                    Entry::Header(_) => unreachable!(),
+                })
+                .collect::<Vec<_>>()
+        };
+        assert_eq!(
+            shown(Some("b")),
+            ["CLI Default (Codex chooses the model)", "-- Latest", "A (About a)", "-- Legacy", "*B", "-- ", "Enter Model ID..."]
+        );
+        assert_eq!(shown(Some("own/model"))[5..], ["-- Entered by You", "*own/model", "Enter Model ID..."]);
+        assert!(shown(None)[0].starts_with('*'));
+    }
+
+    #[test]
+    fn efforts_read_as_words() {
+        assert_eq!(["low", "xhigh", "max"].map(effort_name), ["Low", "X-High", "Max"]);
+    }
+}

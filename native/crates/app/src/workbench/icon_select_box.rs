@@ -441,7 +441,7 @@ impl Workbench {
     /// The "Search icons" input with its 10px gap to the icons.
     pub(super) fn icon_select_search(&self, window: &Window, cx: &mut Context<Self>) -> impl IntoElement + use<> {
         let search_focused = self.icon_select.search_focus.as_ref().is_some_and(|focus| focus.is_focused(window));
-        let input_border = if search_focused { self.color("focusBorder") } else { self.theme.color("input.border").unwrap_or_default() };
+        let input_border = self.field_border(search_focused, None, self.theme.color("input.border").unwrap_or_default());
         // A bare `.monaco-inputbox`: 4px padding around a 15px normal line and its 1px border, with 4px corners.
         let search = div()
             .id("icon-select-search")
@@ -455,7 +455,7 @@ impl Workbench {
             .px(px(6.))
             .border_1()
             .border_color(input_border)
-            .bg(self.color("input.background"))
+            .bg(self.field_fill(search_focused))
             .child(self.input_text(InputId::IconSelectSearch, InputLook { password: false, placeholder: Some(crate::nls::localize_key(Some("vs/base/browser/ui/icons/iconSelectBox#iconSelect.placeholder"), "Search icons").into_owned()), focused: search_focused }, cx));
         div().pb(px(10.)).child(search)
     }

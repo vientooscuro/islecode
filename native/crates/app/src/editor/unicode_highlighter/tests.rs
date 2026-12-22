@@ -111,3 +111,19 @@ fn look_alike_words_among_plainly_cyrillic_ones_are_text() {
 fn a_language_tag_names_its_table() {
     assert_eq!(["ru-RU", "zh-Hant-TW", "zh-CN", "pt-PT", "en"].map(table_locale), ["ru", "zh-hant", "zh-hans", "pt-BR", "en"]);
 }
+
+#[test]
+fn a_moved_mark_is_still_cyrillic_prose() {
+    let text = "// (Прошел), его";
+    let document = crate::editor::TextDocument::untitled(std::path::Path::new("Untitled-1"), text, None, &crate::languages::Languages::new(&[]), &crate::default_settings().lock().unwrap());
+    let mut group = crate::editor::EditorGroup::default();
+    group.open(document, false);
+    let editor = group.active_mut().unwrap();
+    let found = compute_unicode_highlights(&[text.to_owned()], 0, &options());
+    let prose = |highlights: &UnicodeHighlights| highlights.ranges.iter().map(|(start, _)| (start.column, highlights.is_cyrillic_prose(*start))).collect::<Vec<_>>();
+    assert_eq!(prose(&found), [(13, true), (14, true), (15, true)]);
+    let version = editor.text_model().version_id;
+    editor.move_to(Position::new(0, 0), false);
+    editor.type_text("x").unwrap();
+    assert_eq!(prose(&found.moved(&editor.text_model(), version).unwrap()), [(14, true), (15, true), (16, true)]);
+}

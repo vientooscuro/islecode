@@ -316,7 +316,7 @@ impl Workbench {
     fn color_field(&self, slot: ColorSlot, color: Option<Rgba>, cx: &mut Context<Self>) -> AnyElement {
         let color = self.drafted_color(slot).or(color);
         let open = matches!(&self.settings_editor.popup, Some(Popup::Color { slot: shown, .. }) if *shown == slot);
-        let border = if open { self.color("focusBorder") } else { self.theme.color("settings.textInputBorder").unwrap_or_else(|| self.settings_divider()) };
+        let border = self.field_border(open, None, self.theme.color("settings.textInputBorder").unwrap_or_else(|| self.settings_divider()));
         let (id, position) = match slot {
             ColorSlot::Token(id) | ColorSlot::Key(id) => (id, 0),
             ColorSlot::Spectrum(position) => ("spectrum", position),
@@ -333,7 +333,7 @@ impl Workbench {
             .rounded(px(self.ui_radius(4.)))
             .border_1()
             .border_color(border)
-            .bg(self.color("settings.textInputBackground"))
+            .bg(self.field_fill_or(open, self.color("settings.textInputBackground")))
             .cursor_pointer()
             .child(div().size(px(16.)).flex_none().rounded(px(3.)).border_1().border_color(self.settings_divider()).when_some(color, |swatch, color| swatch.bg(color)))
             .child(match color {

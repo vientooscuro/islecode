@@ -500,7 +500,7 @@ impl Workbench {
                 let request = view.load();
                 let path = tab.path();
                 // Someone who types in a search, a chat or a terminal keeps the keyboard.
-                let focus = !startup || window.focused(cx).is_none() || wb.editor_focus.is_focused(window) || wb.welcome_focused(window);
+                let focus = !startup || window.focused(cx).is_none() || wb.editor_focus.is_focused(window) || wb.welcome_page_focused(window);
                 wb.leave_locked_group(SCHEME, &path);
                 let document = TextDocument::from_text(SCHEME, &path, "", "utf8".into(), None, &wb.languages, &wb.settings.lock().unwrap());
                 wb.editors.open(document, false);

@@ -2,7 +2,7 @@
 // extensions with every package they resolve, transitively. Shared by port/tools/privacy/telemetry-source-check and the
 // app packaging (port/tools/macos/package-app), so the check covers exactly what ships.
 import { cpSync, existsSync, readdirSync, readFileSync, realpathSync, statSync } from 'node:fs';
-import { dirname, join } from 'node:path';
+import { basename, dirname, join } from 'node:path';
 import { vscodeSrc } from '../lib/vscode-src.ts';
 
 // Read the built-in exclusions from the scanner so development and packaged builds cannot drift.
@@ -105,6 +105,56 @@ export function copySharedEditorFiles(extensions: string, target: string) {
  * fetched for `target` (VS Code's target platform name, darwin-arm64) into native/target.
  */
 export function portBuiltins(target: string): string[] {
+	return [...ownBuiltins(undefined, undefined, target), ...fetchedBuiltins(target)];
+}
+
+export function ownBuiltins(packagedProduct?: string, extensionsDir = join(vscodeSrc, 'extensions'), target: string = process.platform): string[] {
+	const root = join(import.meta.dir, '../../..');
+	const own = shippedBuiltins(join(root, 'port/extensions'), target);
+	const product = packagedProduct ?? join(root, 'port/product.json');
+	const rules = JSON.parse(readFileSync(product, 'utf8')).extensionDistribution ?? {};
+	if (!Object.keys(rules).length) return own;
+	const existing = [...own, ...shippedBuiltins(extensionsDir, target)];
+	// buildProduct merges upstream builtInExtensions and portBuiltInExtensions into the same file.
+	const fetched = fetchedBuiltinNames(packagedProduct ?? join(vscodeSrc, 'product.json'), product, target);
+	return [...own, ...distributionBuiltins(join(root, 'extensions'), rules, existing, fetched)];
+}
+
+/** Whether an extension's packages are links into the VS Code tree's store (port/tools/build/build-exthost); one with a lock file has its own. */
+export function linksPackages(extension: string): boolean {
+	const { dependencies } = JSON.parse(readFileSync(join(extension, 'package.json'), 'utf8'));
+	return Object.keys(dependencies ?? {}).length > 0 && !existsSync(join(extension, 'package-lock.json'));
+}
+
+type Distribution = Record<string, Record<string, { mode?: string; folder?: string }>>;
+
+// Like upstream build/lib/builtInExtensions.ts, the product alone selects built-ins.
+// These come from reviewed local sources, independently of any enabled store.
+export function distributionBuiltins(root: string, rules: Distribution, existing: string[], fetched: string[]): string[] {
+	const identity = (dir: string) => {
+		const manifest = JSON.parse(readFileSync(join(dir, 'package.json'), 'utf8'));
+		return `${manifest.publisher}.${manifest.name}`.toLowerCase();
+	};
+	const ids = new Set([...existing.map(identity), ...fetched.map(id => id.toLowerCase())]);
+	const folders = new Set([...skippedBuiltins, ...existing.map(dir => basename(dir)), ...fetched].map(name => name.toLowerCase()));
+	const selected: string[] = [];
+	for (const entries of Object.values(rules)) {
+		for (const [id, { mode = 'optional', folder }] of Object.entries(entries)) {
+			if (!/^[a-z0-9][a-z0-9-]*\.[a-z0-9][a-z0-9-]*$/.test(id)) throw new Error(`Invalid distribution id: ${id}`);
+			if (mode === 'optional' || mode === 'recommended') continue;
+			if (mode !== 'builtin' || !folder || !/^[a-zA-Z0-9][a-zA-Z0-9._-]*$/.test(folder)) throw new Error(`Invalid distribution for ${id}`);
+			const dir = join(root, folder);
+			if (identity(dir) !== id) throw new Error(`Expected ${id} in ${dir}`);
+			if (ids.has(id) || folders.has(folder.toLowerCase())) throw new Error(`Duplicate or reserved built-in: ${id} in ${dir}`);
+			ids.add(id);
+			folders.add(folder.toLowerCase());
+			selected.push(dir);
+		}
+	}
+	return selected;
+}
+
+export function fetchedBuiltins(target: string): string[] {
 	const root = join(import.meta.dir, '../../..');
 	const fetched = join(root, `native/target/builtInExtensions-${target}`);
 	// Through bash: Windows runs no script by its shebang.
@@ -113,7 +163,7 @@ export function portBuiltins(target: string): string[] {
 		throw new Error(`port/tools/build/fetch-builtin-extensions exited ${fetch.exitCode}`);
 	}
 	const names = fetchedBuiltinNames(join(vscodeSrc, 'product.json'), join(root, 'port/product.json'), target);
-	return [...shippedBuiltins(join(root, 'port/extensions'), target), ...names.map(name => join(fetched, name))];
+	return names.map(name => join(fetched, name));
 }
 
 /** Package folders (real paths) each built-in extension and each of its packageDirs resolves through its dependencies, the inert ones left out. */

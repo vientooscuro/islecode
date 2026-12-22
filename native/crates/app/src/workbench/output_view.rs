@@ -225,7 +225,7 @@ impl Workbench {
             id: SHOW_QUIETLY_STATUS_ID.into(),
             name: crate::nls::localize_key(Some("vs/workbench/api/browser/mainThreadOutputService#status.showOutput"), "Show Output").into_owned(),
             text: "$(output)".into(),
-            tooltip: Some(crate::nls::localize_args("vs/workbench/api/browser/mainThreadOutputService#status.showOutputTooltip", "Show {0} Output Channel", &[label])),
+            tooltip: Some(serde_json::Value::String(crate::nls::localize_args("vs/workbench/api/browser/mainThreadOutputService#status.showOutputTooltip", "Show {0} Output Channel", &[label]))),
             command: Some(json!(format!("workbench.action.output.show.{id}"))),
             color: None,
             background_color: None,
@@ -394,8 +394,8 @@ impl Workbench {
             .cursor_pointer()
             .text_size(px(11.))
             .whitespace_nowrap()
-            .bg(self.color("dropdown.background"))
-            .border_color(self.color("dropdown.border"))
+            .bg(self.field_fill_or(false, self.color("dropdown.background")))
+            .border_color(self.field_border(false, None, self.color("dropdown.border")))
             .text_color(foreground)
             .child(label)
             .child(self.icon("chevron-down", 16., 16., foreground).absolute().right(px(4.)))

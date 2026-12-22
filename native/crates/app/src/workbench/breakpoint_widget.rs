@@ -590,8 +590,8 @@ impl Workbench {
             .gap(px(4.))
             .rounded(px(4.))
             .border_1()
-            .border_color(self.color("dropdown.border"))
-            .bg(self.color("dropdown.background"))
+            .border_color(self.field_border(false, None, self.color("dropdown.border")))
+            .bg(self.field_fill_or(false, self.color("dropdown.background")))
             .text_color(self.color("dropdown.foreground"))
             .cursor_pointer()
             .child(label)
@@ -637,7 +637,8 @@ impl Workbench {
             .mr(px(20.))
             .px(px(4.))
             .flex()
-            .bg(self.color("input.background"))
+            .bg(self.field_fill(focused))
+            .when(self.quiet_fields(), |field| field.rounded(px(6.)))
             .on_key_down(cx.listener(|workbench, event: &KeyDownEvent, window, cx| match event.keystroke.key.as_str() {
                 "enter" => workbench.accept_breakpoint_widget(window, cx),
                 "escape" => workbench.close_breakpoint_widget(window, cx),
@@ -661,8 +662,8 @@ impl Workbench {
             .justify_between()
             .rounded(px(4.))
             .border_1()
-            .border_color(self.color("dropdown.border"))
-            .bg(self.color("dropdown.background"))
+            .border_color(self.field_border(false, None, self.color("dropdown.border")))
+            .bg(self.field_fill_or(false, self.color("dropdown.background")))
             .text_color(self.color("dropdown.foreground"))
             .cursor_pointer()
             .child(div().truncate().child(selected))
