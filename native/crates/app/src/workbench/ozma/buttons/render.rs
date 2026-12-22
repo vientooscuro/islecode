@@ -189,15 +189,11 @@ impl Workbench {
                 .px(px(8.)).py(px(4.)).text_color(p.muted).into_any_element();
         }
         let tip = model.user_label(&button.raw["tooltip"]).or_else(|| (compact || caption.is_empty()).then_some(title));
-        let face = self.ozma_button_box(id.into(), title.to_owned().into(), primary)
+        let face = self.ozma_tinted_box(id.into(), title.to_owned().into(), primary, tint)
             .flex()
             .max_w_full()
             .when(compact, |el| el.max_w(px(BUTTON_WIDTH)))
             .when(matches!(button.source, Source::Cell(..)), |el| el.px(px(self.button_padding(8., 28.))))
-            .when_some(tint, |el, tint| {
-                el.border_1().border_color(tint.edge.unwrap_or(p.control)).bg(tint.fill.unwrap_or(p.surface)).map(|el| tint.text(el))
-                    .hover(move |el| el.bg(tint.hover.unwrap_or(p.selected)))
-            })
             .child(body)
             .when_some(tip, |el, tip| {
                 el.relative().child(self.hover_target("ozma-button-tip", HoverContent::Text(tip.to_owned()), HoverOptions::mouse()))

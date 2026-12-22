@@ -267,6 +267,10 @@ impl Workbench {
     }
 
     pub(super) fn ozma_button_box(&self, id: SharedString, label: SharedString, primary: bool) -> gpui::Stateful<Div> {
+        self.ozma_tinted_box(id, label, primary, None)
+    }
+
+    pub(super) fn ozma_tinted_box(&self, id: SharedString, label: SharedString, primary: bool, tint: Option<super::colors::Tint>) -> gpui::Stateful<Div> {
         let p = self.ozma_palette();
         let selector = id.clone();
         let add = matches!(id.as_ref(), "ozma-new" | "ozma-add-bottom") || id.ends_with("-create-link");
@@ -299,7 +303,10 @@ impl Workbench {
             .text_color(if primary { p.on_accent } else { p.text })
             .when(primary, |el| el.bg(p.accent))
             .when(native, |el| el.focus_visible(move |d| d.border_1().border_color(p.focus)))
-            .hover(|el| el.bg(if primary { crate::theme::color_mix(p.accent, 0.9, p.text) } else { p.selected }))
+            .when_some(tint, |el, tint| {
+                el.border_1().border_color(tint.edge.unwrap_or(p.control)).bg(tint.fill.unwrap_or(p.surface)).map(|el| tint.text(el))
+            })
+            .hover(|el| el.bg(if primary { crate::theme::color_mix(p.accent, 0.9, p.text) } else { tint.and_then(|t| t.hover).unwrap_or(p.selected) }))
     }
 
     pub(super) fn ozma_selected_actions(&self, view: &View, model: &Model, cx: &mut Context<Self>) -> Div {

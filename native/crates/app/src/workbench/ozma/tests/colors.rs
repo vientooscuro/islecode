@@ -308,3 +308,19 @@ fn a_confirmation_draws_its_button_variants(cx: &mut gpui::TestAppContext) {
         assert_eq!(tints[1], None);
     });
 }
+
+#[gpui::test]
+fn buttons_with_variants_are_drawn_in_their_colors(cx: &mut gpui::TestAppContext) {
+    let (wb, cx) = fixture(cx);
+    let mut page = table(1);
+    page["result"]["attributes"]["buttons"] = json!([
+        {"name":"Archive","variant":"danger","display":"desktop","action":{"schema":"crm","name":"archive"}},
+        {"name":"Export","variant":{"background":"#FFE3AD"},"display":"desktop","action":{"schema":"crm","name":"export"}}
+    ]);
+    let _pending = open(&wb, cx, page);
+    themed(&wb, cx);
+    // GPUI asserts that an element has one hover style.
+    wb.update(cx, |_, cx| cx.notify());
+    cx.run_until_parked();
+    wb.read_with(cx, |wb, _| assert!(wb.ozma.colors.count() >= 2, "both variants were resolved while drawing"));
+}
