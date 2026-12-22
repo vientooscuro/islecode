@@ -32,6 +32,8 @@ function createReader() {
 	function prune(object) {
 		object.symbols.sort((a, b) => b.size - a.size);
 		object.symbols.length = Math.min(object.symbols.length, KEEP);
+		// From here on only a larger symbol can still get in.
+		if (object.symbols.length === KEEP) object.floor = object.symbols[KEEP - 1].size;
 	}
 
 	/** The section of an address. The symbols are in address order, so it is nearly always the last one. */
@@ -60,8 +62,9 @@ function createReader() {
 			return;
 		}
 		object.count++;
+		if (size <= object.floor) return;
 		object.symbols.push({ name: match[4], size });
-		if (object.symbols.length >= KEEP * 8) prune(object);
+		if (object.symbols.length >= KEEP * 2) prune(object);
 	}
 
 	function line(text) {
@@ -75,7 +78,7 @@ function createReader() {
 		if (part === 'Symbols') return symbol(text);
 		if (part === 'Object files') {
 			const match = /^\[\s*(\d+)\] (.+)$/.exec(text);
-			if (match) objects[Number(match[1])] = { file: match[2], size: 0, literals: 0, count: 0, symbols: [] };
+			if (match) objects[Number(match[1])] = { file: match[2], size: 0, literals: 0, count: 0, floor: 0, symbols: [] };
 		} else if (part === 'Sections') {
 			const match = /^0x([0-9A-Fa-f]+)\t0x([0-9A-Fa-f]+)\t(\S+)\t(\S+)/.exec(text);
 			if (!match) return;

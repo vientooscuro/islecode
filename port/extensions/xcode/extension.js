@@ -161,6 +161,7 @@ function registerProject(env) {
 		...require('./reports').register(env),
 		...require('./diagnostics-commands').register(env),
 		...require('./distribution').register(env),
+		...require('./size').register(env),
 		...require('./tree').register(env),
 		...require('./files').register(env),
 		...require('./model-events').register(env),
