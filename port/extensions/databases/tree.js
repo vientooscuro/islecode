@@ -114,4 +114,4 @@ function create(vscode, host) {
 	};
 }
 
-module.exports = { create, hasColumns };
+module.exports = { create, hasColumns, labels };

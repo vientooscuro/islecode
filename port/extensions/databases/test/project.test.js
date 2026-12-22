@@ -56,7 +56,7 @@ const vaultOn = secrets => vaultOf({ get: async key => secrets.get(key), store: 
 function host(t, dir, { fake = false, input = () => 'secret', secrets = new Map(), answer = () => undefined, memento = new Map(), used = true } = {}) {
 	// The person connected these before, unless the test is about the first time.
 	if (used) memento.set('approvedConnections', connectionsOf(dir).map(profile => addressOf(profile))).set('passwordScope', 'here');
-	const commands = new Map(), panels = [], prompts = [], questions = [], errors = [], offered = [], shown = [], documents = [];
+	const commands = new Map(), panels = [], prompts = [], questions = [], errors = [], offered = [], shown = [], documents = [], tickets = new Map();
 	let provider;
 	FakeWorker.all = [];
 	class Emitter { listeners = []; event = listener => { this.listeners.push(listener); }; fire(value) { this.listeners.forEach(listener => listener(value)); } }
@@ -90,6 +90,7 @@ function host(t, dir, { fake = false, input = () => 'secret', secrets = new Map(
 			async executeCommand(name, value) {
 				if (name === '_isle.databases.workspaceTrusted') return true;
 				if (name === '_isle.agents.projectSources') offered.push(plain(value.sources));
+				if (name === '_isle.agents.takeChange') { const change = tickets.get(value); tickets.delete(value); return change ?? null; }
 			},
 		},
 	};
@@ -106,7 +107,7 @@ function host(t, dir, { fake = false, input = () => 'secret', secrets = new Map(
 	t.after(() => context.subscriptions.forEach(item => item?.dispose?.()));
 	const label = node => provider.getTreeItem(node).label;
 	return {
-		vscode, panels, prompts, questions, errors, offered, secrets, shown, documents, memento,
+		vscode, tickets, panels, prompts, questions, errors, offered, secrets, shown, documents, memento,
 		workers: () => FakeWorker.all,
 		run: (name, ...args) => commands.get(name)(...args),
 		agent: async request => plain(await commands.get('_isle.databases.agent')(request)),
@@ -145,7 +146,7 @@ test('a project connects on its own with a remembered password, and waits for a 
 	const dir = folder(t, [server()]);
 	const secrets = new Map();
 	const memento = new Map();
-	const first = host(t, dir, { fake: true, secrets, memento, used: false });
+	const first = host(t, dir, { fake: true, secrets, memento, used: false, answer: () => 'Connect' });
 	await settle();
 	assert.deepEqual([first.workers().length, first.prompts.length], [0, 0]);
 	const [offline] = await first.rows();
@@ -153,6 +154,7 @@ test('a project connects on its own with a remembered password, and waits for a 
 	assert.match(first.row(offline).description, /db\.internal/, 'the first click sees where it leads');
 	const connecting = first.run('rscode.databases.connect', offline);
 	await settle();
+	assert.match(first.questions[0].detail, /db\.internal:5432\/crm\nUser: reporter/);
 	assert.equal(first.row((await first.rows())[0]).description, 'Connecting…');
 	first.workers()[0].emit('message', { items: [] });
 	await connecting;
@@ -311,12 +313,20 @@ test('a project from somebody else opens nothing on its own', async t => {
 	await vaultOn(secrets).keep(server(), 'secret');
 	const dir = folder(t, []);
 	writeFileSync(path.join(dir, '.islecode', 'database.json'), JSON.stringify({ version: 1, connections: [shop(dir), server()] }));
-	const it = host(t, dir, { fake: true, secrets, used: false });
+	let answer;
+	const it = host(t, dir, { fake: true, secrets, used: false, answer: () => answer });
 	await settle();
 	assert.equal(it.workers().length, 0);
 	assert.deepEqual((await it.agent({ type: 'sources' })).sources, []);
-	void it.run('rscode.databases.connect', (await it.rows())[1]);
-	await settle();
+	const connect = async () => {
+		void it.run('rscode.databases.connect', (await it.rows())[1]);
+		await settle();
+	};
+	await connect();
+	assert.deepEqual([it.questions.length, it.prompts.length, it.workers().length], [1, 0, 0], 'a declined question ends it');
+	assert.deepEqual(await it.agent({ type: 'connect', saved: 'shop' }), { cancelled: true }, 'a chat cannot get around the question');
+	answer = 'Connect';
+	await connect();
 	assert.equal(it.prompts.length, 1, 'a password remembered in another project is not used');
 });
 
@@ -327,6 +337,7 @@ test('unsafe addresses in a project file are refused', async t => {
 	for (const change of [{ host: 'a b' }, { host: 'x?y=1' }, { port: 0 }, { port: 70000 }, { database: '' }, { user: '' }, { engine: 'ozma', host: 'https://u:p@host' }]) {
 		assert.ok(read(change).problem, JSON.stringify(change));
 	}
+	assert.ok(open(folder(t, [server(), server({ host: 'other' })])).problem, 'one id twice');
 	assert.equal(read({ tls: undefined }).get('connections')[0].tls, true);
 });
 
@@ -337,4 +348,28 @@ test('saving never follows a link out of the project', async t => {
 	symlinkSync(path.join(outside, '.islecode'), path.join(dir, '.islecode'));
 	await assert.rejects(state.update('connections', [server()]), /not a folder/);
 	assert.deepEqual(file(outside).connections, []);
+});
+
+test('a chat opens objects, saves queries and applies only what was approved', async t => {
+	const dir = folder(t, []);
+	writeFileSync(path.join(dir, '.islecode', 'database.json'), JSON.stringify({ version: 1, connections: [shop(dir)] }));
+	const it = host(t, dir);
+	const source = await until(async () => (await it.agent({ type: 'sources' })).sources[0]?.id);
+	assert.deepEqual(await it.agent({ type: 'open', source, item: { name: 'people' } }), {});
+	assert.equal(it.panels[0].title, 'people');
+	assert.match((await it.agent({ type: 'open', source, item: { name: 'nobody' } })).error, /Unknown object/);
+
+	for (const [name, saved] of [['Big orders', 'Big orders.sql'], ['Big orders.sql', 'Big orders 2.sql'], ['../../evil', 'evil.sql'], ['..', 'Query 1.sql']]) {
+		assert.deepEqual(await it.agent({ type: 'save', source, name, text: 'select 1' }), { name: saved });
+	}
+	assert.equal(readdirSync(path.join(dir, 'queries')).length, 4);
+
+	const text = "update people set name = 'Cy'";
+	assert.match((await it.agent({ type: 'change', ticket: 'forged', source, text })).error, /not approved/);
+	assert.match((await it.agent({ type: 'apply', source, text })).error, /Unknown request/);
+	it.tickets.set('t1', { type: 'apply', source, text });
+	assert.deepEqual(await it.agent({ type: 'change', ticket: 't1' }), { affected: 2 });
+	assert.match((await it.agent({ type: 'change', ticket: 't1' })).error, /not approved/);
+	const { rows } = await it.agent({ type: 'query', source, text: 'select distinct name from people' });
+	assert.deepEqual(rows, [['Cy']]);
 });

@@ -52,7 +52,8 @@ function open(folder, rest) {
 		const content = JSON.parse(text);
 		if (content?.version !== 1 || !Array.isArray(content.connections)) throw Error();
 		connections = content.connections.map(profile);
-		if (connections.includes(undefined)) throw Error();
+		// Two connections under one id could swap places between a decision and its use.
+		if (connections.includes(undefined) || new Set(connections.map(p => p.id)).size !== connections.length) throw Error();
 	} catch {
 		connections = [];
 		problem = 'The connections in .islecode/database.json cannot be read. Fix or delete the file, then reopen the project.';

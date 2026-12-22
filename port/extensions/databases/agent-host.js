@@ -53,7 +53,7 @@ function create({ current, canDispatch }) {
 		const { worker } = session;
 		const engine = dialectOf(session.profile.engine);
 		// Ozma also lists views and code, which cannot be queried.
-		const items = engine === 'ozma' ? session.items.filter(i => i.kind === 'Entity') : session.items;
+		const items = engine === 'ozma' && !(type === 'schema' && request.all === true) ? session.items.filter(i => i.kind === 'Entity') : session.items;
 		if (type === 'schema') {
 			const filter = String(request.filter ?? '').toLowerCase();
 			const found = items.filter(i => ((i.schema ? i.schema + '.' : '') + i.name).toLowerCase().includes(filter));
