@@ -3,7 +3,7 @@
 // Control, for the checked-out branch or the whole repository. GitHub is reached through the GitHub CLI only.
 const vscode = require('vscode');
 const path = require('path');
-const { git } = require('../agent-workspace/lib/git');
+const { git, findProgram } = require('../agent-workspace/lib/git');
 const { createGh, MESSAGES } = require('./lib/gh');
 const { Controller } = require('./lib/controller');
 const { Poller } = require('./lib/poller');
@@ -46,7 +46,16 @@ exports.activate = context => {
 	}
 	const root = folder.uri.fsPath;
 	const disposables = context.subscriptions;
-	const gh = createGh({ cwd: root, ghPath: () => settings().ghPath });
+	// By an absolute path: a name alone could run a program of the folder.
+	const ghPath = () => {
+		const { ghPath: name } = settings();
+		const found = path.isAbsolute(name) ? name : findProgram(process.platform === 'win32' ? `${name}.exe` : name);
+		if (!found) {
+			throw Object.assign(new Error('gh was not found.'), { code: 'ENOENT' });
+		}
+		return found;
+	};
+	const gh = createGh({ cwd: root, ghPath });
 	let gitRepository;
 
 	const currentBranch = async () => {

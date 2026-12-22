@@ -96,7 +96,7 @@ async function converse(transport, redact) {
 				const description = typeof tool?.description === 'string' ? tool.description : '';
 				const name = typeof tool?.name === 'string' ? tool.name : '';
 				// The cost is of what the server sends; only a short, redacted part of it is kept.
-				tools.push({ name: oneLine(name, redact), description: redact(description.slice(0, 2000)), tokens: toolTokens({ name, description, inputSchema: tool?.inputSchema }) });
+				tools.push({ name: oneLine(name, redact), description: redact(description.slice(0, 4000)).slice(0, 2000), tokens: toolTokens({ name, description, inputSchema: tool?.inputSchema }) });
 			}
 			cursor = list.nextCursor;
 			if (!cursor) {

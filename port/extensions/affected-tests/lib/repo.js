@@ -14,7 +14,11 @@ const RUN_LEFTOVERS = /(^|\/)(__pycache__|\.pytest_cache|node_modules|target|\.b
 /** A program run without a shell, with a timeout and bounded output. */
 function exec(command, args, { cwd, env, signal, timeout = 60_000 } = {}) {
 	return new Promise((resolve, reject) => {
-		childProcess.execFile(command, args, { cwd, env: { ...process.env, ...env }, signal, timeout, maxBuffer: 16 * 1024 * 1024 }, (error, stdout, stderr) => {
+		const program = path.isAbsolute(command) ? command : hardened.findProgram(process.platform === 'win32' ? `${command}.exe` : command, env?.PATH);
+		if (!program) {
+			throw new Error(`${command} was not found.`);
+		}
+		childProcess.execFile(program, args, { cwd, env: { ...process.env, ...env }, signal, timeout, maxBuffer: 16 * 1024 * 1024 }, (error, stdout, stderr) => {
 			if (error) {
 				error.stderr = String(stderr);
 				reject(error);
