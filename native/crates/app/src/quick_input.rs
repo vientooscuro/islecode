@@ -16,6 +16,7 @@ use crate::keybindings::Chord;
 
 mod ref_folders;
 use ref_folders::RefFolders;
+pub use ref_folders::full_ref_name;
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub enum XcodePicker {

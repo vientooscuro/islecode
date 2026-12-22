@@ -1,12 +1,16 @@
 //! The folders of the Islands branch popover: Git's checkout list by the slashes of its names, one level at a time.
 //! They are rows after the items' own, so an item keeps its index and the extension that owns the list never sees them.
 
+use std::collections::HashSet;
+
 use super::*;
 
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct RefFolders {
-    /// The checked out branch, which stays at the top level as in the branches pane of the Git window.
+    /// The checked out branch by its full name, first at the top level as in the branches pane of the Git window.
     current: String,
+    /// The full names that stay at the top level after it.
+    favorites: HashSet<String>,
     open: Option<Open>,
 }
 
@@ -23,7 +27,21 @@ fn ref_name(label: &str) -> Option<&str> {
     matches!(icon, "git-branch" | "cloud" | "tag" | "lock").then_some(name)
 }
 
-/// What one section shows: the checked out branch, the folders, the rest, each in the order of the items.
+/// The full name of the branch or the tag in a label.
+pub fn full_ref_name(label: &str) -> Option<String> {
+    let name = ref_name(label)?;
+    let group = if label.starts_with("$(cloud)") {
+        "remotes"
+    } else if label.starts_with("$(tag)") {
+        "tags"
+    } else {
+        "heads"
+    };
+    Some(format!("refs/{group}/{name}"))
+}
+
+/// What one section shows: the checked out branch and the favorites, the folders, the rest, each in the order of the
+/// items.
 #[derive(Default)]
 struct Level {
     first: Vec<usize>,
@@ -32,8 +50,21 @@ struct Level {
 }
 
 impl QuickInput {
-    pub fn show_ref_folders(&mut self, current: &str) {
-        self.ref_folders = Some(RefFolders { current: current.to_owned(), open: None });
+    pub fn show_ref_folders(&mut self, current: &str, favorites: &HashSet<String>) {
+        self.ref_folders = Some(RefFolders { current: format!("refs/heads/{current}"), favorites: favorites.clone(), open: None });
+    }
+
+    pub fn set_favorite_refs(&mut self, favorites: &HashSet<String>) {
+        let Some(refs) = &mut self.ref_folders else { return };
+        refs.favorites = favorites.clone();
+        self.list_updates += 1;
+        self.filter(&self.input_box.value.clone());
+    }
+
+    /// Whether the row's branch or tag is a favorite.
+    pub fn favorite_ref(&self, row: &Row) -> bool {
+        let Some(refs) = self.ref_folders.as_ref().filter(|refs| !refs.favorites.is_empty()) else { return false };
+        full_ref_name(&row.item.label).is_some_and(|name| refs.favorites.contains(&name))
     }
 
     /// The path of the folder shown, with its last slash. Typing searches all names.
@@ -104,9 +135,12 @@ impl QuickInput {
             }
             let Some((_, level)) = levels.last_mut() else { continue };
             let name = ref_name(&row.item.label).unwrap_or_default();
-            if refs.open.is_none() && !name.is_empty() && name == refs.current {
-                level.first.push(index);
-                continue;
+            if refs.open.is_none() && let Some(full) = full_ref_name(&row.item.label) {
+                let current = full == refs.current;
+                if current || refs.favorites.contains(&full) {
+                    level.first.insert(if current { 0 } else { level.first.len() }, index);
+                    continue;
+                }
             }
             let start = refs.open.as_ref().map_or(0, |open| open.path.len());
             match name[start..].find('/') {
@@ -120,12 +154,13 @@ impl QuickInput {
                 None => level.rest.push(index),
             }
         }
-        let current = refs.current.clone();
         let mut order = Vec::with_capacity(self.order.len());
         for (_, mut level) in levels {
-            // It is in its folder too.
-            if let Some((.., count)) = level.folders.iter_mut().find(|(path, ..)| !level.first.is_empty() && current.starts_with(path)) {
-                *count += 1;
+            // They are in their folders too.
+            for name in level.first.iter().filter_map(|index| ref_name(&self.rows[*index].item.label)) {
+                if let Some((.., count)) = level.folders.iter_mut().find(|(path, ..)| name.starts_with(path.as_str())) {
+                    *count += 1;
+                }
             }
             order.extend(level.first);
             for (path, first, count) in level.folders {
@@ -160,7 +195,7 @@ mod tests {
 
     fn checkout() -> QuickInput {
         let mut input = QuickInput::new(1, Kind::QuickPick);
-        input.show_ref_folders("story/app-20");
+        input.show_ref_folders("story/app-20", &HashSet::new());
         let labels = [
             "Create new branch...",
             "---branches",

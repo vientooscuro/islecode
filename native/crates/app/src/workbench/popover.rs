@@ -376,7 +376,7 @@ impl Workbench {
         let tones = Tones { text, muted, highlight };
         let content = match look {
             Look::Branches if row.folder.is_some() => self.branch_folder_choice(row, &tones),
-            Look::Branches => self.branch_choice(row, input.open_ref_folder().unwrap_or_default(), &tones),
+            Look::Branches => self.branch_choice(row, input.open_ref_folder().unwrap_or_default(), input.favorite_ref(row), &tones),
             Look::Projects => self.project_choice(row, &tones, cx),
             Look::Choices => self.plain_choice(row, &tones),
             Look::Quickly => self.quickly_choice(row, &tones),
@@ -416,7 +416,13 @@ impl Workbench {
             }))
             .on_click(cx.listener(move |workbench, _: &ClickEvent, window, cx| {
                 workbench.with_current_quick_input(window, cx, |input| input.click_row(index));
-            }));
+            }))
+            .when(look == Look::Branches, |entry| {
+                entry.on_mouse_down(MouseButton::Right, cx.listener(move |workbench, event: &MouseDownEvent, window, cx| {
+                    cx.stop_propagation();
+                    workbench.show_popover_branch_menu(index, Bounds::new(event.position, Default::default()), window, cx);
+                }))
+            });
         let Some(label) = heading(row) else { return entry.into_any_element() };
         let above = match label.is_empty() {
             true => {
@@ -469,7 +475,7 @@ impl Workbench {
 
     /// Git's checkout list: the branch, how long ago it moved, and its last commit.
     /// `folder` is the path of the open folder, which its title has already.
-    fn branch_choice(&self, row: &Row, folder: &str, tones: &Tones) -> Div {
+    fn branch_choice(&self, row: &Row, folder: &str, favorite: bool, tones: &Tones) -> Div {
         let (icon, name, highlights) = split_icon(&row.item.label, &row.label_highlights);
         let icon = icon.or_else(|| row.item.icon.clone());
         let Some(detail) = row.item.detail.as_ref().filter(|detail| !detail.is_empty()) else {
@@ -488,6 +494,7 @@ impl Workbench {
             .gap(px(7.))
             .child(line_of(name, &highlights, tones.highlight).font_weight(FontWeight::MEDIUM))
             .children(badge)
+            .children(favorite.then(|| self.icon("star-full", 14., 12., self.color("charts.yellow"))))
             .child(div().flex_1())
             .children(row.item.description.clone().map(|time| div().flex_none().text_size(px(11.5)).text_color(tones.muted).child(time)));
         let commit = match detail.contains("$(") {
@@ -509,6 +516,26 @@ impl Workbench {
         self.action_choice(row.item.icon.as_deref(), &row.item.label, &[], tones)
             .child(div().flex_none().text_size(px(12.)).text_color(tones.muted).children(row.item.description.clone()))
             .child(self.icon("chevron-right", 16., 14., tones.muted))
+    }
+
+    /// The menu the branches pane of the Git window gives a branch, over the list and without that window. Its actions
+    /// close the list first, as some ask for a name in a quick input of their own.
+    fn show_popover_branch_menu(&mut self, index: usize, anchor: Bounds<Pixels>, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(input) = self.quick_inputs.current_mut() else { return };
+        let Some(name) = input.rows.get(index).and_then(|row| crate::quick_input::full_ref_name(&row.item.label)) else { return };
+        input.focused = Some(index);
+        let id = input.id;
+        self.redraw_quick_input(cx);
+        self.with_active_git_references(window, cx, move |workbench, window, cx| {
+            if workbench.quick_inputs.current().is_none_or(|input| input.id != id) {
+                return;
+            }
+            let Some(items) = workbench.branch_menu_items(&name) else { return };
+            let close = |workbench: &mut Workbench, window: &mut Window, cx: &mut Context<Workbench>| drop(workbench.execute_command("workbench.action.closeQuickOpen", Vec::new(), window, cx));
+            let mut items: Vec<_> = items.into_iter().map(|item| item.map(|item| item.after(close))).collect();
+            items.extend([None, Some(workbench.favorite_menu_item(name))]);
+            workbench.show_git_menu(items, anchor, window, cx);
+        });
     }
 
     /// The name of the checked out branch, as Git shows it in the status bar.

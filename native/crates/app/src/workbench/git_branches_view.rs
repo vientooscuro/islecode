@@ -299,7 +299,14 @@ impl Workbench {
         names.sort_unstable();
         self.workspace_storage.lock().unwrap().set(FAVORITES_KEY, serde_json::json!(names).to_string());
         self.git.build_branches();
+        if let Some(input) = self.quick_inputs.current_mut() {
+            input.set_favorite_refs(&self.git.branches.favorites);
+        }
         cx.notify();
+    }
+
+    pub(super) fn favorite_branches(&self) -> &HashSet<String> {
+        &self.git.branches.favorites
     }
 
     /// The narrow toolbar at the window's left edge; without the branches pane only the button that shows it.
@@ -530,12 +537,14 @@ impl Workbench {
     }
 
     pub(super) fn show_branch_in_log(&mut self, name: &str, cx: &mut Context<Self>) {
+        self.open_git_log(cx);
         let name = name.to_owned();
         self.filter_git_log(|filter| filter.revisions = Revisions::Refs(vec![name]), cx);
     }
 
     /// The commits of `name` that the current branch does not have.
     pub(super) fn compare_git_branch(&mut self, name: String, cx: &mut Context<Self>) {
+        self.open_git_log(cx);
         self.filter_git_log(|filter| filter.revisions = Revisions::Compare { base: "HEAD".into(), head: name }, cx);
     }
 
@@ -574,7 +583,20 @@ impl Workbench {
 
     /// The menu of a branch or tag, `name` its full name.
     fn show_branch_menu(&mut self, name: String, anchor: Bounds<gpui::Pixels>, window: &mut Window, cx: &mut Context<Self>) {
-        let Some(reference) = self.git.refs.get(&name).cloned() else { return };
+        let Some(mut items) = self.branch_menu_items(&name) else { return };
+        items.extend([None, Some(self.favorite_menu_item(name))]);
+        self.show_git_menu(items, anchor, window, cx);
+    }
+
+    pub(super) fn favorite_menu_item(&self, name: String) -> MenuItem {
+        let title = if self.git.branches.favorites.contains(&name) { "Unmark as Favorite" } else { "Mark as Favorite" };
+        MenuItem::new(title, move |workbench, _, cx| workbench.toggle_favorite_branch(&name, cx))
+    }
+
+    /// The menu's items but the favorite, which alone changes nothing in the repository or the log.
+    pub(super) fn branch_menu_items(&self, name: &str) -> Option<Vec<Option<MenuItem>>> {
+        let name = name.to_owned();
+        let reference = self.git.refs.get(&name).cloned()?;
         let idle = self.git.busy.is_none();
         let current = self.git.refs.branch.clone();
         let is_current = current.as_ref() == Some(&name);
@@ -618,10 +640,7 @@ impl Workbench {
         if !is_current {
             items.push(item("Delete...".into(), idle, |workbench, name, window, cx| workbench.delete_git_reference(name, window, cx)));
         }
-        items.push(None);
-        let favorite = self.git.branches.favorites.contains(&name);
-        items.push(item(if favorite { "Unmark as Favorite" } else { "Mark as Favorite" }.into(), true, |workbench, name, _, cx| workbench.toggle_favorite_branch(&name, cx)));
-        self.show_git_menu(items, anchor, window, cx);
+        Some(items)
     }
 }
 
