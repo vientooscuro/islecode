@@ -98,7 +98,7 @@ function host(t, dir, { fake = false, input = () => 'secret', secrets = new Map(
 			},
 		},
 	};
-	const { restore } = withDocuments(vscode, documents);
+	const { providers, restore } = withDocuments(vscode, documents);
 	const root = path.resolve(__dirname, '..');
 	const context = { extensionPath: root, subscriptions: [],
 		workspaceState: { get: (key, fallback) => memento.get(key) ?? fallback, async update(key, value) { memento.set(key, value); } },
@@ -112,7 +112,7 @@ function host(t, dir, { fake = false, input = () => 'secret', secrets = new Map(
 	t.after(() => context.subscriptions.forEach(item => item?.dispose?.()));
 	const label = node => provider.getTreeItem(node).label;
 	return {
-		vscode, restore, tickets, views, panels, prompts, questions, errors, offered, secrets, shown, documents, memento,
+		vscode, providers, restore, tickets, views, panels, prompts, questions, errors, offered, secrets, shown, documents, memento,
 		workers: () => FakeWorker.all,
 		run: (name, ...args) => commands.get(name)(...args),
 		agent: async request => plain(await commands.get('_isle.databases.agent')(request)),
@@ -588,4 +588,32 @@ test('a path of a project file cannot add a line to the first question', async t
 	void it.run('rscode.databases.connect', (await it.rows())[0]);
 	await settle();
 	assert.equal(it.questions[0].detail.split('\n')[2], 'SQLite: /tmp/a\\u{a}User: admin\\u{202e}');
+});
+
+test('a restored code tab follows its connection from the first question to its text', async t => {
+	const dir = folder(t, [{ id: 'crm', name: 'CRM', engine: 'ozma', host: 'demo', user: '', database: '', remember: true }]);
+	const item = { schema: 'crm', name: 'notify', kind: 'Action', id: 3 };
+	const key = 'islecode-ozma:/CRM/Actions/crm/notify.js';
+	let type;
+	const it = host(t, dir, { fake: true, ozma: true, memento: new Map([['ozmaSources', { [key]: { profile: 'crm', name: 'CRM', item, revision: 'r1' } }]]), input: () => new Promise(resolve => { type = resolve; }) });
+	const provider = it.providers.get('islecode-ozma'), uri = it.vscode.Uri.parse(key);
+	// The workbench reads such a tab again when the provider reports a change.
+	const seen = [];
+	const read = async () => { seen.push(await provider.readFile(uri).then(bytes => new TextDecoder().decode(bytes), error => error.message)); };
+	provider.onDidChangeFile(read);
+	await read();
+	await settle();
+	assert.deepEqual(seen.splice(0), ['Connecting to CRM...', 'CRM is not connected.']);
+	void it.run('_isle.databases.openCode', { scheme: 'islecode-ozma', path: uri.path });
+	await settle();
+	assert.deepEqual([...new Set(seen.splice(0))], ['Connecting to CRM...']);
+	type('token');
+	await settle();
+	const [worker] = it.workers();
+	worker.emit('message', { items: [item] });
+	await settle();
+	worker.emit('message', { source: 'export default 1', revision: 'r1' });
+	await settle();
+	assert.equal(seen.at(-1), 'export default 1');
+	assert.ok(seen.slice(0, -1).every(text => text === 'Connecting to CRM...'), seen.join());
 });

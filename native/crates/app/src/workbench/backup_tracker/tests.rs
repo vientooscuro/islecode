@@ -517,11 +517,17 @@ fn a_restored_provider_tab_waits_for_its_provider(cx: &mut TestAppContext) {
         workbench.editors_changed(cx);
     });
     assert_eq!(error(vcx, "/CRM/a.js"), Some(OpenError::Waiting("Opening a.js...".into())));
+    // Read only once the extension is active: the read would hold the thread its activation needs.
+    let activation = receiver.try_iter().inspect(|message| assert_ne!(message.method, "resolveTextContent")).find(|message| message.method == "$activateByEvent" && message.args[0] == "onFileSystem:islecode-ozma").unwrap();
+    answer(activation, Value::Null, vcx);
     let refuse = |message: crate::host_sync::HostMessage, name: &str, detail: &str, cx: &mut VisualTestContext| {
         message.reply.unwrap().send(Err(json!({ "name": name, "message": "cannot open", "detail": detail }))).unwrap();
         cx.run_until_parked();
     };
-    let changed = |cx: &mut VisualTestContext| workbench.update(cx, |workbench, cx| workbench.reload_provider_model(&crate::editor::uri_value("islecode-ozma", &path), cx));
+    let changed = |cx: &mut VisualTestContext| {
+        workbench.update(cx, |workbench, cx| workbench.reload_provider_model(&crate::editor::uri_value("islecode-ozma", &path), cx));
+        cx.run_until_parked();
+    };
     refuse(next_message(&receiver, "resolveTextContent"), "Unavailable", "Connecting to CRM...", vcx);
     assert_eq!(error(vcx, "/CRM/a.js"), Some(OpenError::Waiting("Connecting to CRM...".into())));
     workbench.update(vcx, |workbench, cx| workbench.editors_changed(cx));

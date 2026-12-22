@@ -393,6 +393,7 @@ function activate(context, standalone = false) {
 		const attempt = { wants, agent };
 		attempts.set(profile.id, attempt);
 		refusals.delete(profile.id);
+		sources?.refresh(profile.id);
 		refreshTree();
 		return attempt.promise = dial(profile, attempt, save, typedIn, secret).finally(() => {
 			attempts.delete(profile.id);

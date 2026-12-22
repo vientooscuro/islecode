@@ -54,16 +54,21 @@ impl Workbench {
     }
 
     fn resolve_provider_document(&mut self, key: (String, PathBuf), cx: &mut Context<Self>) {
-        let Some(read) = self.resolve_text_model(&uri_value(&key.0, &key.1), cx) else { return };
+        // configuration.rs `extension_host_activated`: a read that activates the provider's extension itself holds the
+        // workbench's answers this activation can wait on.
+        let activation = self.host.activate_by_event(&format!("onFileSystem:{}", key.0));
         self.text_files.asked_providers.insert(key.clone(), true);
         // The newest read decides: an older one can answer with a state that is over.
         self.text_files.next_provider_reload = self.text_files.next_provider_reload.wrapping_add(1);
         let generation = self.text_files.next_provider_reload;
         self.text_files.provider_reload_generations.insert(key.clone(), generation);
         cx.spawn(async move |workbench, cx| {
+            let _ = activation.await;
+            let current = |workbench: &Workbench| workbench.text_files.provider_reload_generations.get(&key) == Some(&generation);
+            let Ok(Some(read)) = workbench.update(cx, |workbench, cx| current(workbench).then(|| workbench.resolve_text_model(&uri_value(&key.0, &key.1), cx)).flatten()) else { return };
             let result = read.await;
             let _ = workbench.update(cx, |workbench, cx| {
-                if workbench.text_files.provider_reload_generations.get(&key) != Some(&generation) {
+                if !current(workbench) {
                     return;
                 }
                 let Err(error) = result else { return };

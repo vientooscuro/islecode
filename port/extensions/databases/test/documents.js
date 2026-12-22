@@ -63,7 +63,7 @@ function withDocuments(vscode, documents, options = {}) {
 		},
 	});
 	// What the workbench opens from its backup after a restart.
-	return { restore: (uri, content) => document(vscode.Uri.parse(uri), 'javascript', content, true) };
+	return { providers, restore: (uri, content) => document(vscode.Uri.parse(uri), 'javascript', content, true) };
 }
 
 module.exports = { withDocuments };
