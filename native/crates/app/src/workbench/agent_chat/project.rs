@@ -264,7 +264,6 @@ impl Workbench {
     }
 
     /// Sends a request that needs no approval and passes its answer on as text.
-    #[allow(clippy::too_many_arguments)]
     fn ask_agent_project(&mut self, key: &str, worker: &Arc<AtomicBool>, label: String, request: Value, reply: Sender<String>, format: fn(&Value) -> String, cx: &mut Context<Self>) {
         self.agent_step(key, worker, &label, cx);
         let answered = self.call_agent_data(request);
@@ -310,7 +309,6 @@ impl Workbench {
     }
 
     /// Reads the source as it is on the server, so the user sees what really changes.
-    #[allow(clippy::too_many_arguments)]
     fn prepare_agent_publish(&mut self, key: &str, worker: &Arc<AtomicBool>, source: Source, item: Value, old: String, new: String, reply: Sender<String>, cx: &mut Context<Self>) {
         let answered = self.call_agent_data(json!({ "type": "source", "source": source.id, "item": item }));
         let limit = cx.background_executor().timer(REQUEST_TIMEOUT);
