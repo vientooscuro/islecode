@@ -1414,19 +1414,20 @@ async function connect({ host, user, database, username }, password = '') {
 			throw error;
 		}
 	};
-	const explained = async message => {
-		try { return await runUserView(message); }
+	// `hint` is what an agent gets.
+	const explained = run => async (...args) => {
+		try { return await run(...args); }
 		catch (error) {
-			if (error.refusal?.text) Object.assign(error, { message: told(error), safe: false });
+			if (error.refusal?.text) Object.assign(error, { hint: error.message, message: told(error), safe: false });
 			throw error;
 		}
 	};
 	return {
 		catalog: checked(catalog), source: checked(source), preview, query: checked(query),
-		userView: checked(explained), watch: live.watch, colors,
+		userView: checked(explained(runUserView)), watch: live.watch, colors,
 		describe: checked(describe), select: checked(select),
 		onInvalidate(listener) { onInvalidate = listener; },
-		publish: (...args) => writing(() => publish(...args)),
+		publish: explained((...args) => writing(() => publish(...args))),
 		close: () => { live.close(); invalidate(true); depths.clear(); controller.abort(); },
 	};
 }

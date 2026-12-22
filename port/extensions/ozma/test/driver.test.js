@@ -143,6 +143,20 @@ test('an intervening write cannot be overwritten between reading and publishing 
 	});
 });
 
+test('a refused publish says why, and its hint for an agent does not', async () => {
+	const item = { kind: 'Action', schema: 'crm', name: 'sample', id: 1 };
+	await fixture(async (url, opts) => JSON.parse(opts.body).query
+		? entries(['schema_name', 'name', 'function'], [['crm', 'sample', 'before']])
+		: Response.json({ error: 'transaction', message: 'Unexpected token at line 2' }, { status: 422 }), async () => {
+		const db = await connect({ host: 'sample' });
+		await assert.rejects(db.publish(item, 'before', 'after'), error => {
+			assert.equal(error.message, 'Unexpected token at line 2. Ozma HTTP 422.');
+			assert.deepEqual([error.hint, error.safe], ['Ozma HTTP 422.', false]);
+			return true;
+		});
+	});
+});
+
 test('publishes only the selected JavaScript field and verifies its identity', async () => {
 	for (const [kind, table, identity, field] of [
 		['Action', 'actions', 'name', 'function'],
