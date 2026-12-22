@@ -393,7 +393,7 @@ impl Workbench {
             self.ozma_save_creation(cx);
             return true;
         }
-        if (self.editor_focus.is_focused(window) || self.ozma.as_ref().is_some_and(|v| v.input.focus.is_focused(window))) && self.ozma_menu_key(key, window, cx)
+        if self.ozma_menu_key(key, window, cx)
             || self.ozma_page_key(key, window, cx)
         {
             return true;
@@ -543,7 +543,6 @@ impl Workbench {
             },
             focused,
         };
-        let inline = view.design.native() && edit.is_some_and(|e| e.inline);
         let multiline = edit.is_some_and(|e| e.multiline);
         let rich = edit.and_then(|e| e.note.as_ref()).and_then(|note| note.styles(&p));
         let colors = edit.filter(|_| rich.is_none()).and_then(|e| e.source.as_ref()).map(|s| s.colors.clone());

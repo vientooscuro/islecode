@@ -358,6 +358,10 @@ impl Workbench {
     pub(in crate::workbench::ozma) fn ozma_menu_key(&mut self, key: &Keystroke, window: &mut Window, cx: &mut Context<Self>) -> bool {
         let Some(view) = self.ozma.as_mut().filter(|v| v.layout == crate::workbench::ozma::Layout::Menu && v.design.native() && v.detail.is_none() && v.idle()) else { return false };
         let typing = view.input.focus.is_focused(window);
+        // Enter belongs to the link or button that Tab stopped at.
+        if !typing && !self.editor_focus.is_focused(window) && key.key == "enter" {
+            return false;
+        }
         if key.modifiers != gpui::Modifiers::none() || view.input.view.marked.is_some() || typing && matches!(key.key.as_str(), "left" | "right" | "home" | "end") {
             return false;
         }
@@ -401,6 +405,9 @@ impl Workbench {
         };
         drop(columns);
         view.menu.at = next;
+        if !typing {
+            window.focus(&self.editor_focus, cx);
+        }
         cx.notify();
         // The anchor learns its place when the link is drawn, so ask after that.
         if next.is_some() {

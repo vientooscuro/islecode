@@ -101,10 +101,11 @@ impl Workbench {
 
     /// The letters of a page that has the focus and no text input, as OzmaCRM has "/" for its search.
     pub(super) fn ozma_page_key(&mut self, key: &gpui::Keystroke, window: &mut Window, cx: &mut Context<Self>) -> bool {
-        if key.modifiers != gpui::Modifiers::none() || !self.editor_focus.is_focused(window) {
+        if key.modifiers != gpui::Modifiers::none() {
             return false;
         }
-        let Some(view) = self.ozma.as_ref().filter(|v| v.input.view.marked.is_none() && v.text_edit.is_none()) else { return false };
+        // A click leaves the focus on a button or a link, which only take Enter and Space.
+        let Some(view) = self.ozma.as_ref().filter(|v| !v.input.focus.is_focused(window) && (self.editor_focus.is_focused(window) || v.focus.contains_focused(window, cx)) && v.input.view.marked.is_none() && v.text_edit.is_none()) else { return false };
         match key.key.as_str() {
             "h" if view.origin.home => self.ozma_go_home(window, cx),
             "b" if view.can_go_back() => self.ozma_back(cx),

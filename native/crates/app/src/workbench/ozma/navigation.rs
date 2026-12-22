@@ -475,6 +475,10 @@ impl Workbench {
             self.ozma_error("Save or discard changes, or open the link in a new tab.", cx);
             return;
         }
+        // The clicked link leaves with its page, and must not take the keyboard along.
+        if view.focus.contains_focused(window, cx) {
+            window.focus(&self.editor_focus, cx);
+        }
         let was_modal = !view.modals.is_empty();
         let Some(replace) = view.window_navigation(&mut route, replace) else {
             cx.notify();

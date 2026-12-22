@@ -261,7 +261,11 @@ impl Workbench {
                 heading = heading.child(self.ozma_loading(activity, width >= 960. && view.live.inflight.is_none()));
             } else if !expanded && view.show_controls() && !view.dirty() {
                 let offset = view.route.query.offset;
-                heading = heading.child(self.ozma_tool_icon("ozma-reload", "refresh", "Refresh", cx, move |wb, _, cx| wb.ozma_page(0, offset, None, cx)));
+                heading = heading.child(self.ozma_tool_icon("ozma-reload", "refresh", "Refresh", cx, move |wb, window, cx| {
+                    // This button gives way to the progress.
+                    window.focus(&wb.editor_focus, cx);
+                    wb.ozma_page(0, offset, None, cx);
+                }));
             }
             if view.cache.stale {
                 let reason = if view.dirty() {

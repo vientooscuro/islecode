@@ -354,3 +354,19 @@ fn empty_table_after_form_uses_the_existing_editor_width(cx: &mut gpui::TestAppC
     assert_eq!(bounds(cx, "ozma-column-0").left(), header.left() - px(240.));
     assert_eq!(bounds(cx, "ozma-empty"), message);
 }
+
+#[gpui::test]
+fn chips_and_active_controls_keep_readable_text_on_every_theme(cx: &mut gpui::TestAppContext) {
+    let (wb, cx) = fixture(cx);
+    let _pending = open(&wb, cx, table());
+    wb.update(cx, |wb, cx| {
+        for theme in ["IsleCode Glass", "IsleCode Glass Light", "Islands Dark", "Islands Light", "Default High Contrast"] {
+            preview_theme(wb, theme, cx);
+            let p = wb.ozma_palette();
+            for ink in [p.text, p.muted, p.link] {
+                let ratio = crate::theme::contrast_ratio(p.raised(), ink);
+                assert!(ratio >= if ink == p.link { 3. } else { 4.5 }, "{theme}: {ink:?} has {ratio}");
+            }
+        }
+    });
+}

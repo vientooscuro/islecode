@@ -370,6 +370,7 @@ impl Model {
         Self::parse_with_args(payload, &Value::Null)
     }
 
+    #[cfg(test)]
     pub fn parse_with_args(payload: &Value, args: &Value) -> Result<Self, String> {
         Self::parse_page(payload, args, None)
     }

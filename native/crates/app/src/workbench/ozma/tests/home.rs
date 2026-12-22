@@ -70,7 +70,14 @@ fn home_goes_back_to_the_open_main_view_and_its_links_work(cx: &mut gpui::TestAp
     click(cx, "ozma-menu-link-0");
     let op = request.try_recv().unwrap().unwrap().unwrap();
     assert_eq!(op["target"], json!({"schema":"crm","name":"orders","args":{}}));
-    let Outcome::Pending(mut request) = command(&wb, cx, json!({"session":"main","view":model::records::tests::writable()})) else { panic!() };
+    let mut page = model::records::tests::writable();
+    page["info"]["columns"][0]["valueType"] = json!({"type":"string"});
+    let Outcome::Pending(mut request) = command(&wb, cx, json!({"session":"main","view":page})) else { panic!() };
+    // The keyboard is on the new page, though the clicked link is gone.
+    cx.simulate_keystrokes("f");
+    cx.run_until_parked();
+    wb.read_with(cx, |wb, _| assert!(wb.ozma.as_ref().unwrap().filters_open()));
+    cx.simulate_keystrokes("escape");
     // The tab left its main view, so Home takes it back instead of opening another.
     click(cx, "ozma-home");
     assert_eq!(request.try_recv().unwrap().unwrap().unwrap()["target"]["name"], "main");
