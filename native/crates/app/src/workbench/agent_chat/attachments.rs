@@ -50,6 +50,7 @@ impl Session {
         if error.is_none() {
             self.attachments.push(ContextItem {
                 image: None,
+                path: None,
                 label,
                 text: text.into(),
                 roots,

@@ -919,6 +919,7 @@ fn live_team_and_image_transport(cx: &mut gpui::TestAppContext) {
             wb.select_agent_provider(provider);
             let s = wb.agent_chat.active_mut();
             s.attachments.push(ContextItem {
+                path: None,
                 label: "Sample".into(),
                 text: "[Image]".into(),
                 image: Some(image.clone()),
@@ -988,4 +989,70 @@ fn a_folder_inside_a_trusted_workspace_folder_is_an_agent_root(cx: &mut gpui::Te
         wb.workspace_trust.enabled = true;
         assert!(!wb.agent_root_trusted(&root.join("OzmaBot")), "an untrusted workspace trusts none of its folders");
     });
+}
+
+fn drop_files(paths: &[PathBuf], position: gpui::Point<gpui::Pixels>, cx: &mut gpui::VisualTestContext) {
+    let paths = gpui::ExternalPaths(paths.iter().cloned().collect());
+    cx.simulate_event(gpui::FileDropEvent::Entered { position, paths });
+    cx.simulate_event(gpui::FileDropEvent::Pending { position });
+    cx.simulate_event(gpui::FileDropEvent::Submit { position });
+    cx.run_until_parked();
+}
+
+/// Dropped on the messages an image is attached and another file is a chip whose path alone is sent.
+#[gpui::test]
+fn files_dropped_on_the_chat_are_images_or_paths(cx: &mut gpui::TestAppContext) {
+    use super::super::islands::tests::shown;
+    let folder = Folder::new("agent-drop");
+    let (wb, cx) = window(&folder, "islands", cx);
+    wb.update(cx, |wb, _| wb.workspace_trust.enabled = false);
+    run(&wb, "islecode.toolWindow.agents", cx);
+    let (picture, broken, notes) = (folder.0.join("Shot.PNG"), folder.0.join("broken.png"), folder.0.join("my notes.txt"));
+    image::DynamicImage::new_rgb8(8, 8).save_with_format(&picture, image::ImageFormat::Png).unwrap();
+    std::fs::write(&broken, "text").unwrap();
+    std::fs::write(&notes, "the contents stay on disk").unwrap();
+    let panel = shown(cx, "agents-panel").unwrap();
+    drop_files(&[notes.clone(), broken, picture, folder.0.join("OzmaBot")], panel.center(), cx);
+    wb.update_in(cx, |wb, window, _| {
+        assert!(wb.agent_chat.input_focus.is_focused(window));
+        let session = wb.agent_chat.active_mut();
+        let items: Vec<_> = session.attachments.iter().map(|item| (item.label.as_str(), item.path, item.image.is_some())).collect();
+        assert_eq!(items, [("my notes.txt", Some(PathKind::File), false), ("OzmaBot", Some(PathKind::Folder), false), ("Image · Shot.PNG", None, true)]);
+        assert!(session.notice.is_some(), "the broken image says why it is missing");
+        assert_eq!(session.input.value, "");
+        session.input.set_value("Look".into());
+        let question = session.question().unwrap();
+        assert!(question.contains(&format!("Attached file: {}", notes.display())) && question.contains("Attached folder: "));
+        assert!(!question.contains("the contents"));
+        // A worktree task reads its own copy.
+        session.root = Some(folder.0.clone());
+        session.attachments.clear();
+        session.attach_path(&notes, PathKind::File);
+        assert_eq!(&*session.attachments[0].text, "my notes.txt");
+        session.root = None;
+    });
+}
+
+/// Dropped on the message field every file, an image too, is its path at the caret; the selection stays.
+#[gpui::test]
+fn files_dropped_on_the_message_field_type_their_paths_at_the_caret(cx: &mut gpui::TestAppContext) {
+    use super::super::islands::tests::shown;
+    let folder = Folder::new("agent-field-drop");
+    let (wb, cx) = window(&folder, "islands", cx);
+    wb.update(cx, |wb, _| wb.workspace_trust.enabled = false);
+    run(&wb, "islecode.toolWindow.agents", cx);
+    wb.update(cx, |wb, cx| {
+        let input = wb.agent_chat.input_mut();
+        input.set_value("see then go".into());
+        input.select(0, 3);
+        cx.notify();
+    });
+    cx.run_until_parked();
+    let field = shown(cx, "agents-input").unwrap();
+    drop_files(&["/tmp/a.png".into(), "/tmp/my file.rs".into()], field.center(), cx);
+    let value = |cx: &mut gpui::VisualTestContext| wb.read_with(cx, |wb, _| wb.agent_chat.input().value.clone());
+    assert_eq!(value(cx), "see /tmp/a.png \"/tmp/my file.rs\" then go");
+    assert!(wb.read_with(cx, |wb, _| wb.agent_chat.active().attachments.is_empty()));
+    wb.update(cx, |wb, _| wb.agent_chat.edit_input(|input| input.undo(false)));
+    assert_eq!(value(cx), "see then go");
 }

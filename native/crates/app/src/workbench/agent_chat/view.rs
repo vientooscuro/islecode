@@ -31,6 +31,15 @@ impl Workbench {
             }))
     }
 
+    /// The icon of a dropped file or folder, the file icon theme's for a file.
+    fn agent_path_icon(&self, name: &str, kind: PathKind, foreground: gpui::Rgba) -> Div {
+        let themed = self.file_icons.as_ref().filter(|_| kind == PathKind::File).and_then(|icons| {
+            let path = Path::new(name);
+            icons.file_icon(path, self.languages.language_of(path, ""), self.theme.kind, 13., 22., foreground)
+        });
+        themed.unwrap_or_else(|| self.icon(if kind == PathKind::Folder { "folder" } else { "file" }, 22., 14., foreground))
+    }
+
     fn agent_header(&self, cx: &mut Context<Self>) -> Div {
         let chat = &self.agent_chat;
         let session = chat.active();
@@ -90,7 +99,8 @@ impl Workbench {
             .debug_selector(|| "agents-history".into())
             .role(Role::Button)
             .aria_label("Switch Chat")
-            .min_w_0()
+            // In a side bar it takes the next row with the buttons.
+            .min_w(px(120.))
             .flex_1()
             .flex()
             .items_center()
@@ -539,13 +549,20 @@ impl Workbench {
                 .gap_1();
             let contrast = self.theme.color("contrastBorder");
             for (index, item) in session.attachments.iter().enumerate() {
-                let label: SharedString = format!("{} · {} B", item.label, item.image.as_ref().map_or(item.text.len(), |image| image.bytes.len())).into();
+                let label: SharedString = match item.path {
+                    Some(_) => item.label.clone().into(),
+                    None => format!("{} · {} B", item.label, item.image.as_ref().map_or(item.text.len(), |image| image.bytes.len())).into(),
+                };
+                let icon = item.path.map(|kind| self.agent_path_icon(&item.label, kind, foreground));
                 let title = div()
                     .min_w_0()
                     .truncate()
                     .text_ellipsis_middle()
                     .child(label.clone())
-                    .child(self.cut_off_text_hover(("agents-attachment", index), label.clone(), HoverOptions::element()));
+                    .map(|title| match item.path {
+                        Some(_) => title.child(self.hover_target(("agents-attachment", index), HoverContent::Text(item.text.to_string()), HoverOptions::element())),
+                        None => title.child(self.cut_off_text_hover(("agents-attachment", index), label.clone(), HoverOptions::element())),
+                    });
                 files = files.child(
                     div()
                         .flex()
@@ -569,6 +586,7 @@ impl Workbench {
                                 .flex()
                                 .items_center()
                                 .gap_1()
+                                .children(icon)
                                 .children(item.image.iter().map(|image| gpui::img(image.clone()).size(px(22.)).flex_none()))
                                 .child(title)
                                 .on_click(cx.listener(move |wb, _, _, cx| {
@@ -633,6 +651,8 @@ impl Workbench {
         };
         let placeholder = if session.root.is_some() { "Describe a change" } else { "Ask a question" };
         let input = div()
+            .id("agents-input")
+            .debug_selector(|| "agents-input".into())
             .flex()
             .flex_1()
             .min_w_0()
@@ -654,6 +674,7 @@ impl Workbench {
                 },
                 cx,
             ));
+        let input = self.agent_field_drop(input, self.color("focusBorder"), cx);
         let tool = |id: &'static str, icon: &str, label: &'static str, action: fn(&mut Self, &mut Window, &mut Context<Self>)| {
             div()
                 .id(id)
@@ -798,6 +819,7 @@ impl Workbench {
                     })),
             );
         }
-        panel.child(self.agent_conversation(cx)).child(self.agent_composer(window, cx))
+        let panel = panel.child(self.agent_conversation(cx)).child(self.agent_composer(window, cx));
+        self.agent_drop_area(panel, cx)
     }
 }

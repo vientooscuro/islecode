@@ -44,6 +44,17 @@ pub(super) fn decode(bytes: Vec<u8>) -> Result<ImageAttachment, &'static str> {
     Ok(Arc::new(gpui::Image::from_bytes(gpui::ImageFormat::Jpeg, jpeg)))
 }
 
+/// An image the person dropped: any regular file, as the drop names it.
+fn read_dropped(path: &Path) -> Result<ImageAttachment, &'static str> {
+    // Before the open, which would wait for a writer on a named pipe.
+    if !std::fs::metadata(path).is_ok_and(|metadata| metadata.is_file() && metadata.len() <= SOURCE_LIMIT as u64) {
+        return Err(BAD_IMAGE);
+    }
+    let mut bytes = Vec::new();
+    std::fs::File::open(path).and_then(|file| file.take(SOURCE_LIMIT as u64 + 1).read_to_end(&mut bytes)).map_err(|_| BAD_IMAGE)?;
+    decode(bytes)
+}
+
 fn read_image(root: &Path, path: &Path) -> Result<ImageAttachment, &'static str> {
     let error = "Select a regular image in a trusted workspace folder without links or private paths.";
     let relative = path.strip_prefix(root).map_err(|_| error)?;
@@ -117,6 +128,23 @@ impl Workbench {
         self.collect_agent_image("Clipboard Image".into(), self.workspace_folders(), move || decode(bytes), cx);
     }
 
+    pub(super) fn attach_dropped_images(&mut self, paths: Vec<PathBuf>, cx: &mut Context<Self>) {
+        let session = self.agent_chat.active_mut();
+        if !session.available() {
+            session.notice = Some("Wait for the current request before attaching images.".into());
+            return cx.notify();
+        }
+        let mut roots: Vec<PathBuf> = paths.iter().filter_map(|path| self.agent_file_root(path)).collect();
+        roots.sort_unstable();
+        roots.dedup();
+        let count = paths.len();
+        let read = move || {
+            let image = |path: &PathBuf| (format!("Image · {}", path.file_name().unwrap_or_default().to_string_lossy()), read_dropped(path));
+            paths.iter().map(image).collect()
+        };
+        self.collect_agent_images(count, roots, read, cx);
+    }
+
     fn collect_agent_image(
         &mut self,
         label: String,
@@ -124,12 +152,23 @@ impl Workbench {
         read: impl FnOnce() -> Result<ImageAttachment, &'static str> + Send + 'static,
         cx: &mut Context<Self>,
     ) {
+        self.collect_agent_images(1, roots, move || vec![(label, read())], cx);
+    }
+
+    /// Attaches the `count` images `read` gives; one that cannot be read leaves the others and shows why.
+    fn collect_agent_images(
+        &mut self,
+        count: usize,
+        roots: Vec<PathBuf>,
+        read: impl FnOnce() -> Vec<(String, Result<ImageAttachment, &'static str>)> + Send + 'static,
+        cx: &mut Context<Self>,
+    ) {
         let trusted = self.workspace_trust.is_trusted() && roots.iter().all(|r| self.agent_root_trusted(r));
         let session = self.agent_chat.active_mut();
         if !session.available() {
             return;
         }
-        if !trusted || session.attachments.iter().filter(|a| a.image.is_some()).count() >= 4 {
+        if !trusted || session.attachments.iter().filter(|a| a.image.is_some()).count() + count > 4 {
             session.notice = Some(
                 if trusted {
                     "Attach at most four images per message."
@@ -152,21 +191,28 @@ impl Workbench {
                     return;
                 };
                 session.loading = false;
-                match result {
-                    Ok(image) if trusted => {
-                        let text = format!(
-                            "[{} · {} bytes · image attached to this message only]",
-                            image.format.mime_type(),
-                            image.bytes.len()
-                        );
-                        let count = session.attachments.len();
-                        session.attach(label, text, roots);
-                        if let Some(item) = session.attachments.get_mut(count) {
-                            item.image = Some(image);
+                let mut failed = None;
+                for (label, result) in result {
+                    match result {
+                        Ok(image) if trusted => {
+                            let text = format!(
+                                "[{} · {} bytes · image attached to this message only]",
+                                image.format.mime_type(),
+                                image.bytes.len()
+                            );
+                            let count = session.attachments.len();
+                            session.attach(label, text, roots.clone());
+                            match session.attachments.get_mut(count) {
+                                Some(item) => item.image = Some(image),
+                                None => failed = session.notice.take(),
+                            }
                         }
+                        Ok(_) => failed = Some("Workspace trust changed. Image discarded.".into()),
+                        Err(error) => failed = Some(error.into()),
                     }
-                    Ok(_) => session.notice = Some("Workspace trust changed. Image discarded.".into()),
-                    Err(error) => session.notice = Some(error.into()),
+                }
+                if failed.is_some() {
+                    session.notice = failed;
                 }
                 cx.notify();
             });

@@ -23,6 +23,7 @@ use std::{
 mod actions;
 pub(crate) use actions::COMMANDS;
 mod attachments;
+mod drop;
 mod history;
 mod import;
 mod media;
@@ -134,8 +135,16 @@ impl Drop for Job {
     }
 }
 
+/// What a context item names whose text is a path instead of content.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum PathKind {
+    File,
+    Folder,
+}
+
 struct ContextItem {
     image: Option<agent_runtime::ImageAttachment>,
+    path: Option<PathKind>,
     label: String,
     text: SharedString,
     roots: Vec<PathBuf>,
@@ -273,8 +282,12 @@ impl Session {
         let mut text = self.input.value.trim_end().to_owned();
         for attachment in &self.attachments {
             text.push_str("\n\n");
-            text.push_str(&attachment.label);
-            text.push_str("\n");
+            text.push_str(match attachment.path {
+                Some(PathKind::File) => "Attached file",
+                Some(PathKind::Folder) => "Attached folder",
+                None => &attachment.label,
+            });
+            text.push_str(if attachment.path.is_some() { ": " } else { "\n" });
             text.push_str(&attachment.text);
         }
         if text.len() > LIMIT {
