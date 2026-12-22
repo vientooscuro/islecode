@@ -112,13 +112,15 @@ form h2 { margin-bottom:8px }
 #engines svg { color:var(--vscode-icon-foreground,currentColor) }
 #engines button[aria-pressed=true] svg { color:var(--selected-icon,currentColor) }
 #fields { margin:12px 0 8px; grid-template-columns:2fr 1fr; gap:8px }
+#fields:has(#secretField:not([hidden])) { grid-template-columns:1fr 1fr }
 label:not(.check) { display:grid; gap:4px; min-width:0 }
 .wide { grid-column:1/-1 }
 .check { gap:8px }
 input[type=checkbox] { accent-color:var(--accent); margin:0 }
 p { line-height:1.5 }
 form footer { margin-top:12px; gap:8px; flex-wrap:wrap }
-#notice { padding:8px 12px; background:var(--vscode-inputValidation-errorBackground,var(--bg)); color:var(--vscode-inputValidation-errorForeground,var(--fg)); border:1px solid var(--vscode-inputValidation-errorBorder,var(--line)); max-height:20vh; overflow:auto; overflow-wrap:anywhere }
+/* Its own layer: in an iframe WebKit repaints only the box of #home, which the notice moves, and cuts the notice to it. */
+#notice { will-change:transform; padding:8px 12px; background:var(--vscode-inputValidation-errorBackground,var(--bg)); color:var(--vscode-inputValidation-errorForeground,var(--fg)); border:1px solid var(--vscode-inputValidation-errorBorder,var(--line)); max-height:20vh; overflow:auto; overflow-wrap:anywhere }
 body:has(#work:not([hidden])) { height:100vh; display:flex; flex-direction:column }
 #work,aside,article,article>section { display:flex; flex-direction:column; min-height:0; min-width:0; flex:1 }
 #work { padding:0 var(--gap) var(--gap) }

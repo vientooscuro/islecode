@@ -80,16 +80,18 @@ function choose(key) {
 	$('port').required = !file && !ozma;
 	$('port').value = ports[key] || '';
 	$('hostField').classList.toggle('wide', ozma);
+	$('databaseField').classList.toggle('wide', ozma);
+	$('secretField').hidden = !ozma;
 	$('hostLabel').textContent = ozma ? 'Instance or API URL' : 'Host';
 	$('host').value = ozma ? '' : 'localhost';
 	$('databaseLabel').textContent = ozma ? 'OAuth Token URL' : 'Database';
 	$('database').placeholder = ozma ? 'Default Ozma account server' : '';
 	$('userLabel').textContent = ozma ? 'Client ID' : 'User';
 	$('user').placeholder = ozma ? 'Optional' : '';
-	$('user').value = $('database').value = '';
+	$('user').value = $('database').value = $('secret').value = '';
 	$('hint').textContent = data ? 'Choose CSV, TSV, JSON or NDJSON files, or a folder of them. Each file is a table. The files are only read, and their rows are not written to disk.'
 		: file ? 'Choose a local SQLite file. Queries can modify this file.'
-		: ozma ? 'Enter an OzmaCRM instance name or OzmaDB API URL. Supply a client ID for OAuth, or enter a bearer token at the next prompt. Leave the token blank for anonymous access.'
+		: ozma ? 'Enter an OzmaCRM instance name or OzmaDB API URL. To sign in with OAuth, enter the client ID and client secret. Without a client ID, a bearer token is asked for next. Leave it blank for anonymous access.'
 		: 'A password is asked for next, and kept in the system keychain only if you choose Remember Password. ' + (key === 'mongodb' ? 'Use Extended JSON to filter documents.' : 'SQL statements run directly on this database.');
 	setBusy(false);
 }
@@ -104,7 +106,7 @@ $('form').onsubmit = event => {
 	event.preventDefault();
 	const profile = { engine, tls: $('tls').checked, remember: !$('rememberField').hidden && $('save').checked && $('remember').checked };
 	for (const key of ['host','port','database','user','name','authSource']) profile[key] = $(key).value;
-	request('connect', { profile, save: $('save').checked });
+	request('connect', { profile, save: $('save').checked, ...engine === 'ozma' && $('secret').value && { secret: $('secret').value } });
 };
 
 function closeMenu(focus) {
@@ -248,6 +250,7 @@ function stash() {
 
 function showWork() {
 	$('home').hidden = true;
+	$('secret').value = '';
 	$('work').hidden = false;
 	$('engine').textContent = labels[engine];
 	$('production').hidden = !production;
