@@ -8,6 +8,9 @@ const revisions = new Map();
 const replaced = new Map();
 const narrow = matchMedia('(max-width:540px)');
 let crm, draftKey, lastPreview, engine, items, index, busy, selectedMode, drafts = new Map();
+let askable, production, result, stats, lastQuery, failure, sort, order, cards, structure, objectView = 'data', inspecting = false, menuAnchor;
+const logic = gridLogic;
+const engineIcons = { sqlite: 'file', mongodb: 'documents', ozma: 'code' };
 
 function node(tag, text, parent) {
 	const el = document.createElement(tag);
@@ -27,7 +30,8 @@ function icon(parent, id, style) {
 	const svg = document.createElementNS('http://www.w3.org/2000/svg', 'svg');
 	const use = document.createElementNS(svg.namespaceURI, 'use');
 	use.setAttribute('href', '#' + id);
-	svg.classList.add(style);
+	if (style) svg.classList.add(style);
+	svg.setAttribute('aria-hidden', 'true');
 	svg.append(use);
 	parent.prepend(svg);
 }
@@ -39,7 +43,7 @@ function notice(text) {
 
 function setBusy(value) {
 	busy = value;
-	for (const el of document.querySelectorAll('button:not(#disconnect,#toggle,#close),select,#form input')) el.disabled = value;
+	for (const el of document.querySelectorAll('button:not(#disconnect,#toggle,#closeInspector),select,#form input')) el.disabled = value;
 	$('query').readOnly = value;
 	$('disconnect').textContent = value ? 'Stop & Disconnect' : 'Disconnect';
 	$('connect').textContent = value ? 'Connecting…' : engine === 'sqlite' ? 'Choose File…' : 'Connect';
@@ -81,7 +85,7 @@ function choose(key) {
 for (const key of engines) {
 	const el = button($('engines'), labels[key], () => choose(key));
 	el.dataset.engine = key;
-	icon(el, key === 'ozma' ? 'code' : 'db', key);
+	icon(el, engineIcons[key] ?? 'db');
 }
 
 $('form').onsubmit = event => {
@@ -91,27 +95,82 @@ $('form').onsubmit = event => {
 	request('connect', { profile, save: $('save').checked });
 };
 
+function closeMenu(focus) {
+	if ($('menu').hidden) return;
+	$('menu').hidden = true;
+	menuAnchor.setAttribute('aria-expanded', 'false');
+	if (focus) menuAnchor.focus();
+}
+
+function openMenu(anchor, entries) {
+	const menu = $('menu');
+	closeMenu();
+	menuAnchor = anchor;
+	menu.replaceChildren();
+	for (const [title, action] of entries) {
+		button(menu, title, () => {
+			closeMenu(true);
+			action();
+		}).setAttribute('role', 'menuitem');
+	}
+	menu.hidden = false;
+	anchor.setAttribute('aria-expanded', 'true');
+	const box = anchor.getBoundingClientRect();
+	menu.style.left = Math.max(4, Math.min(box.right - menu.offsetWidth, innerWidth - menu.offsetWidth - 4)) + 'px';
+	menu.style.top = (box.bottom + menu.offsetHeight + 4 > innerHeight ? Math.max(4, box.top - menu.offsetHeight) : box.bottom + 2) + 'px';
+	menu.firstChild.focus();
+}
+
+function connectionRow(profile) {
+	const row = node('li', '', $('profiles'));
+	const connect = button(row, '', () => request('connect', { id: profile.id }));
+	connect.className = 'connection';
+	const identity = node('span', '', connect);
+	identity.className = 'identity';
+	node('strong', profile.name, identity);
+	node('small', [labels[profile.engine], profile.location].filter(Boolean).join(' · '), identity);
+	icon(connect, engineIcons[profile.engine] ?? 'db');
+	if (profile.production) node('span', 'Production', connect).className = 'badge';
+	const more = button(row, '', () => openMenu(more, [
+		['Rename…', () => request('rename', { id: profile.id })],
+		[profile.production ? 'Remove Production Mark' : 'Mark as Production', () => request('production', { id: profile.id })],
+		['Forget…', () => request('forget', { id: profile.id })],
+	]));
+	more.className = 'icon more';
+	more.title = 'More';
+	more.setAttribute('aria-label', 'More actions for ' + profile.name);
+	more.setAttribute('aria-haspopup', 'menu');
+	more.setAttribute('aria-expanded', 'false');
+	icon(more, 'more');
+}
+
+function showForm(open) {
+	const saved = !$('saved').hidden;
+	$('form').hidden = !open;
+	$('new').hidden = !saved || open;
+	$('new').setAttribute('aria-expanded', open);
+	$('empty').hidden = saved;
+	$('cancelForm').hidden = !saved;
+}
+
 function showHome(data) {
 	$('work').hidden = true;
 	$('home').hidden = false;
 	$('form').reset();
 	$('profiles').replaceChildren();
 	$('saved').hidden = !data.profiles.length;
-	for (const profile of data.profiles) {
-		const row = node('div', '', $('profiles'));
-		button(row, profile.name, () => request('connect', { id: profile.id }));
-		node('small', labels[profile.engine], row);
-		button(row, 'Forget', () => request('forget', { id: profile.id }));
-	}
+	for (const profile of data.profiles) connectionRow(profile);
+	showForm(!data.profiles.length || !!data.engine);
 	lastPreview = undefined;
 	drafts.clear();
 	revisions.clear();
 	replaced.clear();
 	items = [];
+	index = undefined;
 	$('objects').replaceChildren();
 	$('paint').replaceChildren();
-	$('query').value = $('value').textContent = $('title').textContent = '';
-	clearGrid();
+	$('query').value = $('title').textContent = '';
+	clearResults();
 	choose(engines.includes(data.engine) ? data.engine : engines[0]);
 }
 
@@ -133,24 +192,42 @@ function renderTree() {
 		node('summary', label + ' (' + ids.length + ')', group);
 		for (const n of ids) {
 			const item = items[n];
-			const el = button(group, '', () => {
-				if (busy) return;
-				index = n;
-				for (const other of nav.querySelectorAll('button')) other.setAttribute('aria-pressed', other === el);
-				if (narrow.matches) $('layout').classList.add('fold');
-				clearGrid();
-				const code = ['Action', 'Trigger', 'Module'].includes(item.kind);
-				if (engine === 'ozma') changeMode(code ? 'javascript' : item.kind === 'View' ? 'view' : 'funql');
-				else changeMode(selectedMode);
-				if (code && revisions.has(draftKey)) return;
-				request(code ? 'source' : 'preview', { index });
-			});
+			const el = button(group, '', () => openObject(n));
+			el.dataset.index = n;
 			el.title = item.name;
 			el.setAttribute('aria-pressed', n === index);
 			icon(el, ['Entity','Table','View'].includes(item.kind) ? 'table' : 'code', 'object');
 			node('span', item.name, el);
 		}
 	}
+}
+
+function openObject(n, tab = 'data') {
+	if (busy) return;
+	const item = items[n];
+	index = n;
+	objectView = tab;
+	structure = undefined;
+	for (const other of $('objects').querySelectorAll('button')) other.setAttribute('aria-pressed', Number(other.dataset.index) === n);
+	if (narrow.matches) $('layout').classList.add('fold');
+	clearResults();
+	const code = ['Action', 'Trigger', 'Module'].includes(item.kind);
+	if (engine === 'ozma') changeMode(code ? 'javascript' : item.kind === 'View' ? 'view' : 'funql');
+	else changeMode(selectedMode);
+	if (tab === 'structure') return showTab('structure');
+	if (code && revisions.has(draftKey)) return;
+	lastQuery = '';
+	request(code ? 'source' : 'preview', { index });
+}
+
+function hasStructure() {
+	const item = items?.[index];
+	return !!item && ['Table', 'View', 'Entity', 'Collection'].includes(item.kind) && !(engine === 'ozma' && item.kind === 'View');
+}
+
+function objectName() {
+	const item = items?.[index];
+	return item ? [item.schema, item.name].filter(Boolean).join('.') : '';
 }
 
 function objectKey(mode) {
@@ -176,79 +253,207 @@ function changeMode(mode, text) {
 	$('source').textContent = editing && revisions.has(draftKey) ? 'Reload Source' : 'Edit Source';
 	$('publish').hidden = !revisions.has(draftKey) || !editing;
 	paint();
-	$('context').textContent = items[index] ? [items[index].schema, items[index].name].filter(Boolean).join('.') :
-		mode === 'filter' ? 'Choose a collection' : 'Up to 250 rows';
+	$('context').textContent = objectName() || (mode === 'filter' ? 'Choose a collection' : 'Up to 250 rows');
+	updateToolbar();
 }
 
-function clearGrid(message = 'Choose an object or run a query.') {
-	$('grid').replaceChildren();
-	node('p', message, $('grid'));
-	$('presentation').hidden = true;
-	$('presentation').onclick = null;
-	$('copy').hidden = true;
-	$('copy').onclick = null;
-	$('stats').textContent = '';
+const grid = createGrid($('grid'), {
+	onSort(next) {
+		sort = next;
+		arrange();
+	},
+	onSelect: inspect,
+	onOpen() {
+		inspecting = true;
+		updateInspector();
+		grid.reveal();
+	},
+	onCopy: copy,
+});
+
+let cell;
+
+function inspect(next) {
+	cell = next;
+	updateInspector();
 }
 
-function results({ result, elapsed, preview, text }) {
+function updateInspector() {
+	const open = inspecting && !!result?.rows.length && !cards;
+	$('inspector').hidden = !open || objectView !== 'data';
+	$('inspect').setAttribute('aria-pressed', inspecting);
+	if (!open) return;
+	$('column').textContent = cell ? cell.column : 'No cell selected';
+	$('columnType').textContent = cell ? [cell.type, 'row ' + cell.row].filter(Boolean).join(' · ') : '';
+	$('value').textContent = cell ? logic.pretty(cell.value) : 'Select a cell to see its full value.';
+	$('value').className = cell?.value === null ? 'null' : '';
+	$('copyValue').hidden = !cell;
+}
+
+function copy(text) {
+	api.postMessage({ type: 'copy', text });
+}
+
+function message(text, detail, ask) {
+	const box = $('message');
+	box.replaceChildren();
+	if (!text) return;
+	node('p', text, box);
+	if (detail) node('p', detail, box).className = 'error';
+	if (ask && askable) button(box, 'Ask Agent', ask).className = 'secondary';
+}
+
+function clearResults(text = 'Choose an object or run a query.') {
+	result = stats = failure = sort = order = undefined;
+	cards = false;
+	closeMenu();
+	grid.clear();
+	$('cards').replaceChildren();
+	$('cards').hidden = true;
+	$('filter').value = '';
+	message(text);
+	updateToolbar();
+}
+
+function updateStats() {
+	if (!result) return $('stats').textContent = busy ? 'Working…' : '';
 	const { columns, rows, clipped, affected } = result;
-	clearGrid(columns.length ? 'No rows' : 'Statement completed.');
-	$('stats').textContent = [preview && 'Preview', columns.length ? rows.length + ' rows' : affected != null && affected + ' affected',
-		clipped && 'Truncated', elapsed + ' ms'].filter(Boolean).join(' · ');
+	const shown = order?.length ?? rows.length;
+	$('stats').textContent = [stats.preview && 'Preview',
+		columns.length ? (shown < rows.length ? shown + ' of ' + rows.length : rows.length) + ' rows' : affected != null && affected + ' affected',
+		clipped && 'Truncated', sort && 'Sorted locally', stats.elapsed + ' ms'].filter(Boolean).join(' · ');
+	$('stats').title = $('stats').textContent + (sort || $('filter').value ? '. Sorting and filtering cover the loaded rows only.' : '');
+}
+
+function updateToolbar() {
+	const tabs = hasStructure();
+	if (!tabs && objectView === 'structure') objectView = 'data';
+	const data = objectView === 'data';
+	const rows = data && !!result?.rows.length;
+	$('tabs').hidden = !tabs;
+	$('resultsTitle').hidden = tabs;
+	for (const [id, name] of [['tabData', 'data'], ['tabStructure', 'structure']]) {
+		$(id).setAttribute('aria-selected', objectView === name);
+		$(id).tabIndex = objectView === name ? 0 : -1;
+	}
+	$('dataPane').hidden = !data;
+	$('structurePane').hidden = data;
+	if (tabs) {
+		$('dataPane').setAttribute('role', 'tabpanel');
+		$('dataPane').setAttribute('aria-labelledby', 'tabData');
+	} else {
+		$('dataPane').removeAttribute('role');
+		$('dataPane').removeAttribute('aria-labelledby');
+	}
+	$('stats').hidden = !data;
+	$('filter').hidden = !rows;
+	$('inspect').hidden = !rows || cards;
+	$('copy').hidden = !rows;
+	$('presentation').hidden = !rows || engine !== 'ozma';
+	$('presentation').textContent = cards ? 'Table' : 'Form';
+	$('ask').hidden = !askable || !(data ? result : structure?.columns);
+	$('grid').hidden = cards;
+	$('cards').hidden = !cards;
+	updateStats();
+	updateInspector();
+}
+
+function arrange() {
+	order = grid.arrange({ sort, filter: $('filter').value });
+	message(order.length ? '' : 'No loaded row matches the filter. Change or clear it.');
+	if (cards) renderCards();
+	updateStats();
+}
+
+function renderCards() {
+	const box = $('cards');
+	box.replaceChildren();
+	const rows = order ?? result.rows.map((_, i) => i);
+	const more = from => {
+		for (const i of rows.slice(from, from + 20)) {
+			const fields = node('dl', '', box);
+			result.columns.forEach((column, c) => {
+				node('dt', column, fields);
+				node('dd', result.rows[i][c] ?? 'NULL', fields);
+			});
+		}
+		if (rows.length <= from + 20) return;
+		const next = button(box, 'Show More', () => {
+			next.remove();
+			more(from + 20);
+		});
+	};
+	more(0);
+}
+
+function results(data) {
+	const { elapsed, preview, text } = data;
+	clearResults('');
+	result = data.result;
+	stats = { elapsed, preview };
+	lastQuery = text ?? '';
 	if (preview && (!$('query').value.trim() || $('query').value === lastPreview)) {
 		$('query').value = lastPreview = text;
 		paint();
 	}
-	if (!columns.length || !rows.length) return;
-	const grid = $('grid');
-	grid.replaceChildren();
-	const table = node('table', '', grid);
-	const head = table.createTHead().insertRow();
-	for (const label of ['#', ...columns]) node('th', label, head);
-	const body = table.createTBody();
-	rows.forEach((row, n) => {
-		const tr = body.insertRow();
-		node('td', n + 1, tr);
-		row.forEach((value, i) => {
-			const cell = node('td', value === null ? 'NULL' : value === '' ? '""' : value, tr);
-			if (value === null) cell.className = 'null';
-			cell.onclick = () => {
-				$('column').textContent = columns[i];
-				let full = value ?? 'NULL';
-				if (/^[{[]/.test(full)) {
-					try { full = JSON.stringify(JSON.parse(full), null, 2); } catch {}
-				}
-				$('value').textContent = full;
-				$('detail').showModal();
-			};
-		});
-	});
-	if (engine === 'ozma') {
-		const toggle = $('presentation');
-		toggle.hidden = false;
-		toggle.textContent = 'Form';
-		toggle.onclick = () => {
-			if (grid.firstChild === table) {
-				const cards = document.createDocumentFragment();
-				for (const row of rows) {
-					const fields = node('dl', '', cards);
-					columns.forEach((column, i) => {
-						node('dt', column, fields);
-						node('dd', row[i] ?? 'NULL', fields);
-					});
-				}
-				grid.replaceChildren(cards);
-				toggle.textContent = 'Table';
-			} else {
-				grid.replaceChildren(table);
-				toggle.textContent = 'Form';
-			}
-		};
-		if (result.form) toggle.onclick();
+	const { columns, rows } = result;
+	if (!columns.length) message('Statement completed.');
+	else {
+		grid.show(result);
+		if (!rows.length) message('The query returned no rows.');
 	}
-	$('copy').hidden = false;
-	$('copy').textContent = 'Copy JSON';
-	$('copy').onclick = () => api.postMessage({ type: 'copy', text: JSON.stringify({ columns, rows }) });
+	cards = engine === 'ozma' && !!result.form && !!rows.length;
+	if (cards) renderCards();
+	updateToolbar();
+}
+
+function ask(kind) {
+	api.postMessage({ type: 'ask', text: logic.askDraft({ kind, object: objectName(), query: lastQuery, error: failure }) });
+}
+
+function showError(error) {
+	clearResults('');
+	failure = error;
+	message('The request failed. Check the query and run it again.', error, () => ask('error'));
+}
+
+function renderStructure() {
+	const pane = $('structurePane');
+	pane.replaceChildren();
+	if (!structure) return node('p', 'Loading structure…', pane);
+	if (structure.error) return node('p', structure.error + ' Select the Structure tab to try again.', pane);
+	if (!structure.columns.length) return node('p', 'No columns found. Refresh the catalog and try again.', pane);
+	const table = node('table', '', pane);
+	table.setAttribute('aria-label', 'Columns of ' + objectName());
+	const head = table.createTHead().insertRow();
+	for (const label of ['Column', 'Type', 'Nullable', 'Key', 'References']) node('th', label, head).scope = 'col';
+	const body = table.createTBody();
+	for (const column of structure.columns) {
+		const row = body.insertRow();
+		node('td', column.name, row);
+		node('td', column.type ?? '', row);
+		node('td', column.nullable === undefined ? '' : column.nullable ? 'Yes' : 'No', row).className = 'muted';
+		node('td', column.key ? 'Primary' : '', row);
+		const target = column.references ? logic.findReference(items, column.references) : -1;
+		const reference = node('td', target < 0 ? column.references ?? '' : '', row);
+		if (target >= 0) button(reference, column.references, () => openObject(target, 'structure')).className = 'link';
+	}
+}
+
+function showTab(name) {
+	objectView = name;
+	closeMenu();
+	if (name === 'structure') {
+		if (!structure || structure.error) {
+			structure = undefined;
+			api.postMessage({ type: 'describe', index });
+		}
+		renderStructure();
+	} else if (!result && !failure && !busy && ['Table', 'View', 'Entity', 'Collection'].includes(items[index]?.kind)) {
+		lastQuery = '';
+		request('preview', { index });
+	}
+	updateToolbar();
 }
 
 function replaceSource(text, revision) {
@@ -274,26 +479,45 @@ function applyDraft(draft) {
 		drafts.set(key, draft.argumentsText);
 	}
 	replaceSource(draft.text, draft.revision);
-	clearGrid('Review the editor selection before running it.');
+	objectView = 'data';
+	clearResults('Review the editor selection before running it.');
 	$('query').focus();
 }
 
 window.addEventListener('message', ({ data }) => {
+	// These leave a pending request alone.
 	if (data.type === 'design') { document.body.dataset.isleDesign = data.design; return; }
-	if (data.type === 'copied') { $('copy').textContent = 'Copied'; return; }
+	if (data.type === 'copied') { $('stats').textContent = 'Copied'; return; }
+	if (data.type === 'askable') { askable = true; updateToolbar(); return; }
+	if (data.type === 'structure') {
+		if (data.index !== index) return;
+		structure = data;
+		renderStructure();
+		updateToolbar();
+		return;
+	}
 	setBusy(false);
-	notice(data.error);
-	if (data.type === 'error' && !$('work').hidden) clearGrid('Request failed.');
+	const inWork = !$('work').hidden && data.type === 'error';
+	notice(inWork ? '' : data.error);
+	if (inWork) {
+		objectView = 'data';
+		showError(data.error);
+	}
+	if (data.type === 'cancelled' && !$('work').hidden) clearResults('Cancelled. Nothing was run.');
 	if (data.type === 'home') showHome(data);
 	if (data.type === 'catalog') {
 		engine = data.engine;
 		crm = data.crm;
 		items = data.items;
 		index = undefined;
+		production = data.production;
+		structure = undefined;
+		objectView = 'data';
 		$('home').hidden = true;
 		$('work').hidden = false;
 		$('title').textContent = data.name;
 		$('engine').textContent = labels[engine];
+		$('production').hidden = !production;
 		if (data.initial) {
 			selectedMode = undefined;
 			$('layout').classList.remove('fold');
@@ -305,19 +529,19 @@ window.addEventListener('message', ({ data }) => {
 		}
 		changeMode($('mode').value);
 		renderTree();
-		clearGrid();
+		clearResults(items.length ? undefined : 'This database has no objects yet. Run a query to create one, then refresh the catalog.');
 		applyDraft(data.draft);
 	}
 	if (data.type === 'published') {
 		revisions.set(draftKey, data.revision);
 		if (items[index].kind === 'View') changeMode('view');
-		clearGrid('Published ' + items[index].name + '.');
+		clearResults('Published ' + items[index].name + '.');
 	}
 	if (data.type === 'source') {
 		index = data.index;
 		changeMode(items[index].kind === 'View' ? 'funql' : 'javascript');
 		replaceSource(data.text, data.revision);
-		clearGrid('Source loaded. Changes stay local.');
+		clearResults('Source loaded. Changes stay local.');
 	}
 	if (data.type === 'draft') applyDraft(data.draft);
 	if (data.type === 'result') results(data);
@@ -328,7 +552,9 @@ function run(mode) {
 	const text = query.value.slice(query.selectionStart, query.selectionEnd) || query.value;
 	if (!text.trim()) return notice('Enter a query first.');
 	if (busy) return;
-	clearGrid('Working…');
+	objectView = 'data';
+	clearResults('Working…');
+	lastQuery = text;
 	const argumentsText = items[index]?.kind === 'View' ? drafts.get(objectKey('view')) : undefined;
 	request('query', { index, mode, text, argumentsText });
 }
@@ -362,7 +588,66 @@ $('restore').onclick = () => {
 $('publish').onclick = () => request('publish', { index, text: $('query').value, revision: revisions.get(draftKey) });
 $('run').onclick = () => run(selectedMode);
 $('validate').onclick = () => run('validate');
-$('close').onclick = () => $('detail').close();
+$('new').onclick = () => {
+	showForm($('form').hidden);
+	if (!$('form').hidden) $('name').focus();
+};
+$('cancelForm').onclick = () => {
+	showForm(false);
+	$('new').focus();
+};
+$('filter').oninput = () => arrange();
+$('inspect').onclick = () => {
+	inspecting = !inspecting;
+	updateInspector();
+	grid.reveal();
+};
+$('closeInspector').onclick = () => {
+	inspecting = false;
+	updateInspector();
+	$('grid').focus();
+};
+$('copyValue').onclick = () => cell && copy(cell.value ?? 'NULL');
+$('presentation').onclick = () => {
+	cards = !cards;
+	if (cards) renderCards();
+	updateToolbar();
+};
+$('copy').onclick = () => {
+	const { columns, types, rows } = result;
+	const shown = () => (order ?? rows.map((_, i) => i)).map(i => rows[i]);
+	openMenu($('copy'), [
+		['Copy as CSV', () => copy(logic.toCsv(columns, shown()))],
+		['Copy as Markdown', () => copy(logic.toMarkdown(columns, shown()))],
+		['Copy as JSON', () => copy(logic.toJson(columns, types, shown()))],
+	]);
+};
+$('ask').onclick = () => ask(objectView === 'structure' ? 'structure' : 'result');
+$('tabData').onclick = () => showTab('data');
+$('tabStructure').onclick = () => showTab('structure');
+$('tabs').onkeydown = event => {
+	if (!['ArrowLeft', 'ArrowRight'].includes(event.key)) return;
+	const name = objectView === 'data' ? 'structure' : 'data';
+	showTab(name);
+	$(name === 'data' ? 'tabData' : 'tabStructure').focus();
+};
+$('menu').onkeydown = event => {
+	const entries = [...$('menu').children];
+	const at = entries.indexOf(document.activeElement);
+	const step = { ArrowDown: 1, ArrowUp: entries.length - 1 }[event.key];
+	if (step) {
+		event.preventDefault();
+		entries[(at + step) % entries.length].focus();
+	} else if (event.key === 'Tab') closeMenu();
+};
+document.addEventListener('pointerdown', event => {
+	if (!$('menu').hidden && !$('menu').contains(event.target) && !menuAnchor.contains(event.target)) closeMenu();
+});
+document.addEventListener('keydown', event => {
+	if (event.key !== 'Escape') return;
+	if (!$('menu').hidden) closeMenu(true);
+	else if (!$('inspector').hidden) $('closeInspector').click();
+});
 $('query').onkeydown = event => {
 	if (event.key === 'Enter' && (event.metaKey || event.ctrlKey)) {
 		event.preventDefault();

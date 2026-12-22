@@ -9,7 +9,7 @@ const { tmpdir } = require('node:os');
 const root = resolve(__dirname, '../../..');
 const temp = mkdtempSync(join(tmpdir(), 'isle-databases-'));
 const output = resolve(process.argv[2] || '.');
-const common = ['extension.js', 'worker.js', 'drivers.js', 'agent.js', 'agent-host.js', 'readonly.js', 'panel.js', 'panel.html', 'panel.css'];
+const common = ['extension.js', 'worker.js', 'drivers.js', 'agent.js', 'agent-host.js', 'readonly.js', 'shared.js', 'grid.js', 'results.js', 'panel.js', 'panel.html', 'panel.css'];
 try {
 	for (const name of ['databases', 'ozma']) {
 		const src = join(root, 'port/extensions', name);

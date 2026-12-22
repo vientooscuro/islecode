@@ -6,6 +6,13 @@ const { randomUUID } = require('node:crypto');
 const { readFileSync, existsSync } = require('node:fs');
 const path = require('node:path');
 
+const { scrub, sourceName } = require(path.join(__dirname, 'shared.js'));
+const { refusal } = require(path.join(__dirname, 'readonly.js'));
+
+const idleLimit = 30 * 60 * 1000;
+// Engines whose editor can send a statement that writes.
+const writable = ['postgres', 'mysql', 'mariadb', 'sqlite'];
+
 function sameItem(a, b) {
 	return a && b && a.kind === b.kind && a.id === b.id && a.name === b.name && a.schema === b.schema;
 }
@@ -20,7 +27,7 @@ function page(engines, tokenPath, layout = 'classic') {
 	return read('panel.html').replaceAll('$nonce', nonce).replace('$design', layout === 'islands' ? layout : 'classic')
 		.replace('$css', () => read('panel.css'))
 		.replace('$tokens', () => readFileSync(tokenPath, 'utf8'))
-		.replace('$script', () => 'const engines = ' + JSON.stringify(engines) + ';\n' + read('panel.js'));
+		.replace('$script', () => ['const engines = ' + JSON.stringify(engines) + ';', read('grid.js'), read('results.js'), read('panel.js')].join('\n'));
 }
 
 async function profileFor(input, engines) {
@@ -63,18 +70,50 @@ function activate(context, standalone = false) {
 	const userViews = new Set(), opening = new Set();
 	let catalog = [];
 	const state = context.workspaceState;
-	let panel, panelId, worker, pending, active, timer, requested, asking;
+	let panel, panelId, worker, pending, active, timer, idle, requested, asking;
+	let askable;
 	// `login` is set once a connection's catalog is loaded, and names that connection to agents.
 	let login, agents;
 	let trusted = true, checking;
 	const allowed = () => trusted && vscode.workspace.isTrusted;
 	const profiles = () => state.get('connections', []);
 	const send = message => allowed() && panel?.webview.postMessage(message);
-	const home = error => send({ type: 'home', profiles: profiles().filter(p => engines.includes(p.engine)).map(({ id, engine, name }) => ({ id, engine, name })),
+	const location = ({ engine, path: file, host, port, database }) => engine === 'sqlite' ? file
+		: engine === 'ozma' ? host : host && host + ':' + port + (database ? '/' + database : '');
+	const home = error => send({ type: 'home', profiles: profiles().filter(p => engines.includes(p.engine))
+		.sort((a, b) => (b.used ?? 0) - (a.used ?? 0))
+		.map(p => ({ id: p.id, engine: p.engine, name: p.name, location: location(p), production: p.production === true })),
 		engine: requested?.engine, error });
+	const agentHost = () => agents ??= require(path.join(__dirname, 'agent-host.js')).create({
+		current: () => login ? { login, worker, profile: active, items: catalog } : undefined,
+		canDispatch,
+	});
+
+	function touch() {
+		clearTimeout(idle);
+		if (worker) idle = setTimeout(expire, idleLimit);
+	}
+
+	// A live session outlasts its panel, but not half an hour without a request.
+	async function expire() {
+		const current = worker;
+		if (!current) return;
+		if (pending || asking || opening.size) return touch();
+		const views = [...userViews];
+		// Unsaved UserView changes veto the disconnect, as they do for Disconnect.
+		if (views.length && !await views[0].disconnect(views.map(view => view.session))) {
+			if (worker === current) touch();
+			return;
+		}
+		if (worker !== current) return;
+		stop();
+		requested = undefined;
+		home('Disconnected after 30 minutes without requests. Choose a connection to continue.');
+	}
 
 	function stop() {
 		clearTimeout(timer);
+		clearTimeout(idle);
 		asking?.cancel?.();
 		asking = undefined;
 		opening.clear();
@@ -89,10 +128,6 @@ function activate(context, standalone = false) {
 		worker = pending = active = undefined;
 		catalog = [];
 		updateCatalog([]);
-	}
-
-	function stopIfUnused() {
-		if (!panel && !userViews.size && !opening.size) stop();
 	}
 
 	// The host can keep its old workspace.isTrusted after a restart veto. A command
@@ -163,14 +198,14 @@ function activate(context, standalone = false) {
 					if (owner !== worker || !allowed()) return view.dispose();
 					userViews.add(view);
 					void view.closed.then(() => {
-						if (userViews.delete(view)) stopIfUnused();
+						userViews.delete(view);
 					});
 				},
 				actions: catalog.filter(i => i.kind === 'Action').map(({ schema, name }) => ({ schema, name })),
 				...options,
 			});
 		} finally {
-			if (opening.delete(ticket)) stopIfUnused();
+			opening.delete(ticket);
 		}
 	}
 
@@ -187,8 +222,9 @@ function activate(context, standalone = false) {
 	function showCatalog(initial) {
 		const { engine, name } = active;
 		const draft = engine === 'ozma' ? requested?.draft : undefined;
+		const production = active.production === true;
 		if (draft && requested.item) draft.index = catalog.findIndex(i => sameItem(i, requested.item));
-		send({ type: 'catalog', items: catalog, engine, name, initial, crm: engine === 'ozma', draft });
+		send({ type: 'catalog', items: catalog, engine, name, initial, crm: engine === 'ozma', draft, production });
 		requested = undefined;
 	}
 
@@ -209,16 +245,25 @@ function activate(context, standalone = false) {
 		}
 		if (data.items) {
 			const session = active;
-			if (task.save) await state.update('connections', [...profiles(), session]);
+			if (task.connecting) {
+				const saved = profiles(), used = Date.now();
+				if (task.save) await state.update('connections', [...saved, { ...session, used }]);
+				else if (saved.some(p => p.id === session.id)) {
+					// Only orders the home screen; the catalog does not wait for it.
+					void state.update('connections', saved.map(p => p.id === session.id ? { ...p, used } : p));
+				}
+			}
 			if (active !== session) return;
 			catalog = data.items;
 			login ??= randomUUID();
 			if (session.engine === 'ozma') updateCatalog(catalog);
 		}
-		// A UserView can keep the worker alive after the catalog has closed.
-		// A new panel gets its own draft, never the abandoned panel's reply.
+		// The session outlives its panel. A new panel gets its own draft, never the abandoned panel's reply.
 		if (task.owner !== panelId) {
-			if (panelId && task.reopen === panelId) showCatalog(true);
+			if (data.error && task.connecting) {
+				stop();
+				if (panelId) home(data.error);
+			} else if (panelId && task.reopen === panelId) showCatalog(true);
 			return;
 		}
 		if (data.error) {
@@ -256,6 +301,12 @@ function activate(context, standalone = false) {
 				env: Object.fromEntries(Object.entries(process.env).filter(([key]) => !key.startsWith('PG')))
 			});
 			worker = current;
+			// Panel, UserView and agent requests all cross here. Realtime bookkeeping is not one.
+			const post = current.postMessage.bind(current);
+			current.postMessage = (...args) => {
+				if (args[0].type !== 'watch' && args[0].type !== 'agentCancel') touch();
+				post(...args);
+			};
 			const fail = () => {
 				if (worker !== current) return;
 				stop();
@@ -277,13 +328,25 @@ function activate(context, standalone = false) {
 		if (checking) await canDispatch();
 		if (!allowed() || panelId !== owner) return;
 		const { type, index, text, mode } = message;
+		touch();
 		if (type === 'ready') {
-			if (!active || (!userViews.size && !opening.size)) return home();
+			void offerAgent(owner);
+			if (!active) return home();
+			if (requested?.engine && requested.engine !== active.engine) {
+				vscode.window.showInformationMessage('Disconnect the current database before switching.');
+			}
 			if (pending) pending.reopen = owner;
 			else showCatalog(true);
 			return;
 		}
+		if (type === 'copy' && typeof text === 'string') {
+			await vscode.env.clipboard.writeText(text);
+			if (panelId === owner) send({ type: 'copied' });
+			return;
+		}
+		if (type === 'ask') return askAgent(text);
 		if (asking) return;
+		if (type === 'describe') return describe(index, owner);
 		if (type === 'disconnect') {
 			const current = worker;
 			if (opening.size) throw Error('Wait for the UserView to open before disconnecting.');
@@ -304,17 +367,13 @@ function activate(context, standalone = false) {
 		}
 		if (pending) return;
 		if (!worker) {
-			if (type === 'forget') {
-				await state.update('connections', profiles().filter(p => p.id !== message.id));
-				if (panelId === owner) home();
-			} else if (type === 'connect') await connect(message, owner);
+			if (type === 'forget') await forget(message.id, owner);
+			else if (type === 'connect') await connect(message, owner);
+			else if (type === 'rename' || type === 'production') await edit(message, owner);
 			return;
 		}
 		if (type === 'crm' && active.engine === 'ozma' && catalog[index]?.kind === 'View') {
 			await openUserView({ item: catalog[index], text: mode === 'funql' ? text : undefined, revision: message.revision, args: message.argumentsText });
-		} else if (type === 'copy' && typeof text === 'string') {
-			await vscode.env.clipboard.writeText(text);
-			if (panelId === owner) send({ type: 'copied' });
 		} else if (type === 'editor' && typeof text === 'string') {
 			const language = mode === 'javascript' ? 'javascript' : mode === 'funql' ? 'funql' : mode === 'view' || mode === 'filter' ? 'json' : 'sql';
 			const profile = active, item = catalog[index];
@@ -337,9 +396,80 @@ function activate(context, standalone = false) {
 			} finally {
 				if (asking === question) asking = undefined;
 			}
+		} else if (type === 'query' && active.production && writable.includes(active.engine) && typeof text === 'string' && refusal(text, active.engine)) {
+			await confirmWrite({ type, index, text, mode, argumentsText: message.argumentsText }, owner);
 		} else if (['catalog', 'preview', 'source', 'query'].includes(type)) {
 			request({ type, index, text, mode, argumentsText: message.argumentsText });
 		}
+	}
+
+	async function confirmWrite(message, owner) {
+		const session = worker;
+		const question = asking = {};
+		try {
+			const { text } = message;
+			const answer = await vscode.window.showWarningMessage('Run a write statement on ' + active.name + '?',
+				{ modal: true, detail: 'This connection is marked as production.\n\n' + (text.length > 600 ? text.slice(0, 600) + '…' : text) }, 'Run on Production');
+			if (!await canDispatch() || session !== worker || owner !== panelId) return;
+			if (answer === 'Run on Production') request(message);
+			else send({ type: 'cancelled' });
+		} finally {
+			if (asking === question) asking = undefined;
+		}
+	}
+
+	async function forget(id, owner) {
+		const profile = profiles().find(p => p.id === id);
+		if (!profile) return;
+		const question = asking = {};
+		try {
+			const answer = await vscode.window.showWarningMessage('Forget the connection ' + profile.name + '?',
+				{ modal: true, detail: 'It is removed from this project. The database is not changed.' }, 'Forget');
+			if (answer === 'Forget') await state.update('connections', profiles().filter(p => p.id !== id));
+			if (panelId === owner) home();
+		} finally {
+			if (asking === question) asking = undefined;
+		}
+	}
+
+	// Rename, or set and remove the production mark.
+	async function edit({ type, id }, owner) {
+		const profile = profiles().find(p => p.id === id);
+		if (!profile) return;
+		const question = asking = {};
+		try {
+			let change = { production: !profile.production };
+			if (type === 'rename') {
+				const name = (await vscode.window.showInputBox({ prompt: 'Connection Name', value: profile.name }))?.trim();
+				change = name ? { name } : undefined;
+			}
+			if (change) await state.update('connections', profiles().map(p => p.id === id ? { ...p, ...change } : p));
+			if (panelId === owner) home();
+		} finally {
+			if (asking === question) asking = undefined;
+		}
+	}
+
+	// The same describe the agent uses, beside the panel's single pending request.
+	async function describe(index, owner) {
+		const item = catalog[index];
+		if (!login || !item) return;
+		const { items, error } = await agentHost().handle({ type: 'describe', source: login, items: [item] });
+		if (panelId === owner) send({ type: 'structure', index, columns: items?.[0].columns, error });
+	}
+
+	async function offerAgent(owner) {
+		askable ??= Promise.resolve(vscode.commands.getCommands?.(false))
+			.then(commands => commands?.includes('_isle.agents.askData') === true, () => false);
+		if (await askable && panelId === owner) send({ type: 'askable' });
+	}
+
+	async function askAgent(text) {
+		if (!login || typeof text !== 'string') return;
+		const { engine, production } = active;
+		const source = { id: login, name: sourceName(active), engine, ...(production && { production: true }) };
+		// Driver messages inside the draft can name the server and the account.
+		await vscode.commands.executeCommand('_isle.agents.askData', { source, text: scrub(text, active, undefined, 6000) });
 	}
 
 	function open(engine, draft, origin) {
@@ -361,10 +491,10 @@ function activate(context, standalone = false) {
 		panel = vscode.window.createWebviewPanel('rscode.databases', standalone ? 'Ozma' : 'Databases', vscode.ViewColumn.Active,
 			{ enableScripts: true, retainContextWhenHidden: true, localResourceRoots: [] });
 		const owner = panelId = {};
+		askable = undefined;
 		panel.onDidDispose(() => {
 			if (panelId !== owner) return;
 			panel = panelId = undefined;
-			stopIfUnused();
 		});
 		panel.webview.onDidReceiveMessage(message => handle(message, owner).catch(e => {
 			if (panelId === owner) send({ type: 'error', error: e.message });
@@ -379,11 +509,8 @@ function activate(context, standalone = false) {
 	const register = (id, handler) => context.subscriptions.push(vscode.commands.registerCommand(id, handler));
 	register('_isle.databases.checkTrust', () => verifyTrust());
 	register('_isle.databases.agent', request => {
-		agents ??= require(path.join(__dirname, 'agent-host.js')).create({
-			current: () => login ? { login, worker, profile: active, items: catalog } : undefined,
-			canDispatch,
-		});
-		return agents.handle(request);
+		touch();
+		return agentHost().handle(request);
 	});
 	if (ozma) register('_isle.ozma.watch', async (routingKey, tokens) => {
 		if (typeof routingKey !== 'string' || !await canDispatch()) return;
