@@ -175,7 +175,7 @@ impl Workbench {
         let Some((board, period)) = board.zip(self.activity_period()) else { return items };
         if board.week.sessions.is_empty() {
             if !board.report.more && matches!(items[first], Item::Note(_)) {
-                items[first] = Item::Note("No agent worked on this project in the last 7 days. Start Claude Code or Codex in its folder or in one of its worktrees, and the session shows here.");
+                items[first] = Item::Note("No agent worked on this project in the last 7 days. Start Claude Code or Codex in its folder or a worktree to see it here.");
             }
             return items;
         }
@@ -256,7 +256,7 @@ impl Workbench {
         match item {
             Item::Header => self.activity_header(cx),
             Item::Section(title) => div().h_full().flex().items_center().font_weight(FontWeight::SEMIBOLD).child(*title),
-            Item::Note(text) => div().h_full().flex().items_center().text_color(muted).child(*text),
+            Item::Note(text) => div().h_full().flex().items_center().text_color(muted).child(div().flex_1().min_w_0().line_height(px(18.)).child(*text)),
             Item::Chat(chat) => self.activity_chat_row(chat, window, cx),
             Item::Now(index, status) => self.activity_now_row(*index, status, window, cx),
             Item::Period => self.activity_period_bar(cx),
