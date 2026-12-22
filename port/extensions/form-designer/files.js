@@ -70,7 +70,14 @@ async function apply(document, edits, code, version, sources) {
 	const background = touched.map(([target]) => target).filter(target => !target.isDirty && !shown.has(target.uri.toString()));
 	if (!await vscode.workspace.applyEdit(change)) return false;
 	// Save All leaves out a file without a tab, so its half of the change would be lost with the window.
-	for (const target of background) await target.save();
+	const unsaved = [];
+	for (const target of background) {
+		try { if (await target.save()) continue; } catch { /* Keep the edited document accessible below. */ }
+		unsaved.push(target.fileName);
+		try { await vscode.window.showTextDocument(target, { preview: false, preserveFocus: true }); } catch { /* Still report the file and save the others. */ }
+	}
+	// The workspace edit already succeeded. Returning false would prompt a second edit.
+	if (unsaved.length) void vscode.window.showErrorMessage(`The form changes were applied. Save these files manually before closing the window: ${unsaved.join(', ')}`);
 	return true;
 }
 
