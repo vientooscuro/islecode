@@ -105,7 +105,9 @@ impl Workbench {
         });
         let inset = px(if native { -2. } else { -10. });
         let button = self.ozma_icon_button(model.ui_id(format!("ozma-inspect-{row}-{col}")), "screen-full", "Show Full Value", cx,
-            move |wb, window, cx| wb.ozma_show_value(scope, row, col, window, cx))
+            move |wb, window, cx| {
+                wb.ozma_show_value(scope, row, col, window, cx);
+            })
             .relative()
             .size(px(BUTTON))
             .when_some(compact, |el, w| el.w(px(if native { (w - 38.).clamp(12., 16.) } else { 16. })))
@@ -140,10 +142,11 @@ impl Workbench {
             .into_any_element()
     }
 
-    fn ozma_show_value(&mut self, scope: usize, row: usize, col: usize, window: &mut Window, cx: &mut Context<Self>) {
-        let Some(view) = self.ozma.as_mut().filter(|v| v.visible() && v.idle() && v.calendar.is_none()) else { return };
-        let Some(model) = view.model_at(scope).filter(|m| view.shows_field(m, row, col)) else { return };
-        let Some(text) = model.inspection_text(row, col).filter(|s| !s.is_empty()) else { return };
+    /// Whether the field has a value to show.
+    pub(super) fn ozma_show_value(&mut self, scope: usize, row: usize, col: usize, window: &mut Window, cx: &mut Context<Self>) -> bool {
+        let Some(view) = self.ozma.as_mut().filter(|v| v.visible() && v.idle() && v.calendar.is_none()) else { return false };
+        let Some(model) = view.model_at(scope).filter(|m| view.shows_field(m, row, col)) else { return false };
+        let Some(text) = model.inspection_text(row, col).filter(|s| !s.is_empty()) else { return false };
         let code = model.rows[row][col].kind["type"] == "json" || model.attr(row, col, "text_type") == "codeeditor" || model.control(row, col) == "codeeditor";
         let title = model.field_caption(Some(row), col).to_string();
         let lines = text_ranges(&text);
@@ -162,6 +165,7 @@ impl Workbench {
         window.focus(&inspector.body, cx);
         view.inspector = Some(inspector);
         cx.notify();
+        true
     }
 
     fn ozma_close_value(&mut self, window: &mut Window, cx: &mut Context<Self>) {

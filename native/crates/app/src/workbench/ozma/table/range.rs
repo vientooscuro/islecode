@@ -283,7 +283,13 @@ impl Workbench {
     pub(in crate::workbench::ozma) fn ozma_range_key(&mut self, key: &Keystroke, window: &mut Window, cx: &mut Context<Self>) -> bool {
         let mods = key.modifiers;
         if mods.alt {
-            return false;
+            // The selection has the focus, not the cell, whose own handler does not see the key.
+            if key.key != "enter" || mods.shift || mods.control || mods.platform {
+                return false;
+            }
+            let Some((view, range)) = self.focused_range(window) else { return false };
+            let (scope, grid) = (range.scope, view.grid_at(range.scope));
+            return self.ozma_show_value(scope, grid.rows[range.cursor.row], grid.cols[range.cursor.col], window, cx);
         }
         if mods.platform || mods.control {
             let command = match key.key.as_str() {

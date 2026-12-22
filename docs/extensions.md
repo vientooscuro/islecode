@@ -195,7 +195,7 @@ A change waits until a Swift file of another module is on screen. Text that is n
 
 **Trap:** the order matters. sourcekit-lsp asks for a prepare as soon as it hears of a file and does not ask twice, so `bsp.json` comes first. A due target is prepared with the next request for it, so the files on screen are named in the same message.
 
-Deleting the project's derived data deletes the index folder, and so does deleting `Index.noindex`. SweetPad's Clean and Reset SweetPad Cache do not: Clean is `xcodebuild clean` of the scheme in the other folder, and the cache is SweetPad's workspace state.
+Deleting the project's derived data, as Clean Build Folder does ([xcode.md](xcode.md)), deletes the index folder, and so does deleting `Index.noindex`. SweetPad's Clean and Reset SweetPad Cache do not: Clean is `xcodebuild clean` of the scheme in the other folder, and the cache is SweetPad's workspace state.
 
 SweetPad's `download` is the `sweetpad` CLI, in `cli/`: its build server (`sweetpad bsp serve`, started by sourcekit-lsp from `buildServer.json`) and its debugger (`sweetpad dap`, in front of Xcode's `lldb-dap`) run through it. `port/tools/build/fetch-builtin-extensions::patch_cli_lookup` changes the one function of SweetPad's bundle both paths share, and fails when a new version no longer matches. The order is the setting `sweetpad.debugger.cliPath`, then the bundled CLI, then `sweetpad` on `PATH`. The setting counts for the build server too.
 

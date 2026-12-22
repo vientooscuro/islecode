@@ -108,7 +108,7 @@ impl Workbench {
         self.commit.push.repositories.iter().map(|repository| repository.outgoing.as_ref().map_or_else(Clone::clone, state)).collect()
     }
 
-    /// Cmd+Shift+K, and what follows Commit and Push.
+    /// Ctrl+Shift+K, and what follows Commit and Push.
     pub(in crate::workbench) fn open_push(&mut self, cx: &mut Context<Self>) {
         self.load_commit_state();
         self.commit.push.tags = PushTags::None;

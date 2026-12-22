@@ -264,6 +264,7 @@ fn the_view_picker_groups_views_by_container_and_opens_the_pick(cx: &mut TestApp
         "--Panel--Problems",
         "Output",
         "Debug Console",
+        "Agents",
         "Terminal",
         "--Side Bar / Explorer--Open Editors",
         "No Folder Opened",
@@ -275,6 +276,7 @@ fn the_view_picker_groups_views_by_container_and_opens_the_pick(cx: &mut TestApp
         "--Panel / Problems--Problems",
         "--Panel / Output--Output",
         "--Panel / Debug Console--Debug Console",
+        "--Panel / Agents--Agents",
         "--Panel / Terminal--Terminal",
     ]);
     cx.simulate_input("explorer");

@@ -8,6 +8,7 @@ const path = require('node:path');
 const vscode = require('vscode');
 const archive = require('./lib/archive');
 const ui = require('./ui');
+const { ACCOUNTS } = require('./lib/provisioning');
 
 const LAST_KEY = 'rscode.xcode.lastArchive';
 const archivesRoot = () => path.join(os.homedir(), 'Library/Developer/Xcode/Archives');
@@ -87,12 +88,50 @@ async function pickArchive(env, title) {
 
 function authOrExplain() {
 	const config = settings();
-	const auth = archive.authArgs({ keyPath: config.get('apiKeyPath') || undefined, keyId: config.get('apiKeyId') || undefined, issuerId: config.get('apiKeyIssuerId') || undefined, provisioning: allowsProvisioning() });
+	const auth = archive.authArgs({ ...archive.keySettings(config), provisioning: allowsProvisioning() });
 	if (auth.error) {
 		vscode.window.showErrorMessage(auth.error);
 		return undefined;
 	}
 	return auth;
+}
+
+/** The signed-in Apple Account exports when there is no API key: a complete one goes first, and an incomplete one is explained. */
+const usesAccount = async auth => auth.source === 'Xcode account' && allowsProvisioning() && require('./signing-source').hasAccount();
+
+/**
+ * The app exports, validates or uploads the archive itself, in a private copy, and asks what has to be asked: this only
+ * shows how far it is. Answers { done, path }, { source: 'xcode' } when the user goes on with Xcode's account, and
+ * undefined after a Cancel or a failure.
+ */
+async function distributeWithAccount(env, summary, action, title, method) {
+	const app = (id, argument) => vscode.commands.executeCommand(`_rscode.xcode.${id}`, argument);
+	env.output.appendLine('Signing with the signed-in Apple Account.');
+	return vscode.window.withProgress({ location: vscode.ProgressLocation.Notification, title, cancellable: true }, async (progress, token) => {
+		let from = 0;
+		let shown = 0;
+		token.onCancellationRequested(() => app('cancelDistribution'));
+		const show = async () => {
+			const start = from;
+			const state = await app('distributionProgress', { from: start });
+			// A slow answer must not print its lines twice.
+			if (!state || start !== from) return;
+			state.lines.forEach(line => env.output.appendLine(line));
+			from += state.lines.length;
+			const percent = state.total ? Math.floor(state.sent / state.total * 100) : 0;
+			if (percent > shown) progress.report({ message: `${percent}%`, increment: percent - shown });
+			shown = Math.max(shown, percent);
+		};
+		const timer = setInterval(() => show().catch(() => {}), 1000);
+		try {
+			const answer = await app('distribute', { archive: summary.path, action, method });
+			// The app has shown why it failed.
+			return answer?.canceled || answer?.failed ? undefined : answer;
+		} finally {
+			clearInterval(timer);
+			await show().catch(() => {});
+		}
+	});
 }
 
 async function runExport(env, summary, { method, destination, title, keep }) {
@@ -120,7 +159,7 @@ function finish(result, ok, failure) {
 	if (result.code === 0) {
 		vscode.window.showInformationMessage(ok);
 	} else {
-		vscode.window.showErrorMessage(`${failure} (exit ${result.code}). If it asks for an account, sign in under Xcode Settings > Accounts or set the API key settings of rscode.xcode.distribution. See the Xcode output.`);
+		vscode.window.showErrorMessage(`${failure} (exit ${result.code}). If it asks for an account, add an API key in ${ACCOUNTS}, or sign in under Xcode > Settings > Accounts. See the Xcode output.`);
 	}
 }
 
@@ -135,7 +174,7 @@ async function archiveCommand(env) {
 	const archivePath = archive.archivePathFor({ home: os.homedir(), scheme: chosen.scheme, date: new Date() });
 	await fs.promises.mkdir(path.dirname(archivePath), { recursive: true });
 	const configuration = settings().get('configuration') || undefined;
-	const args = archive.archiveArgs({
+	const plain = archive.archiveArgs({
 		container: env.container,
 		scheme: chosen.scheme,
 		configuration,
@@ -146,7 +185,16 @@ async function archiveCommand(env) {
 	});
 	const destination = archive.genericDestination(chosen.destination).replace('generic/platform=', '').replace(',variant=', ' · ');
 	const report = { action: 'archive', container: env.container, scheme: chosen.scheme, configuration, destination };
-	const result = await stream(env, `Archiving ${chosen.scheme}`, args, { report });
+	let signed;
+	try {
+		// An archive is for the platform, also when a simulator is chosen.
+		const { type } = chosen.destination;
+		signed = await ui.withProgress(env, `Preparing to archive ${chosen.scheme}`, signal => require('./signing-source').signBuild(env, plain, { destination: { type: type.replace(/Simulator$/, 'Device') }, signal }));
+	} catch (error) {
+		if (error.name !== 'AbortError') vscode.window.showErrorMessage(error.message);
+		return;
+	}
+	const result = await stream(env, `Archiving ${chosen.scheme}`, signed.args, { report, ...(Object.keys(signed.env).length > 0 && { env: { ...process.env, ...signed.env } }) });
 	if (result.aborted) {
 		return;
 	}
@@ -175,6 +223,16 @@ async function exportCommand(env, known) {
 	if (!method) {
 		return;
 	}
+	const auth = authOrExplain();
+	if (!auth) return;
+	if (await usesAccount(auth)) {
+		const exported = await distributeWithAccount(env, summary, 'export', `Exporting ${summary.name}`, method.method);
+		if (exported?.path) {
+			vscode.window.showInformationMessage(`Exported ${summary.name} to ${exported.path}.`);
+			await ui.runner(env).capture('open', ['-R', exported.path], {});
+		}
+		if (exported?.source !== 'xcode') return;
+	}
 	const result = await runExport(env, summary, { method: method.method, destination: 'export', title: `Exporting ${summary.name}`, keep: true });
 	if (!result) {
 		return;
@@ -193,6 +251,13 @@ async function validateCommand(env, known) {
 	if (!summary) {
 		return;
 	}
+	const auth = authOrExplain();
+	if (!auth) return;
+	if (await usesAccount(auth)) {
+		const checked = await distributeWithAccount(env, summary, 'validate', `Validating ${summary.name}`);
+		if (checked?.done) vscode.window.showInformationMessage(`${summary.name} passed validation.`);
+		if (checked?.source !== 'xcode') return;
+	}
 	const result = await runExport(env, summary, { method: 'validation', destination: 'export', title: `Validating ${summary.name}`, keep: false });
 	if (result) {
 		finish(result, `${summary.name} passed validation.`, 'Validation failed');
@@ -210,6 +275,11 @@ async function uploadCommand(env, known) {
 	const summary = known ? await readArchive(env, known) : await pickArchive(env, 'Upload to App Store Connect');
 	if (!summary) {
 		return;
+	}
+	// The app asks by itself, over what is in the exported build.
+	if (await usesAccount(auth)) {
+		const uploaded = await distributeWithAccount(env, summary, 'upload', `Uploading ${summary.name}`);
+		if (uploaded?.source !== 'xcode') return;
 	}
 	const upload = 'Upload';
 	const answer = await vscode.window.showWarningMessage('Upload to App Store Connect', { modal: true, detail: archive.uploadConfirmation(summary, auth.source) }, upload);
