@@ -168,7 +168,8 @@ exports.activate = (context, vscode = require('vscode')) => {
 		const conflicts = node?.conflict ? [node.conflict] : (found.get(node?.item?.path)?.conflicts.map(one => one.entry) ?? []);
 		const all = conflicts.flatMap(conflict => conflict.files.map(file => ({ conflict, file })));
 		for (const { conflict, file } of all.slice(0, OPENED)) {
-			const uri = vscode.Uri.from({ scheme: SCHEME, path: `/${file}`, query: `${conflict.tree} ${shown(conflict.a)} and ${shown(conflict.b)}` });
+			// No query: the path is what the tab, the breadcrumbs and the language are read from.
+			const uri = vscode.Uri.from({ scheme: SCHEME, path: `/${conflict.tree.slice(0, 8)}/${file}` });
 			documents.set(uri.toString(), { conflict, file });
 			await vscode.window.showTextDocument(await vscode.workspace.openTextDocument(uri), { preview: false, preserveFocus: true });
 		}
