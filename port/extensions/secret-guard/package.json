@@ -13,7 +13,8 @@
 	],
 	"main": "./extension.js",
 	"activationEvents": [
-		"onLanguage"
+		"onLanguage",
+		"onCommand:_isle.secrets.check"
 	],
 	"capabilities": {
 		"untrustedWorkspaces": {

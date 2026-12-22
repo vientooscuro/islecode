@@ -125,6 +125,33 @@ async function unpushed(root, signal) {
 	return { commits, limit: MAX_COMMITS, found: found(parsePatch(patch)) };
 }
 
+const OBJECT = /^[0-9a-f]{40}(?:[0-9a-f]{24})?$/;
+
+function objects(ids) {
+	if (!Array.isArray(ids) || !ids.length || !ids.every(id => typeof id === 'string' && OBJECT.test(id))) {
+		throw new Error('The request names no Git objects.');
+	}
+	return ids;
+}
+
+/** Secrets of the lines that `tree` has and none of `bases`, the parents of a commit to be made, has. */
+async function proposed(root, tree, bases, signal) {
+	objects([tree]);
+	const lists = [];
+	for (const parent of objects(bases)) {
+		lists.push(found(parsePatch(await git(root, ['diff', ...PATCH, parent, tree, '--'], { signal, maxBuffer: MAX_PATCH }))));
+	}
+	const place = one => `${one.file}\0${one.line}\0${one.start}`;
+	const others = lists.slice(1).map(list => new Set(list.map(place)));
+	return lists[0].filter(one => others.every(other => other.has(place(one))));
+}
+
+/** Secrets that exactly these commits add. */
+async function inCommits(root, commits, signal) {
+	const input = `${objects(commits).join('\n')}\n`;
+	return found(parsePatch(await git(root, ['log', '--no-walk=unsorted', '--stdin', '--root', '--no-show-signature', '--diff-merges=remerge', '--format=%x00%H %s', '-p', ...PATCH], { input, signal, timeout: 120_000, maxBuffer: MAX_PATCH })));
+}
+
 /**
  * Whether the tip of a remote-tracking branch holds the value; undefined when that could not be told.
  * The value goes through stdin: arguments are visible to other processes.
@@ -149,4 +176,4 @@ async function onRemote(root, value, signal) {
 	}
 }
 
-module.exports = { parsePatch, repositoryOf, staged, working, unpushed, onRemote, readText };
+module.exports = { parsePatch, repositoryOf, staged, working, proposed, inCommits, unpushed, onRemote, readText };
