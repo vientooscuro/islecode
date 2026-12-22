@@ -50,6 +50,17 @@ test('previews use both appearances and preserve alpha in hexadecimal', async ()
 	expect(await previewOf(entries[0], root)).toEqual({ light: '#007AFF', dark: '#FF800080', count: 3 });
 });
 
+test('an app icon previews by its smallest sharp slot, not by its smallest one', async () => {
+	const dir = dirname(write('AppIcon.appiconset', { images: [
+		{ filename: '29.png', idiom: 'iphone', scale: '1x', size: '29x29' },
+		{ filename: '1024.png', idiom: 'ios-marketing', scale: '1x', size: '1024x1024' },
+		{ filename: '80.png', idiom: 'iphone', scale: '2x', size: '40x40' },
+	] }));
+	for (const name of ['29.png', '80.png', '1024.png']) writeFileSync(join(dir, name), png);
+	const { entries } = await indexCatalog(catalog, root);
+	expect(await previewOf(entries[0], root)).toEqual({ count: 3, image: join(dir, '80.png') });
+});
+
 test('raster previews prefer regular 1x and fall back to another valid slot without serving oversized or mislabeled files', async () => {
 	const dir = dirname(write('Badge.imageset', { images: [
 		{ filename: 'alternate.png', scale: '2x' },

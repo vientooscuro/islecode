@@ -7,7 +7,7 @@ pub(super) mod placement;
 
 use std::ops::Range;
 
-use gpui::{AnyElement, Bounds, BoxShadow, ClickEvent, Context, Div, FontWeight, HighlightStyle, MouseButton, MouseDownEvent, Pixels, Rgba, Role, Stateful, StyledText, Window, div, point, prelude::*, px, rgba};
+use gpui::{AnyElement, Bounds, BoxShadow, ClickEvent, Context, Div, FontWeight, HighlightStyle, Keystroke, MouseButton, MouseDownEvent, MouseUpEvent, Pixels, Rgba, Role, Stateful, StyledText, Window, div, point, prelude::*, px, rgba};
 use serde_json::Value;
 
 use super::Workbench;
@@ -28,6 +28,8 @@ const ROW_RADIUS: f32 = 8.;
 const HEADING_HEIGHT: f32 = 28.;
 const RULE_HEIGHT: f32 = 9.;
 const EMPTY_HEIGHT: f32 = 44.;
+/// The line that names the open folder of branches.
+const FOLDER_HEIGHT: f32 = 28.;
 /// The reasoning effort under the models, with the space over it.
 pub(super) const EFFORT_HEIGHT: f32 = 62.;
 const EFFORT_GAP: f32 = 6.;
@@ -177,6 +179,36 @@ impl Workbench {
         }
     }
 
+    /// The button the shown quick input hangs from: its bar and its key there.
+    pub(super) fn popover_button(&self) -> Option<(&'static str, &'static str)> {
+        let input = self.quick_inputs.current()?;
+        input.popover.and_then(|popover| popover.anchor).or_else(|| super::xcode_navigation::picker_button(input))
+    }
+
+    /// A press outside an Xcode picker hides it, except on its own button: that button's click does it (`close_popover_of`),
+    /// or the click would find the popover hidden and open it again.
+    pub(super) fn popover_pressed_out(&mut self, press: &MouseDownEvent, window: &mut Window, cx: &mut Context<Self>) {
+        let button = self.popover_button().and_then(|(bar, key)| self.visible_action_bar_item_bounds(bar, key, cx));
+        if press.button != MouseButton::Left || !button.is_some_and(|button| button.contains(&press.position)) {
+            self.quick_input_focus_lost(window, cx);
+        }
+    }
+
+    /// Whether `bounds` lies beside the button of the open popover. A hover there would cover the popover's field.
+    pub(super) fn beside_popover_button(&self, bounds: Bounds<Pixels>, window: &Window, cx: &gpui::App) -> bool {
+        let named = self.popover_button().and_then(|(bar, key)| self.visible_action_bar_item_bounds(bar, key, cx));
+        named.or_else(|| self.popover_control(window, cx)).is_some_and(|button| bounds.top() < button.bottom() && bounds.bottom() > button.top())
+    }
+
+    /// Hides the popover that hangs from this button. False when none does, and the button opens it.
+    pub(super) fn close_popover_of(&mut self, bar: &str, key: &str, window: &mut Window, cx: &mut Context<Self>) -> bool {
+        let open = self.popover_button().is_some_and(|button| button == (bar, key));
+        if open {
+            drop(self.execute_command("workbench.action.closeQuickOpen", Vec::new(), window, cx));
+        }
+        open
+    }
+
     /// Runs a command whose quick inputs, until it finishes, hang from the button that ran it.
     pub(super) fn run_in_popover(&mut self, popover: Popover, id: &str, arguments: Vec<Value>, window: &mut Window, cx: &mut Context<Self>) {
         self.quick_inputs.hosted_runs += 1;
@@ -281,7 +313,7 @@ impl Workbench {
         let field = self.popover_field_kind(input, look, centered);
         let width = self.popover_width(input, look, field, centered).min((f32::from(viewport.width) - 2. * EDGE).max(1.));
         let place = anchor.map(|(control, beside)| placement::beside_or_below(control, beside, width, viewport));
-        let mut rest = FRAME_HEIGHT + foot_height(look);
+        let mut rest = FRAME_HEIGHT + foot_height(look) + if input.open_ref_folder().is_some() { FOLDER_HEIGHT } else { 0. };
         rest += match field {
             Field::Hidden => 0.,
             Field::Large => LARGE_FIELD_HEIGHT,
@@ -336,16 +368,18 @@ impl Workbench {
             .shadow(self.popover_shadow())
     }
 
-    /// A press outside closes the popover, one on its own control only that: the control would open it again.
+    /// A press outside closes the popover. One on its own control closes it with the release, and the control hears
+    /// neither: it would open the popover again.
     fn popover_pressed_outside(&mut self, event: &MouseDownEvent, window: &mut Window, cx: &mut Context<Self>) {
         // A menu or a dialog over the popover is not outside of it.
         if self.context_menu.is_some() || self.quick_inputs.current().is_none_or(|input| input.ignore_focus_out) {
             return;
         }
         let on_control = self.popover_control(window, cx).is_some_and(|control| control.contains(&event.position));
-        self.cancel_quick_input(window, cx);
-        if on_control {
-            cx.stop_propagation();
+        self.quick_inputs.control_pressed = on_control && event.button == MouseButton::Left;
+        match self.quick_inputs.control_pressed {
+            true => cx.stop_propagation(),
+            false => self.cancel_quick_input(window, cx),
         }
     }
 
@@ -392,6 +426,11 @@ impl Workbench {
             .debug_selector(|| "popover".into())
             .aria_label(label)
             .on_mouse_down_out(cx.listener(|workbench, event: &MouseDownEvent, window, cx| workbench.popover_pressed_outside(event, window, cx)))
+            .on_mouse_up_out(MouseButton::Left, cx.listener(|workbench, _: &MouseUpEvent, window, cx| {
+                if std::mem::take(&mut workbench.quick_inputs.control_pressed) {
+                    workbench.cancel_quick_input(window, cx);
+                }
+            }))
             // Without a field in sight the widget holds the focus the field would.
             .when(input.hide_input && input.kind == Kind::QuickPick, |frame| frame.track_focus(&self.quick_inputs.focus))
             .children(self.popover_title(input, centered, cx))
@@ -403,6 +442,7 @@ impl Workbench {
             .when(input.kind != Kind::Widget, |frame| frame.child(head))
             .children(message.map(|message| self.popover_message_line(input, message.to_owned())))
             .when(input.kind != Kind::Widget, |frame| frame.child(self.quick_input_progress(input)))
+            .children(self.branch_folder_title(input, cx))
             .children(list)
             .children((look == Look::Models).then(|| self.agent_effort_bar(cx)))
             .when(input.kind == Kind::Widget, |frame| frame.track_focus(&self.quick_inputs.focus).children(self.icon_picker_quick_widget(width, window, cx)))
@@ -556,7 +596,7 @@ impl Workbench {
         let highlight = self.color(if focused { "quickInputList.focusHighlightForeground" } else { "list.highlightForeground" });
         let tones = Tones { text, muted, highlight, focused: focused.then_some(surface) };
         let content = match look {
-            Look::Projects => self.project_choice(row, &tones),
+            Look::Projects => self.project_choice(row, &tones, cx),
             Look::Quickly => self.quickly_choice(row, &tones),
             Look::Branches | Look::Menu | Look::Models => self.menu_choice(input, row, look, &tones),
         };
@@ -602,7 +642,13 @@ impl Workbench {
             }))
             .on_click(cx.listener(move |workbench, _: &ClickEvent, window, cx| {
                 workbench.with_current_quick_input(window, cx, |input| input.click_row(index));
-            }));
+            }))
+            .when(look == Look::Branches, |entry| {
+                entry.on_mouse_down(MouseButton::Right, cx.listener(move |workbench, event: &MouseDownEvent, window, cx| {
+                    cx.stop_propagation();
+                    workbench.show_popover_branch_menu(index, Bounds::new(event.position, Default::default()), window, cx);
+                }))
+            });
         let Some(label) = heading(row) else { return entry.into_any_element() };
         let above = match (label.is_empty(), &row.header) {
             (true, _) => {
@@ -724,6 +770,8 @@ impl Workbench {
     fn menu_choice(&self, input: &QuickInput, row: &Row, look: Look, tones: &Tones) -> Div {
         let item = &row.item;
         let (label_icon, name, highlights) = split_icon(&item.label, &row.label_highlights);
+        // The title of the open folder has its path already. The list is not filtered there: no matches to move.
+        let name = input.open_ref_folder().and_then(|folder| name.strip_prefix(folder)).map(str::to_owned).unwrap_or(name);
         let detail = item.detail.as_ref().filter(|detail| !detail.is_empty());
         let size = if detail.is_some() { 28. } else { 22. };
         let picture = self.row_picture(input.id, row, label_icon.as_deref(), size, tones);
@@ -742,7 +790,9 @@ impl Workbench {
             .when(item.strikethrough, |name| name.line_through())
             .when(item.italic, |name| name.italic());
         let description = item.description.as_ref().filter(|text| !text.is_empty());
-        let current = look == Look::Branches && self.is_checked_out(item.label.as_str());
+        let current = look == Look::Branches && row.folder.is_none() && self.checked_out_branch().is_some_and(|branch| branch == super::islands::branch_name(&item.label));
+        let favorite = (look == Look::Branches && input.favorite_ref(row)).then(|| self.icon("star-full", 14., 12., self.color("charts.yellow")));
+        let opens = row.folder.is_some().then(|| self.icon("chevron-right", 16., 14., tones.muted));
         let badge = current.then(|| {
             let accent = self.foreground_or("textLink.foreground");
             div().flex_none().h(px(17.)).px(px(6.)).rounded_full().flex().items_center().text_size(px(10.5)).font_weight(FontWeight::MEDIUM).bg(Rgba { a: 0.18, ..accent }).text_color(accent).child("Current")
@@ -757,7 +807,10 @@ impl Workbench {
             if input.shape.short_descriptions { line.flex_none() } else { line.flex_1().min_w(px(LEAST_DESCRIPTION)) }.debug_selector(|| "popover-description".into())
         });
         let values = input.shape.short_descriptions;
-        let line = div().w_full().min_w_0().flex().items_center().gap(px(8.)).child(name.when(values && badge.is_none(), |name| name.flex_1())).children(badge).when(values && current, |line| line.child(div().flex_1())).children(description);
+        let line = div().w_full().min_w_0().flex().items_center().gap(px(8.)).child(name.when(values && badge.is_none() && favorite.is_none(), |name| name.flex_1())).map(|line| {
+            let marked = badge.is_some() || favorite.is_some();
+            line.children(badge).children(favorite).when(values && marked, |line| line.child(div().flex_1()))
+        }).children(description).children(opens);
         let detail = detail.map(|text| small(text, &row.detail_highlights).text_size(px(12.)).text_color(tones.muted));
         div().flex_1().min_w_0().flex().items_center().gap(px(10.)).children(picture).child(div().flex_1().min_w_0().flex().flex_col().gap(px(1.)).child(line).children(detail))
     }
@@ -773,18 +826,80 @@ impl Workbench {
         div().flex_none().flex().items_center().gap(px(8.)).children(chords.iter().map(|chord| div().flex().gap(px(3.)).children(chord.iter().map(key))))
     }
 
-    fn is_checked_out(&self, label: &str) -> bool {
-        let title = self.active_scm_provider().and_then(|provider| provider.status_bar_commands.first()).and_then(|command| command["title"].as_str());
-        title.is_some_and(|title| super::islands::branch_name(title) == super::islands::branch_name(label))
+    /// The menu the branches pane of the Git window gives a branch, over the list and without that window. Its actions
+    /// close the list first, as some ask for a name in a quick input of their own.
+    fn show_popover_branch_menu(&mut self, index: usize, anchor: Bounds<Pixels>, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(input) = self.quick_inputs.current() else { return };
+        let Some(name) = input.rows.get(index).and_then(|row| crate::quick_input::full_ref_name(&row.item.label)) else { return };
+        let id = input.id;
+        self.with_active_git_references(window, cx, move |workbench, window, cx| {
+            if workbench.quick_inputs.current().is_none_or(|input| input.id != id) {
+                return;
+            }
+            let Some(items) = workbench.branch_menu_items(&name) else { return };
+            let close = |workbench: &mut Workbench, window: &mut Window, cx: &mut Context<Workbench>| drop(workbench.execute_command("workbench.action.closeQuickOpen", Vec::new(), window, cx));
+            let mut items: Vec<_> = items.into_iter().map(|item| item.map(|item| item.after(close))).collect();
+            items.extend([None, Some(workbench.favorite_menu_item(name))]);
+            workbench.show_git_menu(items, anchor, window, cx);
+        });
     }
 
-    fn project_choice(&self, row: &Row, tones: &Tones) -> Div {
+    /// The name of the checked out branch, as Git shows it in the status bar.
+    pub(super) fn checked_out_branch(&self) -> Option<&str> {
+        let command = self.active_scm_provider()?.status_bar_commands.first()?;
+        command["title"].as_str().map(super::islands::branch_name)
+    }
+
+    /// The path of the open folder, which goes back when clicked.
+    fn branch_folder_title(&self, input: &QuickInput, cx: &mut Context<Self>) -> Option<Stateful<Div>> {
+        let path = input.open_ref_folder()?.trim_end_matches('/').to_owned();
+        let hover = self.color("list.hoverBackground");
+        Some(
+            div()
+                .id("popover-folder")
+                .debug_selector(|| "popover-folder".into())
+                .role(Role::Button)
+                .aria_label(format!("Back from {path}"))
+                .flex_none()
+                .h(px(FOLDER_HEIGHT))
+                .mx(px(7.))
+                .px(px(9.))
+                .flex()
+                .items_center()
+                .gap(px(10.))
+                .rounded(px(ROW_RADIUS))
+                .cursor_pointer()
+                .hover(move |title| title.bg(hover))
+                .child(div().w(px(if input.shape.detail_letters > 0 { 28. } else { 22. })).flex_none().flex().justify_center().child(self.icon("arrow-left", 16., 14., self.foreground_or("descriptionForeground"))))
+                .child(div().min_w_0().truncate().font_weight(FontWeight::SEMIBOLD).child(path))
+                .on_click(cx.listener(|workbench, _: &ClickEvent, window, cx| {
+                    workbench.with_current_quick_input(window, cx, |input| _ = input.leave_ref_folder());
+                })),
+        )
+    }
+
+    /// Right opens the focused folder of branches, Left and Backspace go back, while no text is typed.
+    pub(super) fn branch_folder_key(&mut self, keystroke: &Keystroke, window: &mut Window, cx: &mut Context<Self>) -> bool {
+        let enter = keystroke.key == "right";
+        if !(enter || matches!(keystroke.key.as_str(), "left" | "backspace")) || keystroke.modifiers.modified() || !self.quick_inputs.focus.is_focused(window) {
+            return false;
+        }
+        let mut moved = false;
+        self.with_current_quick_input(window, cx, |input| {
+            if input.input_box.value.is_empty() {
+                moved = if enter { input.focused.is_some_and(|row| input.enter_ref_folder(row)) } else { input.leave_ref_folder() };
+            }
+        });
+        moved
+    }
+
+    fn project_choice(&self, row: &Row, tones: &Tones, cx: &mut Context<Self>) -> Div {
         let line = div().flex_1().min_w_0().flex().items_center().gap(px(10.));
         let Some(path) = row.item.description.as_ref().filter(|path| !path.is_empty()) else {
             let icon = row.item.icon.as_deref().map(|icon| self.icon_tile(icon, self.tint_of(icon), 24., tones.text, tones.focused));
             return line.child(div().w(px(28.)).flex_none().flex().justify_center().children(icon)).child(line_of(&row.item.label, &row.label_highlights, tones.highlight).flex_1());
         };
-        let badge = div().w(px(28.)).flex_none().flex().justify_center().child(super::islands::project_badge(&row.item.label, false).size(px(26.)).rounded(px(ROW_RADIUS)));
+        let badge = div().w(px(28.)).flex_none().flex().justify_center().child(self.project_badge(&row.item.label, row.item.id.as_deref().map(std::path::Path::new), 26., cx));
         let name = line_of(&row.item.label, &row.label_highlights, tones.highlight).font_weight(FontWeight::MEDIUM);
         // The end of a path tells two projects apart.
         let path = line_of(path, &row.description_highlights, tones.highlight).text_ellipsis_start().text_size(px(12.)).text_color(tones.muted);

@@ -311,7 +311,8 @@ impl Workbench {
         header
     }
 
-    pub(super) fn agent_detail(&self, title: String, text: SharedString, query: &[super::query_view::Block], blocks: Option<&[crate::markdown::Block]>, window: &Window, cx: &mut Context<Self>) -> Div {
+    pub(super) fn agent_detail(&self, title: String, text: SharedString, query: &[super::query_view::Block], detail: Option<&Attachment>, window: &Window, cx: &mut Context<Self>) -> Div {
+        let blocks = detail.and_then(|detail| detail.blocks.as_deref());
         let surface = if blocks.is_some() { MARKDOWN_TEXTS } else { DETAIL };
         self.text_selection.begin(surface);
         let content = if let Some(blocks) = blocks {
@@ -330,16 +331,9 @@ impl Workbench {
         } else {
             self.agent_query_blocks(DETAIL, query, window)
         };
-        let preview = self
-            .agent_chat
-            .active()
-            .attachments
-            .iter()
-            .find(|item| item.label == title && item.text.as_ptr() == text.as_ptr())
-            .and_then(|item| item.image.clone());
         let body = div()
             .id("agents-detail-body")
-            .children(preview.map(|image| gpui::img(image).w_full().h(px(220.))))
+            .children(detail.and_then(|detail| detail.image.clone()).map(|image| gpui::img(image).w_full().h(px(360.)).object_fit(gpui::ObjectFit::ScaleDown)))
             .px_3()
             .py_1()
             .text_size(px(12.))
@@ -601,6 +595,7 @@ impl Workbench {
                                         s.detail = Some(Attachment {
                                             label: item.label.clone(),
                                             text: item.text.clone(),
+                                            image: item.image.clone(),
                                             ..Default::default()
                                         });
                                     }
@@ -822,7 +817,7 @@ impl Workbench {
         }
         if let Some(detail) = &session.detail {
             let text = detail.text.clone();
-            return panel.child(self.agent_detail(detail.label.clone(), text.clone(), &detail.query, detail.blocks.as_deref().map(Vec::as_slice), window, cx)).child(
+            return panel.child(self.agent_detail(detail.label.clone(), text.clone(), &detail.query, Some(detail), window, cx)).child(
                 div()
                     .flex()
                     .flex_none()

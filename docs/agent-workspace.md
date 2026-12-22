@@ -2,7 +2,7 @@
 
 This guide is for people who use IsleCode with Claude Code, Codex or the built-in Agents panel. For each tool it says what problem it solves, how to open it, one example, what leaves your computer and where it stops. How the parts are built is in `port/notes.md`.
 
-These tools are newer than IsleCode 1.151.0.7. With that version or an older one, update or [build from source](../README.md#build).
+These tools arrive in IsleCode 2.0.0. With an older version, update or [build from source](../README.md#build).
 
 Names in bold, such as **Agents: Open Agents**, are commands. Run them from the Command Palette. Keys are the defaults of the IntelliJ IDEA keymap that IsleCode starts with, unless the text says otherwise.
 
@@ -26,6 +26,10 @@ Names in bold, such as **Agents: Open Agents**, are commands. Run them from the 
 | Learn why a line exists | [Why This Line](#why-this-line) |
 | Write a pull request from facts | [Pull Request Brief](#pull-request-brief) |
 | Test a change, a migration, a log or an API | [Tools in the editor](#tools-in-the-editor) |
+
+## Chats in Agents
+
+Your messages are at the right with their files and pictures above the text; the agent's answers are at the left. Click a picture to see it larger. The history lists all chats of this project from Claude Code and Codex, also those started in a terminal or another app, by the time of the last message. A chat restored after a restart shows the names of its pictures, not the pictures.
 
 ## What leaves your computer
 
@@ -341,6 +345,30 @@ Content-Type: application/json
 The response opens beside the file, and you can compare it with the previous one. Put shared values in `http-client.env.json` and secrets in `http-client.private.env.json`, which Git should ignore.
 
 Limits: scripts that handle responses are not run. WebSocket and gRPC are not supported. The workspace has to be trusted.
+
+### Form Designer
+
+The problem: a form is a long file of coordinates or markup, and the tool that draws it runs on another system or in another IDE.
+
+Open a `.dfm`, `.fmx`, `.ui`, `.fxml` or `.form` file and the designer opens. A `.Designer.cs` or `.axaml` file opens as text: choose **Open Form Designer** in its title bar or in the Explorer menu. **New Form...** makes an empty form with its code.
+
+| Toolkit | Files | Code |
+|---|---|---|
+| C++Builder VCL and FireMonkey | `.dfm`, `.fmx` | `.h`, `.cpp` |
+| Qt Widgets | `.ui` | `.h`, `.cpp` |
+| JavaFX | `.fxml` | the controller |
+| Swing, IntelliJ IDEA's GUI Designer | `.form` | the bound class |
+| Windows Forms | `.Designer.cs` | `.cs` |
+| Avalonia | `.axaml` | `.axaml.cs` |
+
+- Drag a component from the palette, or click it and then the form. Move and size components with the mouse or the arrow keys, and drop one on a panel to put it inside. In a layout the drop picks a cell or a place in the order.
+- Change properties on the right. **Events** makes a handler in the code and goes to it. A double-click on a component does it for its usual event.
+- A rename also changes the declaration and the uses in the class's own files.
+- Every change is one text edit, so Undo, Git and the text editor work as usual. The rest of the file keeps its formatting.
+
+A component of another vendor is drawn as the nearest standard control, found by its base class in your code or by its name. Choose another under **Draw As** in the properties. Only the picture changes: the file keeps the real component. `rscode.formDesigner.standIns` holds your choices.
+
+Limits: the picture is an estimate, not the toolkit's own drawing. Binary `.dfm` files, NetBeans `.form` files and menu contents are not edited here. A form that inherits another shows only what it adds or changes. Components cannot be added to a Swing panel with JGoodies FormLayout. The designer builds nothing: C++Builder and Windows Forms programs still run only on Windows.
 
 ### Secret Guard
 

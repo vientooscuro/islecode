@@ -169,7 +169,7 @@ impl TaskService {
 }
 
 pub(super) struct ActiveTask {
-    task: Task,
+    pub(super) task: Task,
     /// `getMapKey`: the id and the instance number, the count of runs of the task when it started.
     key: String,
     terminal: u32,
@@ -182,7 +182,7 @@ pub(super) struct ActiveTask {
     /// Who waits for the task's end (`run` and the tasks depending on it), with its exit code.
     waiters: Vec<oneshot::Sender<Option<i32>>>,
     /// `_busyTasks`: a run is going, from its start (a background task from `BackgroundProcessingBegins` to `Ends`).
-    busy: bool,
+    pub(super) busy: bool,
     /// The `Active` event fired: a background task's matcher began once.
     started: bool,
 }

@@ -426,7 +426,7 @@ impl Workbench {
     fn hover_mouse_moved(&mut self, target: &HoverTarget, hovered: bool, position: Point<Pixels>, window: &mut Window, cx: &mut Context<Self>) {
         // setupManagedHover's `x: e.x + 10`; MouseEvent.x is whole pixels.
         let mouse_x = f32::from(position.x).floor() + 10.;
-        if !hovered {
+        if !hovered || self.beside_popover_button(target.bounds, window, cx) {
             self.leave_hover_target(cx);
             return;
         }

@@ -41,6 +41,12 @@ impl MenuItem {
         MenuItem { title: title.into(), enabled: true, checked: false, run: Rc::new(run) }
     }
 
+    /// The item with `first` run before its own action.
+    pub(super) fn after(self, first: impl Fn(&mut Workbench, &mut Window, &mut Context<Workbench>) + 'static) -> MenuItem {
+        let run = self.run;
+        MenuItem { run: Rc::new(move |workbench, window, cx| { first(workbench, window, cx); run(workbench, window, cx) }), ..self }
+    }
+
     pub(super) fn enabled(self, enabled: bool) -> MenuItem {
         MenuItem { enabled, ..self }
     }

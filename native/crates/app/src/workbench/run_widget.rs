@@ -1,13 +1,13 @@
 //! The run widget of the islands design's title bar (`rscode.runWidget.enabled`): the selected launch configuration,
-//! Run and Debug, or Restart and Stop while a session runs. The Run and Debug view's selection and commands.
+//! then Build, Run, Debug and Stop (project_run.rs). The Run and Debug view's selection.
 
 use gpui::{ClickEvent, Context, Div, Rgba, Stateful, Window, div, prelude::*, px};
 
 use super::Workbench;
 use super::hover::HoverOptions;
+use super::project_run::{BUILD, DEBUG, RUN, STOP};
 use super::quick_access::start_debug::DebugPick;
 use crate::commands::Outcome;
-use crate::debug::session::State;
 use crate::menus::MenuAction;
 
 const SETTING: &str = "rscode.runWidget.enabled";
@@ -32,7 +32,6 @@ impl Workbench {
             return None;
         }
         let foreground = self.color("titleBar.activeForeground");
-        let start = self.color("debugIcon.startForeground");
         let (folder, selected) = self.selected_launch();
         let configured = selected.is_some();
         let debug_type = match self.selected_dynamic() {
@@ -68,28 +67,49 @@ impl Workbench {
                 false => drop(workbench.execute_command(EDIT_SCHEME, Vec::new(), window, cx)),
             }));
         let mut items = vec![self.action_bar_item(BAR, "configuration", configuration, cx)];
-        let buttons = match self.debug.state() {
-            State::Inactive => [("play", "Run Without Debugging", "workbench.action.debug.run", start), ("bug", "Start Debugging", "workbench.action.debug.start", start)],
-            _ => [
-                ("debug-restart", "Restart", "workbench.action.debug.restart", self.color("debugIcon.restartForeground")),
-                ("debug-stop", "Stop", "workbench.action.debug.stop", self.color("debugIcon.stopForeground")),
-            ],
-        };
-        items.extend(buttons.map(|(icon, title, command, color)| self.run_button(icon, title, command, color, cx)));
+        items.extend(self.project_buttons(BAR, cx));
         Some(self.action_bar(BAR, false, div().debug_selector(|| "run-widget".into()).flex().items_center().gap(px(4.)).mr(px(10.)).children(items), cx))
     }
 
-    fn run_button(&self, icon: &str, title: &'static str, command: &'static str, color: Rgba, cx: &mut Context<Self>) -> Stateful<Div> {
+    /// Build, Run, Debug and Stop, the same beside the run configuration and the Xcode scheme. The one whose work runs
+    /// is Restart. Stop keeps its place, dimmed while there is nothing to stop.
+    pub(super) fn project_buttons(&self, bar: &'static str, cx: &mut Context<Self>) -> Vec<Stateful<Div>> {
+        let foreground = self.color("titleBar.activeForeground");
+        let (start, restart) = (self.color("debugIcon.startForeground"), self.color("debugIcon.restartForeground"));
+        let mut buttons = Vec::with_capacity(4);
+        if self.can_build_project() {
+            // The build inside a Run or a Debug is theirs.
+            buttons.push(match self.is_building_project() && !self.is_starting_project() {
+                true => self.run_button(bar, BUILD, ("debug-restart", "Restart Build", restart), true, cx),
+                false => self.run_button(bar, BUILD, ("tools", "Build", foreground), true, cx),
+            });
+        }
+        buttons.push(match self.is_project_running(true) {
+            true => self.run_button(bar, RUN, ("debug-restart", "Restart", restart), true, cx),
+            false => self.run_button(bar, RUN, ("play", "Run", start), true, cx),
+        });
+        buttons.push(match self.is_project_running(false) {
+            true => self.run_button(bar, DEBUG, ("debug-restart", "Restart Debugging", restart), true, cx),
+            false => self.run_button(bar, DEBUG, ("debug-alt", "Debug", start), true, cx),
+        });
+        buttons.push(self.run_button(bar, STOP, ("debug-stop", "Stop", self.color("debugIcon.stopForeground")), self.can_stop_project(), cx));
+        buttons
+    }
+
+    fn run_button(&self, bar: &'static str, command: &'static str, (icon, title, color): (&str, &'static str, Rgba), enabled: bool, cx: &mut Context<Self>) -> Stateful<Div> {
         let button = self
             .title_icon_button(command, icon, color)
             .role(gpui::Role::Button)
             .aria_label(title)
             .child(self.action_hover(title, command, HoverOptions::instant()))
-            .on_click(cx.listener(move |workbench, _: &ClickEvent, window, cx| {
-                let outcome = workbench.execute_command(command, Vec::new(), window, cx);
-                super::quick_access::show_failure(command.to_owned(), outcome, window, cx);
-            }));
-        self.action_bar_item(BAR, command, button, cx)
+            .when(!enabled, |button| button.opacity(0.4).cursor_default())
+            .when(enabled, |button| {
+                button.on_click(cx.listener(move |workbench, _: &ClickEvent, window, cx| {
+                    let outcome = workbench.execute_command(command, Vec::new(), window, cx);
+                    super::quick_access::show_failure(command.to_owned(), outcome, window, cx);
+                }))
+            });
+        self.action_bar_item(bar, command, button, cx)
     }
 
     /// The configurations of every folder and the recent dynamic ones, as Select and Start Debugging lists them; a

@@ -266,6 +266,96 @@ fn the_branch_chip_hosts_the_quick_inputs_of_its_command(cx: &mut TestAppContext
 }
 
 #[gpui::test]
+fn the_branch_popover_opens_folders_of_branches(cx: &mut TestAppContext) {
+    let folder = Folder::new("branch-folders");
+    let (workbench, cx) = window(&folder, "islands", cx);
+    let (_sender, receiver) = futures::channel::oneshot::channel();
+    let pending = std::cell::RefCell::new(Some(receiver));
+    workbench.update_in(cx, |workbench, window, cx| {
+        workbench.commands.register("git.checkout", move |_, _, _, _| Outcome::Pending(pending.borrow_mut().take().expect("one checkout")));
+        let root = json!({ "scheme": "file", "path": folder.0.join("OzmaBot") });
+        workbench.handle_scm_request("$registerSourceControl", &[json!(0), Value::Null, json!("git"), json!("Git"), root], window, cx);
+        let checkout = json!({ "id": "git.checkout", "title": "$(git-branch) main*", "tooltip": "Checkout Branch/Tag..." });
+        workbench.handle_scm_request("$updateSourceControl", &[json!(0), json!({ "statusBarCommands": [checkout] })], window, cx);
+        cx.notify();
+    });
+    cx.run_until_parked();
+    click("islands-branch", cx);
+    let branch = |handle: i64, name: &str| json!({ "handle": handle, "label": format!("$(git-branch) {name}"), "description": "1 day ago", "detail": "Ana" });
+    let items = json!([{ "type": "separator", "label": "branches" }, branch(1, "team/one"), branch(2, "team/two"), branch(3, "main")]);
+    workbench.update_in(cx, |workbench, window, cx| {
+        let params = json!({ "id": 1, "visible": true, "type": "quickPick", "items": items });
+        workbench.handle_quick_open_request(exthost::session::ForwardedRequest { req: 1, proxy: "MainThreadQuickOpen", method: "$createOrUpdate".into(), args: vec![params] }, window, cx);
+    });
+    cx.run_until_parked();
+    let rows = |cx: &mut VisualTestContext| {
+        workbench.read_with(cx, |workbench, _| {
+            let input = workbench.quick_inputs.current().expect("the popover stays open");
+            input.order.iter().map(|row| input.rows[*row].item.label.replace("$(git-branch) ", "")).collect::<Vec<_>>()
+        })
+    };
+    assert_eq!(rows(cx), ["main", "team"], "the checked out branch is first");
+    assert!(shown(cx, "popover-folder").is_none());
+    click("popover-row-1", cx);
+    assert_eq!(rows(cx), ["team/one", "team/two"]);
+    let (title, first) = (shown(cx, "popover-folder").unwrap(), shown(cx, "popover-row-0").unwrap());
+    assert!(title.bottom() <= first.top());
+    cx.simulate_keystrokes("backspace");
+    assert_eq!(rows(cx), ["main", "team"]);
+    cx.simulate_keystrokes("right");
+    assert_eq!(rows(cx), ["team/one", "team/two"], "the folder it left is focused");
+    click("popover-folder", cx);
+    assert_eq!(rows(cx), ["main", "team"]);
+    cx.simulate_input("two");
+    assert_eq!(rows(cx), ["team/two"]);
+    cx.simulate_keystrokes("backspace");
+    assert_eq!(workbench.read_with(cx, |workbench, _| workbench.quick_inputs.current().unwrap().input_box.value.clone()), "tw", "with text the key edits it");
+    let chip = shown(cx, "islands-branch").unwrap();
+    cx.simulate_mouse_down(chip.center(), MouseButton::Left, Modifiers::default());
+    cx.run_until_parked();
+    assert!(shown(cx, "popover").is_some(), "the press alone keeps the list");
+    cx.simulate_mouse_up(chip.center(), MouseButton::Left, Modifiers::default());
+    cx.run_until_parked();
+    assert!(workbench.read_with(cx, |workbench, _| workbench.quick_inputs.current().is_none()), "the click on its button closes the list and runs no second checkout");
+}
+
+/// A second click on the button that opened a list closes it, and a third opens it again.
+#[gpui::test]
+fn a_title_bar_button_toggles_its_list(cx: &mut TestAppContext) {
+    let folder = Folder::new("toggle-list");
+    let (workbench, cx) = window(&folder, "islands", cx);
+    let open = |cx: &mut VisualTestContext| workbench.read_with(cx, |workbench, _| workbench.quick_inputs.current().is_some());
+    for button in ["islands-project", "islands-project-add"] {
+        for expected in [true, false, true] {
+            click(button, cx);
+            assert_eq!(open(cx), expected, "{button}");
+        }
+        run(&workbench, "workbench.action.closeQuickOpen", cx);
+    }
+    click("islands-project", cx);
+    click("islands-project-add", cx);
+    assert_eq!(workbench.read_with(cx, |workbench, _| workbench.popover_button()), Some(("islands-title", "islands-project-add")), "another button opens its own list");
+}
+
+/// The badge names the project's language once the look at its files ends.
+#[gpui::test]
+fn the_project_badge_shows_the_language_of_the_project(cx: &mut TestAppContext) {
+    let folder = Folder::new("language-badge");
+    let (workbench, cx) = window(&folder, "islands", cx);
+    let extension = exthost::scan::scan_extension(std::path::Path::new(concat!(env!("CARGO_MANIFEST_DIR"), "/../../../port/extensions/islands")), true).unwrap();
+    let theme = extension.description["contributes"]["iconThemes"][0]["id"].as_str().unwrap().to_owned();
+    workbench.update(cx, |workbench, cx| {
+        workbench.file_icons = Some(crate::file_icons::FileIconTheme::load(&[extension], &theme).unwrap());
+        cx.notify();
+    });
+    cx.run_until_parked();
+    let badge = shown(cx, "islands-project-badge").expect("the badge keeps its place");
+    assert_eq!(badge.size.width, px(20.));
+    let icon = shown(cx, "project-language-icon").expect("the folder's sources are Python");
+    assert!(badge.contains(&icon.center()));
+}
+
+#[gpui::test]
 fn reveal_in_navigator_focuses_the_active_file_in_the_tree(cx: &mut TestAppContext) {
     let folder = Folder::new("reveal");
     let (workbench, cx) = window(&folder, "islands", cx);

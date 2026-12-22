@@ -7,7 +7,7 @@ use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
 use futures::channel::oneshot;
-use gpui::{Div, Image, ImageFormat, Rgba, div, img, prelude::*, px, rgb, svg};
+use gpui::{App, Div, Image, ImageFormat, Rgba, div, img, prelude::*, px, rgb, svg};
 use serde_json::{Value, json};
 
 use super::Workbench;
@@ -49,7 +49,7 @@ fn read_icon(root: &Path, path: &Path) -> Option<(String, Arc<Image>)> {
     }
     let image = image::load_from_memory_with_format(&bytes, image::ImageFormat::Png)
         .ok()?
-        .thumbnail(48, 48);
+        .thumbnail(64, 64);
     let mut small = Cursor::new(Vec::new());
     image.write_to(&mut small, image::ImageFormat::Png).ok()?;
     let image = Arc::new(Image::from_bytes(ImageFormat::Png, small.into_inner()));
@@ -107,6 +107,21 @@ impl Workbench {
                 .detach();
                 Outcome::Pending(receive)
             });
+    }
+
+    /// The icon of the app whose scheme is selected in the project of this window at `path`.
+    pub(in crate::workbench) fn project_app_icon(&self, path: &Path, cx: &App) -> Option<Arc<Image>> {
+        let icon = |wb: &Workbench| {
+            let toolbar = wb.context_keys.get("rscode.xcode.toolbar")?;
+            let key = toolbar["appIcon"].as_str()?;
+            let images = &wb.xcode_navigation.icons.images;
+            images.iter().find(|(known, _)| known == key).map(|(_, icon)| icon.clone())
+        };
+        let on = |wb: &Workbench| wb.workspace_location().is_some_and(|known| known == path);
+        if on(self) {
+            return icon(self);
+        }
+        self.inactive_projects().map(|project| project.read(cx)).find(|wb| on(wb)).and_then(icon)
     }
 
     pub(in crate::workbench) fn xcode_issue_color(&self, error: bool) -> Rgba {

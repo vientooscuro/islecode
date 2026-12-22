@@ -8,6 +8,7 @@ const diagnostics = require('./lib/diagnostics');
 const xcodebuild = require('./lib/xcodebuild');
 const sweetpad = require('./lib/sweetpad');
 const simulatorUse = require('./lib/simulator-use');
+const { ending } = require('./lib/runs');
 const ui = require('./ui');
 
 const LLDB_DAP = 'llvm-vs-code-extensions.lldb-dap';
@@ -147,7 +148,11 @@ async function prepareAttach(env, folder, chosen, signal, app, launchEnvironment
 	const adapter = await runner.capture('xcrun', ['-f', 'lldb-dap'], { signal });
 	env.output.show(true);
 	const output = await followOutput(env, app);
+	const { extra, env: environment } = require('./build').configuredOptions(env, chosen);
 	return prepareSimulatorSession({
+		extra,
+		environment,
+		show: true,
 		output: output?.files,
 		onLaunch(started) {
 			app.bundleId = started.bundleId;
@@ -158,7 +163,6 @@ async function prepareAttach(env, folder, chosen, signal, app, launchEnvironment
 		selection: chosen,
 		adapterPath: adapter.code === 0 ? adapter.stdout.trim() || undefined : undefined,
 		cwd: folder?.uri.fsPath ?? env.root,
-		derivedDataPath: ui.derivedDataPath(env),
 		diagnostics: require('./diagnostics-commands').current(),
 		launchEnvironment,
 		sourceMap: aliasSourceMap({ roots: sourceRoots(env) }),
@@ -230,6 +234,8 @@ async function resolve(env, folder, config, token) {
 		return { ...dynamicConfigurations()[0], ...config };
 	}
 	const cancelled = new AbortController();
+	const launches = env.launches ??= new Set();
+	launches.add(cancelled);
 	const listener = token?.onCancellationRequested(() => cancelled.abort());
 	const use = simulatorUse.hold(env, simulatorUse.preferredSimulator(env, config.destination));
 	let attached = false;
@@ -237,6 +243,8 @@ async function resolve(env, folder, config, token) {
 	try {
 		return await ui.withProgress(env, 'Xcode: preparing the debug session', async progress => {
 			signal = ui.buildSignal(env, progress, cancelled.signal);
+			const previous = ending(env, signal);
+			if (previous) await previous;
 			const chosen = await ui.resolveSelection(env, { ask: true, overrides: { scheme: config.scheme, configuration: config.configuration, destination: config.destination }, signal });
 			signal.throwIfAborted();
 			if (!chosen || chosen.missing.length > 0) {
@@ -279,6 +287,7 @@ async function resolve(env, folder, config, token) {
 		return undefined;
 	} finally {
 		listener?.dispose();
+		launches.delete(cancelled);
 		if (!attached) use.dispose();
 	}
 }

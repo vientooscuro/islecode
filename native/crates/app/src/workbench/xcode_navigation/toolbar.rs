@@ -26,6 +26,14 @@ impl Workbench {
         if self.xcode_navigation.pending == Some(command) {
             return;
         }
+        let button = if command == SCHEME {
+            "xcode-scheme"
+        } else {
+            "xcode-destination"
+        };
+        if self.close_popover_of(BAR, button, window, cx) {
+            return;
+        }
         self.xcode_navigation.request += 1;
         let request = self.xcode_navigation.request;
         self.xcode_navigation.pending = None;
@@ -218,6 +226,8 @@ impl Workbench {
                 }));
             bar = bar.child(self.action_bar_item(BAR, "issues", button, cx));
         }
+        let buttons = self.project_buttons(BAR, cx);
+        let bar = bar.child(div().flex().items_center().gap(px(4.)).children(buttons));
         self.action_bar(BAR, false, bar, cx)
     }
 

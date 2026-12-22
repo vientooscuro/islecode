@@ -41,6 +41,10 @@ const PROJECT_TITLE: &str = "islands-project-title";
 pub(super) const XCODE_VIEW: &str = "rscode.xcode.project";
 const PROJECT_VIEW_KEY: &str = "islecode.explorer.projectView";
 const CELL_SIZE: f32 = 30.;
+const PROJECT_MIN: f32 = 52.;
+const TITLE_GAP: f32 = 4.;
+/// Project badge and chevron, the add button and both gaps when a branch is present.
+pub(super) const PROJECT_CONTROLS_MIN: f32 = PROJECT_MIN + CELL_SIZE + 2. * TITLE_GAP;
 pub(super) const CELL_RADIUS: f32 = 8.;
 const GLASS_CELL_RADIUS: f32 = 13.;
 pub(super) const GLASS_TAB_RADIUS: f32 = 12.;
@@ -87,13 +91,13 @@ const PANEL_BUTTONS: [(&str, &str, &str, &str, &str); 5] = [
 ];
 
 /// FNV-1a: the same name has the same color in every window and version.
-fn project_color(name: &str) -> Rgba {
+pub(super) fn project_color(name: &str) -> Rgba {
     let hash = name.bytes().fold(0xcbf2_9ce4_8422_2325_u64, |hash, byte| (hash ^ u64::from(byte)).wrapping_mul(0x100_0000_01b3));
     rgb(PROJECT_COLORS[(hash % PROJECT_COLORS.len() as u64) as usize])
 }
 
 /// The first letters of the name's first two words; a capital after a lowercase letter starts a word too.
-fn project_initials(name: &str) -> String {
+pub(super) fn project_initials(name: &str) -> String {
     let mut initials = String::new();
     let mut previous: Option<char> = None;
     for letter in name.chars() {
@@ -110,12 +114,6 @@ fn project_initials(name: &str) -> String {
         previous = Some(letter);
     }
     initials
-}
-
-pub(super) fn project_badge(name: &str, active: bool) -> Div {
-    div().when(active, |badge| badge.debug_selector(|| "islands-project-badge".into()))
-        .size(px(20.)).flex_none().rounded(px(6.)).flex().items_center().justify_center()
-        .bg(project_color(name)).text_color(gpui::white()).text_size(px(11.)).font_weight(gpui::FontWeight::SEMIBOLD).child(project_initials(name))
 }
 
 fn navigator_title(id: &str) -> &'static str {
@@ -712,7 +710,7 @@ impl Workbench {
             .max_w_full()
             .pl(px(6.))
             .pr(px(if active { 4. } else { 8. }))
-            .child(project_badge(&entry.label, active))
+            .child(self.project_badge(&entry.label, Some(Path::new(&entry.path)), 20., cx).when(active, |badge| badge.debug_selector(|| "islands-project-badge".into())))
             .child(div().ml(px(6.)).min_w_0().max_w(px(118.)).truncate().child(entry.label.clone()))
             .child(self.hover_target(id, HoverContent::Text(entry.path.clone()), HoverOptions::instant()));
         if !active {
@@ -732,7 +730,13 @@ impl Workbench {
             }));
         chip.bg(self.color("tab.activeBackground"))
             .child(close)
-            .on_click(cx.listener(|workbench, _: &ClickEvent, window, cx| drop(workbench.execute_command(super::project_picker::SHOW, Vec::new(), window, cx))))
+            .on_click(cx.listener(|workbench, _: &ClickEvent, window, cx| workbench.toggle_projects("islands-project", super::project_picker::SHOW, window, cx)))
+    }
+
+    fn toggle_projects(&mut self, button: &str, command: &str, window: &mut Window, cx: &mut Context<Self>) {
+        if !self.close_popover_of("islands-title", button, window, cx) {
+            drop(self.execute_command(command, Vec::new(), window, cx));
+        }
     }
 
     pub(super) fn islands_title_left(&self, foreground: Rgba, cx: &mut Context<Self>) -> Div {
@@ -751,21 +755,22 @@ impl Workbench {
                 .children((0..entries.len()).map(|index| self.project_chip(index, foreground, cx)))
         } else {
             let name = self.workspace().map(|workspace| workspace.label()).filter(|name| !name.is_empty());
+            let location = self.workspace_location();
             // Keep the badge, gap, chevron and padding when a long branch squeezes the project name.
-            self.title_widget("islands-project", "Projects", cx).min_w(px(52.)).pl(px(6.)).pr(px(4.))
+            self.title_widget("islands-project", "Projects", cx).min_w(px(PROJECT_MIN)).pl(px(6.)).pr(px(4.))
                 .map(|widget| match name {
-                    Some(name) => widget.child(project_badge(&name, true)).child(div().ml(px(6.)).min_w_0().max_w(px(240.)).truncate().child(name)),
+                    Some(name) => widget.child(self.project_badge(&name, location.as_deref(), 20., cx).debug_selector(|| "islands-project-badge".into())).child(div().ml(px(6.)).min_w_0().max_w(px(240.)).truncate().child(name)),
                     None => widget.child(div().min_w_0().truncate().child(crate::product::name_long().to_string())),
                 })
                 .child(chevron())
                 .child(self.action_hover("Projects", super::project_picker::SHOW, HoverOptions::instant()))
-                .on_click(cx.listener(|workbench, _: &ClickEvent, window, cx| drop(workbench.execute_command(super::project_picker::SHOW, Vec::new(), window, cx))))
+                .on_click(cx.listener(|workbench, _: &ClickEvent, window, cx| workbench.toggle_projects("islands-project", super::project_picker::SHOW, window, cx)))
         };
         let add = self.title_widget("islands-project-add", "Open Project in New Tab", cx)
             .flex_none()
             .child(self.icon("add", CELL_SIZE, ICON_SIZE, foreground))
             .child(self.action_hover("Open Project in New Tab", super::project_picker::ADD, HoverOptions::instant()))
-            .on_click(cx.listener(|workbench, _: &ClickEvent, window, cx| drop(workbench.execute_command(super::project_picker::ADD, Vec::new(), window, cx))));
+            .on_click(cx.listener(|workbench, _: &ClickEvent, window, cx| workbench.toggle_projects("islands-project-add", super::project_picker::ADD, window, cx)));
         let checkout = self.active_scm_provider().and_then(|provider| provider.status_bar_commands.first()).filter(|command| command["title"].as_str().is_some_and(|title| !branch_name(title).is_empty()));
         let branch = checkout.map(|command| {
             let title = branch_name(command["title"].as_str().unwrap_or_default()).to_owned();
@@ -784,12 +789,15 @@ impl Workbench {
                 // Git empties the command while an operation runs.
                 .when(!id.is_empty(), |widget| {
                     widget.on_click(cx.listener(move |workbench, _: &ClickEvent, window, cx| {
+                        if workbench.close_popover_of("islands-title", "islands-branch", window, cx) {
+                            return;
+                        }
                         let popover = Popover { look: Look::Branches, anchor: Some(("islands-title", "islands-branch")) };
                         workbench.run_in_popover(popover, &id, arguments.clone(), window, cx);
                     }))
                 })
         });
-        let group = div().h_full().min_w_0().overflow_hidden().flex().items_center().gap(px(4.)).text_size(px(13.)).text_color(foreground);
+        let group = div().h_full().min_w_0().overflow_hidden().flex().items_center().gap(px(TITLE_GAP)).text_size(px(13.)).text_color(foreground);
         self.action_bar("islands-title", false, group.child(projects).child(add).children(branch), cx)
     }
 

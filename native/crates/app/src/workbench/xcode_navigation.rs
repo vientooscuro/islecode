@@ -30,6 +30,13 @@ pub(super) struct Navigation {
     request: u64,
 }
 
+/// The title bar button an Xcode picker hangs from.
+pub(super) fn picker_button(
+    input: &crate::quick_input::QuickInput,
+) -> Option<(&'static str, &'static str)> {
+    Some((toolbar::BAR, input.xcode_picker?.button()?))
+}
+
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum Page {
     Project,

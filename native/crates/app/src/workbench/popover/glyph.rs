@@ -184,6 +184,7 @@ fn command_area(id: &str) -> Option<&'static str> {
         ("pullRequests", "git-pull-request"),
         ("rscode.toolWindows", "layout"),
         ("rscode.scratch", "new-file"),
+        ("rscode.formDesigner", "layout"),
         ("rscode.openQuickly", "search"),
         ("rscode.projects", "folder"),
         ("rscode.revealInNavigator", "files"),

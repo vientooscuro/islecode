@@ -171,6 +171,7 @@ impl Workbench {
         // Last of the defaults: over every extension's, under the user's.
         self.keybindings.defaults.extend(super::commit_view::keybindings());
         self.keybindings.defaults.extend(super::clean_build::keybindings());
+        self.keybindings.defaults.extend(super::project_run::keybindings());
         self.keybindings.defaults.extend(super::debug_console::lldb_input_keys());
     }
 
@@ -197,6 +198,7 @@ impl Workbench {
         }
         super::commit_view::add_palette_items(&mut menu);
         super::clean_build::add_palette_item(&mut menu);
+        super::project_run::add_palette_items(&mut menu);
         self.quick_access.menu = menu;
     }
 
@@ -298,6 +300,10 @@ impl Workbench {
     pub(super) fn dispatch_key(&mut self, keystroke: &Keystroke, can_repeat: bool, window: &mut Window, cx: &mut Context<Self>) {
         if !can_repeat {
             self.cancel_keybinding_repeat();
+        }
+        if self.branch_folder_key(keystroke, window, cx) {
+            cx.stop_propagation();
+            return;
         }
         let private = self.keys_are_private(window);
         if private {

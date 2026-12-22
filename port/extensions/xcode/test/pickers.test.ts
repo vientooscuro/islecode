@@ -428,6 +428,10 @@ test('application pickers expose only validated PNG keys and reject links and mi
 	const catalog = work.dir + '/App/Assets.xcassets';
 	const set = 'App/Assets.xcassets/AppIcon.appiconset/';
 	project.paths.set('ASSETS', catalog);
+	for (let i = 0; i < 20; i++) {
+		project.paths.set(`FEATURE${i}`, `${work.dir}/App/Feature${i}.xcassets`);
+		project.members.set(`FEATURE${i}`, [{ id: target.id, phase: 'resources' }]);
+	}
 	project.members.set('ASSETS', [{ id: target.id, phase: 'resources' }]);
 	env.projects = { get: async () => ({ project }) };
 	work.write(set + 'Contents.json', JSON.stringify({ images: [{ filename: 'Test.png', idiom: 'universal' }] }));

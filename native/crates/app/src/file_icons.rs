@@ -152,6 +152,15 @@ impl FileIconTheme {
         })
     }
 
+    /// The icon of a language `size` wide, by a file of it. None when the theme draws it as any other file.
+    pub fn language_picture(&self, path: &Path, language_id: &str, kind: ThemeKind, size: f32, foreground: Rgba) -> Option<AnyElement> {
+        let id = self.definition_id(&path.to_string_lossy().to_lowercase(), language_id, kind)?;
+        if self.definition_id("a", "", kind) == Some(id) {
+            return None;
+        }
+        self.large_file_icon(path, language_id, kind, size, foreground).or_else(|| Some(self.icon(id, 13., size, foreground)?.into_any_element()))
+    }
+
     pub fn has_file_icons(&self) -> bool {
         [&self.base, &self.light, &self.high_contrast].into_iter().any(|section| {
             section.file.is_some() || !section.file_extensions.is_empty() || !section.file_names.is_empty() || !section.language_ids.is_empty()

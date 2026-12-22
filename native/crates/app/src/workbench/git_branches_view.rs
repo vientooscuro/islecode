@@ -170,7 +170,10 @@ pub(super) struct BranchesPane {
     pub(super) focus: FocusHandle,
     scroll: UniformListScrollHandle,
     rows: Vec<Tree>,
-    collapsed: HashSet<String>,
+    /// The folders whose state differs from the one they start in: a group is open, a folder in it is closed until
+    /// Expand All or Collapse All sets `folders_open`.
+    toggled: HashSet<String>,
+    folders_open: bool,
     /// The selected row's reference by its full name, or a folder's key.
     selected: Option<String>,
     selected_row: Option<usize>,
@@ -181,7 +184,7 @@ pub(super) struct BranchesPane {
 
 impl BranchesPane {
     pub(super) fn new(cx: &mut gpui::App) -> Self {
-        BranchesPane { focus: cx.focus_handle().tab_stop(true), scroll: UniformListScrollHandle::new(), rows: Vec::new(), collapsed: HashSet::new(), selected: None, selected_row: None, current: None, filter: BranchFilter::default(), favorites: HashSet::new() }
+        BranchesPane { focus: cx.focus_handle().tab_stop(true), scroll: UniformListScrollHandle::new(), rows: Vec::new(), toggled: HashSet::new(), folders_open: false, selected: None, selected_row: None, current: None, filter: BranchFilter::default(), favorites: HashSet::new() }
     }
 
     pub(super) fn navigation(&self) -> Option<TreeNavigation> {
@@ -189,7 +192,7 @@ impl BranchesPane {
     }
 
     fn folded(&mut self) -> &mut HashSet<String> {
-        if self.filter.query.is_empty() { &mut self.collapsed } else { &mut self.filter.collapsed }
+        if self.filter.query.is_empty() { &mut self.toggled } else { &mut self.filter.collapsed }
     }
 
     #[cfg(test)]
@@ -236,8 +239,10 @@ impl GitWindow {
             if count == 0 {
                 continue;
             }
-            let collapsed = if searching { &filter.collapsed } else { &pane.collapsed };
-            let open = |key: &str| !collapsed.contains(key);
+            let open = |key: &str| match searching {
+                true => !filter.collapsed.contains(key),
+                false => (pane.folders_open || !key.contains('/')) != pane.toggled.contains(key),
+            };
             let is_open = open(title);
             let parent = rows.len();
             rows.push(Tree { depth: 0, parent: 0, label: title.to_owned(), item: TreeItem::Folder { key: title.to_owned(), open: is_open, count } });
@@ -294,7 +299,14 @@ impl Workbench {
         names.sort_unstable();
         self.workspace_storage.lock().unwrap().set(FAVORITES_KEY, serde_json::json!(names).to_string());
         self.git.build_branches();
+        if let Some(input) = self.quick_inputs.current_mut() {
+            input.set_favorite_refs(&self.git.branches.favorites);
+        }
         cx.notify();
+    }
+
+    pub(super) fn favorite_branches(&self) -> &HashSet<String> {
+        &self.git.branches.favorites
     }
 
     /// The narrow toolbar at the window's left edge; without the branches pane only the button that shows it.
@@ -347,6 +359,7 @@ impl Workbench {
     }
 
     fn fold_branches(&mut self, collapse: bool, cx: &mut Context<Self>) {
+        self.git.branches.folders_open |= self.git.branches.filter.query.is_empty();
         self.git.branches.folded().clear();
         self.git.build_branches();
         if collapse {
@@ -524,12 +537,14 @@ impl Workbench {
     }
 
     pub(super) fn show_branch_in_log(&mut self, name: &str, cx: &mut Context<Self>) {
+        self.open_git_log(cx);
         let name = name.to_owned();
         self.filter_git_log(|filter| filter.revisions = Revisions::Refs(vec![name]), cx);
     }
 
     /// The commits of `name` that the current branch does not have.
     pub(super) fn compare_git_branch(&mut self, name: String, cx: &mut Context<Self>) {
+        self.open_git_log(cx);
         self.filter_git_log(|filter| filter.revisions = Revisions::Compare { base: "HEAD".into(), head: name }, cx);
     }
 
@@ -568,7 +583,20 @@ impl Workbench {
 
     /// The menu of a branch or tag, `name` its full name.
     fn show_branch_menu(&mut self, name: String, anchor: Bounds<gpui::Pixels>, window: &mut Window, cx: &mut Context<Self>) {
-        let Some(reference) = self.git.refs.get(&name).cloned() else { return };
+        let Some(mut items) = self.branch_menu_items(&name) else { return };
+        items.extend([None, Some(self.favorite_menu_item(name))]);
+        self.show_git_menu(items, anchor, window, cx);
+    }
+
+    pub(super) fn favorite_menu_item(&self, name: String) -> MenuItem {
+        let title = if self.git.branches.favorites.contains(&name) { "Unmark as Favorite" } else { "Mark as Favorite" };
+        MenuItem::new(title, move |workbench, _, cx| workbench.toggle_favorite_branch(&name, cx))
+    }
+
+    /// The menu's items but the favorite, which alone changes nothing in the repository or the log.
+    pub(super) fn branch_menu_items(&self, name: &str) -> Option<Vec<Option<MenuItem>>> {
+        let name = name.to_owned();
+        let reference = self.git.refs.get(&name).cloned()?;
         let idle = self.git.busy.is_none();
         let current = self.git.refs.branch.clone();
         let is_current = current.as_ref() == Some(&name);
@@ -612,10 +640,7 @@ impl Workbench {
         if !is_current {
             items.push(item("Delete...".into(), idle, |workbench, name, window, cx| workbench.delete_git_reference(name, window, cx)));
         }
-        items.push(None);
-        let favorite = self.git.branches.favorites.contains(&name);
-        items.push(item(if favorite { "Unmark as Favorite" } else { "Mark as Favorite" }.into(), true, |workbench, name, _, cx| workbench.toggle_favorite_branch(&name, cx)));
-        self.show_git_menu(items, anchor, window, cx);
+        Some(items)
     }
 }
 
@@ -635,7 +660,6 @@ mod tests {
             (RefKind::Tag, "refs/tags/audit-only"),
         ].map(|(kind, name)| Ref { name: name.into(), kind, id, upstream: None }).to_vec();
         git.refs = Refs { refs, ..Default::default() }.into();
-        git.branches.collapsed.insert("Local/demo".into());
         git.branches_search.input.set_value(" AuTo- ".into());
         git.build_branches();
         assert_eq!(git.branches.labels(), ["Local", "demo", "saturn-tool-demo", "Remote", "origin", "team", "auto-test"]);
@@ -655,7 +679,10 @@ mod tests {
         assert_eq!(git.selected_reference().as_deref(), Some("refs/heads/demo/saturn-tool-demo"));
         git.branches_search.input.set_value(String::new());
         git.build_branches();
-        assert_eq!(git.branches.labels(), ["Local", "demo", "Remote", "origin", "team", "auto-test", "Tags", "audit-only"]);
+        assert_eq!(git.branches.labels(), ["Local", "demo", "Remote", "origin", "Tags", "audit-only"], "folders start closed");
+        git.branches.folded().insert("Local/demo".into());
+        git.build_branches();
+        assert_eq!(git.branches.labels(), ["Local", "demo", "saturn-tool-demo", "other", "Remote", "origin", "Tags", "audit-only"]);
         std::sync::Arc::make_mut(&mut git.refs).head = Some(id);
         git.branches_search.input.set_value("hd".into());
         git.build_branches();

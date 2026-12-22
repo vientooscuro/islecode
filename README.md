@@ -43,12 +43,13 @@ Use the buttons on the left or the default macOS shortcuts. **Project** (Cmd+1) 
 
 ### Work with agents and data
 
-The [guide to agents and data](docs/agent-workspace.md) covers each tool with an example, its limits and what leaves your computer. These tools arrive in the first release after 1.151.0.7. Until then, [build from source](#build).
+The [guide to agents and data](docs/agent-workspace.md) covers each tool with an example, its limits and what leaves your computer. These tools arrive in IsleCode 2.0.0. Until then, [build from source](#build).
 
 - **Agents** (Cmd+8) answers questions about PostgreSQL, MySQL, MariaDB, MongoDB, SQLite and Ozma. You approve each query and choose whether the provider gets the rows. A question can join several databases on your computer. Open a result in a tab or pin it to a board that you can keep in Git.
 - **Agent Workspace** orders a change for review, tracks Markdown plans, and shows which worktrees are safe to remove and which would conflict. It also lists running services, setup problems, new dependencies and each agent's permissions, MCP servers and instructions.
 - **Agents: Show Agent Activity** lists the Claude Code and Codex sessions of the project, those that wait for you first. **Why This Line?** finds the request behind a line.
 - Run the tests a change affects, check SQL migrations for locks and data loss, open a GitHub Actions failure at its line, read JSON logs and send `.http` requests from the editor. Secret Guard warns before a key is committed or pushed, API Contract marks changes that break clients, and Already Exists finds code that an agent wrote twice.
+- Design forms for C++Builder, Qt, JavaFX, Swing, Windows Forms and Avalonia with a palette, properties and event handlers. See [Form Designer](docs/agent-workspace.md#form-designer).
 - Open CSV and JSON files as data, undo one turn of an agent, and compose a pull request description from facts.
 
 ### Swift and Objective-C on macOS
