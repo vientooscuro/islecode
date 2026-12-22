@@ -386,16 +386,21 @@ struct Stamp {
     modified: Option<SystemTime>,
     /// Device and inode.
     file: (u64, u64),
+    /// When anything of it changed last, which no program can set back as it can `modified`.
+    changed: (i64, i64),
 }
 
 impl Stamp {
     fn read(metadata: std::io::Result<Metadata>) -> Result<Self> {
         let metadata = metadata.ok().filter(|metadata| metadata.is_file() && metadata.len() > 0).ok_or(Error::UnreadableBuild)?;
         #[cfg(unix)]
-        let file = (std::os::unix::fs::MetadataExt::dev(&metadata), std::os::unix::fs::MetadataExt::ino(&metadata));
+        let (file, changed) = {
+            use std::os::unix::fs::MetadataExt;
+            ((metadata.dev(), metadata.ino()), (metadata.ctime(), metadata.ctime_nsec()))
+        };
         #[cfg(not(unix))]
-        let file = (0, 0);
-        Ok(Stamp { length: metadata.len(), modified: metadata.modified().ok(), file })
+        let (file, changed) = ((0, 0), (0, 0));
+        Ok(Stamp { length: metadata.len(), modified: metadata.modified().ok(), file, changed })
     }
 }
 

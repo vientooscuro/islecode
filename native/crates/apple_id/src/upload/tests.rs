@@ -235,11 +235,23 @@ fn a_file_that_changed_during_the_upload_is_not_committed() {
             std::fs::rename(&other, &build.file).unwrap();
         }
     };
+    // In place, with the old time set back.
+    let restore = |build: &Build, _: &AtomicBool, sent: u64| {
+        if sent == 6 {
+            let modified = std::fs::metadata(&build.file).unwrap().modified().unwrap();
+            std::thread::sleep(Duration::from_millis(5));
+            std::fs::write(&build.file, b"HELLO world").unwrap();
+            File::options().write(true).open(&build.file).unwrap().set_modified(modified).unwrap();
+        }
+    };
     let (script, error) = upload_with(steps(), rewrite);
     assert_eq!(error, Error::UnreadableBuild);
     script.finish();
     if cfg!(unix) {
         let (script, error) = upload_with(steps(), replace);
+        assert_eq!(error, Error::UnreadableBuild);
+        script.finish();
+        let (script, error) = upload_with(steps(), restore);
         assert_eq!(error, Error::UnreadableBuild);
         script.finish();
     }
