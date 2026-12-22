@@ -568,3 +568,36 @@ fn the_islands_picker_header_is_one_aligned_row(cx: &mut TestAppContext) {
     let [field, ok] = ["quick-input-field", "quick-input-ok"].map(|selector| bounds(selector, cx));
     assert_eq!((field.size.height, ok.size.height, ok.left() - field.right()), (px(25.), px(26.), px(6.)), "upstream's header");
 }
+
+/// A frame of a picker as long as the Command Palette: only the rows in sight may cost anything.
+/// cargo gc test --release -p app -- --ignored quick_input_frame_time --nocapture
+#[gpui::test]
+#[ignore]
+fn quick_input_frame_time(cx: &mut TestAppContext) {
+    use crate::main_thread_quick_open::Owner;
+    use crate::quick_input::{Entry, Item, Kind, QuickInput};
+    use crate::workbench::islands::tests::{Folder, window};
+
+    const FRAMES: u32 = 200;
+    let folder = Folder::new("picker-frame-time");
+    let (workbench, cx) = window(&folder, "islands", cx);
+    let mut frame = |rows: i64, cx: &mut gpui::VisualTestContext| {
+        workbench.update_in(cx, |workbench, window, cx| {
+            let id = workbench.quick_inputs.add(QuickInput::new(0, Kind::QuickPick), Owner::Session(1));
+            workbench.show_quick_input(id, window, cx);
+            let items = (0..rows).map(|handle| Entry::Item(Item { handle, label: format!("Category: Command number {handle}"), description: Some(format!("extension {handle}")), keybinding: vec![vec!["\u{2318}".into(), "K".into()]], ..Item::default() }));
+            workbench.quick_inputs.get_mut(id).unwrap().set_items(items.collect());
+            workbench.flush_quick_input_events(window, cx);
+        });
+        cx.run_until_parked();
+        let start = std::time::Instant::now();
+        for _ in 0..FRAMES {
+            workbench.update(cx, |workbench, cx| workbench.redraw_quick_input(cx));
+            cx.update(|window, cx| drop(window.draw(cx)));
+        }
+        start.elapsed() / FRAMES
+    };
+    let (short, long) = (frame(20, cx), frame(5000, cx));
+    println!("quick input: {short:?} per frame with 20 rows, {long:?} with 5000");
+    assert!(long < short * 2, "{short:?} with 20 rows, {long:?} with 5000");
+}
