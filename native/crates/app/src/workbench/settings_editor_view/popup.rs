@@ -270,7 +270,7 @@ impl Workbench {
 
     /// The box of a select, a font or a scheme.
     pub(super) fn select_field(&self, width: f32, open: bool) -> Div {
-        let border = if open { self.color("focusBorder") } else { self.theme.color("settings.dropdownBorder").unwrap_or(transparent()) };
+        let border = self.field_border(open, None, self.theme.color("settings.dropdownBorder").unwrap_or(transparent()));
         div()
             .w(px(width))
             .max_w_full()
@@ -283,7 +283,7 @@ impl Workbench {
             .rounded(px(self.ui_radius(4.)))
             .border_1()
             .border_color(border)
-            .bg(self.color("settings.dropdownBackground"))
+            .bg(self.field_fill_or(open, self.color("settings.dropdownBackground")))
             .text_color(self.color("settings.dropdownForeground"))
     }
 
