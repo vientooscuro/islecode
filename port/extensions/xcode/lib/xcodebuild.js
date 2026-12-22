@@ -154,12 +154,12 @@ function selectionArgs({ container, scheme, configuration, destination }, extra 
 	return [...containerArgs(container), '-scheme', scheme, '-configuration', configuration, '-destination', specifier];
 }
 
-function buildArgs({ derivedDataPath, ...selection }) {
-	return [...selectionArgs(selection), ...(derivedDataPath ? ['-derivedDataPath', derivedDataPath] : []), 'build'];
+function buildArgs({ derivedDataPath, ...selection }, extra = []) {
+	return [...selectionArgs(selection, extra), ...(derivedDataPath ? ['-derivedDataPath', derivedDataPath] : []), ...extra, 'build'];
 }
 
-function settingsArgs({ derivedDataPath, ...selection }) {
-	return [...selectionArgs(selection), ...(derivedDataPath ? ['-derivedDataPath', derivedDataPath] : []), '-showBuildSettings', '-json'];
+function settingsArgs({ derivedDataPath, ...selection }, extra = []) {
+	return [...selectionArgs(selection, extra), ...(derivedDataPath ? ['-derivedDataPath', derivedDataPath] : []), ...extra, '-showBuildSettings', '-json'];
 }
 
 // The application target of `-showBuildSettings -json`: where the .app is and what it is called.
@@ -170,7 +170,9 @@ function parseAppSettings(text) {
 	} catch {
 		throw new Error('xcodebuild -showBuildSettings did not print JSON');
 	}
-	const app = entries.find(entry => entry.buildSettings?.PRODUCT_TYPE === 'com.apple.product-type.application');
+	// A companion watch app is built first; it is not the one to launch on a phone.
+	const apps = entries.filter(entry => entry.buildSettings?.PRODUCT_TYPE === 'com.apple.product-type.application');
+	const app = apps.find(entry => !/^watch/.test(entry.buildSettings.PLATFORM_NAME)) ?? apps[0];
 	if (!app) {
 		throw new Error('The scheme has no application target to run');
 	}

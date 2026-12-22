@@ -167,6 +167,8 @@ test('hidden pages suspend sampling, stale callbacks cannot mix processes, and s
 
 test('bounded history, safe Instruments launch, no user PID and no retry of a departed process', async () => {
 	await launch();
+	// The launch showed the Simulator; what follows is the page's own.
+	expect(calls.splice(0)).toEqual([['open', '-a', 'Simulator']]);
 	const pane = attach();
 	const id = pane.posted.at(-1).selected;
 	for (let i = 1; i <= 90; i++) monitors[0].onSample({ time: i * 1000, cpuPercent: i });

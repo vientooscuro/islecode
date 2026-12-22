@@ -59,7 +59,7 @@ beforeEach(() => {
 		}
 		if (args[1] === 'install') calls.push('install ' + args[2].toUpperCase());
 		if (args[1] === 'launch') return ok('dev.example.Probe: ' + (args.includes('B') ? '22' : '11'));
-		if (['-f', 'simctl'].includes(args[0])) return ok();
+		if (['-f', 'simctl', '-a'].includes(args[0])) return ok();
 		throw new Error('Unexpected command ' + args.join(' '));
 	};
 	exec.run = async (_: string, args: string[], { signal }: any) => {
@@ -263,16 +263,23 @@ test('pending F5, an active session and immediate restart defer repeated resolve
 	expect(tests.items.size).toBeGreaterThan(0);
 });
 
-test('Run cannot interrupt a requested build-for-testing and its reservation ends when SweetPad finishes', async () => {
+test('Run cannot interrupt a requested build-for-testing and its reservation ends when the app exits', async () => {
 	const started = Promise.withResolvers<AbortSignal>();
 	const built = Promise.withResolvers<void>();
 	const running = Promise.withResolvers<void>();
 	const finished = Promise.withResolvers<void>();
 	enumerate = async () => false;
 	buildForTesting = signal => { started.resolve(signal); return built.promise; };
+	const stream = exec.run;
+	exec.run = async (file: string, args: string[], options: any) => {
+		if (args[1] !== 'launch') return stream(file, args, options);
+		running.resolve();
+		await finished.promise;
+		return ok();
+	};
 	const refreshing = tests.refreshHandler();
 	const signal = await started.promise;
-	const run = require('../run').run(env, async () => { calls.push('run'); running.resolve(); await finished.promise; });
+	const run = require('../run').runConfiguration(env, undefined, {});
 	await Bun.sleep(0);
 	const before = calls.slice();
 	built.resolve();
@@ -283,7 +290,7 @@ test('Run cannot interrupt a requested build-for-testing and its reservation end
 	await run;
 	expect(signal.aborted).toBe(false);
 	expect(before).toEqual(['enumerate', 'build-for-testing']);
-	expect(calls).toEqual(['enumerate', 'build-for-testing', 'run']);
+	expect(calls).toEqual(['enumerate', 'build-for-testing', 'install A']);
 	enumerate = async () => true;
 	await tests.refreshHandler();
 	expect(calls.at(-1)).toBe('enumerate');
