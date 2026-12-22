@@ -433,7 +433,11 @@ impl Workbench {
         let left = horizontal_in_page(left, width, editor_bounds, window_size);
         let focused = self.rename.focus.is_focused(window);
         let input_border = self.theme.color("input.border");
-        let row_border = if focused { Some(self.color("focusBorder")) } else { input_border };
+        let row_border = match self.quiet_fields() {
+            true => Some(self.input_border(focused)),
+            false if focused => Some(self.color("focusBorder")),
+            false => input_border,
+        };
         let row = div()
             .w(px(200.))
             .h(px(26.))
@@ -441,7 +445,7 @@ impl Workbench {
             .when_some(row_border, |row, color| row.border_1().border_color(color))
             .when(row_border.is_none(), |row| row.p(px(4.)))
             .rounded(px(4.))
-            .bg(self.color("input.background"))
+            .bg(self.field_fill(focused))
             .flex()
             .items_center()
             .child(

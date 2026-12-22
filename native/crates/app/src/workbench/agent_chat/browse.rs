@@ -252,10 +252,7 @@ impl Workbench {
 
     fn agent_history_search(&self, window: &Window, cx: &mut Context<Self>) -> Div {
         let focused = self.agent_chat.browser.focus.is_focused(window);
-        let border = match focused {
-            true => self.color("focusBorder"),
-            false => self.theme.color("input.border").unwrap_or_else(|| self.color("editorWidget.border")),
-        };
+        let border = self.field_border(focused, None, self.theme.color("input.border").unwrap_or_else(|| self.color("editorWidget.border")));
         let field = div()
             .id("agents-history-search")
             .debug_selector(|| "agents-history-search".into())
@@ -268,7 +265,7 @@ impl Workbench {
             .pl(px(6.))
             .pr(px(10.))
             .rounded(px(ROW / 2.))
-            .bg(self.color("input.background"))
+            .bg(self.field_fill(focused))
             .border_1()
             .border_color(border)
             .cursor_text()

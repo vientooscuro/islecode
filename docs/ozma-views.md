@@ -27,17 +27,18 @@ An attribute is taken from the cell, then the column, the row and the view (`app
 | `kanban_variant`, `background_color` | board | variant; CSS color | `app/src/workbench/ozma/board/render.rs::board_tint` |
 | `card_variant`, `card_color` | row, view | variant; CSS color | `app/src/workbench/ozma/board/render.rs::board_tint` |
 | `icon` | cell to view | emoji, Material name or codicon | `app/src/workbench/ozma/widgets.rs::icon_name` |
+| `number_format` | cell to view | `ru`, `en`; `auto` follows the instance's language, else the region of the OS, as dates do | `app/src/workbench/ozma/model/region.rs::Region` |
 | `text_align` | column, view | `left`, `center`, `right`; numbers go right | `app/src/workbench/ozma/table.rs::column_align` |
 | `vertical_alignment`, `vertical_padding`, `row_height`, `min_row_height` | row, view | `top`, `center`, `bottom`; pixels | `app/src/workbench/ozma/table.rs::ozma_table_line` |
 | `column_width`, `column_fit_content`, `editorial_column_widths` | column, view | pixels; `true`; pixels by column name | `app/src/workbench/ozma/table.rs::declared_width`, `app/src/workbench/ozma/table/fit.rs` |
 | `fixed`, `editorial_required_columns` | column, view | `true`; column names | `app/src/workbench/ozma/table/columns.rs::fixed` |
 | `caption_lines`, `caption_lines_number` | column; view | number of lines | `app/src/workbench/ozma/table.rs::ozma_table_cell` |
-| `footer_sum`, `footer_count`, `number_format`, `fraction_digits`, `number_sign` | column, view | the footer uses the format of its column | `app/src/workbench/ozma/table.rs::Total` |
+| `footer_sum`, `footer_count`, `fraction_digits`, `number_sign` | column, view | the footer uses the format of its column | `app/src/workbench/ozma/table.rs::Total` |
 | `editorial_amount_sign`, `editorial_direction_columns` | cell to view; view | `positive`, `negative`; column names | `app/src/workbench/ozma/widgets.rs::ozma_value` |
 | `editorial_column_styles`, `editorial_compact_boolean_columns`, `editorial_plain_cells`, `editorial_wrap_cells` | view, or cell to view | `muted` by column name; column names; `true` | `app/src/workbench/ozma/widgets.rs::ozma_value` |
 | `sub_block_colors` | view | CSS color by block and section | `app/src/workbench/ozma/form/geometry.rs`, `app/src/workbench/ozma/palette.rs::section_fill` |
 
-Not drawn: `okVariant` and `cancelVariant` of a confirmation, which is a dialog of the workbench, and the web client's warning fill of a required empty cell.
+`okVariant` and `cancelVariant` of a confirmation color the buttons of the workbench's dialog (`app/src/workbench/ozma/colors.rs::ozma_tint_dialog`). An empty cell of a required field takes the variant `required-empty` of the instance, else `warning`, over any other color.
 
 ## Tables
 

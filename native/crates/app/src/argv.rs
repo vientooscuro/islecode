@@ -296,6 +296,11 @@ impl ParsedArgs {
             _ => None,
         }
     }
+
+    /// Paths use truthiness like environmentService.ts: a last, empty value selects the default.
+    pub(crate) fn non_empty_string(&self, id: &str) -> Option<&str> {
+        self.string(id).filter(|value| !value.is_empty())
+    }
 }
 
 /// argvHelper.ts `unknownOption`. In the cli process these stay English, as upstream's cli bootstraps its NLS as
@@ -365,7 +370,7 @@ fn early_value(args: &[String], option: &Opt) -> Option<String> {
         return None;
     }
     let mut reporter = Reporter { warnings: Vec::new(), command: None };
-    parse_options(args, &[option], &mut reporter).string(option.id).filter(|path| !path.is_empty()).map(str::to_owned)
+    parse_options(args, &[option], &mut reporter).non_empty_string(option.id).map(str::to_owned)
 }
 
 /// argvHelper.ts `parseAndValidate`: the parsed arguments and the warnings to print, or the `--goto` validation error.

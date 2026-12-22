@@ -303,6 +303,7 @@ impl Workbench {
             self.revoke_database_trust();
             self.close_selection_history(cx);
             self.revoke_commit_trust(cx);
+            self.stop_rscode_components();
             self.restart_extension_host(
                 &crate::nls::localize_key(
                     Some("vs/workbench/contrib/extensions/browser/extensionEnablementWorkspaceTrustTransitionParticipant#restartExtensionHost.reason"),

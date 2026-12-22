@@ -3,7 +3,7 @@ import { existsSync, lstatSync, mkdirSync, mkdtempSync, readdirSync, readFileSyn
 import { tmpdir } from 'node:os';
 import { basename, join } from 'node:path';
 import { vscodeSrc } from '../lib/vscode-src.ts';
-import { copyFetchedBuiltin, copySharedEditorFiles, fetchedBuiltinNames, filterBuiltinContributions, shippedBuiltins, shipsFetchedFile, treeSitterGrammars, treeSitterLanguages } from './shipped-files.ts';
+import { copyFetchedBuiltin, copySharedEditorFiles, distributionBuiltins, fetchedBuiltinNames, filterBuiltinContributions, ownBuiltins, shippedBuiltins, shipsFetchedFile, treeSitterGrammars, treeSitterLanguages } from './shipped-files.ts';
 
 test("a package ships upstream's built-in extensions and the port's", () => {
 	const tmp = mkdtempSync(join(tmpdir(), 'builtins-'));
@@ -121,4 +121,45 @@ test('a package ships the grammars that color the syntax and those that find the
 
 test.skipIf(!existsSync(join(vscodeSrc, 'node_modules/@vscode/tree-sitter-wasm')))('every shipped grammar is in the package it comes from', () => {
 	expect(treeSitterGrammars.filter(grammar => !existsSync(join(vscodeSrc, `node_modules/@vscode/tree-sitter-wasm/wasm/tree-sitter-${grammar}.wasm`)))).toEqual([]);
+});
+
+test('distribution ships only reviewed local builtins offline and rejects collisions', () => {
+	const root = mkdtempSync(join(tmpdir(), 'distribution-'));
+	try {
+		const folder = join(root, 'theme');
+		mkdirSync(folder);
+		writeFileSync(join(folder, 'package.json'), JSON.stringify({ publisher: 'pub', name: 'theme', mode: 'recommended' }));
+		const builtin = { mode: 'builtin', folder: 'theme' };
+		const rules = { test: { 'pub.theme': builtin, 'pub.other': {}, 'pub.opt': { mode: 'optional' }, 'pub.tip': { mode: 'recommended' } } };
+		expect(distributionBuiltins(root, {}, [], [])).toEqual([]);
+		expect(distributionBuiltins(root, rules, [], [])).toEqual([folder]);
+		expect(() => distributionBuiltins(root, rules, [], ['Pub.Theme'])).toThrow();
+		expect(() => distributionBuiltins(root, rules, [folder], [])).toThrow();
+		mkdirSync(join(root, 'vscode-api-tests'));
+		writeFileSync(join(root, 'vscode-api-tests/package.json'), JSON.stringify({ publisher: 'pub', name: 'theme' }));
+		expect(() => distributionBuiltins(root, { test: { 'pub.theme': { ...builtin, folder: 'vscode-api-tests' } } }, [], [])).toThrow(/reserved/);
+		expect(() => distributionBuiltins(root, { test: { 'pub.wrong': builtin } }, [], [])).toThrow();
+		expect(() => distributionBuiltins(root, { ...rules, other: rules.test }, [], [])).toThrow();
+	} finally {
+		rmSync(root, { recursive: true, force: true });
+	}
+});
+
+test('the packaged product selects the offline theme even when the checkout has no distribution rules', () => {
+	const root = mkdtempSync(join(tmpdir(), 'product-distribution-'));
+	try {
+		const product = join(root, 'product.json');
+		const theme = { mode: 'builtin', folder: 'rscode-theme' };
+		const extensionDistribution = { example: { 'rscode.theme': theme } };
+		writeFileSync(product, JSON.stringify({ extensionDistribution }));
+		expect(ownBuiltins(product, root).filter(path => path.endsWith('rscode-theme'))).toHaveLength(1);
+		for (const key of ['builtInExtensions', 'portBuiltInExtensions']) {
+			writeFileSync(product, JSON.stringify({ extensionDistribution, [key]: [{ name: 'rscode.theme' }] }));
+			expect(() => ownBuiltins(product, root)).toThrow(/Duplicate or reserved built-in/);
+		}
+		writeFileSync(product, JSON.stringify({ extensionDistribution: {} }));
+		expect(ownBuiltins(product, root).filter(path => path.endsWith('rscode-theme'))).toHaveLength(0);
+	} finally {
+		rmSync(root, { recursive: true, force: true });
+	}
 });

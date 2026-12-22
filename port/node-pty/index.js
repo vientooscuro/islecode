@@ -1,10 +1,4 @@
-// VS Code ships node-pty in <appRoot>/node_modules/node-pty, and some extensions load it from there instead of
-// bundling their own build: swiftlang.swift-vscode calls `require(`${vscode.env.appRoot}/node_modules/node-pty`)` at
-// the top of a module, so without it the extension fails to load and never activates (rscode#1256). The port's
-// extension host runs on Bun, which cannot load node-pty's N-API addon builds for Electron, but Bun.spawn opens a
-// pseudo-terminal itself. This module gives node-pty's `spawn` API (node-pty/typings/node-pty.d.ts, IPty) on top of it.
-// Loading it never throws; `spawn` throws where Bun's terminal is missing (the Node host, Windows), as an extension
-// that catches node-pty's load errors expects of a failed spawn.
+// Extensions load node-pty from appRoot. See port/notes.md, Extension host seam (rscode#1256).
 'use strict';
 
 const { EventEmitter } = require('events');
@@ -42,9 +36,8 @@ class Pty extends EventEmitter {
 		const encoding = options.encoding === undefined ? 'utf8' : options.encoding;
 		const decoder = encoding === null ? undefined : new TextDecoder(encoding);
 		const env = { ...(options.env ?? process.env) };
-		if (options.name) {
-			env.TERM = options.name;
-		}
+		env.PWD = options.cwd || process.cwd();
+		env.TERM = options.name || env.TERM || 'xterm';
 		this._subprocess = Bun.spawn([file, ...argv], {
 			cwd: options.cwd,
 			env,
@@ -57,11 +50,11 @@ class Pty extends EventEmitter {
 			},
 		});
 		this.pid = this._subprocess.pid;
-		this._subprocess.exited.then(exitCode => {
+		this._subprocess.exited.then(() => {
 			this._exited = true;
 			const signal = signalNumber(this._subprocess.signalCode);
-			this.emit('exit', exitCode ?? 0, signal);
-			this._subprocess.terminal?.close();
+			this.emit('exit', this._subprocess.exitCode ?? 0, signal);
+			this._subprocess.terminal.close();
 		});
 	}
 

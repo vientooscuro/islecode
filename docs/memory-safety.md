@@ -50,7 +50,7 @@ Every file of `native/crates` that has `unsafe` code, with what it calls and the
 | `app/src/keyboard_layout/macos.rs` | Text Input Sources, `UCKeyTranslate` | The input source is released once. Layout data lives while its source does. |
 | `app/src/keyboard_layout/windows.rs` | `GetKeyboardLayout`, `GetKeyboardLayoutNameW`, `MapVirtualKeyW`, `ToUnicode`, `VkKeyScanW` | Buffers of the length each call writes; the key state array lives for the call. |
 | `app/src/launch.rs` | `AllowSetForegroundWindow` | A process id, no pointers. |
-| `app/src/nls.rs` | `GetUserPreferredUILanguages` | The buffer has the length the first call asked for. |
+| `app/src/nls.rs` | `GetUserPreferredUILanguages`, `GetUserDefaultLocaleName` | The buffer has the length the first call asked for, or the documented maximum passed with it. |
 | `app/src/main.rs` | `std::env::set_var` and `remove_var` at startup | No other thread reads the environment yet: `remove_var` runs before any thread starts, and at `set_var` only the `launch` thread exists, and it reads none. See [Known weak points](#known-weak-points). |
 | `app/src/metered_connection.rs` | Network.framework path monitor; `INetworkCostManager` through COM | The monitor is never released. It copies the handler block. The cost manager and its event sink live on their own STA thread, which runs their message loop. |
 | `app/src/policy/macos.rs` | CFPreferences, FSEvents | CF objects are released once. The callback box is leaked for the life of the app. |
@@ -59,7 +59,9 @@ Every file of `native/crates` that has `unsafe` code, with what it calls and the
 | `app/src/power/windows.rs` | Power requests, idle and battery queries, the input desktop, `SystemParametersInfoW`, a hidden window for power and session events | The request and desktop handles are closed once. Each query writes a struct with its size set or one BOOL. The window and its thread live as long as the app. |
 | `app/src/ps.rs` | Toolhelp process snapshot, `OpenProcess`, `NtQueryInformationProcess`, memory and CPU times | Each handle is closed once. Entry structs have their size set. The command line is read from a buffer of the length the first call asked for. |
 | `app/src/secure_input.rs` | Carbon `EnableSecureEventInput`, `DisableSecureEventInput` | No arguments and no memory of the caller. A guard makes one call of each. |
+| `app/src/recently_opened.rs` | AppKit: clear the recent documents | Main thread. A nil sender, which the action ignores. |
 | `app/src/shell_env.rs` | `pre_exec` with `setsid` | Only async-signal-safe calls between fork and exec. |
+| `app/src/portable.rs` | `std::env::set_var` / `remove_var` in `configure` | Called from main before `launch::listen` starts the launch thread: no other thread exists yet. |
 | `app/src/system_wide_keybindings/macos.rs` | Carbon hot keys | The sender box is leaked for the life of the app. A hot key is unregistered once. |
 | `app/src/system_wide_keybindings/windows.rs` | `RegisterHotKey` on a message-only window | The app makes one `HotKeys` for all its workbench windows, a message-only window on the main thread; dropping a `HotKeys` unregisters its hot keys and destroys its window once. A hot key is unregistered once. |
 | `app/src/terminal/profiles.rs` | `getpwuid_r` | The buffer belongs to the caller, so the call is safe on any thread. |

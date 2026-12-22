@@ -15,7 +15,7 @@ use super::comment_thread_floating::{Floating, FloatingHost};
 use super::comments::{INPUT_SCHEME, Thread};
 use super::hover::{HoverContent, HoverOptions};
 use super::peek_view::UI_FONT;
-use crate::editor::{OpenEditor, Position, Selection, column_x};
+use crate::editor::{OpenEditor, Position, Selection};
 use crate::menus::{MenuAction, MenuId, menu_actions};
 
 #[cfg(test)]
@@ -515,10 +515,10 @@ impl Workbench {
         let state_color = self.comment_thread_state_color(thread);
         let state_styled = thread.state_styled_in.contains(&editor.model_id);
         let anchor = zone.anchor?;
-        let line = &editor.document().lines[anchor.line];
+        let line_len = editor.document().lines[anchor.line].chars().count();
         // zoneWidget.ts `show`: the arrow is not pretty at column 1 and moves to column 2.
-        let arrow_column = anchor.column.max(1).min(line.chars().count().max(1));
-        let arrow_x = content_left + column_x(line, arrow_column, editor.document().indentation.tab_size) * char_width - editor.scroll.left;
+        let arrow_column = anchor.column.max(1).min(line_len.max(1));
+        let arrow_x = content_left + editor.column_x_of(anchor.line, arrow_column) * char_width - editor.scroll.left;
         let arrow = canvas(
             |_, _, _| (),
             move |bounds, _, window, _| {
@@ -716,6 +716,7 @@ impl Workbench {
             // review.css: `outline-color: var(--vscode-contrastBorder)`, which falls back to the text color without one;
             // a floating widget's looks like an input: `input.border`, else none, and the placeholder's color.
             let (outline, color) = match floating {
+                true if self.quiet_fields() => (self.input_border(false), self.color("editor.placeholder.foreground")),
                 true => (self.theme.color("input.border").or(self.theme.color("contrastBorder")).unwrap_or(gpui::transparent_black().into()), self.color("editor.placeholder.foreground")),
                 false => (self.theme.color("contrastBorder").unwrap_or(self.foreground_or("editor.foreground")), self.foreground_or("editor.foreground")),
             };
@@ -1063,6 +1064,7 @@ impl Workbench {
         let editor = form.and_then(|form| self.form_editor(form));
         let focused = editor.is_some_and(|editor| self.editors.zone_editor.is_some_and(|(_, id)| id == editor.model_id)) && self.editor_focus.is_focused(window);
         let outline = match (focused, floating) {
+            (focused, true) if self.quiet_fields() => self.input_border(focused),
             (true, _) => self.color("focusBorder"),
             (false, true) => self.theme.color("input.border").or(self.theme.color("contrastBorder")).unwrap_or(gpui::transparent_black().into()),
             (false, false) => self.theme.color("contrastBorder").unwrap_or(self.foreground_or("editor.foreground")),

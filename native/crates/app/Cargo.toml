@@ -31,6 +31,7 @@ icu_datetime = { version = "2.4", default-features = false, features = ["compile
 icu_locale_core = "2"
 # Share the Local History formatter across threads.
 icu_provider = { version = "2.4", default-features = false, features = ["sync"] }
+icu_properties = "2"
 icu_segmenter = "2"
 indexmap = "2"
 ttf-parser = "0.25"
@@ -39,6 +40,7 @@ zeroize = "1"
 raw-window-handle = "0.6"
 gpui.workspace = true
 gpui_platform = { workspace = true, features = ["font-kit", "wayland", "x11"] }
+gpui_sum_tree.workspace = true
 icu_normalizer = { version = "2.4", default-features = false, features = ["compiled_data"] }
 serde.workspace = true
 pulldown-cmark = { version = "0.13", default-features = false, features = ["html"] }
@@ -51,6 +53,7 @@ onig = { version = "6.5", default-features = false }
 search = { path = "../search" }
 textmate = { path = "../textmate" }
 treesitter = { path = "../treesitter" }
+zed_extensions = { path = "../zed_extensions" }
 image = { version = "0.25", default-features = false, features = ["png", "jpeg", "gif", "webp"] }
 url = "2"
 
@@ -62,7 +65,7 @@ apple_id = { path = "../apple_id" }
 block2 = "0.6"
 core-foundation = "0.10"
 objc2 = { version = "0.6", features = ["exception"] }
-objc2-app-kit = { version = "0.3.2", default-features = false, features = ["NSAccessibility", "NSAlert", "NSApplication", "NSMenu", "NSMenuItem", "NSButton", "NSCell", "NSControl", "NSEvent", "NSImage", "NSMenu", "NSMenuItem", "NSOpenPanel", "NSPanel", "NSPasteboard", "NSPopUpButton", "NSResponder", "NSSavePanel", "NSSound", "NSSpellChecker", "NSTextField", "NSView", "NSWindow", "NSWorkspace", "block2", "objc2-core-foundation"] }
+objc2-app-kit = { version = "0.3.2", default-features = false, features = ["NSAccessibility", "NSAlert", "NSApplication", "NSMenu", "NSMenuItem", "NSButton", "NSCell", "NSControl", "NSDocumentController", "NSEvent", "NSImage", "NSMenu", "NSMenuItem", "NSOpenPanel", "NSPanel", "NSPasteboard", "NSPopUpButton", "NSResponder", "NSSavePanel", "NSScreen", "NSSound", "NSSpellChecker", "NSTextField", "NSView", "NSWindow", "NSWorkspace", "block2", "objc2-core-foundation"] }
 objc2-foundation = { version = "0.3.2", default-features = false, features = ["NSArray", "NSData", "NSDate", "NSDateFormatter", "NSDictionary", "NSDistributedNotificationCenter", "NSEnumerator", "NSError", "NSFormatter", "NSGeometry", "NSKeyValueCoding", "NSLocale", "NSNotification", "NSOperation", "NSProcessInfo", "NSSpellServer", "NSString", "NSTextCheckingResult", "NSTimeZone", "NSURL", "NSURLRequest", "NSURLResponse", "NSURLSession", "NSUserDefaults", "NSValue", "block2", "objc2-core-foundation"] }
 objc2-web-kit = { version = "0.3.2", default-features = false, features = ["WKContentRuleList", "WKContentRuleListStore", "WKFrameInfo", "WKNavigation", "WKPreferences", "WKScriptMessage", "WKScriptMessageHandler", "WKURLSchemeHandler", "WKURLSchemeTask", "WKUserContentController", "WKUserScript", "WKWebView", "WKWebViewConfiguration", "block2", "objc2-app-kit", "objc2-core-foundation"] }
 flate2 = "1"
@@ -139,6 +142,7 @@ regex = "1"
 serde_json.workspace = true
 
 [dev-dependencies]
+zed_extensions = { path = "../zed_extensions", features = ["test-support"] }
 exthost = { path = "../exthost", features = ["test-support"] }
 gpui = { workspace = true, features = ["test-support"] }
 gpui_platform = { workspace = true, features = ["font-kit", "test-support"] }
