@@ -31,10 +31,10 @@ fn the_project_chip_lists_projects_under_itself(cx: &mut TestAppContext) {
     std::fs::create_dir_all(&other).unwrap();
     recent(&workbench, &[&other, &folder.0.join("OzmaBot")], cx);
     click("islands-project", cx);
-    assert_eq!(labels(&workbench, cx), ["Open Folder...", "OzmaBot", "Atlas"], "the open project is not listed as recent too");
+    assert_eq!(labels(&workbench, cx), ["Open Folder...", "New Database Project...", "OzmaBot", "Atlas"], "the open project is not listed as recent too");
     let (chip, popover) = (shown(cx, "islands-project").unwrap(), shown(cx, "popover").unwrap());
     assert!(popover.top() >= chip.bottom() && popover.left() <= chip.left() + gpui::px(1.));
-    assert_eq!(workbench.read_with(cx, |workbench, _| workbench.quick_inputs.current().unwrap().active_handles()), [2], "Enter opens the latest other project");
+    assert_eq!(workbench.read_with(cx, |workbench, _| workbench.quick_inputs.current().unwrap().active_handles()), [3], "Enter opens the latest other project");
 
     cx.simulate_input("atl");
     assert_eq!(labels(&workbench, cx), ["Open Folder...", "Atlas"]);
@@ -68,8 +68,8 @@ fn add_opens_the_accepted_project_in_a_new_tab(cx: &mut TestAppContext) {
     second.update_in(cx, |second, window, cx| second.activate_project_tab(workbench.entity_id(), window, cx));
     cx.run_until_parked();
     run(&workbench, SHOW, cx);
-    assert_eq!(labels(&workbench, cx), ["Open Folder...", "OzmaBot", "Atlas"]);
-    click("popover-row-2", cx);
+    assert_eq!(labels(&workbench, cx), ["Open Folder...", "New Database Project...", "OzmaBot", "Atlas"]);
+    click("popover-row-3", cx);
     assert_eq!(root(cx).entity_id(), second.entity_id());
 }
 

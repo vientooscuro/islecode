@@ -75,7 +75,7 @@ function update() {
 	$('stats').textContent = status();
 	$('stats').title = sort || $('filter').value ? 'Sorting and filtering cover the loaded rows only.' : '';
 	$('filter').hidden = $('inspect').hidden = $('copy').hidden = !rows;
-	$('query').hidden = !about.query;
+	$('newQuery').hidden = !about.query;
 	$('ask').hidden = !about.askable || !(data ? result || failure : structure?.columns);
 	$('refresh').textContent = about.object ? 'Refresh' : 'Run Again';
 	$('refresh').disabled = busy;
@@ -166,7 +166,7 @@ function receive(data) {
 window.addEventListener('message', ({ data }) => receive(data));
 $('filter').oninput = arrange;
 $('ask').onclick = ask;
-$('query').onclick = () => post('query');
+$('newQuery').onclick = () => post('query');
 $('copy').onclick = () => post('copy', { text: logic.toCsv(result.columns, (order ?? result.rows.map((_, i) => i)).map(i => result.rows[i])) });
 $('inspect').onclick = () => { inspecting = !inspecting; inspector(); };
 $('closeInspector').onclick = () => { inspecting = false; inspector(); };

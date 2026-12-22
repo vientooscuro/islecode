@@ -6,6 +6,7 @@
 <meta http-equiv="Content-Security-Policy" content="default-src 'none'; style-src 'nonce-$nonce'; script-src 'nonce-$nonce'">
 <style nonce="$nonce">$css
 #work { height:100vh }
+#work .results>header>.spacer { flex:1 }
 </style>
 </head>
 <body data-isle-design="$design">
@@ -19,7 +20,7 @@
 <span class="spacer"></span>
 <input type="search" id="filter" placeholder="Filter rows…" aria-label="Filter loaded rows" hidden>
 <button type="button" id="ask" hidden>Ask Agent</button>
-<button type="button" id="query" hidden>New Query</button>
+<button type="button" id="newQuery" hidden>New Query</button>
 <button type="button" id="inspect" aria-pressed="false" aria-controls="inspector" hidden>Inspector</button>
 <button type="button" id="copy" title="Copy the rows shown as CSV" hidden>Copy CSV</button>
 <button type="button" id="refresh">Refresh</button>

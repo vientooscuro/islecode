@@ -137,6 +137,7 @@ impl Team {
                 session_key: new_key(),
                 replay: None,
                 sources: Vec::new(),
+                project: None,
             };
             let mut answer = String::new();
             agent_runtime::run(advisory, cancel.clone(), |ev| match ev {

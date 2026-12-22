@@ -108,6 +108,7 @@ mod extension_locks;
 mod user_data_profile;
 mod profiles_editor_view;
 pub(crate) mod project_tabs;
+mod database_project;
 pub(crate) mod project_picker;
 pub(crate) mod open_quickly;
 mod avatars;
@@ -723,6 +724,8 @@ pub struct Workbench {
     /// Custom dialogs, the shown one first.
     dialogs: Vec<dialog_view::ShownDialog>,
     commit_checks: Vec<commit_check::Running>,
+    /// The folder is a database project. Read when it opens, never while drawing.
+    database_project: bool,
     project_tabs: project_tabs::ProjectTabs,
     avatars: avatars::Avatars,
     lifecycle: lifecycle::Lifecycle,
@@ -931,6 +934,7 @@ impl Workbench {
     pub fn new(theme: Theme, app_root: PathBuf, workspace: Option<Workspace>, languages: Languages, settings: Arc<Mutex<Settings>>, host: HostSync, cx: &mut Context<Self>) -> Self {
         let accessibility = accessibility::AccessibilityState::new(&app_root, cx);
         let scratches = settings.lock().unwrap().user_home().join("scratches");
+        let database_project = workspace.as_ref().is_some_and(database_project::is_workspace);
         let mut workbench = Workbench {
             theme,
             color_themes: Vec::new(),
@@ -1175,6 +1179,7 @@ impl Workbench {
             recently_opened: Default::default(),
             dialogs: Vec::new(),
             commit_checks: Vec::new(),
+            database_project,
             project_tabs: Default::default(),
             avatars: Default::default(),
             lifecycle: Default::default(),
@@ -1345,6 +1350,7 @@ impl Workbench {
         workbench.register_extension_bisect_commands();
         workbench.register_project_tabs();
         workbench.register_project_picker();
+        workbench.register_database_projects();
         workbench.register_open_quickly();
         workbench.register_workspace_commands();
         workbench.register_workspace_editing_commands();
@@ -2565,7 +2571,7 @@ impl Workbench {
     /// and Timeline, the ones still in it (`layout_view_panes` leaves out the moved ones).
     fn explorer_view_container(&self, window: &Window, cx: &mut Context<Self>) -> Div {
         let mut panes = vec![self.timeline_pane(window, cx)];
-        if !self.xcode_project_shown() {
+        if !self.project_navigator_shown() {
             panes.push(self.folder_view_pane(window, cx));
         }
         if !self.splits_tool_windows() {

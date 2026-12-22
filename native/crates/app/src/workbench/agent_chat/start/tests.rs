@@ -87,6 +87,7 @@ fn suggestions_name_only_what_applies(cx: &mut TestAppContext) {
         wb.agent_chat.sources = super::super::source::Sources {
             connected: vec![database("Live", true)],
             saved: vec![database("Shop", false)],
+            ..Default::default()
         };
         wb.scm.model.providers[0].groups.clear();
         wb.agent_chat.active_mut().root = Some(folder.0.join("OzmaBot"));

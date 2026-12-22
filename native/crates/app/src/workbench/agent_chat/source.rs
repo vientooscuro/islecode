@@ -22,6 +22,8 @@ pub(super) struct Sources {
     pub connected: Vec<Source>,
     /// The project's connections that are not open now, recent first. An older extension has none.
     pub saved: Vec<Source>,
+    /// The object in the active tab of the Databases extension.
+    pub open: Option<String>,
 }
 
 pub(super) struct Connecting {
@@ -45,7 +47,7 @@ pub(super) enum Choice {
 }
 
 /// A source as another process names it: bounded, on one line, without characters that hide something.
-fn parse(value: &Value) -> Option<Source> {
+pub(super) fn parse(value: &Value) -> Option<Source> {
     let text = |key: &str, limit: usize| {
         let text = value[key].as_str()?;
         (!text.trim().is_empty() && text.len() <= limit && !text.contains(agent_runtime::hidden)).then_some(text)
@@ -104,12 +106,12 @@ impl Session {
     }
 
     /// A new chat nobody touched.
-    fn blank(&self) -> bool {
+    fn blank(&self, project: &[super::project::Known]) -> bool {
         self.available()
             && self.turns.is_empty()
             && self.input.value.is_empty()
             && self.attachments.is_empty()
-            && self.sources.is_empty()
+            && self.sources.iter().all(|source| project.iter().any(|known| known.holds(source)))
             && self.connecting.is_none()
             && self.root.is_none()
             && self.shared.is_none()
@@ -145,6 +147,7 @@ impl Workbench {
             Sources {
                 connected: list("sources"),
                 saved: list("saved"),
+                open: reply["active"]["object"].as_str().map(str::to_owned),
             }
         }
     }
@@ -373,7 +376,7 @@ impl Workbench {
         let text: String = text.replace("\r\n", "\n").chars().filter(|&c| !agent_runtime::hidden(c)).collect();
         self.open_agent_chat(window, cx);
         let provider = self.agent_chat.active().provider;
-        if !self.agent_chat.active().blank() && !self.agent_chat.add(provider) {
+        if !self.agent_chat.active().blank(&self.agent_chat.project) && !self.agent_chat.add(provider) {
             return Outcome::error("Agents cannot open another chat now.");
         }
         self.attach_agent_source(source);
@@ -418,7 +421,8 @@ impl Workbench {
 
     pub(super) fn agent_source_chip(&self, index: usize, source: &Source, cx: &mut Context<Self>) -> Div {
         let label: SharedString = format!("{} · {}", source.name, source.engine_label()).into();
-        let mut help = format!("{label}\nThe agent can read table names and columns. It asks before each query.");
+        let granted = self.agent_reads_granted(std::slice::from_ref(source));
+        let mut help = format!("{label}\nThe agent can read table names and columns. {}", if granted { "It reads rows without asking." } else { "It asks before each query." });
         let mut name = format!("Data Source · {label}");
         if source.production {
             help.push_str("\nProduction. Rows are shared for one query at a time.");
@@ -428,6 +432,14 @@ impl Workbench {
         let hint = if locked { BUSY } else { "Remove Data Source" };
         let part = |name: &str| SharedString::from(if index == 0 { name.to_owned() } else { format!("{name}-{index}") });
         let (chip, removed) = (part("agents-source"), source.id.clone());
+        let revoked = source.clone();
+        let grant = granted.then(|| {
+            self.chip_button("agents-source-granted", "Reads Allowed", false, cx, move |wb, _, cx| {
+                wb.set_agent_reads(std::slice::from_ref(&revoked), false);
+                cx.notify();
+            })
+            .child(self.hover_target("agents-source-granted", HoverContent::Text("Ask Before Each Query Again".into()), HoverOptions::element()))
+        });
         self.agent_chip()
             .child(
                 div()
@@ -447,6 +459,7 @@ impl Workbench {
                     .children(source.production.then(|| self.agent_production_label(part("agents-source-production"))))
                     .child(self.hover_target(chip, HoverContent::Text(help), HoverOptions::element())),
             )
+            .children(grant)
             .child(
                 self.agent_chip_remove(part("agents-source-remove"), "Remove Data Source", hint, locked)
                     .on_click(cx.listener(move |wb, _, _, cx| {

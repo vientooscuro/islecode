@@ -878,7 +878,7 @@ fn xcode_navigation_tabs_keep_the_project_mode_and_route_focus(cx: &mut TestAppC
     let folder = Folder::new("xcode-tabs");
     let (wb, cx) = xcode_project(&folder, cx);
     run(&wb, "workbench.explorer.fileView.focus", cx);
-    assert!(!wb.read_with(cx, |wb, _| wb.prefer_xcode_project()));
+    assert!(!wb.read_with(cx, |wb, _| wb.prefers_project_navigator()));
     for (key, id) in [("issues", "rscode.xcode.issues"), ("reports", "rscode.xcode.reports")] {
         click(&format!("xcode-tab-{key}"), cx);
         assert!(wb.read_with(cx, |wb, _| wb.tree_view_body_visible(id)));
@@ -891,7 +891,7 @@ fn xcode_navigation_tabs_keep_the_project_mode_and_route_focus(cx: &mut TestAppC
     assert!(shown(cx, "xcode-breakpoints-page").is_none());
     click("xcode-tab-project", cx);
     assert!(shown(cx, "islands-project-menu").is_some());
-    assert!(!wb.read_with(cx, |wb, _| wb.prefer_xcode_project()));
+    assert!(!wb.read_with(cx, |wb, _| wb.prefers_project_navigator()));
     wb.update_in(cx, |wb, window, cx| drop(wb.execute_command("_setContext", vec![json!("rscode.xcode.active"), json!(false)], window, cx)));
     cx.run_until_parked();
     assert!(shown(cx, "xcode-tab-project").is_none());

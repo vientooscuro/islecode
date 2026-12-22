@@ -364,6 +364,7 @@ mod tests {
                     worktree: None,
                     replay: None,
                     sources: Vec::new(),
+                    project: None,
                 };
                 let mut announced = None;
                 let id = agent_runtime::run(request, Arc::new(AtomicBool::new(false)), |ev| {

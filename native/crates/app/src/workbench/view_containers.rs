@@ -416,7 +416,7 @@ impl Workbench {
         }
         match container.as_str() {
             "explorer" => {
-                if id == super::islands::XCODE_VIEW {
+                if self.is_project_navigator(id) {
                     self.select_project_view(id, cx);
                 }
                 self.show_view_container(super::view_locations::EXPLORER_CONTAINER, cx);

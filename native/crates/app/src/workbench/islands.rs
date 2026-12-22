@@ -118,6 +118,10 @@ pub(super) fn project_badge(name: &str, active: bool) -> Div {
         .bg(project_color(name)).text_color(gpui::white()).text_size(px(11.)).font_weight(gpui::FontWeight::SEMIBOLD).child(project_initials(name))
 }
 
+fn navigator_title(id: &str) -> &'static str {
+    if id == super::database_project::VIEW { "Database" } else { "Xcode Project" }
+}
+
 /// The branch of a checkout command's title, `$(git-branch) main*`, without its icon and dirty marks.
 pub(super) fn branch_name(title: &str) -> &str {
     let name = title.trim_start();
@@ -273,7 +277,7 @@ impl Workbench {
     /// The Xcode project first, when it shows, then the folder tree.
     pub(super) fn reveal_in_project(&mut self, path: PathBuf, window: &mut Window, cx: &mut Context<Self>) -> Outcome {
         const SHOW_IN_FOLDERS: &str = "workbench.files.action.showActiveFileInExplorer";
-        if !(self.project_selector_available() && self.prefer_xcode_project()) {
+        if !(self.project_selector_available() && self.prefers_project_navigator()) {
             return self.execute_command(SHOW_IN_FOLDERS, Vec::new(), window, cx);
         }
         let Outcome::Pending(found) = self.execute_command("rscode.xcode.revealActiveFile", Vec::new(), window, cx) else { return Outcome::done() };
@@ -518,18 +522,28 @@ impl Workbench {
 
     /// Keep the two navigators independent when either view has been moved out of the sidebar.
     pub(super) fn project_selector_available(&self) -> bool {
+        self.project_navigator().is_some()
+    }
+
+    /// The tree that can take the files' place: the database's in its own project, else Xcode's.
+    pub(super) fn project_navigator(&self) -> Option<&'static str> {
         use super::view_locations::EXPLORER_CONTAINER;
-        self.islands_design() && self.folder.is_some()
-            && self.tree_views.views.iter().any(|view| view.id == XCODE_VIEW && view.container == "explorer" && view.when.as_ref().is_none_or(|when| when.evaluate(&self.view_when_context())))
+        let id = if self.database_project { super::database_project::VIEW } else { XCODE_VIEW };
+        (self.islands_design() && self.folder.is_some()
+            && self.tree_views.views.iter().any(|view| view.id == id && view.container == "explorer" && view.when.as_ref().is_none_or(|when| when.evaluate(&self.view_when_context())))
             && self.container_location(EXPLORER_CONTAINER) == Part::SideBar
-            && self.stays_in(super::view_panes::FILE_VIEW, EXPLORER_CONTAINER) && self.stays_in(XCODE_VIEW, EXPLORER_CONTAINER)
+            && self.stays_in(super::view_panes::FILE_VIEW, EXPLORER_CONTAINER) && self.stays_in(id, EXPLORER_CONTAINER)).then_some(id)
     }
 
-    pub(super) fn xcode_project_shown(&self) -> bool {
-        self.explorer_panes.view.as_ref().is_some_and(|view| view.ids().contains(&XCODE_VIEW)) && self.project_selector_available()
+    pub(super) fn is_project_navigator(&self, id: &str) -> bool {
+        self.project_navigator() == Some(id)
     }
 
-    pub(super) fn prefer_xcode_project(&self) -> bool {
+    pub(super) fn project_navigator_shown(&self) -> bool {
+        self.project_navigator().is_some_and(|id| self.explorer_panes.view.as_ref().is_some_and(|view| view.ids().contains(&id)))
+    }
+
+    pub(super) fn prefers_project_navigator(&self) -> bool {
         self.workspace_storage.lock().unwrap().get(PROJECT_VIEW_KEY) != Some(super::view_panes::FILE_VIEW)
     }
 
@@ -547,12 +561,10 @@ impl Workbench {
 
     fn project_menu(&mut self) -> Vec<MenuAction> {
         let options = self.views_submenu("explorer");
-        if !self.project_selector_available() {
-            return options;
-        }
-        let xcode = self.xcode_project_shown();
+        let Some(navigator) = self.project_navigator() else { return options };
+        let shown = self.project_navigator_shown();
         let mut actions = Vec::new();
-        for (title, view, checked) in [("Project", super::view_panes::FILE_VIEW, !xcode), ("Xcode Project", XCODE_VIEW, xcode)] {
+        for (title, view, checked) in [(if self.database_project { "Files" } else { "Project" }, super::view_panes::FILE_VIEW, !shown), (navigator_title(navigator), navigator, shown)] {
             actions.push(MenuAction::Command { id: format!("{view}.focus"), title: title.into(), enabled: true, checked, alt: None });
         }
         if !options.is_empty() {
@@ -566,8 +578,14 @@ impl Workbench {
     pub(super) fn islands_project_title(&self, cx: &mut Context<Self>) -> Div {
         let foreground = self.foreground_or("icon.foreground");
         let hover = self.color("toolbar.hoverBackground");
-        let xcode = self.xcode_project_shown();
-        let actions: &[_] = if xcode {
+        let navigator = self.project_navigator().filter(|_| self.project_navigator_shown());
+        let actions: &[_] = if navigator == Some(super::database_project::VIEW) {
+            &[
+                ("add", "New Query", "rscode.databases.newQuery"),
+                ("refresh", "Refresh Database Objects", "rscode.databases.refreshTree"),
+                ("fold", "Collapse All", "workbench.actions.treeView.rscode.databases.project.collapseAll"),
+            ]
+        } else if navigator.is_some() {
             &[
                 ("target", "Select Opened File", "rscode.xcode.revealActiveFile"),
                 ("refresh", "Refresh Xcode Project", "rscode.xcode.refreshProjectTree"),
@@ -604,7 +622,7 @@ impl Workbench {
             .cursor_pointer()
             .hover(move |menu| menu.bg(hover))
             .child(div().debug_selector(|| "side-bar-title-label".into()).truncate().min_w_0().text_size(px(13.)).font_weight(gpui::FontWeight::SEMIBOLD)
-                .text_color(self.foreground_or("sideBarTitle.foreground")).child(if xcode { "Xcode Project" } else { "Project" }))
+                .text_color(self.foreground_or("sideBarTitle.foreground")).child(navigator.map_or("Project", navigator_title)))
             .child(self.icon("chevron-down", 16., 14., foreground))
             .on_click(cx.listener(|workbench, event: &ClickEvent, window, cx| {
                 let actions = workbench.project_menu();

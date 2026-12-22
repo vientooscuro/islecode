@@ -1,0 +1,382 @@
+//! What a database project adds to its chats: its databases are attached from the start, the agent knows what is
+//! open and can open it or save a query, reading can be allowed once for the project, and a change waits for Apply.
+use super::card::one_line;
+use super::data::{DENIED, Failure, REQUEST_TIMEOUT, answer, object_name};
+use super::source::parse;
+use super::*;
+use crate::commands::Outcome;
+use agent_runtime::{DataRequest, Source};
+use gpui::Div;
+use serde_json::{Value, json};
+use std::sync::mpsc::Sender;
+
+/// The connections whose rows the user shares without being asked, by the extension's name of their address.
+const GRANTS: &str = "islecode.agents.dataGrants";
+const CONTEXT: usize = 3;
+const MAX_SOURCE: usize = 128 * 1024;
+
+/// A connected database of the project.
+pub(super) struct Known {
+    source: Source,
+    /// Names what the login reaches, so a grant ends when the connection is edited to reach something else.
+    key: String,
+}
+
+enum Act {
+    /// The extension fetches this with a ticket, so nobody else can ask it to write.
+    Apply(Value),
+    /// Sends code to the provider. It can hold a secret, so it is asked for like rows.
+    Share(Value),
+}
+
+impl Known {
+    pub(super) fn holds(&self, source: &Source) -> bool {
+        self.source.same(source)
+    }
+}
+
+/// What the user reads and decides before it happens.
+pub(super) struct Change {
+    source: Source,
+    act: Act,
+    warning: Option<String>,
+    reply: Sender<String>,
+}
+
+/// Why a statement deserves a second look.
+fn warning(text: &str, engine: &str) -> Option<String> {
+    let words = agent_runtime::statement_words(text, engine).ok()?;
+    let has = |word: &str| words.iter().any(|known| known == word);
+    let first = words.first()?;
+    match first.as_str() {
+        "DELETE" | "UPDATE" if !has("WHERE") => Some("This statement has no WHERE. It changes every row.".into()),
+        "DROP" | "TRUNCATE" => Some("This deletes data for good.".into()),
+        "ALTER" if has("DROP") => Some("This deletes data for good.".into()),
+        _ => None,
+    }
+}
+
+/// The source with one fragment replaced. The fragment has to be in it exactly once.
+fn replaced(source: &str, old: &str, new: &str) -> Result<String, String> {
+    if old.is_empty() {
+        return Err("text must be a fragment of the current source, copied exactly.".into());
+    }
+    match source.matches(old).count() {
+        1 => Ok(source.replacen(old, new, 1)),
+        0 => Err("text is not in the current source. Read it again with source and copy the fragment exactly.".into()),
+        _ => Err("text is in the source more than once. Give a longer fragment.".into()),
+    }
+}
+
+/// The changed lines with a few around them, marked as in a patch.
+fn diff(before: &str, after: &str) -> String {
+    let (old, new): (Vec<_>, Vec<_>) = (before.lines().collect(), after.lines().collect());
+    let start = old.iter().zip(&new).take_while(|(a, b)| a == b).count();
+    let rest = old.len().min(new.len()) - start;
+    let end = old.iter().rev().zip(new.iter().rev()).take(rest).take_while(|(a, b)| a == b).count();
+    let from = start.saturating_sub(CONTEXT);
+    let mut text = format!("Line {}\n", start + 1);
+    let mut add = |mark: &str, lines: &[&str]| {
+        for line in lines {
+            text.push_str(&format!("{mark} {line}\n"));
+        }
+    };
+    add(" ", &old[from..start]);
+    add("-", &old[start..old.len() - end]);
+    add("+", &new[start..new.len() - end]);
+    add(" ", &old[old.len() - end..(old.len() - end + CONTEXT).min(old.len())]);
+    text
+}
+
+fn source_text(value: &Value) -> String {
+    let text = value["text"].as_str().unwrap_or_default();
+    if text.len() > MAX_SOURCE { "The source is too long to share. Ask the user to open it.".into() } else { text.to_owned() }
+}
+
+impl AgentChat {
+    /// A new chat knows the project's databases without being told.
+    pub(super) fn with_project(&self, mut session: Session) -> Session {
+        for known in &self.project {
+            let _ = session.add_source(known.source.clone());
+        }
+        session
+    }
+}
+
+impl Workbench {
+    pub(super) fn register_agent_project(&mut self) {
+        // Sent by the Databases extension whenever a login of the project starts or ends.
+        self.commands.register("_isle.agents.projectSources", |wb, args, _, cx| {
+            wb.agent_project_sources(args.first().unwrap_or(&Value::Null), cx);
+            Outcome::done()
+        });
+        // The extension trades a ticket for the change the user approved. Each works once.
+        self.commands.register("_isle.agents.takeChange", |wb, args, _, _| {
+            let ticket = args.first().and_then(Value::as_str).unwrap_or_default();
+            Outcome::Ready(Ok(wb.agent_chat.approved.remove(ticket).unwrap_or(Value::Null)))
+        });
+    }
+
+    fn agent_project_sources(&mut self, reply: &Value, cx: &mut Context<Self>) {
+        if !self.database_project || !self.workspace_trust.is_trusted() {
+            return;
+        }
+        let known = |value: &Value| {
+            Some(Known {
+                source: parse(value)?,
+                key: value["key"].as_str().filter(|key| key.len() <= 128)?.to_owned(),
+            })
+        };
+        self.agent_chat.project = reply["sources"].as_array().into_iter().flatten().take(super::source::MAX_SOURCES).filter_map(known).collect();
+        let AgentChat { project, chats, .. } = &mut *self.agent_chat;
+        for session in chats.iter_mut().filter(|session| session.job.is_none() && session.shared.is_none() && !session.loading) {
+            let fresh = session.turns.is_empty() && session.connecting.is_none();
+            for Known { source, .. } in project.iter() {
+                // A chat with messages gets the new login of a database it has, never another database.
+                if fresh || session.sources.iter().any(|attached| attached.same(source)) {
+                    let _ = session.add_source(source.clone());
+                }
+            }
+        }
+        self.refresh_agent_sources(cx);
+        cx.notify();
+    }
+
+    /// The table or UserView in the active editor, by the name the agent uses.
+    pub(super) fn agent_open_object(&self, reported: Option<&str>) -> Option<String> {
+        self.database_project.then(|| self.open_user_view().or_else(|| reported.map(str::to_owned))).flatten().map(|name| one_line(&name, 200))
+    }
+
+    fn agent_grants(&self) -> Vec<String> {
+        let storage = self.workspace_storage.lock().unwrap();
+        storage.get(GRANTS).and_then(|text| serde_json::from_str(text).ok()).unwrap_or_default()
+    }
+
+    fn grant_key(&self, source: &Source) -> Option<&str> {
+        self.agent_chat.project.iter().find(|known| known.source.id == source.id).map(|known| known.key.as_str())
+    }
+
+    /// Whether these can be allowed for the whole project: its own databases, none of them production.
+    pub(super) fn agent_grantable(&self, sources: &[Source]) -> bool {
+        self.database_project && sources.iter().all(|source| !source.production && self.grant_key(source).is_some())
+    }
+
+    pub(super) fn agent_reads_granted(&self, sources: &[Source]) -> bool {
+        if sources.is_empty() || !self.agent_grantable(sources) {
+            return false;
+        }
+        let grants = self.agent_grants();
+        sources.iter().all(|source| self.grant_key(source).is_some_and(|key| grants.iter().any(|grant| grant == key)))
+    }
+
+    pub(super) fn set_agent_reads(&mut self, sources: &[Source], allowed: bool) {
+        let keys: Vec<String> = sources.iter().filter_map(|source| self.grant_key(source)).map(str::to_owned).collect();
+        let mut grants = self.agent_grants();
+        grants.retain(|grant| !keys.contains(grant));
+        if allowed && self.agent_grantable(sources) {
+            grants.extend(keys);
+        }
+        self.workspace_storage.lock().unwrap().set(GRANTS, json!(grants).to_string());
+    }
+
+    /// The requests only a database project offers. `source` is attached and the worker still runs.
+    pub(super) fn agent_project_request(&mut self, key: &str, worker: &Arc<AtomicBool>, source: Source, request: DataRequest, reply: Sender<String>, cx: &mut Context<Self>) {
+        if !self.database_project {
+            let _ = reply.send("This works in a database project only.".into());
+            return;
+        }
+        let id = source.id.clone();
+        match request {
+            DataRequest::Open { item, .. } => {
+                let label = format!("Open · {}", object_name(&item));
+                self.ask_agent_project(key, worker, label, json!({ "type": "open", "source": id, "item": item }), reply, |_| "Opened for the user.".into(), cx);
+            }
+            DataRequest::Save { name, text, .. } => {
+                let label = format!("Save Query · {name}");
+                let request = json!({ "type": "save", "source": id, "name": name, "text": text });
+                self.ask_agent_project(key, worker, label, request, reply, |value| format!("Saved as queries/{}.", value["name"].as_str().unwrap_or_default()), cx);
+            }
+            DataRequest::Source { item, .. } => {
+                let title = format!("Read Source · {}", object_name(&item));
+                let request = json!({ "type": "source", "source": id, "item": item });
+                if self.agent_reads_granted(std::slice::from_ref(&source)) {
+                    self.ask_agent_project(key, worker, title, request, reply, source_text, cx);
+                } else {
+                    let detail = format!("Sends the code of {} to {}.", object_name(&item), self.agent_chat.find(key).map_or("the provider", |session| provider_name(session.provider)));
+                    self.propose_agent_change(key, worker, title, detail, Change { source, act: Act::Share(request), warning: None, reply }, cx);
+                }
+            }
+            DataRequest::Change { text, title, .. } => {
+                let warning = warning(&text, &source.engine);
+                let request = json!({ "type": "apply", "source": id, "text": text });
+                self.propose_agent_change(key, worker, title, text, Change { source, act: Act::Apply(request), warning, reply }, cx);
+            }
+            DataRequest::Publish { item, old, new, .. } => self.prepare_agent_publish(key, worker, source, item, old, new, reply, cx),
+            _ => {}
+        }
+    }
+
+    /// Sends a request that needs no approval and passes its answer on as text.
+    #[allow(clippy::too_many_arguments)]
+    fn ask_agent_project(&mut self, key: &str, worker: &Arc<AtomicBool>, label: String, request: Value, reply: Sender<String>, format: fn(&Value) -> String, cx: &mut Context<Self>) {
+        self.agent_step(key, worker, &label, cx);
+        let answered = self.call_agent_data(request);
+        let limit = cx.background_executor().timer(REQUEST_TIMEOUT);
+        let (key, worker) = (key.to_owned(), worker.clone());
+        cx.spawn(async move |wb, cx| {
+            let text = match answer(answered, limit).await {
+                Ok(value) => format(&value),
+                Err(failure) => {
+                    let (error, hint) = failure.into_texts();
+                    let _ = wb.update(cx, |wb, cx| wb.agent_step(&key, &worker, &format!("Failed · {error}"), cx));
+                    format!("Failed: {hint}")
+                }
+            };
+            let _ = reply.send(text);
+        })
+        .detach();
+    }
+
+    fn agent_step(&mut self, key: &str, worker: &Arc<AtomicBool>, label: &str, cx: &mut Context<Self>) {
+        let Some(session) = self.agent_chat.find_mut(key) else { return };
+        let (Some(job), Some(turn)) = (session.job.as_mut(), session.turns.last_mut()) else { return };
+        if Arc::ptr_eq(&job.cancel, worker) {
+            job.label = one_line(label, 80);
+            turn.actions.push(label.to_owned());
+            cx.notify();
+        }
+    }
+
+    fn propose_agent_change(&mut self, key: &str, worker: &Arc<AtomicBool>, title: String, detail: String, change: Change, cx: &mut Context<Self>) {
+        let permitted = self.agent_chat.find(key).is_some_and(|session| self.agent_can_run(session) && !session.stopped());
+        let Some(session) = self.agent_chat.find_mut(key).filter(|_| permitted) else { return };
+        let Some(job) = session.job.as_mut().filter(|job| Arc::ptr_eq(&job.cancel, worker)) else { return };
+        job.permission = Some(Approval {
+            title,
+            detail: detail.into(),
+            read_only: false,
+            reply: Answer::Change(change),
+            id: next_permission(),
+        });
+        session.detail = None;
+        cx.notify();
+    }
+
+    /// Reads the source as it is on the server, so the user sees what really changes.
+    #[allow(clippy::too_many_arguments)]
+    fn prepare_agent_publish(&mut self, key: &str, worker: &Arc<AtomicBool>, source: Source, item: Value, old: String, new: String, reply: Sender<String>, cx: &mut Context<Self>) {
+        let answered = self.call_agent_data(json!({ "type": "source", "source": source.id, "item": item }));
+        let limit = cx.background_executor().timer(REQUEST_TIMEOUT);
+        let (key, worker) = (key.to_owned(), worker.clone());
+        cx.spawn(async move |wb, cx| {
+            let prepared = match answer(answered, limit).await {
+                Ok(value) => {
+                    let before = value["text"].as_str().unwrap_or_default();
+                    replaced(before, &old, &new).map(|after| (diff(before, &after), after, value["revision"].clone()))
+                }
+                Err(failure) => Err(failure.into_texts().1),
+            };
+            let _ = wb.update(cx, |wb, cx| match prepared {
+                Ok((detail, after, revision)) => {
+                    let title = format!("Publish {}", object_name(&item));
+                    let request = json!({ "type": "publish", "source": source.id, "item": item, "text": after, "revision": revision });
+                    let warning = Some("This replaces the code for everyone on this instance.".into());
+                    wb.propose_agent_change(&key, &worker, title, detail, Change { source, act: Act::Apply(request), warning, reply }, cx);
+                }
+                Err(error) => {
+                    wb.agent_step(&key, &worker, &format!("Blocked · Publish · {error}"), cx);
+                    let _ = reply.send(format!("Not published: {error}"));
+                }
+            });
+        })
+        .detach();
+    }
+
+    pub(super) fn answer_agent_change(&mut self, key: &str, id: u64, apply: bool, cx: &mut Context<Self>) {
+        let permitted = self.agent_chat.find(key).is_some_and(|session| self.agent_can_run(session) && !session.stopped());
+        let Some(session) = self.agent_chat.find_mut(key) else { return };
+        let Some(job) = session.job.as_mut() else { return };
+        let Some(permission) = job.permission.take_if(|p| p.id == id && matches!(p.reply, Answer::Change(_))) else { return };
+        let Answer::Change(change) = permission.reply else { return };
+        let worker = job.cancel.clone();
+        let attached = session.sources.iter().any(|source| source.id == change.source.id);
+        cx.notify();
+        if !permitted || !apply || !attached {
+            self.agent_step(key, &worker, &format!("Denied · {}", permission.title), cx);
+            let _ = change.reply.send(DENIED.into());
+            return;
+        }
+        let request = match change.act {
+            Act::Apply(request) => request,
+            Act::Share(request) => return self.ask_agent_project(key, &worker, permission.title, request, change.reply, source_text, cx),
+        };
+        self.agent_step(key, &worker, &format!("Applied · {}\n{}", permission.title, permission.detail), cx);
+        let ticket = new_key();
+        self.agent_chat.approved.insert(ticket.clone(), request);
+        let answered = self.call_agent_data(json!({ "type": "change", "ticket": ticket }));
+        let limit = cx.background_executor().timer(REQUEST_TIMEOUT);
+        let (key, title) = (key.to_owned(), permission.title);
+        cx.spawn(async move |wb, cx| {
+            let result = answer(answered, limit).await;
+            let _ = wb.update(cx, |wb, _| wb.agent_chat.approved.remove(&ticket));
+            let text = match result {
+                Ok(value) => match value["affected"].as_u64() {
+                    Some(rows) => format!("Applied. {rows} rows affected."),
+                    None => "Applied.".into(),
+                },
+                // Nobody knows whether it ran, so nobody should run it again without looking.
+                Err(Failure::Abandoned) => "The database did not answer in time. The change may have been applied. Check before you propose it again.".into(),
+                Err(failure) => {
+                    let (error, hint) = failure.into_texts();
+                    let _ = wb.update(cx, |wb, cx| wb.agent_step(&key, &worker, &format!("Failed · {title} · {error}"), cx));
+                    format!("Failed: {hint}")
+                }
+            };
+            let _ = change.reply.send(text);
+        })
+        .detach();
+    }
+
+    pub(super) fn agent_change_permission(&self, permission: &Approval, change: &Change, window: &Window, cx: &mut Context<Self>) -> Div {
+        let (key, id, shares) = (self.agent_chat.active().key.clone(), permission.id, matches!(change.act, Act::Share(_)));
+        let mut button = |button_id: &'static str, label: &'static str, apply: bool| {
+            let key = key.clone();
+            self.chip_button(button_id, label, apply, cx, move |wb, _, cx| wb.answer_agent_change(&key, id, apply, cx))
+        };
+        let buttons = div()
+            .flex()
+            .flex_none()
+            .flex_wrap()
+            .items_center()
+            .gap_1()
+            .p_2()
+            .child(button("agents-change-deny", "Deny", false))
+            .child(button("agents-change-apply", if shares { "Share Code" } else { "Apply" }, true))
+            .child(self.chip_button("agents-stop", "Stop", false, cx, |wb, _, cx| wb.stop_active_agent(cx)));
+        let line = div().flex().flex_none().items_center().gap_2().px_3().py_1().text_size(px(12.)).text_color(self.foreground_or("descriptionForeground"));
+        div()
+            .flex_1()
+            .min_h_0()
+            .flex()
+            .flex_col()
+            .child(
+                line.child(div().min_w_0().truncate().child(format!("{} · {}", change.source.name, change.source.engine_label())))
+                    .children(change.source.production.then(|| self.agent_production_label("agents-change-production"))),
+            )
+            .child(self.agent_detail(if shares { permission.title.clone() } else { format!("Proposed Change · {}", permission.title) }, permission.detail.clone(), &[], window, cx))
+            .children(change.warning.clone().map(|warning| {
+                div()
+                    .debug_selector(|| "agents-change-warning".into())
+                    .flex_none()
+                    .px_3()
+                    .pt_1()
+                    .text_size(px(12.))
+                    .text_color(self.foreground_or("editorWarning.foreground"))
+                    .child(warning)
+            }))
+            .child(buttons)
+    }
+}
+
+#[cfg(test)]
+mod tests;

@@ -36,6 +36,7 @@ mod drop;
 mod history;
 mod import;
 mod media;
+mod project;
 mod provider_log;
 mod query_view;
 mod tab;
@@ -102,6 +103,7 @@ struct Approval {
 enum Answer {
     File(std::sync::mpsc::Sender<bool>),
     Query(data::Pending),
+    Change(project::Change),
 }
 
 fn next_permission() -> u64 {
@@ -432,6 +434,10 @@ pub(super) struct AgentChat {
     query_hidden: bool,
     /// The databases as last asked, for the first screen.
     sources: source::Sources,
+    /// The connected databases of a database project, which every new chat gets.
+    project: Vec<project::Known>,
+    /// Changes the user applied, until the extension fetches them, by ticket.
+    approved: std::collections::HashMap<String, serde_json::Value>,
     pub(super) start: start::Start,
     pub(super) browser: browse::Browser,
     /// The newest card, whose header stays in view until the user scrolls.
@@ -461,6 +467,8 @@ impl AgentChat {
             page_width: Default::default(),
             query_hidden: false,
             sources: Default::default(),
+            project: Vec::new(),
+            approved: Default::default(),
             start: start::Start::new(cx),
             browser: browse::Browser::new(cx),
             reveal: Default::default(),
@@ -551,7 +559,7 @@ impl AgentChat {
             self.active_mut().notice = Some("Close a chat before opening another.".into());
             return false;
         }
-        let mut session = Session::new(provider);
+        let mut session = self.with_project(Session::new(provider));
         if let Some(last) = self.chats.iter().find(|s| s.provider == provider) {
             session.model = last.model.clone();
             session.prefer_extension = last.prefer_extension;
@@ -628,7 +636,8 @@ impl Workbench {
         if let Some(index) = self.agent_chat.chats.iter().position(|s| self.agent_session_visible(s)) {
             self.agent_chat.chats[..=index].rotate_right(1);
         } else {
-            self.agent_chat.chats.insert(0, Session::new(provider));
+            let session = self.agent_chat.with_project(Session::new(provider));
+            self.agent_chat.chats.insert(0, session);
         }
         self.agent_chat.reset_view();
     }
@@ -805,6 +814,8 @@ impl Workbench {
         });
         let shared = session.shared.clone();
         let sources = session.sources.clone();
+        let project = self.database_project && !sources.is_empty();
+        let open = self.agent_open_object(self.agent_chat.sources.open.as_deref());
         let plain = sources.is_empty();
         job.sources = sources.iter().map(|source| source.id.clone()).collect();
         let mut request = Request {
@@ -822,6 +833,7 @@ impl Workbench {
             session_key: session.scratch.clone().unwrap_or_else(|| key.clone()),
             replay: session.remote.as_ref().filter(|_| shared.is_none() && plain).map(|_| session.replay(&question)),
             sources,
+            project: project.then_some(agent_runtime::Project { open }),
         };
         let root = session.root.clone();
         let tree_key = key.clone();
@@ -1046,6 +1058,11 @@ impl Workbench {
             Answer::Query(_) => {
                 job.permission = Some(request);
                 self.answer_agent_query(key, id, data::Consent::Deny, cx);
+                return;
+            }
+            Answer::Change(_) => {
+                job.permission = Some(request);
+                self.answer_agent_change(key, id, false, cx);
                 return;
             }
         };

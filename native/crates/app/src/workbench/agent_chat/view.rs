@@ -481,7 +481,7 @@ impl Workbench {
             .child(self.list_scroll_layer(ListId::AgentChat, cx))
     }
 
-    fn agent_detail(&self, title: String, text: SharedString, query: &[super::query_view::Block], window: &Window, cx: &mut Context<Self>) -> Div {
+    pub(super) fn agent_detail(&self, title: String, text: SharedString, query: &[super::query_view::Block], window: &Window, cx: &mut Context<Self>) -> Div {
         self.text_selection.begin(DETAIL);
         let content = if query.is_empty() {
             let content = gpui::StyledText::new(text.clone());
@@ -874,6 +874,7 @@ impl Workbench {
             return panel.child(match &request.reply {
                 Answer::File(_) => self.agent_permission(request, window, cx),
                 Answer::Query(pending) => self.agent_query_permission(request, pending, window, cx),
+                Answer::Change(change) => self.agent_change_permission(request, change, window, cx),
             });
         }
         if let Some(detail) = &session.detail {

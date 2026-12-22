@@ -73,6 +73,7 @@ impl Workbench {
         // For the Databases panel. A command without a menu item is absent from the palette.
         self.commands
             .register("_isle.agents.askData", |wb, args, window, cx| wb.ask_agent_data(args.first(), window, cx));
+        self.register_agent_project();
         // The panel registry provides the focus command.
         for &(id, _) in &COMMANDS[1..] {
             self.commands.register(id, move |wb, _, window, cx| {
