@@ -109,24 +109,18 @@ test('a missing worktree is pruned by name, and a commit only it holds is report
 	assert.ok(!left.includes(gone) && left.includes(other));
 });
 
-test('build output with a repository holding unsaved work is refused and named', { timeout: 60_000 }, async t => {
+test('build output holding a repository is refused and named, package checkouts aside', { timeout: 60_000 }, async t => {
 	const repo = repository();
 	t.after(repo.remove);
-	const clone = dir => {
-		sh(repo.top, 'clone', '-q', repo.root, path.join(repo.root, dir));
-		return path.join(repo.root, dir);
-	};
-	clone('target/clean');
-	write(clone('target/.build/checkouts/dependency'), 'patched.txt');
-	write(clone('target/dirty'), 'new.txt');
-	commit(clone('target/deep/unpushed'), 'a.txt');
+	const clone = dir => sh(repo.top, 'clone', '-q', repo.root, path.join(repo.root, dir));
+	clone('target/.build/checkouts/dependency');
+	clone('target/deep/copy');
+	sh(repo.top, 'clone', '-q', '--bare', repo.root, path.join(repo.root, 'target/mirror.git'));
+	assert.deepEqual((await sizeOf(repo.root)).repositories, [path.join('target', 'deep', 'copy'), path.join('target', 'mirror.git')]);
 	const found = await cleanup.buildFolders(repo.root);
-	await assert.rejects(cleanup.deleteBuildOutput(repo.root, found), error => {
-		assert.match(error.message, /target\/deep\/unpushed, target\/dirty$/);
-		return true;
-	});
-	assert.ok(fs.existsSync(path.join(repo.root, 'target/dirty/new.txt')));
-	fs.rmSync(path.join(repo.root, 'target/dirty'), { recursive: true });
+	await assert.rejects(cleanup.deleteBuildOutput(repo.root, found), /holds its own Git repository: target\/deep\/copy, target\/mirror\.git$/);
+	assert.ok(fs.existsSync(path.join(repo.root, 'target/deep/copy')));
 	fs.rmSync(path.join(repo.root, 'target/deep'), { recursive: true });
+	fs.rmSync(path.join(repo.root, 'target/mirror.git'), { recursive: true });
 	assert.equal((await cleanup.deleteBuildOutput(repo.root, found)).length, 1);
 });

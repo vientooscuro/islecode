@@ -93,6 +93,16 @@ exports.activate = (context, vscode = require('vscode')) => {
 
 	const treeView = vscode.window.createTreeView(VIEW, { treeDataProvider: treeData });
 
+	/** The size walk finds what would make a cleanup refuse; the row says so beforehand. */
+	function mark(item) {
+		const found = sizes.get(item.path)?.repositories;
+		if (found?.length && !item.marked) {
+			item.marked = true;
+			item.group = 'unsaved';
+			item.reasons = [`holds its own Git repository (${found.join(', ')})`, ...item.reasons];
+		}
+	}
+
 	/** Sizes arrive in bursts, and a tree that is refreshed while it asks for a group's rows loses them. */
 	function renderSoon() {
 		redraw ??= setTimeout(render, 500);
@@ -104,6 +114,7 @@ exports.activate = (context, vscode = require('vscode')) => {
 		if (disposed) {
 			return;
 		}
+		items.forEach(mark);
 		const ready = items.filter(item => item.group === 'ready');
 		const bytes = ready.reduce((sum, item) => sum + (sizes.get(item.path)?.total ?? 0), 0);
 		const pending = ready.some(item => !sizes.has(item.path));
@@ -329,7 +340,7 @@ exports.activate = (context, vscode = require('vscode')) => {
 				inform(`${name(item)} has no Git-ignored build output.`);
 				return;
 			}
-			await cleanup.assertNoWork(item.path, found);
+			await cleanup.assertNoRepository(item.path, found);
 			const lines = [];
 			let total = 0;
 			for (const folder of found) {

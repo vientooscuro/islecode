@@ -5,16 +5,24 @@ const { run } = require('./git');
 
 const BUILD_FOLDERS = new Set(['target', 'node_modules', '.build', 'build', 'dist', 'DerivedData']);
 const PARALLEL = 32;
+// Clones that a package manager makes and can make again.
+const CHECKOUTS = /(^|\/)(node_modules|_deps|\.build\/(checkouts|repositories)|SourcePackages\/(checkouts|repositories))(\/|$)/;
 
 const allocated = stat => (stat.blocks === undefined ? stat.size : stat.blocks * 512);
 
+const inCheckouts = (worktree, dir) => CHECKOUTS.test(path.relative(worktree, dir).split(path.sep).join('/'));
+
+/** Whether a folder with these entries is a Git repository, bare or not. */
+const isRepository = names => names.includes('.git') || (names.includes('HEAD') && names.includes('objects') && names.includes('refs'));
+
 /**
- * The allocated bytes under `root`, links not followed, and those of each topmost folder with a build output name.
- * `skip` holds folders that are not part of this worktree.
+ * The allocated bytes under `root`, links not followed, and those of each topmost folder with a build output name,
+ * with the repositories found in those. `skip` holds folders that are not part of this worktree.
  */
 async function measure(root, { signal, skip = new Set() } = {}) {
 	let total = 0;
 	const folders = new Map();
+	const repositories = [];
 	const linked = new Set();
 	const queue = [{ dir: root, build: undefined }];
 	const visit = async ({ dir, build }) => {
@@ -23,6 +31,9 @@ async function measure(root, { signal, skip = new Set() } = {}) {
 			names = await fs.promises.readdir(dir);
 		} catch {
 			return;
+		}
+		if (build && path.basename(dir) !== '.git' && isRepository(names) && !inCheckouts(root, dir)) {
+			repositories.push({ folder: build, dir });
 		}
 		for (let at = 0; at < names.length; at += PARALLEL) {
 			signal?.throwIfAborted();
@@ -64,7 +75,7 @@ async function measure(root, { signal, skip = new Set() } = {}) {
 		signal?.throwIfAborted();
 		await visit(queue.pop());
 	}
-	return { total, folders };
+	return { total, folders, repositories };
 }
 
 /** The folders of `candidates` that Git ignores and that hold no tracked file. */
@@ -91,11 +102,15 @@ async function ignoredOnly(worktree, candidates, { signal } = {}) {
 	return result;
 }
 
-/** The size of a worktree and of the build output in it. */
+/** The size of a worktree, of the build output in it, and the repositories that output holds. */
 async function sizeOf(worktree, options) {
-	const { total, folders } = await measure(worktree, options);
+	const { total, folders, repositories } = await measure(worktree, options);
 	const ignored = await ignoredOnly(worktree, [...folders.keys()], options);
-	return { total, build: ignored.reduce((sum, folder) => sum + folders.get(folder), 0) };
+	return {
+		total,
+		build: ignored.reduce((sum, folder) => sum + folders.get(folder), 0),
+		repositories: repositories.filter(found => ignored.includes(found.folder)).map(found => path.relative(worktree, found.dir)).sort(),
+	};
 }
 
-module.exports = { measure, sizeOf, ignoredOnly, BUILD_FOLDERS };
+module.exports = { measure, sizeOf, ignoredOnly, inCheckouts, isRepository, BUILD_FOLDERS };

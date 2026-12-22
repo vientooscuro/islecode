@@ -91,3 +91,23 @@ test('a removal confirmation counts the ignored files it does not show and lists
 	assert.equal(calls.length, 2);
 	assert.ok(fs.existsSync(dir));
 });
+
+test('a worktree whose build output holds a repository moves to Has Unsaved Work once sized', { timeout: 60_000 }, async t => {
+	const repo = repository();
+	t.after(repo.remove);
+	const dir = repo.add('work');
+	sh(repo.top, 'clone', '-q', repo.root, path.join(dir, 'target/copy'));
+	const { vscode, view, calls } = fake(repo.root);
+	const context = { subscriptions: [] };
+	const api = activate(context, vscode);
+	t.after(() => context.subscriptions.forEach(item => item.dispose()));
+	await api.settled();
+	const row = () => view.data.getChildren()
+		.flatMap(group => view.data.getChildren(group).map(node => view.data.getTreeItem(node)))
+		.find(item => item.label === 'work');
+	while (!row().description.includes('holds its own Git repository')) {
+		await new Promise(resolve => setTimeout(resolve, 100));
+	}
+	assert.match(row().contextValue, /^worktree unsaved/);
+	assert.equal(calls.length, 0);
+});
