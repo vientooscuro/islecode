@@ -431,7 +431,7 @@ class WinForm extends Form {
 		const node = this.node(id);
 		this.checkRename(node, name);
 		if (node === this.root || node.fixed) throw new FormError('Rename the form in its code.');
-		const edits = renameIn(this.text, node.name, name);
+		const edits = renameIn(this.text, node.name, name).filter(edit => edit.start > this.body.open && edit.end < this.body.close);
 		const own = this.find(node, 'Name');
 		if (own && stringOf(own.value) === node.name) edits.push({ start: own.vs, end: own.ve, text: literal(name) });
 		const comment = new RegExp(`^[ \\t]*// ${node.name}[ \\t]*$`, 'm').exec(this.text.slice(this.method.open, this.method.close));

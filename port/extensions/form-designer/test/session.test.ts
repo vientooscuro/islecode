@@ -112,12 +112,16 @@ test('InitializeComponent is read in both styles of Visual Studio', async () => 
 test('renaming a button leaves another C# class in the same file alone', async () => {
 	const made = newForm('winforms', 'Main', 'app');
 	const other = 'class Other { Button button1; }';
-	const at = workspace('Main.Designer.cs', { ...made, 'Main.cs': made['Main.cs'].replace('InitializeComponent();', 'InitializeComponent(); this.button1.Focus();') + other });
+	const at = workspace('Main.Designer.cs', {
+		'Main.Designer.cs': made['Main.Designer.cs'] + 'class Extra { Button button1; }',
+		'Main.cs': made['Main.cs'].replace('InitializeComponent();', 'InitializeComponent(); this.button1.Focus();') + other,
+	});
 	await at.send({ type: 'ready' });
 	await at.send({ type: 'add', parent: at.view().root, cls: 'Button', rect: {} });
 	await at.send({ type: 'rename', id: 'button1', name: 'save' });
 	expect(at.files['Main.cs']).toContain('this.save.Focus();');
 	expect(at.files['Main.cs']).toContain(other);
+	expect(at.files['Main.Designer.cs']).toContain('class Extra { Button button1; }');
 });
 
 test('adding the first child of an FXML container preserves comments', async () => {
