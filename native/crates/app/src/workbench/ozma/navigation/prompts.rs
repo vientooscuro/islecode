@@ -1,6 +1,6 @@
 //! links.ts::attrToQuestionLink, popup.ts and PopupWindow.vue. The dialog belongs
 //! to its UserView tab. It does not occupy the workbench's global dialog queue.
-use super::super::{Phase, TabId, View, Workbench, buttons::ButtonTicket, links::Source, variant, widgets::enabled_link as enabled};
+use super::super::{Phase, TabId, View, Workbench, buttons::ButtonTicket, links::Source, widgets::enabled_link as enabled};
 use gpui::{AnyElement, ClickEvent, Context, FontWeight, Keystroke, Role, ScrollHandle, Window, div, prelude::*, px};
 use serde_json::Value;
 use std::rc::Rc;
@@ -222,7 +222,7 @@ impl Workbench {
             let item = &choice.items[index];
             let token = choice.token.clone();
             let primary = item.enabled && item.variant == "primary";
-            let tint = variant(&item.variant).0.filter(|_| item.enabled && !self.theme.kind.is_high_contrast());
+            let tint = self.ozma_variant(&item.variant).fill.filter(|_| item.enabled && !self.theme.kind.is_high_contrast());
             let fill = if primary { p.accent } else { tint.map_or(p.surface, |color| p.status_fill(color)) };
             let button = div().id(("ozma-choice", index)).debug_selector(move || format!("ozma-choice-{index}"))
                 .role(Role::Button).aria_label(item.label.clone()).aria_disabled(!item.enabled).aria_selected(index == choice.active)

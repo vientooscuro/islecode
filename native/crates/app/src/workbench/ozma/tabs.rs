@@ -72,6 +72,7 @@ pub(in crate::workbench) struct Tabs {
     selected: Option<TabId>,
     // A background response or a temporarily drawn group must never change the user's selection.
     target: Option<TabId>,
+    pub(in crate::workbench) colors: super::colors::Colors,
 }
 
 impl Tabs {

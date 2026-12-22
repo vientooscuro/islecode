@@ -1194,3 +1194,48 @@ test('a refused token names the OAuth code', async () => {
 		db.close();
 	});
 });
+
+test('the themes load once per connection, choose the header of current_theme() and tolerate a server without them', async () => {
+	const seen = [], reads = [];
+	let missing = false;
+	await fixture(async (url, options) => {
+		const body = options.body && JSON.parse(options.body);
+		const path = new URL(url).pathname;
+		if (path.includes('color_themes')) {
+			reads.push('themes');
+			if (missing) return new Response(null, { status: 404 });
+			return entries(['id', 'schema_name', 'name'], [[1, 'design', 'dark-glass'], [2, 'design', 'light'], [3, 'design', 'dark'], [4, 'user', 'light'], [5, 'design', 'other']]);
+		}
+		if (body?.query?.includes('color_variants')) {
+			reads.push('variants');
+			assert.match(body.query, /theme_id in \(4, 3\)$/);
+			return entries(['theme_id', 'name', 'background', 'foreground', 'border', 'font_weight', 'font_style', 'text_decoration'], [
+				[4, 'paid', '#eaf7ee', '#000', null, 'bold', 'normal', 'none'],
+				[3, 'paid', 'rgba(1, 2, 3, 0.2)', '#fff', null, 'normal', 'normal', 'none'],
+			]);
+		}
+		seen.push(options.headers['x-ozmadb-theme']);
+		return entries(['n'], [[1]]);
+	}, async () => {
+		const load = (db, dark) => db.userView({ item: { schema: 'crm', name: 'deals' }, dark, operation: { type: 'load', limit: 50, offset: 0 } });
+		const db = await connect({ host: 'sample' });
+		await load(db);
+		assert.deepEqual(reads, [], 'a caller without a scheme asks for nothing');
+		await Promise.all([load(db, false), load(db, false), db.colors()]);
+		await load(db, true);
+		assert.deepEqual(seen, [undefined, 'user.light', 'user.light', 'design.dark']);
+		assert.deepEqual((await db.colors()).light, { paid: ['#eaf7ee', '#000', null, 'bold', 'normal', 'none'] });
+		assert.deepEqual((await db.colors()).dark.paid[0], 'rgba(1, 2, 3, 0.2)');
+		assert.deepEqual(reads, ['themes', 'variants']);
+		db.close();
+
+		missing = true;
+		const bare = await connect({ host: 'sample' });
+		await load(bare, true);
+		await load(bare, true);
+		assert.equal(await bare.colors(), undefined);
+		assert.equal(seen.at(-1), undefined);
+		assert.deepEqual(reads, ['themes', 'variants', 'themes']);
+		bare.close();
+	});
+});

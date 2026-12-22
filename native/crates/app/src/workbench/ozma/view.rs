@@ -713,6 +713,37 @@ impl Workbench {
                     .child(name),
             );
         }
+        let web = self.ozma_web_colors();
+        let title = super::chrome::label("Use Ozma Web Colors");
+        let check = div()
+            .id("ozma-web-colors")
+            .debug_selector(|| "ozma-web-colors".into())
+            .role(Role::CheckBox)
+            .aria_label(title.clone())
+            .aria_toggled(if web { gpui::Toggled::True } else { gpui::Toggled::False })
+            .tooltip(self.title_tooltip(super::chrome::label("Draw every UserView in the colors of the web client's theme. High contrast themes keep their own.")))
+            .tab_index(0)
+            .cursor_pointer()
+            .flex()
+            .items_center()
+            .gap(px(6.))
+            .px(px(6.))
+            .py(px(4.))
+            .rounded(px(6.))
+            .border_1()
+            .border_color(gpui::transparent_black())
+            .focus_visible(move |d| d.border_color(p.focus))
+            .hover(|d| d.bg(p.hover))
+            .on_click(self.ozma_listener(cx, move |wb, _: &ClickEvent, _, cx| {
+                wb.ozma_set_web_colors(!web);
+                cx.notify();
+            }))
+            .child(
+                div().size(px(15.)).flex().items_center().justify_center().rounded(px(4.)).border_1()
+                    .border_color(if web { p.accent } else { p.control })
+                    .when(web, |d| d.bg(p.accent).child(self.icon("check", 13., 12., p.on_accent))),
+            )
+            .child(title);
         bar = bar.child(
             div()
                 .flex()
@@ -720,6 +751,7 @@ impl Workbench {
                 .gap(px(9.))
                 .ml_auto()
                 .pl(px(8.))
+                .child(check)
                 .child(div().text_color(p.muted).child("Design"))
                 .child(styles),
         );
@@ -859,6 +891,7 @@ impl Workbench {
             self.resume_live(view, window, cx);
             self.place_ozma_frames(view, window, cx);
         }
+        self.ozma_refresh_palette();
         let title = view
             .model
             .as_ref()

@@ -1,8 +1,7 @@
 //! OzmaCRM kanban/{Board,Column,Card}.vue and views/board/RowCard.vue.
-use super::super::{View, Workbench, variant};
+use super::super::{Rule, View, Workbench, colors::Tint};
 use super::{Board, MIN_CARD_HEIGHT, Model, scroll};
-use crate::theme::{color_mix, contrast_ratio, is_lighter, make_opaque};
-use crate::workbench::editor_view::parse_css_color;
+use crate::theme::{color_mix, contrast_ratio};
 use gpui::{
     AnyElement, ClickEvent, Context, EntityId, FontWeight, KeyDownEvent, Render, Rgba, Role, SharedString, Window, div, list, prelude::*, px, rgb,
 };
@@ -38,6 +37,8 @@ impl Render for DraggedCard {
 struct Colors {
     bg: Rgba,
     fg: Rgba,
+    // The text a tint without its own color was checked against.
+    ink: Rgba,
 }
 
 impl Colors {
@@ -46,20 +47,10 @@ impl Colors {
         if contrast_ratio(muted, self.bg) >= 4.5 { muted } else { self.fg }
     }
 
-    fn resolve(self, variant_attr: &Value, legacy: &Value, darker: bool) -> Self {
-        let (bg, fg) = variant(variant_attr);
-        let bg = bg.or_else(|| legacy.as_str().and_then(parse_css_color)).map_or(self.bg, |color| make_opaque(color, self.bg));
-        let fg = fg.unwrap_or_else(|| {
-            if is_lighter(bg) == is_lighter(self.fg) {
-                if is_lighter(bg) { rgb(0x212529) } else { rgb(0xe8e6e3) }
-            } else {
-                self.fg
-            }
-        });
-        Self {
-            fg,
-            bg: if darker { color_mix(fg, 0.05, bg) } else { bg },
-        }
+    fn resolve(self, tint: Tint, darker: bool) -> Self {
+        let bg = tint.fill.unwrap_or(self.bg);
+        let fg = tint.ink.or(tint.fill.is_some().then_some(self.ink)).unwrap_or(self.fg);
+        Self { bg: if darker { color_mix(fg, 0.05, bg) } else { bg }, fg, ..self }
     }
 }
 
@@ -71,6 +62,10 @@ impl Board {
 }
 
 impl Workbench {
+    fn board_tint(&self, variant: &Value, color: &Value) -> Tint {
+        if variant.is_null() { self.ozma_tint(Rule::Color, color) } else { self.ozma_tint(Rule::Variant, variant) }
+    }
+
     pub(in crate::workbench::ozma) fn ozma_board(&self, view: &View, model: &Model, cx: &mut Context<Self>) -> AnyElement {
         let scope = model.scope;
         let board = match Board::get(model) {
@@ -78,11 +73,11 @@ impl Workbench {
             Err(error) => return div().p(px(24.)).text_color(self.color("errorForeground")).child(error).into_any_element(),
         };
         let p = self.ozma_palette();
-        let palette = Colors { bg: p.surface, fg: p.text };
+        let palette = Colors { bg: p.surface, fg: p.text, ink: p.text };
         let colors = if self.theme.kind.is_high_contrast() {
             palette
         } else {
-            palette.resolve(&model.attrs["kanban_variant"], &model.attrs["background_color"], false)
+            palette.resolve(self.board_tint(&model.attrs["kanban_variant"], &model.attrs["background_color"]), false)
         };
         let padding = if view.design.native() { 0. } else if view.design.cards() { 16. } else { 36. };
         let scroll = view.grid_at(scope).board_scroll.viewport(model, board, padding);
@@ -116,7 +111,7 @@ impl Workbench {
         } else {
             color_mix(colors.fg, 0.5, colors.bg)
         };
-        let focus = self.color("focusBorder");
+        let focus = p.focus;
         for (lane_index, lane) in board.lanes.iter().enumerate() {
             let title = SharedString::from(lane.title.clone());
             let mut header = div()
@@ -167,7 +162,7 @@ impl Workbench {
                     .tab_index(0)
                     .rounded(px(4.))
                     .cursor_pointer()
-                    .hover(|el| el.bg(self.color("toolbar.hoverBackground")))
+                    .hover(|el| el.bg(color_mix(colors.fg, 0.10, colors.bg)))
                     .focus_visible(move |s| s.border_1().border_color(focus));
                 header = header.child(if create.get("ref").unwrap_or(create)["name"].is_string() && board.create_defaults(lane).is_ok() {
                     self.ozma_link_control(icon, scope, None, move |view| {
@@ -319,7 +314,14 @@ impl Workbench {
         let attrs = |key: &str| model.row_attrs[row].get(key).unwrap_or(&model.attrs[key]);
         let hc = self.theme.kind.is_high_contrast();
         let native = view.design.native();
-        let colors = if hc { base } else { base.resolve(attrs("card_variant"), attrs("card_color"), true) };
+        let p = self.ozma_palette();
+        let colors = if hc {
+            base
+        } else {
+            let tint = self.board_tint(attrs("card_variant"), attrs("card_color"));
+            // Card.vue draws a plain card in the theme's own card colors, not in the lane's.
+            base.resolve(if tint.fill.is_none() && self.ozma_web_look() { self.ozma_tint(Rule::Variant, &"kanbanCard".into()) } else { tint }, true)
+        };
         let secondary = if native && !hc && card.lines.len() > 1 && attrs("card_variant").is_null() {
             colors.secondary()
         } else {
@@ -332,7 +334,7 @@ impl Workbench {
             .or_else(|| model.board_row_title(row))
             .map_or_else(|| format!("Record {}", view.offset_at(scope) + row + 1), str::to_owned)
             .into();
-        let focus = self.color("focusBorder");
+        let focus = p.focus;
         let board_enabled = view.idle() && view.allows_actions_at(scope) && model.attrs["soft_disabled"] != true;
         let can_edit = board_enabled && view.can_edit_at(scope);
         // The gap before this card belongs to the lane. Only the dragged row changes.
@@ -355,6 +357,12 @@ impl Workbench {
             .bg(colors.bg)
             .text_color(colors.fg)
             .when(hc, |v| v.border_1().border_color(self.color("contrastBorder")))
+            .when(!hc && native, |v| {
+                let edge = color_mix(colors.fg, 0.12, colors.bg);
+                // Over the card, so that the outline takes no room from its lines.
+                v.child(div().absolute().inset_0().rounded(px(8.)).border_1().border_color(edge)
+                    .group_hover("ozma-card", |v| v.border_color(color_mix(colors.fg, 0.28, colors.bg))))
+            })
             .when(accepts_drop, |item| {
                 item.drag_over::<DraggedCard>(move |s, _, _, _| s.border_t_2().border_color(focus))
                     .on_drop(self.ozma_listener(cx, move |wb, drag: &DraggedCard, _, cx| wb.drop_board_card(scope, drag, index, pos, cx)))
@@ -432,7 +440,7 @@ impl Workbench {
             let line = if hc || (variant_attr.is_null() && color.is_null()) {
                 if line_index > 0 { Colors { fg: secondary, ..colors } } else { colors }
             } else {
-                colors.resolve(variant_attr, color, true)
+                colors.resolve(self.ozma_cell_tint(model, row, col), true)
             };
             let mut field = div()
                 .id(("ozma-board-cell", col))

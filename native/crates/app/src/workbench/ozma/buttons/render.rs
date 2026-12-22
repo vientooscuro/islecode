@@ -170,7 +170,10 @@ impl Workbench {
         let compact = matches!(button.source, Source::Panel | Source::Row(..));
         let enabled = enabled && button.enabled() && (button.kind != Kind::Action || self.ozma.as_ref().is_some_and(|v| v.can_edit_at(model.scope) && v.parent.is_none()));
         let primary = button.raw["variant"] == "primary" && enabled;
-        let color = if !enabled { p.muted } else if primary { p.on_accent } else { p.link };
+        // ButtonView.vue draws every variant. `primary` is the accent of the workbench or of the instance.
+        let variant = &button.raw["variant"];
+        let tint = (enabled && !primary && self.ozma_variant(variant) != Default::default()).then(|| self.ozma_chip(variant, None));
+        let color = if !enabled { p.muted } else if primary { p.on_accent } else { tint.and_then(|t| t.ink).unwrap_or(p.link) };
         let body = div()
             .flex()
             .items_center()
@@ -191,6 +194,10 @@ impl Workbench {
             .max_w_full()
             .when(compact, |el| el.max_w(px(BUTTON_WIDTH)))
             .when(matches!(button.source, Source::Cell(..)), |el| el.px(px(self.button_padding(8., 28.))))
+            .when_some(tint, |el, tint| {
+                el.border_1().border_color(tint.edge.unwrap_or(p.control)).bg(tint.fill.unwrap_or(p.surface)).map(|el| tint.text(el))
+                    .hover(move |el| el.bg(tint.hover.unwrap_or(p.selected)))
+            })
             .child(body)
             .when_some(tip, |el, tip| {
                 el.relative().child(self.hover_target("ozma-button-tip", HoverContent::Text(tip.to_owned()), HoverOptions::mouse()))

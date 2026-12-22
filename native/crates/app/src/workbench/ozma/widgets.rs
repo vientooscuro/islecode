@@ -3,7 +3,6 @@
 use super::{
     View, Workbench,
     model::{Model, label},
-    variant,
 };
 use crate::theme::color_mix;
 use crate::workbench::markdown_view::MarkdownStyle;
@@ -40,19 +39,13 @@ impl super::palette::Palette {
     }
 }
 
-fn tone(name: &str) -> Option<gpui::Rgba> {
-    Some(rgb(match name {
-        "success" => 0x219667,
-        "teal" => 0x109689,
-        "warning" => 0xd09013,
-        "danger" => 0xdc3545,
-        "info" => 0x4478c7,
-        "purple" => 0x9256c5,
-        "violet" => 0x7656d6,
-        "clay" => 0xd97757,
-        "neutral" => 0x888889,
-        _ => return None,
-    }))
+// TableCell.vue::paymentDirection.
+fn direction(value: &str) -> Option<bool> {
+    match value.trim().to_lowercase().as_str() {
+        "incoming" | "in" | "income" | "credit" | "входящее" | "приход" | "поступление" => Some(true),
+        "outgoing" | "out" | "outcome" | "expense" | "debit" | "исходящее" | "расход" | "списание" => Some(false),
+        _ => None,
+    }
 }
 
 pub(super) fn enabled_link(link: &Value) -> bool {
@@ -65,8 +58,12 @@ pub(super) fn enabled_link(link: &Value) -> bool {
 }
 
 pub(super) fn button_icon(button: &Value) -> Option<&str> {
-    let name = button["icon"].as_str().filter(|name| !name.is_empty())?;
-    Some(match name {
+    Some(icon_name(button["icon"].as_str().filter(|name| !name.is_empty())?))
+}
+
+// The Material names of the web client on codicons.
+fn icon_name(name: &str) -> &str {
+    match name {
         "arrow_forward" | "arrow_forward_ios" | "east" => "arrow-right",
         "arrow_back" | "west" => "arrow-left",
         "open_in_new" | "north_east" => "arrow-up-right",
@@ -81,7 +78,7 @@ pub(super) fn button_icon(button: &Value) -> Option<&str> {
         "download" | "file_download" => "cloud-download",
         _ if crate::codicons::is_registered(name) => name,
         _ => "circle-outline",
-    })
+    }
 }
 
 impl Model {
@@ -230,6 +227,8 @@ impl Workbench {
         let linked = link_enabled && !array_link && !value.is_null() && (form || !cell.display.is_empty());
         let select_view = kind == "reference" && editable && enabled
             && (attr("select_view").is_object() || attr("extra_select_views").as_array().is_some_and(|a| !a.is_empty()));
+        // A link keeps its color only where it reads on the fill of its cell.
+        let link_ink = if linked && !form { self.ozma_cell_tint(model, row, col).link.unwrap_or(p.link) } else { p.link };
         let table_actions = native && !form && (select_view || editable && linked);
         let static_text = control == "static_text";
         let rich = form && cell.rich.is_some();
@@ -296,7 +295,7 @@ impl Workbench {
                 .role(if link["action"].is_object() { Role::Button } else { Role::Link })
                 .tab_index(0)
                 .cursor_pointer()
-                .text_color(p.link)
+                .text_color(link_ink)
                 .when(native && form, |d| d.focus_visible(move |s| s.border_color(p.focus)))
                 .hover(|el| el.underline());
             content = self.ozma_link_control(content, scope, Some((row, col)), move |v| v.cell_link(scope, row, col), cx);
@@ -305,8 +304,12 @@ impl Workbench {
             let (bg, fg) = self.ozma_cell_colors(model, row, col, &p);
             content = content.when_some(bg, |el, c| el.bg(c)).when_some(fg, |el, c| el.text_color(c));
         }
-        if let Some(icon) = attr("icon").as_str().filter(|s| !s.is_empty() && s.bytes().all(|c| c.is_ascii_alphanumeric() || c == b'-')) {
-            content = content.child(self.icon(icon, 16., 14., p.muted));
+        if let Some(icon) = attr("icon").as_str().filter(|s| !s.is_empty()) {
+            content = content.child(if !icon.is_ascii() {
+                div().flex_none().child(icon.to_owned())
+            } else {
+                self.icon(icon_name(icon), 16., 14., p.muted)
+            });
         }
         let link_button = (linked && editable).then(|| {
             let label = if link["action"].is_object() { "Run Action" } else { "Open Link" };
@@ -370,7 +373,13 @@ impl Workbench {
             text = text.text_right();
             content = content.justify_end();
         }
-        let tone = attr("status_tone").as_str().and_then(tone);
+        let tone = attr("status_tone").as_str().filter(|name| super::colors::tones(name));
+        let listed = |key: &str| editorial && model.attrs[key].as_array().is_some_and(|names| names.contains(column_name));
+        let paid = if listed("editorial_direction_columns") {
+            value.as_str().and_then(direction).or_else(|| pun.and_then(direction)).or_else(|| direction(&cell.display))
+        } else {
+            None
+        };
         match kind {
             _ if projected.is_some() => {
                 content = content.child(caption_text(text, display));
@@ -379,6 +388,9 @@ impl Workbench {
                 content = content.child(text.text_color(p.muted).child(placeholder.to_owned()));
             }
             "bool" if !form && value.is_null() => {
+                content = content.min_h(px(18.));
+            }
+            "bool" if value != true && listed("editorial_compact_boolean_columns") => {
                 content = content.min_h(px(18.));
             }
             "bool" if view.design.cards() && (plain || (!form && !view.design.native())) => {
@@ -423,6 +435,7 @@ impl Workbench {
                 content = content.child(text.text_color(p.muted).child(if show_editor { "Empty" } else { placeholder }.to_owned()));
             }
             "array" => {
+                let neutral = self.ozma_chip(&Value::Null, None);
                 let mut tags = div().flex().flex_1().gap(px(4.)).min_w_0().overflow_hidden().when(form, |e| e.flex_wrap());
                 for (i, item) in value.as_array().into_iter().flatten().take(80).enumerate() {
                     let name = model.array_label(row, col, item);
@@ -431,11 +444,12 @@ impl Workbench {
                         .items_center()
                         .min_w_0()
                         .gap(px(3.))
-                        .bg(p.selected)
-                        .text_color(p.link)
-                        .rounded(px(5.))
-                        .px(px(6.))
-                        .py(px(2.))
+                        .when_some(neutral.fill, |el, color| el.bg(color))
+                        .when_some(neutral.ink, |el, color| el.text_color(color))
+                        .rounded(px(6.))
+                        .px(px(7.))
+                        .h(px(21.))
+                        .text_size(px(12.))
                         .child(div().truncate().child(name));
                     if array_link && link.get("action").is_none() && link["new"] != true && item.is_i64() {
                         let mut target = link.clone();
@@ -464,26 +478,14 @@ impl Workbench {
                 };
                 content = content.child(text.text_color(color).font_weight(FontWeight::MEDIUM).child(amount.clone()));
             }
-            _ if (kind == "enum" || tone.is_some() || attr("status_dot") == true || (!numeric && !attr("option_variant").is_null() && editorial))
+            _ if (kind == "enum" || tone.is_some() || attr("status_dot") == true || (!form && !attr("option_variant").is_null()))
                 && !plain
-                && (!editorial || (attr("status_dot") != false && attr("editorial_plain_cells") != true)) =>
+                && paid.is_none()
+                && (!editorial || attr("editorial_plain_cells") != true) =>
             {
                 let option = model.mapped(col, "option_variant", value).unwrap_or_else(|| attr("option_variant"));
-                let (fill, ink) = variant(option);
-                let (back, color) = if view.design.cards() && !option.is_object() {
-                    let color = match option.as_str() {
-                        Some("primary") if view.design.native() => p.link,
-                        Some("secondary" | "light") if view.design.native() => p.muted,
-                        Some("success") => rgb(0x047857),
-                        Some("primary") => rgb(0x3343a3),
-                        Some("secondary" | "light") => rgb(0x605f58),
-                        _ => tone.or(fill).unwrap_or(p.link),
-                    };
-                    let ink = if self.theme.kind.is_light() { color } else { color_mix(color, 0.43, p.text) };
-                    (color_mix(ink, 0.10, p.surface), ink)
-                } else {
-                    (fill.unwrap_or_else(|| color_mix(p.accent, 0.12, p.surface)), tone.or(ink).unwrap_or(p.link))
-                };
+                let chip = self.ozma_chip(option, tone);
+                let dot = view.design.cards() && attr("status_dot") != false;
                 content = content.child(
                     div()
                         .flex()
@@ -495,9 +497,10 @@ impl Workbench {
                         .h(px(21.))
                         .text_size(px(12.))
                         .font_weight(FontWeight::MEDIUM)
-                        .bg(back)
-                        .text_color(color)
-                        .when(view.design.cards(), |el| el.child(div().flex_none().size(px(6.)).rounded_full().bg(color)))
+                        .when_some(chip.fill, |el, color| el.bg(color))
+                        .when_some(chip.edge.filter(|_| self.ozma_web_look() || option.as_str().is_some_and(|name| name.starts_with("outline-"))), |el, color| el.border_1().border_color(color))
+                        .map(|el| chip.text(el))
+                        .when(dot, |el| el.child(div().flex_none().size(px(6.)).rounded_full().when_some(chip.ink, |el, color| el.bg(color))))
                         .child(div().min_w_0().truncate().child(display.into_owned())),
                 );
             }
@@ -550,8 +553,13 @@ impl Workbench {
                             .child(initials),
                     );
                 }
-                if kind == "reference" && linked && (!native || !editable) {
-                    text = text.text_color(p.link);
+                if let Some(incoming) = paid {
+                    let ink = self.ozma_chip(&Value::Null, Some(if incoming { "success" } else { "danger" })).ink.unwrap_or(p.text);
+                    text = text.text_color(ink).font_weight(FontWeight::MEDIUM);
+                } else if kind == "reference" && linked && (!native || !editable) {
+                    text = text.text_color(link_ink);
+                } else if editorial && column_name.as_str().is_some_and(|name| model.attrs["editorial_column_styles"][name] == "muted") {
+                    text = text.text_color(p.muted);
                 }
                 content = content.child(text.child(display.into_owned()));
             }

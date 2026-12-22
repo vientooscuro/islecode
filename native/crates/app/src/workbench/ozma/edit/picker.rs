@@ -2,7 +2,6 @@
 use super::super::{
     Phase,
     model::{display, mapping},
-    variant,
 };
 use super::{Control, View, Workbench};
 use crate::{commands::Outcome, input_box::InputBox};
@@ -458,7 +457,7 @@ impl Workbench {
         let fill = match &picker.target {
             Control::Field(edit) => view.model_at(edit.scope).and_then(|m| m.mapped(edit.col, "option_variant", &choice.value)),
             Control::Argument { scope, index, .. } => view.arguments_at(*scope).and_then(|a| mapping(&a.fields[*index].info, "option_variant", &choice.value)),
-        }.and_then(|v| variant(v).0);
+        }.and_then(|v| self.ozma_chip(v, None).edge);
         let mut row = div()
             .id(("ozma-option", i))
             .debug_selector(move || format!("ozma-option-{i}"))

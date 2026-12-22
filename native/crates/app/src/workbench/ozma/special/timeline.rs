@@ -406,7 +406,7 @@ impl Workbench {
             );
         }
         if view.grid_at(scope).timeline.list.item_count() == 0 {
-            return body.child(div().text_color(self.color("descriptionForeground")).child("No Events")).into_any_element();
+            return body.child(self.ozma_empty(view, false)).into_any_element();
         }
         let events = list(
             view.grid_at(scope).timeline.list.clone(),
@@ -517,7 +517,7 @@ impl Workbench {
                         .aria_label(format!("Edit {}", model.columns[col]))
                         .tab_index(0)
                         .cursor_pointer()
-                        .hover(|el| el.bg(self.color("toolbar.hoverBackground")))
+                        .hover(|el| el.bg(p.hover))
                         .focus_visible(move |el| el.bg(p.selected))
                         .on_click(self.ozma_listener(cx, move |wb, _: &ClickEvent, window, cx| wb.ozma_edit_at(scope, row, col, window, cx))),
                 )

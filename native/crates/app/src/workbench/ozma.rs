@@ -5,6 +5,7 @@ mod board;
 mod buttons;
 mod cache;
 mod chrome;
+mod colors;
 mod delimited;
 mod edit;
 mod export;
@@ -35,7 +36,8 @@ pub(super) use edit::source::Source;
 use links::Step;
 use navigation::Route;
 use pages::{PageQuery, PageRequest, Search};
-use palette::{Design, variant};
+use colors::Rule;
+use palette::Design;
 use table::Grid;
 pub(super) use tabs::{Draft, Drafts, TabId, Tabs};
 use transaction::Confirmation;
@@ -136,6 +138,7 @@ pub(super) struct View {
     pub(super) input: super::dialog_view::ShownInput,
     text_edit: Option<edit::input::TextEdit>,
     design: Design,
+    colors: Option<std::rc::Rc<colors::Theme>>,
     compact: bool,
     inspector: Option<inspect::Inspector>,
     filters: Option<arguments::Editor>,
@@ -192,6 +195,7 @@ impl View {
             input: edit::input::new_input(cx),
             text_edit: None,
             design: Design::default(),
+            colors: None,
             compact: false,
             inspector: None,
             filters: None,
@@ -523,6 +527,13 @@ impl Workbench {
                     } else {
                         view.sync_evictions(&wb.host);
                     }
+                    cx.notify();
+                }
+                return Outcome::done();
+            }
+            if let Some(theme) = data.get("colors") {
+                if let Some(view) = wb.ozma.get_mut(tab) {
+                    view.set_colors(std::rc::Rc::new(colors::Theme::parse(theme)));
                     cx.notify();
                 }
                 return Outcome::done();

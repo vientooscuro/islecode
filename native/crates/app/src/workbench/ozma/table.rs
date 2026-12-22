@@ -2,8 +2,12 @@
 //! Variable-height rows are virtualized. The header and footer share the horizontal scroll.
 mod columns;
 mod fit;
+mod skeleton;
+pub(super) use fit::may_clip;
 pub(super) mod range;
+use super::colors::Tint;
 use super::{Model, PageQuery, View, Workbench, model::label, pages::PageMove};
+use crate::workbench::hover::HoverOptions;
 use gpui::{AnyElement, ClickEvent, Context, FontWeight, ListAlignment, ListState, Role, ScrollHandle, TextAlign, Window, div, list, prelude::*, px};
 
 use indexmap::IndexSet;
@@ -581,6 +585,12 @@ impl Grid {
     }
 }
 
+// Digits of one width, so that the numbers of a column line up.
+pub(super) fn tabular() -> gpui::FontFeatures {
+    static FEATURES: std::sync::LazyLock<gpui::FontFeatures> = std::sync::LazyLock::new(|| gpui::FontFeatures::new([(gpui::FontFeatureTag::expect_valid(*b"tnum"), 1)]));
+    FEATURES.clone()
+}
+
 impl Model {
     pub(super) fn table_media_height(&self, row: usize, col: usize) -> f32 {
         self.control_height(row, col).unwrap_or(36.).min(48.)
@@ -607,6 +617,11 @@ fn width(view: &View, model: &Model, col: usize) -> f32 {
 }
 
 impl Model {
+    // TableRow.vue::getRowAttr falls back to the view for an empty value too.
+    fn row_attr(&self, row: usize, key: &str) -> &Value {
+        self.row_attrs[row].get(key).filter(|v| crate::contextkey::truthy(Some(v))).unwrap_or(&self.attrs[key])
+    }
+
     pub(super) fn table_disabled(&self, row: usize, col: usize) -> bool {
         [&self.attrs, &self.row_attrs[row], &self.column_attrs[col], &self.rows[row][col].attrs].iter().any(|a| a["soft_disabled"] == true)
     }
@@ -698,6 +713,25 @@ impl Projection {
                 if extra > 0. && (column.width > 80. || column.width + extra >= 108.) {
                     column.width += extra;
                     width += extra;
+                }
+            }
+        }
+        if islands && width < viewport && frozen.is_none() {
+            let mut widths: Vec<_> = columns.iter().map(|c| {
+                let set = grid.columns.width(c.index).is_some() || model.fits_content(c.index);
+                (c.width, !c.pinned && !set && c.width > 80. && model.stretches(c.index))
+            }).collect();
+            fit::share(&mut widths, viewport - width);
+            for (column, (wide, _)) in columns.iter_mut().zip(widths) {
+                width += wide - column.width;
+                column.width = wide;
+            }
+        } else if let Some(layout) = &frozen {
+            // The other columns keep their share while one is dragged.
+            for (column, before) in columns.iter_mut().zip(&layout.columns) {
+                if column.index == before.index && !column.pinned && grid.columns.width(column.index).is_none() && before.width > column.width {
+                    width += before.width - column.width;
+                    column.width = before.width;
                 }
             }
         }
@@ -814,15 +848,17 @@ impl Workbench {
             .pl(px(left))
             .pr(px(right))
             .text_align(align)
-            .when(align == TextAlign::Right, |el| el.justify_end())
+            .when(align == TextAlign::Right, |el| el.justify_end().font_features(tabular()))
             .when(align == TextAlign::Center, |el| el.justify_center());
         if footer {
             return base.child(view.grid_at(model.scope).footer_label(col)).into_any_element();
         }
         if let Some(row) = row {
             let cell = &model.rows[row][col];
-            let (background, fg) = self.ozma_cell_colors(model, row, col, &p);
-            let attr = |name: &str| model.row_attrs[row].get(name).unwrap_or(&model.attrs[name]);
+            let tint = self.ozma_cell_tint(model, row, col);
+            let selected = view.grid_at(model.scope).selected.contains(&row);
+            let background = if selected { tint.selected } else { tint.fill };
+            let attr = |name: &str| model.row_attr(row, name);
             let vertical = attr("vertical_alignment").as_str();
             let padding = attr("vertical_padding").as_f64().map_or(if view.compact { 1. } else { 3. }, |v| v.clamp(0., 64.) as f32);
             return base
@@ -830,10 +866,11 @@ impl Workbench {
                 .when(vertical == Some("top"), |d| d.items_start())
                 .when(vertical == Some("bottom"), |d| d.items_end())
                 .when_some(background, |el, color| el.bg(color))
-                .when_some(fg, |el, color| el.text_color(color))
+                .when_some(tint.hover.filter(|_| !selected), |el, color| el.group_hover("ozma-row", move |el| el.bg(color)))
+                .map(|el| tint.text(el))
                 .when(view.grid_at(model.scope).changed.contains(&(row, col)), |el| el.bg(p.selected).border_b_2().border_color(p.link))
                 .when(cell.dirty, |el| el.border_b_2().border_color(p.accent))
-                .when(highlight.is_some(), |el| el.relative().bg(p.selected))
+                .when(highlight.is_some(), |el| el.relative().bg(tint.selected.unwrap_or(p.selected)).group_hover("ozma-row", |el| el.bg(tint.selected.unwrap_or(p.selected))))
                 .child(self.ozma_widget(view, model, row, col, Some(w), false, window, cx))
                 .when(highlight == Some(true), |el| el.child(div().absolute().inset_0().border_2().border_color(p.focus).rounded(px(3.))))
                 .into_any_element();
@@ -861,7 +898,22 @@ impl Workbench {
                     cx.notify();
                 }
             }))
-            .child(div().min_w_0().when(lines == 1, |el| el.truncate()).when(lines > 1, |el| el.line_clamp(lines.min(14) as usize)).child(caption))
+            .group("ozma-heading")
+            .child(
+                div()
+                    .relative()
+                    .min_w_0()
+                    .when(lines == 1, |el| {
+                        el.truncate().child(div().absolute().inset_0().child(self.cut_off_text_hover(("ozma-heading", col), caption.clone().into(), HoverOptions::mouse())))
+                    })
+                    .when(lines > 1, |el| el.line_clamp(lines.min(14) as usize))
+                    .child(caption),
+            )
+            .when(!compact_cell(view, w) && view.grid_at(scope).order.is_none_or(|(i, _)| i != col), |el| {
+                // Shows that the heading sorts, without taking width from the caption.
+                let hint = self.icon("arrow-up", 16., 13., p.muted).absolute().top_0().bottom_0().my_auto().opacity(0.).group_hover("ozma-heading", |el| el.opacity(1.)).rounded(px(4.)).bg(p.selected);
+                el.child(if align == TextAlign::Right { hint.left(px(6.)) } else { hint.right(px(8.)) })
+            })
             .child(self.ozma_resize_column(view, scope, col, w, projection, cx))
             .when_some(view.grid_at(scope).order.filter(|(i, _)| *i == col), |el, (_, desc)| {
                 el.child(self.icon(if desc { "arrow-down" } else { "arrow-up" }, 14., 13., p.link))
@@ -885,15 +937,12 @@ impl Workbench {
             p.surface
         };
         let mut height = view.design.row_height(row.is_none(), view.compact);
+        let mut tint = Tint::default();
         if let Some(r) = row {
-            let attr = |key: &str| model.row_attrs[r].get(key).unwrap_or(&model.attrs[key]);
-            if !selected && !self.theme.kind.is_high_contrast() {
-                if let Some(color) = super::variant(attr("row_variant"))
-                    .0
-                    .or_else(|| attr("row_color").as_str().and_then(crate::workbench::editor_view::parse_css_color))
-                {
-                    bg = if view.design.native() { p.status_fill(color) } else { color };
-                }
+            let attr = |key: &str| model.row_attr(r, key);
+            tint = self.ozma_row_tint(model, r);
+            if let Some(fill) = if selected { tint.selected } else { tint.fill } {
+                bg = fill;
             }
             if let Some(h) = attr("row_height").as_f64() {
                 height = h.clamp(26., 640.) as f32;
@@ -904,9 +953,9 @@ impl Workbench {
         if let Some(measured) = index.and_then(|i| i.checked_sub(projection.first)).and_then(|i| projection.heights.get(i)) {
             height = height.max(f32::from(*measured));
         }
-        let hoverable = row.is_some() && !selected && !deleted && bg == p.surface;
+        let hoverable = row.is_some() && !selected && !deleted;
         // Keep sticky columns opaque even when the theme supplies a translucent hover.
-        let hover = bg.blend(p.hover);
+        let hover = tint.hover.unwrap_or_else(|| bg.blend(p.hover));
         let sticky_surface = || div().bg(bg).when(hoverable, |d| d.group_hover("ozma-row", |d| d.bg(hover)));
         let mut line = div()
             .when(!hoverable, |d| d.bg(bg))
@@ -917,7 +966,8 @@ impl Workbench {
             .w_full()
             .items_stretch()
             .border_b_1()
-            .border_color(p.border)
+            .border_color(if row.is_some() && !self.theme.kind.is_high_contrast() { crate::theme::color_mix(p.border, 0.6, bg) } else { p.border })
+            .map(|el| tint.text(el))
             .when(row.is_none(), |el| el.font_weight(FontWeight::SEMIBOLD).text_color(p.muted).text_size(px(12.)))
             .when(row.is_none() && !footer && view.design.native(), |el| el.text_color(p.text))
             .when(deleted, |el| {
@@ -1018,6 +1068,8 @@ impl Workbench {
         let line = line.min_h(px(height));
         let Some(row) = row else { return line.into_any_element() };
         let selector = model.ui_id(format!("ozma-table-row-{row}"));
+        // A selected row stays marked where its cells have colors of their own.
+        let line = line.when(selected, |el| el.child(div().absolute().left_0().top_0().bottom_0().w(px(3.)).bg(p.accent)));
         div()
             .id(("ozma-table-row", row))
             .group("ozma-row")

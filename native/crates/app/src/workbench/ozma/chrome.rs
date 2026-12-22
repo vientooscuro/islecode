@@ -406,7 +406,7 @@ impl Workbench {
         let p = self.ozma_palette();
         let content = div().flex().flex_col().flex_1().min_h_0().min_w_0().items_center().justify_center().gap(px(8.));
         if let Some(activity) = view.activity() {
-            return content.child(self.ozma_loading(activity, true)).into_any_element();
+            return self.ozma_skeleton(self.ozma_loading(activity, true)).into_any_element();
         }
         let offset = view.route.query.offset;
         content

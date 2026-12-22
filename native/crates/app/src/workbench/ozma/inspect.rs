@@ -2,7 +2,7 @@
 //! out of the widget tree and lay out only the part that is on screen.
 use super::{Layout, Model, View, Workbench};
 use crate::workbench::hover::{HoverContent, HoverOptions};
-use gpui::{AnyElement, ClickEvent, ClipboardItem, Context, FocusHandle, FontWeight, KeyDownEvent, Keystroke, ListAlignment, ListState, MouseButton, Role, ScrollHandle, Window, div, list, point, prelude::*, px};
+use gpui::{AnyElement, ClickEvent, ClipboardItem, Context, FocusHandle, FontWeight, KeyDownEvent, Keystroke, ListAlignment, ListState, MouseButton, Role, ScrollHandle, SharedString, Window, div, list, point, prelude::*, px};
 use std::ops::Range;
 
 const LINE_HEIGHT: f32 = 21.;
@@ -98,7 +98,7 @@ impl Workbench {
         // Never put the hover target over the range-selection gutter or a cell action.
         let overlay = !narrow && width.is_some_and(|w| {
             if native {
-                !always && !cell.editable && !super::widgets::enabled_link(model.attr(row, col, "link"))
+                !always && (model.floats_inspector(row, col) || !cell.editable && !super::widgets::enabled_link(model.attr(row, col, "link")))
             } else {
                 !always || w < 88.
             }
@@ -138,6 +138,11 @@ impl Workbench {
                 }
             }))
             .child(div().flex_1().min_w_0().child(widget))
+            .when(width.is_some_and(|w| super::table::may_clip(&cell.display, w, view.compact)), |el| {
+                let text = super::model::table_preview(&cell.display).into_owned();
+                let id = (SharedString::from("ozma-cell-text"), row * model.columns.len() + col);
+                el.child(div().absolute().inset_0().child(self.hover_target(id, HoverContent::Text(text), HoverOptions::mouse())))
+            })
             .child(button)
             .into_any_element()
     }

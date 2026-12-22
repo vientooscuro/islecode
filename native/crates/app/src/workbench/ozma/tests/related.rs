@@ -18,7 +18,7 @@ use gpui::{Entity, VisualTestContext};
 
 type Request = oneshot::Receiver<Result<Value, Value>>;
 
-fn project(id: i64, name: &str, related: Value) -> Value {
+pub(super) fn project(id: i64, name: &str, related: Value) -> Value {
     let mut page = model::records::tests::writable();
     page["result"]["attributes"] = json!({"type":"form","block_sizes":[12]});
     page["result"]["columnAttributes"][2] = if related.is_null() {
@@ -30,7 +30,7 @@ fn project(id: i64, name: &str, related: Value) -> Value {
     page
 }
 
-fn reply(wb: &Entity<Workbench>, cx: &mut VisualTestContext, data: Value) -> Outcome {
+pub(super) fn reply(wb: &Entity<Workbench>, cx: &mut VisualTestContext, data: Value) -> Outcome {
     let result = wb.update_in(cx, |wb, w, cx| wb.execute_command("_isle.ozma.userView", vec![data], w, cx));
     cx.run_until_parked();
     result
@@ -43,7 +43,7 @@ fn load(wb: &Entity<Workbench>, cx: &mut VisualTestContext, page: Value) -> Requ
     rx
 }
 
-fn open(wb: &Entity<Workbench>, cx: &mut VisualTestContext, page: Value) -> Request {
+pub(super) fn open(wb: &Entity<Workbench>, cx: &mut VisualTestContext, page: Value) -> Request {
     reply(wb, cx, json!({"session":"related","open":true,"schema":"crm","title":"Projects"}));
     load(wb, cx, page)
 }
@@ -886,7 +886,7 @@ fn userview_edge_back_closes_detail_when_the_writable_join_target_changed(cx: &m
     }
 }
 
-fn preview_theme(wb: &mut Workbench, theme: &str, cx: &mut gpui::Context<Workbench>) {
+pub(super) fn preview_theme(wb: &mut Workbench, theme: &str, cx: &mut gpui::Context<Workbench>) {
     if theme == "Default High Contrast" {
         let defaults = exthost::scan::scan_extension(&wb.app_root.join("extensions/theme-defaults"), true).unwrap();
         wb.color_themes.extend(crate::theme::color_themes(&[defaults]).unwrap());
