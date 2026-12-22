@@ -34,17 +34,7 @@ function route(request: Request) {
 		if (id === 404) return new Response('BlobNotFound', { status: 404 });
 		if (id === 502) return new Response('Bad gateway', { status: 502 });
 		if (id === 410) return new Response('Gone', { status: 410 });
-		if (id === 100) {
-			// 100 MB, the error at its end.
-			let sent = 0;
-			return new Response(new ReadableStream({
-				pull(stream) {
-					if (++sent <= 1000) return stream.enqueue(FILLER);
-					stream.enqueue('2026-01-02T03:04:06.0Z src/main.rs:2:1: error: at the very end\n');
-					stream.close();
-				},
-			}));
-		}
+		if (id === 100) return new Response('2026-01-02T03:04:06.0Z src/main.rs:2:1: error: at the very end\n');
 		return new Response('##[group]Run cargo test\ncargo test\n##[endgroup]\nerror[E0425]: cannot find value `x`\n --> src/main.rs:2:5\n##[error]Process completed with exit code 101.\n');
 	}
 	if (url.pathname === '/repos/example-org/widgets') return new Response('main\n');
@@ -85,7 +75,15 @@ if (response.status === 304) {
 } else if (!response.ok) {
 	process.stderr.write('gh: HTTP ' + response.status + '\\n', () => process.exit(1));
 } else {
-	for await (const chunk of response.body ?? []) if (!process.stdout.write(chunk)) await new Promise(resolve => process.stdout.once('drain', resolve));
+	// Generate the bulk of the log in the child so the reader's RSS excludes HTTP server buffers.
+	async function write(chunk) {
+		if (!process.stdout.write(chunk)) await new Promise(resolve => process.stdout.once('drain', resolve));
+	}
+	if (path.endsWith('/jobs/100/logs')) {
+		const filler = Buffer.from(${JSON.stringify(FILLER)});
+		for (let i = 0; i < 1000; i++) await write(filler);
+	}
+	for await (const chunk of response.body ?? []) await write(chunk);
 }
 `,
 	);
