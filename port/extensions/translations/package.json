@@ -13,15 +13,21 @@
 	],
 	"main": "./extension.js",
 	"activationEvents": [
-		"workspaceContains:l10n.yaml",
-		"workspaceContains:**/*.xcstrings",
-		"workspaceContains:**/*.lproj/*.strings",
-		"workspaceContains:**/res/values*/strings.xml",
-		"workspaceContains:**/lib/l10n/*.arb",
-		"workspaceContains:**/{locales,i18n,lang,messages,translations}/{en,en-US}.{json,yml}",
-		"workspaceContains:**/{locales,i18n,lang,messages,translations}/{en,en-US}/*.json",
-		"workspaceContains:**/config/locales/*.yml",
-		"workspaceContains:**/{po,locale,locales}/**/*.po"
+		"onLanguage:javascriptreact",
+		"onLanguage:typescriptreact",
+		"onLanguage:javascript",
+		"onLanguage:typescript",
+		"onLanguage:vue",
+		"onLanguage:svelte",
+		"onLanguage:dart",
+		"onLanguage:swift",
+		"onLanguage:objective-c",
+		"onLanguage:kotlin",
+		"onLanguage:java",
+		"onLanguage:ruby",
+		"onLanguage:python",
+		"onLanguage:strings",
+		"onLanguage:po"
 	],
 	"capabilities": {
 		"untrustedWorkspaces": {
