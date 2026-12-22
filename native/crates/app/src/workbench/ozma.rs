@@ -5,9 +5,8 @@ mod board;
 mod buttons;
 mod cache;
 mod chrome;
+mod colors;
 mod delimited;
-// The surfaces adopt the names one by one.
-#[allow(dead_code)]
 mod design;
 mod edit;
 mod export;
@@ -30,6 +29,7 @@ mod palette;
 mod pictures;
 mod preview;
 mod realtime;
+mod skeleton;
 mod special;
 mod table;
 mod tabs;
@@ -40,7 +40,8 @@ pub(super) use edit::source::Source;
 use links::Step;
 use navigation::Route;
 use pages::{PageQuery, PageRequest, Search};
-use palette::{Design, variant};
+use colors::Rule;
+use palette::Design;
 use table::Grid;
 pub(super) use tabs::{Draft, Drafts, TabId, Tabs};
 use transaction::Confirmation;
@@ -141,6 +142,7 @@ pub(super) struct View {
     pub(super) input: super::dialog_view::ShownInput,
     text_edit: Option<edit::input::TextEdit>,
     design: Design,
+    colors: Option<std::rc::Rc<colors::Theme>>,
     compact: bool,
     inspector: Option<inspect::Inspector>,
     filters: Option<arguments::Editor>,
@@ -167,6 +169,14 @@ pub(super) struct View {
     phase: Phase,
     reply: Option<Reply>,
     save_result: Option<oneshot::Sender<bool>>,
+    close_saved: bool,
+    // Expand to Tab for a record of this page. A closed record forgets it.
+    detail_in_page: bool,
+    // The form field with keyboard focus, across the commit of its inline editor.
+    field: Option<(usize, usize, usize)>,
+    field_focus: gpui::FocusHandle,
+    // A save was refused, so empty required fields say what they miss.
+    attempted: bool,
     search: Search,
     live: realtime::Live,
     status: String,
@@ -204,6 +214,7 @@ impl View {
             input: edit::input::new_input(cx),
             text_edit: None,
             design: Design::default(),
+            colors: None,
             compact: false,
             inspector: None,
             filters: None,
@@ -227,6 +238,11 @@ impl View {
             phase: Phase::Idle,
             reply: None,
             save_result: None,
+            close_saved: false,
+            detail_in_page: false,
+            field: None,
+            field_focus: cx.focus_handle().tab_stop(true),
+            attempted: false,
             search: Search::default(),
             live: Default::default(),
             status: String::new(),
@@ -335,6 +351,7 @@ impl View {
         self.status.clear();
         if self.models().any(Model::dirty) {
             if let Err(message) = self.validate_all() {
+                self.attempted = true;
                 if let Some(result) = self.save_result.take() {
                     let _ = result.send(false);
                 }
@@ -556,6 +573,13 @@ impl Workbench {
                 }
                 return Outcome::done();
             }
+            if let Some(theme) = data.get("colors") {
+                if let Some(view) = wb.ozma.get_mut(tab) {
+                    view.set_colors(std::rc::Rc::new(colors::Theme::parse(theme)));
+                    cx.notify();
+                }
+                return Outcome::done();
+            }
             if let Some(event) = data.get("realtime") {
                 wb.ozma_realtime_event(tab, event, window, cx);
                 return Outcome::done();
@@ -712,6 +736,7 @@ impl Workbench {
                 return;
             }
             view.uncertain = false;
+            view.attempted = false;
             model.discard();
             view.frames.clear();
             view.nested.discard();
@@ -720,7 +745,7 @@ impl Workbench {
             view.picker = None;
             view.filters = None;
             view.reset_input();
-            view.detail = None;
+            view.set_detail(0, None);
             // Cancelling an unsubmitted creation can reuse the same parent and
             // subscription as Back. A committed or uncertain write cannot.
             if view.route.metadata_only() && view.can_go_back() {

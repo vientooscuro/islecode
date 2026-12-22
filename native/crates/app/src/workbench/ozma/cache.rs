@@ -1,7 +1,7 @@
 //! Only an explicit Back can reuse a page. Navigation history keeps the cheap
 //! query and presentation state independently, so eviction always falls back to a read.
 mod cost;
-use super::{Grid, Model, Outcome, Phase, View, Workbench, nested::Nested, pages::PageMove};
+use super::{Grid, Model, Outcome, Phase, View, Workbench, navigation::Backdrop, nested::Nested, pages::PageMove};
 pub(super) use cost::{adjust, forbidden, member_bytes, parents_bytes, response_bytes};
 use gpui::{Context, Task};
 use serde_json::Value;
@@ -31,7 +31,12 @@ struct Snapshot {
 pub(super) struct Cache {
     serial: u64,
     pages: VecDeque<Box<Snapshot>>,
+    // The rows drawn behind a window. They live next to the pages so that everything which
+    // takes back the right to a page takes them along.
+    backdrop: Option<Backdrop>,
     pub generation: u64,
+    // Advances with every revocation. Captions and pictures of other pages belong to one value.
+    pub rights: u64,
     context_generation: u64,
     pub stale: bool,
     pub(super) discard_reply: bool,
@@ -55,8 +60,24 @@ impl Cache {
         self.tokens().cloned().collect()
     }
 
+    // Access, account or schema may have changed, or nobody can tell anymore.
     pub fn clear(&mut self) {
+        self.rights += 1;
         self.pages.clear();
+        self.backdrop = None;
+    }
+
+    // A write makes the pages old. It hides no rows from the user who saw them.
+    fn outdate(&mut self) {
+        self.pages.clear();
+    }
+
+    pub fn backdrop(&self) -> Option<&Backdrop> {
+        self.backdrop.as_ref()
+    }
+
+    pub fn set_backdrop(&mut self, backdrop: Option<Backdrop>) {
+        self.backdrop = backdrop;
     }
 
     pub fn remove(&mut self, key: Option<u64>) {
@@ -66,17 +87,17 @@ impl Cache {
     }
 
     pub fn live_event(&mut self, event: &Value) {
-        if self.pages.is_empty() {
+        if self.pages.is_empty() && self.backdrop.is_none() {
             return;
         }
         if event["online"] == false {
-            self.pages.clear();
+            self.clear();
             return;
         }
         let mut changed = BTreeSet::new();
         for page in event["pages"].as_array().into_iter().flatten().take(4096) {
             if page["kind"] == "schema" {
-                self.pages.clear();
+                self.clear();
                 return;
             }
             if let Some(token) = page["token"].as_str() {
@@ -143,10 +164,11 @@ impl View {
         }
         self.drop_filters();
         if reason != "write" {
+            self.cache.clear();
             self.forget_authors();
             self.copied_refs = None;
         }
-        self.cache.clear();
+        self.cache.outdate();
         self.cache.stale |= self.model.is_some();
         if let Some(parent) = &mut self.parent {
             parent.invalidate(event, cx);

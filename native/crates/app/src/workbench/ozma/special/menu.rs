@@ -2,7 +2,8 @@
 //! two-column format groups rows under the first appearance of each category name.
 pub(super) mod page;
 
-use super::{Model, View, Workbench, variant};
+use super::{Model, View, Workbench};
+use super::super::design::Typeset;
 use crate::theme::color_mix;
 use gpui::{AnyElement, Context, Div, FontWeight, Role, div, prelude::*, px, relative, rgb};
 use serde_json::Value;
@@ -291,7 +292,7 @@ impl Workbench {
                     section.child(self.ozma_menu_group(items, depth + 1, style, serial, cx)).into_any_element()
                 }
                 Item::Link { raw, badge } => {
-                    let muted = self.color("descriptionForeground");
+                    let muted = p.muted;
                     let target = (*raw).clone();
                     let mut button = div()
                         .id(("ozma-menu-link", id))
@@ -310,8 +311,8 @@ impl Workbench {
                         .when(style.enabled && raw["disabled"] != true && raw["soft_disabled"] != true, |el| {
                             let link = el.tab_index(0)
                                 .cursor_pointer()
-                                .hover(|el| el.bg(self.color("list.hoverBackground")))
-                                .focus(|el| el.bg(self.color("list.inactiveSelectionBackground")));
+                                .hover(|el| el.bg(p.hover))
+                                .focus(|el| el.bg(p.selected));
                             self.ozma_link_control(link, scope, None, move |_| Some(target.clone()), cx)
                         });
                     button = if let Some(emoji) = entry.icon.filter(|v| !v.is_ascii()) {
@@ -322,20 +323,20 @@ impl Workbench {
                     };
                     button = button.child(div().flex_1().min_w_0().child(entry.name.to_owned()));
                     if let Some(badge) = badge {
-                        let (bg, fg) = variant(&badge["variant"]);
+                        let danger = Value::from("danger");
+                        let chip = self.ozma_chip(badge.get("variant").filter(|v| v.is_string() || v.is_object()).unwrap_or(&danger), None);
                         let label = badge["value"].as_str().map(str::to_owned).unwrap_or_else(|| badge["value"].to_string());
                         button = button.child(
                             div()
                                 .flex_none()
                                 .min_w(px(19.))
                                 .text_center()
-                                .rounded(px(6.))
-                                .px(px(5.))
+                                .rounded(px(super::super::design::FIELD_RADIUS))
+                                .px(px(6.))
                                 .py(px(2.))
-                                .text_size(px(11.))
-                                .line_height(px(14.))
-                                .bg(bg.unwrap_or(rgb(0xdc3545)))
-                                .text_color(fg.unwrap_or(rgb(0xffffff)))
+                                .type_size(super::super::design::CAPTION)
+                                .when_some(chip.fill, |el, color| el.bg(color))
+                                .map(|el| chip.text(el))
                                 .child(label),
                         );
                     }

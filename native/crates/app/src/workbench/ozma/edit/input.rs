@@ -1,12 +1,13 @@
 //! The search box and active field share the workbench IME, clipboard, selection and undo stack.
 //! An uncommitted editor remains a working copy, including when the field fails validation.
+use super::super::design::{CONTROL, EDGE, FieldLook, PANEL_RADIUS, SMALL, TIGHT};
 use super::{FieldEdit, Layout, View, Workbench};
 use crate::{
     input_box::InputBox,
     workbench::{
         dialog_view::ShownInput,
         input_box_view::{InputId, InputLook, InputView},
-        ozma::{design::{self, FieldLook as _}, model},
+        ozma::model,
     },
 };
 use gpui::{AnyElement, ClickEvent, Context, Keystroke, Role, Window, div, prelude::*, px};
@@ -43,6 +44,20 @@ impl View {
         self.text_edit
             .as_ref()
             .is_some_and(|edit| edit.inline && edit.target.scope == scope && edit.target.row == Some(row) && edit.target.col == col)
+    }
+
+    /// The field is being typed into where the form draws it.
+    pub(in crate::workbench::ozma) fn edits_field(&self, scope: usize, row: usize, col: usize) -> bool {
+        self.draws_as_form(scope) && (self.editing(scope, row, col) || self.note_at(scope, row, col).is_some())
+    }
+
+    pub(in crate::workbench::ozma) fn draws_as_form(&self, scope: usize) -> bool {
+        self.design.native() && (self.detail_at(scope).is_some() || self.layout_at(scope) == Layout::Form)
+    }
+
+    pub(in crate::workbench::ozma) fn edits_in_place(&self) -> bool {
+        self.text_edit.as_ref().and_then(|e| Some((e.target.scope, e.target.row?, e.target.col)))
+            .is_some_and(|(scope, row, col)| self.edits_field(scope, row, col))
     }
 
     pub(in crate::workbench::ozma) fn expanded_note(&self) -> bool {
@@ -168,7 +183,8 @@ impl View {
             code.update(&original, theme);
         }
         let nullable = cell.nullable && row.is_some();
-        let inline = row.is_some() && !multiline && (self.detail_at(target.scope).is_some() || matches!(self.layout_at(target.scope), Layout::Table | Layout::Form));
+        let in_form = self.draws_as_form(target.scope) && note.is_none();
+        let inline = row.is_some() && (!multiline || in_form) && (self.detail_at(target.scope).is_some() || matches!(self.layout_at(target.scope), Layout::Table | Layout::Form));
         self.input.view = InputView::default();
         self.input.input = input;
         if !multiline {
@@ -320,7 +336,40 @@ impl Workbench {
             view.status.clear();
             view.reset_input();
         }
-        window.focus(view.range_focus().unwrap_or(&self.editor_focus), cx);
+        if let Some(range) = view.range_focus() {
+            window.focus(range, cx);
+        } else {
+            self.ozma_focus_field(window, cx);
+        }
+        cx.notify();
+    }
+
+    // Keyboard focus returns to the field that opened an editor or a popup, so Tab goes on from it.
+    pub(in crate::workbench::ozma) fn ozma_focus_field(&self, window: &mut Window, cx: &mut Context<Self>) {
+        let field = self.ozma.as_ref().filter(|view| view.field.is_some_and(|(scope, row, col)| {
+            view.draws_as_form(scope) && view.model_at(scope).is_some_and(|m| row < m.rows.len() && view.writable_form_field(m, row, col, false))
+        }));
+        window.focus(field.map_or(&self.editor_focus, |view| &view.field_focus), cx);
+    }
+
+    fn ozma_tab_field(&mut self, back: bool, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(view) = self.ozma.as_mut() else { return };
+        let Some(field) = view.field else { return };
+        if !view.apply_input(false, cx) {
+            window.focus(&view.input.focus, cx);
+            cx.notify();
+            return;
+        }
+        let (scope, row, _) = field;
+        if let Some(col) = view.next_field(field, back) {
+            view.field = Some((scope, row, col));
+            let typed = view.model_at(scope).is_some_and(|m| matches!(m.rows[row][col].kind["type"].as_str(), Some("string" | "int" | "decimal" | "uuid")));
+            if typed {
+                self.ozma_edit_at(scope, row, col, window, cx);
+                return;
+            }
+        }
+        self.ozma_focus_field(window, cx);
         cx.notify();
     }
 
@@ -369,7 +418,7 @@ impl Workbench {
         }
         if key.key == "escape"
             && key.modifiers == gpui::Modifiers::none()
-            && let Some(view) = self.ozma.as_mut().filter(|v| !v.modals.is_empty() && v.idle()
+            && let Some(view) = self.ozma.as_mut().filter(|v| v.windowed() && v.idle()
                 && !v.input.focus.is_focused(window) && v.input.view.marked.is_none() && v.live.inflight.is_none())
         {
             if view.dismiss_modal_control() {
@@ -426,6 +475,10 @@ impl Workbench {
             return false;
         };
         match key.key.as_str() {
+            "tab" if view.edits_in_place() && !view.inline_note() && !key.modifiers.alt && !key.modifiers.control && !key.modifiers.platform => {
+                window.prevent_default();
+                self.ozma_tab_field(key.modifiers.shift, window, cx);
+            }
             "escape" if view.expanded_note() => self.ozma_toggle_note_size(window, cx),
             "escape" if view.text_edit.is_some() => self.ozma_finish_input(None, window, cx),
             "escape" if !view.input.input.value.is_empty() => {
@@ -486,9 +539,8 @@ impl Workbench {
             .min_w_0()
             .max_w(px(475.))
             .field_look(&p)
-            .h(px(design::CONTROL))
-            .gap(px(design::SMALL))
-            .border_color(self.field_border(false, None, p.control))
+            .h(px(CONTROL))
+            .gap(px(SMALL))
             .text_color(if draft.is_empty() { p.muted } else { p.text })
             .child(self.icon("search", 16., 14., p.muted))
             .child(div().min_w_0().truncate().child(if draft.is_empty() {
@@ -543,6 +595,7 @@ impl Workbench {
             },
             focused,
         };
+        let inline = view.design.native() && edit.is_some_and(|e| e.inline);
         let multiline = edit.is_some_and(|e| e.multiline);
         let rich = edit.and_then(|e| e.note.as_ref()).and_then(|note| note.styles(&p));
         let colors = edit.filter(|_| rich.is_none()).and_then(|e| e.source.as_ref()).map(|s| s.colors.clone());
@@ -551,7 +604,7 @@ impl Workbench {
         } else if rich.is_some() || !view.design.native() || !self.islands_design() || self.theme.kind.is_high_contrast() {
             (p.surface, Some(p.text))
         } else {
-            (p.input, None)
+            (if focused { p.input_focused } else { p.input }, None)
         };
         div()
             .id(id)
@@ -566,18 +619,26 @@ impl Workbench {
             } else if edit.is_some_and(|e| e.note.is_some()) {
                 view.note_height(window)
             } else if multiline {
-                142.
-            } else if edit.is_none() {
-                design::CONTROL
+                // An inline editor covers its preview exactly. A JSON value opens up.
+                edit.filter(|e| e.inline).and_then(|e| view.model_at(e.target.scope)?.text_area_height(e.target.row?, e.target.col)).unwrap_or(142.)
+            } else if inline || edit.is_none() {
+                CONTROL
             } else {
                 32.
             }))
             .when(view.form_note_height().is_some(), |d| d.h_full())
-            .gap(px(design::SMALL))
+            .gap(px(SMALL))
             .field_look(&p)
             .py(px(3.))
+            .when(edit.is_some() && !inline, |d| d.rounded(px(PANEL_RADIUS)))
             .when(edit.is_some(), |d| d.bg(background))
-            .border_color(self.field_border(focused, None, p.control))
+            .border_color(if view.edits_in_place() && !view.status.is_empty() {
+                p.error_line
+            } else if focused {
+                p.focus_line
+            } else {
+                p.field_line
+            })
             .when(colors.is_some(), |d| d.font_family("Menlo").text_size(px(13.)))
             .when(rich.is_some(), |d| d.text_size(px(14.)))
             .child(self.styled_input_text(view.input_id(), look, colors, rich, foreground, cx))
@@ -587,7 +648,7 @@ impl Workbench {
             .into_any_element()
     }
 
-    pub(in crate::workbench::ozma) fn ozma_input(&self, view: &View, window: &Window, cx: &mut Context<Self>) -> AnyElement {
+    pub(in crate::workbench::ozma) fn ozma_input(&self, view: &View, window: &Window, cx: &mut Context<Self>) -> Option<AnyElement> {
         let edit = view.text_edit.as_ref();
         let label = edit
             .and_then(|e| {
@@ -599,7 +660,7 @@ impl Workbench {
                     .or_else(|| m.column_info[e.target.col]["name"].as_str())
             })
             .unwrap_or("Field");
-        let Some(edit) = edit else { return self.ozma_input_field(view, window, cx) };
+        let Some(edit) = edit else { return Some(self.ozma_input_field(view, window, cx)) };
         let hint = if edit.multiline {
             if cfg!(target_os = "macos") { "⌘↵" } else { "Ctrl+Enter" }
         } else {
@@ -627,7 +688,14 @@ impl Workbench {
                 })
             })
             .unwrap_or_default();
-        let mut bar = div().flex().items_center().gap(px(6.)).child(div().flex_1().truncate().child(format!("{label} · {kind}")));
+        // Enter, Escape and a click elsewhere finish a line of text. A bar would only push the page down.
+        let place = view.design.native() && !edit.expanded && (edit.inline || view.inline_note());
+        if place && !edit.multiline {
+            return None;
+        }
+        let p = self.ozma_palette();
+        let caption = div().flex_1().truncate().when(place, |d| d.pr(px(SMALL)).text_color(p.muted)).child(format!("{label} · {kind}"));
+        let mut bar = div().flex().items_center().gap(px(6.)).child(caption);
         if edit.note.is_some() {
             let (icon, caption) = if edit.expanded {
                 ("screen-normal", "Restore Editor")
@@ -645,14 +713,18 @@ impl Workbench {
         bar = bar
             .child(self.ozma_button("ozma-cancel", "Cancel", false, cx, |wb, w, cx| wb.ozma_finish_input(None, w, cx)))
             .child(self.ozma_button("ozma-apply", format!("Apply  {hint}"), true, cx, |wb, w, cx| wb.ozma_finish_input(Some(false), w, cx)));
-        div()
+        let editor = div()
             .id("ozma-editor")
             .flex()
             .flex_col()
             .flex_none()
             .role(Role::Group)
             .gap(px(6.))
-            .pb(px(6.))
+            .when(!place, |d| d.pb(px(6.)))
+            // Over the page, so the text being edited stays where it was.
+            .when(place, |d| {
+                d.absolute().bottom(px(EDGE)).right(px(EDGE)).occlude().pl(px(EDGE)).pr(px(TIGHT)).py(px(TIGHT)).card_look(&p).shadow_lg()
+            })
             .child(bar)
             .when(!edit.inline && !view.inline_note(), |d| {
                 if let Some(note) = &edit.note {
@@ -661,7 +733,8 @@ impl Workbench {
                     d.child(self.ozma_input_field(view, window, cx))
                 }
             })
-            .into_any_element()
+            .into_any_element();
+        Some(editor)
     }
 }
 

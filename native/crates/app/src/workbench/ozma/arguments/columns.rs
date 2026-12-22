@@ -149,7 +149,7 @@ fn column_kind(info: &Value) -> Option<(Value, &'static [Op])> {
 }
 
 impl Argument {
-    pub(super) fn for_column(info: &Value, attrs: &Value, page: &Value, filters: &[Filter]) -> Option<Self> {
+    pub(super) fn for_column(info: &Value, attrs: &Value, page: &Value, filters: &[Filter], locale: &Option<Box<str>>) -> Option<Self> {
         let name = info["name"].as_str().filter(|name| !name.is_empty())?;
         if !model::table_column_visible(attrs, page) || info["access"]["select"] == false || info["mainField"]["field"]["access"]["select"] == false {
             return None;
@@ -173,6 +173,7 @@ impl Argument {
             value: column.applied.as_ref().map(|f| f.value.clone()).filter(|v| !v.is_null()),
             names: Default::default(),
             display: String::new(),
+            locale: locale.clone(),
             column: Some(Box::new(column)),
         })
     }

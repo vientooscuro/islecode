@@ -505,7 +505,8 @@ impl Model {
         for row in self.original_rows..self.rows.len() {
             for (col, cell) in self.rows[row].iter().enumerate() {
                 if cell.required && self.value(row, col).is_null() {
-                    return Err(format!("Row {}: {} is required.", row + 1, self.columns[col]));
+                    let name = &self.columns[col];
+                    return Err(if self.rows.len() == 1 { format!("{name} is required.") } else { format!("Row {}: {name} is required.", row + 1) });
                 }
             }
         }

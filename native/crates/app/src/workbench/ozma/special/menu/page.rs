@@ -6,7 +6,6 @@ use crate::workbench::ozma::{
     chrome::label,
     design::{self, FieldLook as _, States as _, Typeset as _},
     model::Model,
-    variant,
 };
 use gpui::{AnyElement, Context, Div, Keystroke, Role, ScrollAnchor, ScrollHandle, Window, div, prelude::*, px, rgb};
 use std::cell::{Cell, RefCell};
@@ -325,7 +324,7 @@ impl Workbench {
             );
         if let Some(badge) = badge {
             let high_contrast = self.theme.kind.is_high_contrast();
-            let (bg, fg) = variant(&badge["variant"]);
+            let tint = self.ozma_variant(&badge["variant"]);
             let text = badge["value"].as_str().map(str::to_owned).unwrap_or_else(|| badge["value"].to_string());
             link = link.child(
                 div()
@@ -339,7 +338,7 @@ impl Workbench {
                         if high_contrast {
                             d.border_1().border_color(p.control)
                         } else {
-                            d.bg(bg.unwrap_or(rgb(0xdc3545))).text_color(fg.unwrap_or(rgb(0xffffff)))
+                            d.bg(tint.fill.unwrap_or(rgb(0xdc3545))).text_color(tint.ink.unwrap_or(rgb(0xffffff)))
                         }
                     })
                     .child(text),

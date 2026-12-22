@@ -340,6 +340,12 @@ impl View {
             grid.detail_scroll.set_offset(Default::default());
             *detail = row;
         }
+        if scope == 0 {
+            if row.is_none() {
+                self.detail_in_page = false;
+            }
+            self.picture_page();
+        }
         self.remeasure_ancestors(scope);
     }
 
@@ -703,6 +709,7 @@ impl View {
     }
 
     pub(super) fn require_reload(&mut self, scope: usize, message: String, cx: &mut Context<Workbench>) {
+        self.cache.clear();
         self.drop_filters();
         self.finish_page(scope, Some(PageMove::Reload));
         // A hidden overlay must not keep the old field as a copy target or

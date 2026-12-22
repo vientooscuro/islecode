@@ -305,7 +305,7 @@ fn dates_clear_distinct_defaults_and_escape_discards_only_filter_input(cx: &mut 
     assert_eq!(sent(&mut reset)["args"], json!({"time":"2026-06-20T13:00:00.000Z","state":"a","ids":[]}));
     let mut back = reply(&wb, cx, json!({"view":view}));
     cx.simulate_keystrokes("escape");
-    click(cx, "ozma-back");
+    leave(cx);
     assert_eq!(
         sent(&mut back)["args"],
         json!({"date":null,"time":"2026-06-20T13:00:00.000Z","state":"a","ids":[]})
@@ -600,7 +600,7 @@ fn automatic_typing_has_one_back_step_and_omits_unchanged_queries(cx: &mut gpui:
     advance(cx, 500);
     assert!(pending.try_recv().unwrap().is_none());
     cx.simulate_keystrokes("escape");
-    click(cx, "ozma-back");
+    leave(cx);
     assert_eq!(sent(&mut pending)["args"], json!({"q":"initial"}));
 }
 
@@ -962,7 +962,7 @@ fn input_auto_apply_ignores_a_redirect_superseded_before_or_during_its_load(cx: 
         assert_eq!(sent(&mut current)["target"]["name"], "report");
         cx.simulate_keystrokes("right");
         let mut back = reply(&wb, cx, json!({"view":view}));
-        click(cx, "ozma-back");
+        leave(cx);
         assert_eq!(sent(&mut back)["args"], json!({}));
     }
 }

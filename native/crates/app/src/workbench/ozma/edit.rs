@@ -350,13 +350,18 @@ impl Workbench {
         let Some(model) = view.model_at(scope).filter(|_| view.can_edit_at(scope)) else {
             return;
         };
-        let Some(cell) = model.field_cell(row, col).filter(|cell| cell.editable) else { return };
+        if model.field_cell(row, col).is_none_or(|cell| !cell.editable) {
+            return;
+        }
         if row.is_none() && view.layout_at(scope) == Layout::MultiSelect && !super::special::can_add_reference(model, col) {
             return;
         }
         if row.is_some_and(|r| model.deleted(r) || model.control(r, col) == "iframe") {
             return;
         }
+        view.field = row.map(|row| (scope, row, col));
+        let Some(model) = view.model_at(scope) else { return };
+        let Some(cell) = model.field_cell(row, col) else { return };
         let target = FieldEdit {
             scope,
             ticket: view.ticket(),
@@ -365,7 +370,8 @@ impl Workbench {
         };
         let form = view.layout_at(scope) == Layout::Form || view.detail_at(scope).is_some();
         match cell.kind["type"].as_str() {
-            Some("bool") if !form && !cell.nullable && row.is_some() => {
+            // A form's checkbox toggles as well. Its Clear button brings the empty value back.
+            Some("bool") if row.is_some() && if form { view.design.native() } else { !cell.nullable } => {
                 let next = model.value(row.unwrap(), col) != true;
                 self.ozma_apply(&target, next.into(), None, cx);
             }

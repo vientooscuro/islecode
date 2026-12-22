@@ -522,6 +522,11 @@ impl View {
             }
         }
         self.model = Some(model);
+        if self.detail_window() {
+            // The rows behind the record may have changed with it.
+            self.cache.set_backdrop(None);
+            self.picture_page();
+        }
         self.sync_argument_reset();
         self.watch_scroll(0, cx);
         if restricted {

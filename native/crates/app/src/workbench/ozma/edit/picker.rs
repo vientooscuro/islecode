@@ -1,8 +1,8 @@
 //! CRM field options retain typed values and selected labels across server-side searches.
+use super::super::design::{FIELD_RADIUS, PANEL_RADIUS, SMALL, TIGHT};
 use super::super::{
     Phase,
     model::{display, mapping},
-    variant,
 };
 use super::{Control, View, Workbench};
 use crate::{commands::Outcome, input_box::InputBox};
@@ -385,10 +385,12 @@ impl Workbench {
             return;
         };
         let Some(picker) = view.picker.take() else { return };
-        if selected && (view.input.focus.is_focused(window) || view.focus.contains_focused(window, cx)) {
-            window.focus(&self.editor_focus, cx);
-        }
+        let focused = selected && (view.input.focus.is_focused(window) || view.focus.contains_focused(window, cx));
         view.reset_input();
+        if focused {
+            self.ozma_focus_field(window, cx);
+        }
+        let Some(view) = self.ozma.as_mut() else { return };
         cx.notify();
         if picker.target.ticket() != view.ticket() || !self.workspace_trust.is_trusted() {
             return;
@@ -458,7 +460,7 @@ impl Workbench {
         let fill = match &picker.target {
             Control::Field(edit) => view.model_at(edit.scope).and_then(|m| m.mapped(edit.col, "option_variant", &choice.value)),
             Control::Argument { scope, index, .. } => view.arguments_at(*scope).and_then(|a| mapping(&a.fields[*index].info, "option_variant", &choice.value)),
-        }.and_then(|v| variant(v).0);
+        }.and_then(|v| self.ozma_chip(v, None).edge);
         let mut row = div()
             .id(("ozma-option", i))
             .debug_selector(move || format!("ozma-option-{i}"))
@@ -467,10 +469,10 @@ impl Workbench {
             .flex()
             .items_center()
             .w_full()
-            .h(px(33.))
-            .gap(px(8.))
-            .px(px(9.))
-            .rounded(px(6.))
+            .h(px(32.))
+            .gap(px(SMALL))
+            .px(px(SMALL))
+            .rounded(px(FIELD_RADIUS))
             .cursor_pointer()
             .when(picker.active == Some(pos), |d| d.bg(p.selected))
             .hover(|d| d.bg(p.hover))
@@ -520,19 +522,19 @@ impl Workbench {
             .w(px((f32::from(window.viewport_size().width) - 40.).clamp(220., 330.)))
             .flex()
             .flex_col()
-            .gap(px(5.))
+            .gap(px(TIGHT))
             .bg(p.surface)
             .text_color(p.text)
             .text_size(px(14.))
             .shadow_lg()
             .border_1()
-            .border_color(p.control)
-            .rounded(px(10.))
-            .p(px(7.))
+            .border_color(p.border)
+            .rounded(px(PANEL_RADIUS))
+            .p(px(SMALL))
             .child(div().flex().h(px(32.)).child(self.ozma_input_field(view, window, cx)));
         if loading || count == 0 || picker.error.is_some() {
             let label = picker.error.as_deref().unwrap_or(if loading { "Loading options…" } else { "No matching options" });
-            popup = popup.child(div().px(px(9.)).py(px(6.)).text_color(p.muted).child(label.to_owned()));
+            popup = popup.child(div().px(px(SMALL)).py(px(TIGHT)).text_color(p.muted).child(label.to_owned()));
         } else {
             let height = (count as f32 * 33.).min((f32::from(window.viewport_size().height) - 190.).clamp(66., 264.));
             popup = popup.child(
@@ -556,8 +558,8 @@ impl Workbench {
                     .justify_end()
                     .border_t_1()
                     .border_color(p.border)
-                    .pt(px(5.))
-                    .gap(px(4.));
+                    .pt(px(TIGHT))
+                    .gap(px(TIGHT));
                 if !picker.multiple && matches!(picker.record_id(&view.input.input.value), Ok(Some(_))) {
                     footer = footer.child(self.ozma_button("ozma-option-id", "Select by ID", true, cx, |wb, w, cx| wb.ozma_accept_option(w, cx)));
                 } else if search || picker.more {

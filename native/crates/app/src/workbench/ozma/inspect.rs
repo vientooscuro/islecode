@@ -2,7 +2,7 @@
 //! out of the widget tree and lay out only the part that is on screen.
 use super::{Layout, Model, View, Workbench};
 use crate::workbench::hover::{HoverContent, HoverOptions};
-use gpui::{AnyElement, ClickEvent, ClipboardItem, Context, FocusHandle, FontWeight, KeyDownEvent, Keystroke, ListAlignment, ListState, MouseButton, Role, ScrollHandle, Window, div, list, point, prelude::*, px};
+use gpui::{AnyElement, ClickEvent, ClipboardItem, Context, FocusHandle, FontWeight, KeyDownEvent, Keystroke, ListAlignment, ListState, MouseButton, Role, ScrollHandle, SharedString, Window, div, list, point, prelude::*, px};
 use std::ops::Range;
 
 const LINE_HEIGHT: f32 = 21.;
@@ -76,17 +76,11 @@ impl Workbench {
         let native = view.design.native();
         let form = width.is_none();
         if disabled || !view.idle_except_inspector() || !view.allows_actions_at(scope) || !form && model.table_disabled(row, col) || !model.inspectable(row, col) {
-            // Keep the value column stable when an empty field gains text or the editor takes focus.
-            if native && form && !model.is_new(row) && cell.media.is_none()
-                && !matches!(model.control(row, col), "user_view" | "iframe" | "buttons" | "static_image" | "static_text")
-            {
-                return div().min_w_0().pr(px(BUTTON + GAP)).child(widget).into_any_element();
-            }
             return widget;
         }
         let p = self.ozma_palette();
         let long = cell.rich.is_some() || cell.kind["type"] == "array" || cell.display.len() > 48;
-        let always = self.theme.kind.is_high_contrast() || long;
+        let always = self.theme.kind.is_high_contrast() && form || long;
         // Preserve four digits and a 5px selection gutter by taking up to 4px from the compact action.
         let compact = width.filter(|&w| super::table::compact_cell(view, w));
         let narrow = compact.is_some();
@@ -98,12 +92,29 @@ impl Workbench {
         // Never put the hover target over the range-selection gutter or a cell action.
         let overlay = !narrow && width.is_some_and(|w| {
             if native {
-                !always && !cell.editable && !super::widgets::enabled_link(model.attr(row, col, "link"))
+                !always && (model.floats_inspector(row, col) || !cell.editable && !super::widgets::enabled_link(model.attr(row, col, "link")))
             } else {
                 !always || w < 88.
             }
         });
         let inset = px(if native { -2. } else { -10. });
+        // A form field keeps its full width. The button floats over the end of the value, before the field's own icons.
+        let float = (native && form).then(|| {
+            let kind = &cell.kind["type"];
+            let choice = matches!(kind.as_str(), Some("reference" | "enum" | "bool"));
+            let own = if !view.writable_form_field(model, row, col, disabled) {
+                1
+            } else {
+                usize::from(choice) + usize::from(choice && cell.nullable && !model.value(row, col).is_null())
+                    + usize::from(matches!(kind.as_str(), Some("date" | "datetime" | "localdatetime" | "array")))
+                    + usize::from(model.attr(row, col, "select_view").is_object())
+                    + usize::from(super::widgets::enabled_link(model.attr(row, col, "link")))
+            };
+            // Below the toolbar of a note.
+            let note = matches!(model.attr(row, col, "text_type").as_str(), Some("markdown" | "wysiwyg")) && own == 0;
+            (px(if note { 40. } else { 4. }), px(4. + 24. * own as f32))
+        });
+        let always = always && float.is_none();
         let button = self.ozma_icon_button(model.ui_id(format!("ozma-inspect-{row}-{col}")), "screen-full", "Show Full Value", cx,
             move |wb, window, cx| {
                 wb.ozma_show_value(scope, row, col, window, cx);
@@ -116,8 +127,10 @@ impl Workbench {
                     .when(right_aligned, |el| el.left(inset))
                     .when(!right_aligned, |el| el.right(inset))
             })
+            .when_some(float, |el, (top, right)| el.absolute().top(top).right(right).bg(p.header))
             .aria_description(format!("{} · Alt+Enter", model.field_caption(Some(row), col)))
-            .when(!always, |button| button.opacity(0.).group_hover("ozma-field", |el| el.opacity(1.)))
+            // A cell shows its full text on hover, so a table needs no button in every row.
+            .when(!always || !form && native, |button| button.opacity(0.).group_hover("ozma-field", |el| el.opacity(1.)))
             .focus_visible(move |el| el.opacity(1.).border_1().border_color(p.focus))
             .child(self.hover_target("ozma-inspect-tip", HoverContent::Text("Show Full Value (Alt+Enter)".into()), HoverOptions::mouse()));
         div()
@@ -138,6 +151,11 @@ impl Workbench {
                 }
             }))
             .child(div().flex_1().min_w_0().child(widget))
+            .when(width.is_some_and(|w| super::table::may_clip(&cell.display, w, view.compact)), |el| {
+                let text = super::model::table_preview(&cell.display).into_owned();
+                let id = (SharedString::from("ozma-cell-text"), row * model.columns.len() + col);
+                el.child(div().absolute().inset_0().child(self.hover_target(id, HoverContent::Text(text), HoverOptions::mouse())))
+            })
             .child(button)
             .into_any_element()
     }

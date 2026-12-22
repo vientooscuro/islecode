@@ -39,6 +39,11 @@ async function open({ vscode, worker, actions, item, text, args, connection, can
 	const session = randomUUID(), routingKey = randomUUID();
 	const command = '_isle.ozma.userView';
 	const invoke = payload => vscode.commands.executeCommand(command, { ...payload, session });
+	// 1 and 4 are the light kinds of vscode.ColorThemeKind.
+	const scheme = () => {
+		const kind = vscode.window?.activeColorTheme?.kind;
+		return kind === undefined ? {} : { dark: kind !== 1 && kind !== 4 };
+	};
 	const title = item.schema + '.' + item.name + ' · ' + connection + (text ? ' · Draft' : '');
 	let disposed = false, subscribed = false, finish, exportJob, sourceJob, lookup;
 	const closed = new Promise(resolve => { finish = resolve; });
@@ -88,7 +93,7 @@ async function open({ vscode, worker, actions, item, text, args, connection, can
 			job.destination = await files.choose(vscode, operation);
 			if (!job.destination) return { exported: false };
 			if (!await canSave(job)) return { exported: false, error: 'The view changed. Export again.' };
-			worker.postMessage({ type: 'userView', session, exportId: job.id, item, text, args: parameters, language: vscode.env.language, operation });
+			worker.postMessage({ type: 'userView', session, exportId: job.id, item, text, args: parameters, language: vscode.env.language, ...scheme(), operation });
 		} catch {
 			return { exported: false, error: 'Choose a local file with the requested extension.' };
 		}
@@ -169,7 +174,7 @@ async function open({ vscode, worker, actions, item, text, args, connection, can
 				continue;
 			}
 			if (operation.type !== 'openTab') {
-				worker.postMessage({ type: 'userView', session, item, text, args: parameters, language: vscode.env.language, operation });
+				worker.postMessage({ type: 'userView', session, item, text, args: parameters, language: vscode.env.language, ...scheme(), operation });
 				return;
 			}
 			// Start a named view through the catalog's normal registration path. The
@@ -206,6 +211,10 @@ async function open({ vscode, worker, actions, item, text, args, connection, can
 				// Never dispatch a value returned by the event handler.
 				if (!subscribed || (canDispatch && !await canDispatch()) || disposed || !vscode.workspace.isTrusted) return;
 				await invoke({ realtime: data.realtime }).then(undefined, () => {});
+				return;
+			}
+			if (data.colors) {
+				await invoke({ colors: data.colors }).then(undefined, () => {});
 				return;
 			}
 			if (data.labelId) {

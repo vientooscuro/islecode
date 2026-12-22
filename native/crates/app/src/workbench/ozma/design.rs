@@ -51,16 +51,33 @@ pub(super) trait States: StatefulInteractiveElement + Styled + Sized {
     }
 
     fn focus_ring(self, p: &Palette) -> Self {
-        let focus = p.focus;
+        let focus = p.focus_line;
         self.border_1().focus_visible(move |d| d.border_color(focus))
     }
 }
 impl<T: StatefulInteractiveElement + Styled> States for T {}
 
-/// A surface for text or a choice: fill, border and corners of an input.
+/// Which corners of a field stay round. Fields right under each other read as one group.
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(super) struct Edges {
+    pub top: bool,
+    pub bottom: bool,
+}
+
+impl Edges {
+    pub(super) const ALONE: Self = Self { top: true, bottom: true };
+
+    pub(super) fn round<E: Styled>(self, field: E) -> E {
+        let radius = |round: bool| px(if round { FIELD_RADIUS } else { HAIR });
+        field.rounded_t(radius(self.top)).rounded_b(radius(self.bottom))
+    }
+}
+
+/// A surface for text or a choice, in the quiet look of workbench/fields.rs: a fill, and a
+/// line only for focus and errors. High contrast themes keep the line at rest.
 pub(super) trait FieldLook: InteractiveElement + Styled + Sized {
     fn field_look(self, p: &Palette) -> Self {
-        self.min_h(px(CONTROL)).px(px(SMALL)).rounded(px(FIELD_RADIUS)).border_1().border_color(p.control).bg(p.input)
+        self.min_h(px(CONTROL)).px(px(SMALL)).rounded(px(FIELD_RADIUS)).border_1().border_color(p.field_line).bg(p.input)
     }
 
     fn card_look(self, p: &Palette) -> Self {
@@ -72,11 +89,6 @@ impl<T: InteractiveElement + Styled> FieldLook for T {}
 impl Palette {
     pub(super) fn pressed(&self) -> Rgba {
         color_mix(self.text, 0.12, self.surface)
-    }
-
-    /// The border of a field with a fill from cell_color or cell_variant.
-    pub(super) fn tint_border(&self, fill: Rgba) -> Rgba {
-        color_mix(self.text, 0.16, fill)
     }
 
     /// Placeholder bars of a page that is loading.

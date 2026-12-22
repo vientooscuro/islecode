@@ -1,5 +1,6 @@
 use super::*;
 mod arguments;
+mod colors;
 mod controls;
 mod csv_import;
 mod filters;
@@ -49,6 +50,21 @@ fn click(cx: &mut gpui::VisualTestContext, selector: &'static str) {
     let bounds = cx.debug_bounds(selector).unwrap_or_else(|| panic!("Missing control {selector}"));
     cx.simulate_click(bounds.center(), gpui::Modifiers::none());
     cx.run_until_parked();
+}
+
+// The first page of a window has no Back, only Close.
+#[track_caller]
+fn leave(cx: &mut gpui::VisualTestContext) {
+    cx.run_until_parked();
+    let back = cx.debug_bounds("ozma-back").is_some();
+    click(cx, if back { "ozma-back" } else { "ozma-modal-close" });
+}
+
+#[track_caller]
+fn close_record(cx: &mut gpui::VisualTestContext) {
+    cx.run_until_parked();
+    let page = cx.debug_bounds("ozma-done").is_some();
+    click(cx, if page { "ozma-done" } else { "ozma-modal-close" });
 }
 
 #[gpui::test]
@@ -308,7 +324,7 @@ fn nested_form_inherits_the_parent_id_and_never_follows_the_preview_recursively(
     let Outcome::Pending(mut back) = invoke(cx, json!({"session":"form","view":model::records::tests::writable()})) else {
         panic!("expected linked view")
     };
-    click(cx, "ozma-back");
+    leave(cx);
     assert!(back.try_recv().unwrap().is_none());
     wb.read_with(cx, |wb, _| assert_eq!(wb.ozma.as_ref().unwrap().models().count(), 2));
     click(cx, "ozma-related-0-2-open");
@@ -317,7 +333,7 @@ fn nested_form_inherits_the_parent_id_and_never_follows_the_preview_recursively(
         panic!("expected linked view")
     };
     cx.executor().advance_clock(std::time::Duration::from_secs(61));
-    click(cx, "ozma-back");
+    leave(cx);
     let parent = back.try_recv().unwrap().unwrap().unwrap();
     assert!(parent.get("target").is_none());
 }

@@ -67,7 +67,7 @@ impl Workbench {
         let p = self.ozma_palette();
         let content = div().flex().flex_col().flex_1().min_h_0().min_w_0().items_center();
         if let Some(activity) = view.activity() {
-            return content.justify_center().child(self.ozma_loading(activity, true)).into_any_element();
+            return self.ozma_skeleton(view, self.ozma_loading(activity, true)).into_any_element();
         }
         let form = self.ozma_argument_card(view, window, cx);
         let asking = form.is_some();
