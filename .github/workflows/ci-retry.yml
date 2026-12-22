@@ -1,7 +1,8 @@
 name: CI retry
 
 # GitHub drops a job that got no macOS runner within 15 minutes, and the run on main ends as cancelled without a test run.
-# Such jobs start again, at most three times. A run with a job that really failed is left alone.
+# Such jobs start again, at most three times. A run with a job that really failed is left alone, and so is one of an older
+# commit: its restart would take the place of the newer run that waits in CI's concurrency group.
 on:
   workflow_run:
     workflows: [CI]
@@ -10,6 +11,7 @@ on:
 
 permissions:
   actions: write
+  contents: read
 
 jobs:
   retry:
@@ -19,8 +21,13 @@ jobs:
     steps:
       - env:
           GH_TOKEN: ${{ github.token }}
+          SHA: ${{ github.event.workflow_run.head_sha }}
           RUN: repos/${{ github.repository }}/actions/runs/${{ github.event.workflow_run.id }}
         run: |
+          if [[ $(gh api "repos/$GITHUB_REPOSITORY/commits/main" --jq .sha) != "$SHA" ]]; then
+            echo "main has a newer commit"
+            exit 0
+          fi
           jobs=$(gh api --paginate "$RUN/jobs" --jq '.jobs[] | if .conclusion == "failure" or .conclusion == "timed_out" then "failed" elif .conclusion == "cancelled" and (.runner_name // "") == "" then "dropped" else empty end')
           echo "${jobs:-no failed or dropped jobs}"
           if grep -q dropped <<<"$jobs" && ! grep -q failed <<<"$jobs"; then
