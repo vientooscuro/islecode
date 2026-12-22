@@ -296,7 +296,7 @@ test('new queries never overwrite a file', async t => {
 	const [tables] = await it.rows();
 	await it.run('rscode.databases.newQuery');
 	await it.run('rscode.databases.newQuery', (await it.rows(tables))[1]);
-	assert.deepEqual(readdirSync(path.join(dir, 'queries')), ['Query 1.sql', 'Query 2.sql']);
+	assert.deepEqual(readdirSync(path.join(dir, 'queries')).sort(), ['Query 1.sql', 'Query 2.sql']);
 	assert.equal(readFileSync(path.join(dir, 'queries', 'Query 2.sql'), 'utf8'), 'select * from "people" limit 100\n');
 	const queries = (await it.rows()).at(-1);
 	assert.deepEqual(await it.labels(queries), ['Query 1.sql', 'Query 2.sql']);

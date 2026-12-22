@@ -11,6 +11,7 @@ const EAGER = {
 	'agent-permissions': 'badge for a hook or rule a pull brought in, which a person must see',
 	'app-log': 'a Swift package has no Xcode extension to activate it, and output of its first Run is buffered',
 	'ci-status': 'status of the branch and a notification of a failed run',
+	databases: 'the object tree of a database project; one exact path, no search',
 	'dependency-guard': 'badge for a new package a person must check; scans after startup',
 	'dotenv-intellisense': 'completion of variables, which has no activation event of its own',
 	'frame-budget': 'as app-log',
