@@ -201,11 +201,11 @@ fn user_view_scroll_frame_time(name: &str, filters: bool) {
     let rows: Vec<Value> = (0..500).map(|row| json!({ "mainId": row + 1, "values": (0..8).map(|column| json!({ "value": if column % 2 == 0 { json!(format!("Value {row} {column}")) } else { json!(row * column) } })).collect::<Vec<_>>() })).collect();
     let arguments: Vec<Value> = ["state", "owner", "note"].iter().map(|name| json!({ "name": name, "argType": { "type": "string" }, "optional": true })).collect();
     let args = if filters { json!({ "state": "open", "owner": "Ann", "note": "sent" }) } else { json!({}) };
-    let view = json!({ "info": { "arguments": arguments, "columns": columns }, "result": { "attributes": { "type": "table", "title": "Records" }, "rows": rows, "columnAttributes": vec![json!({}); 8] } });
+    let view = json!({ "info": { "arguments": arguments, "columns": columns }, "result": { "attributes": { "type": "table", "title": "Records", "lazy_load": { "pagination": { "per_page": 500 } } }, "rows": rows, "columnAttributes": vec![json!({}); 8] } });
     fixture.run("_isle.ozma.userView", vec![json!({ "session": "scroll", "open": true, "schema": "crm", "name": "records", "connection": "crm", "home": true, "args": args })]);
     let load = |fixture: &mut Fixture| {
         // The pending answer is the page's own channel, so it has to outlive the measurement.
-        let reply = fixture.window.update(&mut fixture.cx, |workbench, window, cx| workbench.execute_command("_isle.ozma.userView", vec![json!({ "session": "scroll", "view": view })], window, cx)).unwrap();
+        let reply = fixture.window.update(&mut fixture.cx, |workbench, window, cx| workbench.execute_command("_isle.ozma.userView", vec![json!({ "session": "scroll", "view": view, "pageSize": 500 })], window, cx)).unwrap();
         fixture.cx.run_until_parked();
         reply
     };
