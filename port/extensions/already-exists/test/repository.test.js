@@ -92,7 +92,7 @@ test('activate reports on the new declaration and offers its actions', async t =
 		CodeActionKind: { QuickFix: 'quickfix' },
 		DiagnosticSeverity: { Information: 2, Hint: 3 },
 		ProgressLocation: { Window: 10 },
-		Uri: { file: uri, from: parts => ({ ...parts, toString: () => `${parts.path}?${parts.query}` }) },
+		Uri: { file: uri, from: parts => ({ ...parts, toString: () => parts.path }) },
 		languages: {
 			createDiagnosticCollection: () => ({
 				set: (at, list) => published.set(at.fsPath, list),

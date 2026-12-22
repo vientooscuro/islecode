@@ -148,10 +148,10 @@ exports.activate = (context, vscode = require('vscode'), { delay = DELAY } = {})
 	}
 
 	/** The lines of one declaration as a document of its own, named after its file so it is highlighted. */
-	async function snippet(folder, entry, side) {
+	async function snippet(folder, entry) {
 		const text = await readSource(path.join(folder.uri.fsPath, entry.path)) ?? '';
 		const lines = text.split('\n').slice(entry.start, entry.end + 1);
-		const uri = vscode.Uri.from({ scheme: SCHEME, path: `/${entry.path}`, query: `${side}:${entry.start}:${entry.name}` });
+		const uri = vscode.Uri.from({ scheme: SCHEME, path: `/${clean(entry.name, 60)}/${entry.path}` });
 		// Only the two sides of the latest few diffs are kept.
 		snippets.delete(uri.toString());
 		snippets.set(uri.toString(), lines.join('\n'));
@@ -163,7 +163,7 @@ exports.activate = (context, vscode = require('vscode'), { delay = DELAY } = {})
 
 	async function openSideBySide(finding) {
 		const { folder, entry, other } = finding;
-		const [existing, added] = [await snippet(folder, other, 'existing'), await snippet(folder, entry, 'added')];
+		const [existing, added] = [await snippet(folder, other), await snippet(folder, entry)];
 		await vscode.commands.executeCommand('vscode.diff', existing, added, `${clean(other.name, 60)} (existing) ↔ ${clean(entry.name, 60)} (new)`);
 	}
 
