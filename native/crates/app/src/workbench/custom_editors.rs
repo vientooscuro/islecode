@@ -386,7 +386,7 @@ impl Workbench {
                 || self.editor_associations().iter().any(|(pattern, view_type)| view_type != TEXT_EDITOR_ID && matches(pattern))
                 || media_preview_contributions().iter().flat_map(|contribution| &contribution.patterns).any(|pattern| matches(pattern))
         });
-        match waits_for_extensions {
+        match waits_for_extensions || self.is_board_file(&path) {
             true => self.open_file(path, true, window, cx),
             false => {
                 self.open_text_file("file", path, true, window, cx);
@@ -542,6 +542,9 @@ impl Workbench {
         let editor = self.editors.pane_editor()?;
         // terminalMainContribution.ts registers the terminal editor `exclusive`: `getEditors` lists none for it.
         if matches!(editor.document().scheme.as_str(), super::terminal_editor::TERMINAL_EDITOR_SCHEME | super::ozma::SCHEME) {
+            return None;
+        }
+        if super::agent_chat::page_scheme(&editor.document().scheme) {
             return None;
         }
         match self.webview_panels.panels.iter().find(|panel| panel.shows(editor)) {
