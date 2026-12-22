@@ -164,6 +164,15 @@ async fn clean(workbench: &WeakEntity<Workbench>, cx: &mut AsyncWindowContext, r
         if !trusted(cx) {
             return None;
         }
+        if !command.asks.is_empty() {
+            let paths: Vec<String> = command.asks.iter().map(|path| path.display().to_string()).collect();
+            let message = format!("Let {} delete a folder that may not be the build output of {project}?", command.line());
+            let detail = format!("{}\n\nIt is outside of {}, or {} did not make it. This cannot be undone.", listed(&paths), root.display(), command.program);
+            let answer = cx.update(|window, cx| crate::dialog::show_message_box(window, InTests::Refuse, PromptLevel::Warning, &message, Some(&detail), &["Delete", "Cancel"], None, cx));
+            if !matches!(answer.ok()?.await, Ok((0, _))) || !trusted(cx) {
+                return None;
+            }
+        }
         let ended = workbench.update_in(cx, |workbench, window, cx| workbench.run_task(task(command), window, cx)).ok()?;
         match ended.await {
             Ok(Some(0)) => {}

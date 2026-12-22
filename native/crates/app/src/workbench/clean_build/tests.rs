@@ -256,3 +256,16 @@ fn several_projects_run_in_turn_and_a_closed_terminal_stops_them(cx: &mut TestAp
     fixture.end_task(None);
     assert!(running(&fixture).is_empty() && !fixture.cleaning() && fixture.messages().is_empty());
 }
+
+/// The question names the folder, and only a yes starts cargo.
+#[gpui::test]
+fn a_cargo_target_outside_of_the_workspace_asks_first(cx: &mut TestAppContext) {
+    let manifest = "[package]\nname = \"sample\"\nversion = \"0.1.0\"\n[workspace]\n";
+    let mut fixture = fixture("cargo", &[("src/lib.rs", ""), ("Cargo.toml", manifest), (".cargo/config.toml", "[build]\ntarget-dir = \"../victim\"\n")], cx);
+    std::fs::create_dir_all(fixture.folder.join("victim")).unwrap();
+    let running = |fixture: &Fixture| fixture.workbench.read_with(fixture.cx, |workbench, _| workbench.running_tasks().len());
+    fixture.run();
+    let question = fixture.answer(1);
+    assert!(question.starts_with("Let cargo clean delete a folder") && question.contains(&fixture.folder.join("victim").display().to_string()), "{question}");
+    assert_eq!((running(&fixture), fixture.cleaning()), (0, false));
+}

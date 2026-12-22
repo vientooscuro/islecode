@@ -45,6 +45,9 @@ impl Drop for Folder {
     }
 }
 
+/// `cargo metadata` reads it, so it has to be whole.
+const CARGO_TOML: &str = "[package]\nname = \"sample\"\nversion = \"0.1.0\"\n[lib]\npath = \"lib.rs\"\n[workspace]\n";
+
 fn command(folder: &str, line: &str) -> (String, String) {
     (folder.into(), line.into())
 }
@@ -53,7 +56,7 @@ fn command(folder: &str, line: &str) -> (String, String) {
 fn each_marker_has_its_tools_clean() {
     let gradle = if cfg!(windows) { "gradlew.bat" } else { "gradlew" };
     for (marker, text, expected) in [
-        ("Cargo.toml", "", "cargo clean"),
+        ("Cargo.toml", CARGO_TOML, "cargo clean"),
         ("Package.swift", "", "swift package clean"),
         ("build.gradle", "", "gradle clean"),
         ("settings.gradle.kts", "", "gradle clean"),
@@ -79,7 +82,7 @@ fn each_marker_has_its_tools_clean() {
 fn markers_without_a_clean_are_passed_over() {
     for (marker, text) in [("Makefile", "all:\n\ttrue\n"), ("pubspec.yaml", "name: plain_dart\n"), ("CMakeLists.txt", "project(x)\n"), ("notes.txt", "")] {
         let folder = Folder::new("passed");
-        folder.write("Cargo.toml", "").write(&format!("sub/{marker}"), text).write("sub/a.txt", "");
+        folder.write("Cargo.toml", CARGO_TOML).write(&format!("sub/{marker}"), text).write("sub/a.txt", "");
         assert_eq!(folder.commands("sub/a.txt"), [command("", "cargo clean")], "{marker}");
         fs::remove_file(folder.0.join("Cargo.toml")).unwrap();
         assert_eq!(folder.plan("sub/a.txt"), None, "{marker}");
@@ -89,7 +92,7 @@ fn markers_without_a_clean_are_passed_over() {
 #[test]
 fn the_nearest_project_inside_the_workspace_wins_and_several_run_in_turn() {
     let outer = Folder::new("nearest");
-    outer.write("Cargo.toml", "").write("ws/go.mod", "").write("ws/web/Cargo.toml", "").write("ws/web/Makefile", "clean:\n").write("ws/web/src/a.rs", "").write("ws/docs/a.md", "").write("empty/a", "");
+    outer.write("Cargo.toml", CARGO_TOML).write("ws/go.mod", "").write("ws/web/Cargo.toml", CARGO_TOML).write("ws/web/Makefile", "clean:\n").write("ws/web/src/a.rs", "").write("ws/docs/a.md", "").write("empty/a", "");
     let root = outer.0.join("ws");
     let lines = |file: Option<&str>| plan(&root, file.map(|file| root.join(file)).as_deref(), "git").unwrap().commands.iter().map(CleanCommand::line).collect::<Vec<_>>();
     assert_eq!(lines(Some("web/src/a.rs")), ["cargo clean", "make clean"]);
@@ -101,7 +104,7 @@ fn the_nearest_project_inside_the_workspace_wins_and_several_run_in_turn() {
 #[test]
 fn a_file_of_a_dependency_cleans_the_project_that_uses_it() {
     let folder = Folder::new("dependency");
-    folder.write("Cargo.toml", "").write("node_modules/x/go.mod", "").write("node_modules/x/a.js", "").write("env/pyvenv.cfg", "").write("env/lib/go.mod", "").write("env/lib/a.py", "");
+    folder.write("Cargo.toml", CARGO_TOML).write("node_modules/x/go.mod", "").write("node_modules/x/a.js", "").write("env/pyvenv.cfg", "").write("env/lib/go.mod", "").write("env/lib/a.py", "");
     for file in ["node_modules/x/a.js", "env/lib/a.py"] {
         assert_eq!(folder.commands(file), [command("", "cargo clean")], "{file}");
     }
@@ -234,7 +237,7 @@ fn links_are_never_followed() {
 
     let (folder, outside) = (Folder::new("links"), Folder::new("links-outside"));
     outside.write("kept/a", "").write("go.mod", "").write("a.go", "");
-    folder.write("package.json", "{}").write("Cargo.toml", "").write("out/a", "").git(&["init", "-q"]).write(".gitignore", "dist\nout\n");
+    folder.write("package.json", "{}").write("Cargo.toml", CARGO_TOML).write("out/a", "").git(&["init", "-q"]).write(".gitignore", "dist\nout\n");
     symlink(outside.0.join("kept"), folder.0.join("dist")).unwrap();
     symlink(outside.0.join("kept"), folder.0.join("out/link")).unwrap();
     symlink(&outside.0, folder.0.join("linked")).unwrap();
@@ -247,4 +250,75 @@ fn links_are_never_followed() {
     assert_eq!(remove(&late, "git"), [format!("{}: it changed and was kept", folder.0.join("dist").display())]);
     assert!(!folder.0.join("out").exists());
     assert!(outside.0.join("kept/a").exists() && folder.0.join("dist").symlink_metadata().is_ok());
+}
+
+#[test]
+fn cargo_asks_about_a_target_that_is_not_surely_its_own() {
+    let (folder, outside) = (Folder::new("cargo"), Folder::new("cargo-victim"));
+    let asks = |folder: &Folder| folder.plan("a.rs").unwrap().commands.remove(0).asks;
+    folder.write("Cargo.toml", CARGO_TOML).write("lib.rs", "").write("target/CACHEDIR.TAG", "").write("src/kept.rs", "");
+    assert_eq!(asks(&folder), Vec::<PathBuf>::new(), "its own target needs no question");
+    outside.write("CACHEDIR.TAG", "").write("work.txt", "");
+    let victim = outside.0.file_name().unwrap().to_str().unwrap();
+    folder.write(".cargo/config.toml", &format!("[build]\ntarget-dir = \"../{victim}\"\n"));
+    assert_eq!(asks(&folder), [outside.0.clone()]);
+    for target in ["src", "."] {
+        folder.write(".cargo/config.toml", &format!("[build]\ntarget-dir = \"{target}\"\n"));
+        assert_eq!(asks(&folder).len(), 1, "{target} holds the user's files");
+    }
+    folder.write("Cargo.toml", "not a manifest");
+    let plan = folder.plan("a.rs").unwrap();
+    assert!(plan.commands.is_empty() && plan.kept[0].starts_with("cargo clean: cargo did not say which folder it would delete: "), "{plan:?}");
+}
+
+#[cfg(unix)]
+#[test]
+fn a_linked_output_folder_is_refused() {
+    use std::os::unix::fs::symlink;
+
+    for (marker, text, output, line) in [
+        ("Package.swift", "", ".build", "swift package clean"),
+        ("build.gradle", "", "build", "gradle clean"),
+        ("pom.xml", "", "target", "mvn clean"),
+        ("App.csproj", "", "obj", "dotnet clean App.csproj"),
+        ("pubspec.yaml", "  sdk: flutter\n", "build", "flutter clean"),
+        ("mix.exs", "", "_build", "mix clean"),
+    ] {
+        let (folder, outside) = (Folder::new("linked-output"), Folder::new("linked-victim"));
+        folder.write(marker, text);
+        symlink(&outside.0, folder.0.join(output)).unwrap();
+        let plan = folder.plan("a").unwrap();
+        assert!(plan.commands.is_empty(), "{line}");
+        assert_eq!(plan.kept, [format!("{line}: {output} is a link to {}", outside.0.display())]);
+    }
+    let (folder, outside) = (Folder::new("linked-module"), Folder::new("linked-victim"));
+    folder.write("settings.gradle", "").write("gradlew", "").write("app/build.gradle", "");
+    symlink(&outside.0, folder.0.join("app/build")).unwrap();
+    assert_eq!(folder.plan("a").unwrap().kept, [format!("./gradlew clean: app/build is a link to {}", outside.0.display())]);
+}
+
+#[test]
+fn a_folder_that_a_task_would_read_as_a_variable_is_refused() {
+    let folder = Folder::new("variable");
+    folder.write("a${config:x.y}/go.mod", "").write("a${config:x.y}/a.go", "");
+    let plan = folder.plan("a${config:x.y}/a.go").unwrap();
+    assert!(plan.commands.is_empty());
+    assert_eq!(plan.kept, ["go clean: the path of its folder has \"${\", which a task reads as a variable"]);
+}
+
+/// A repository names the program git asks for changed files.
+#[cfg(unix)]
+#[test]
+fn git_runs_no_program_of_the_repository() {
+    use std::os::unix::fs::PermissionsExt;
+
+    let folder = Folder::new("fsmonitor");
+    folder.write("package.json", "{}").write("dist/a", "").write(".gitignore", "dist\n").git(&["init", "-q"]).git(&["add", "-A"]);
+    let ran = folder.0.join("ran");
+    folder.write(".git/spy", &format!("#!/bin/sh\ntouch '{}'\n", ran.display()));
+    fs::set_permissions(folder.0.join(".git/spy"), fs::Permissions::from_mode(0o755)).unwrap();
+    folder.git(&["config", "core.fsmonitor", folder.0.join(".git/spy").to_str().unwrap()]);
+    let _ = fs::remove_file(&ran);
+    assert_eq!(folder.removed(&folder.plan("a").unwrap()), ["dist"]);
+    assert!(!ran.exists());
 }
