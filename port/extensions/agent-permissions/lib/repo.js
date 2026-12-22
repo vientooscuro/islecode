@@ -8,6 +8,7 @@ const { nodeAt } = require('./jsonc');
 const { commands } = require('./claude');
 const { PERSONAL_KEYS } = require('./codex');
 const git = require('./git');
+const { remote } = require('../../agent-workspace/lib/paths');
 
 const MAX_ITEMS = 500;
 const EARLY = 'Can run before you trust the folder';
@@ -22,7 +23,7 @@ async function scripts(root, command) {
 	const found = [];
 	const resolved = command.replace(/\$\{?(CLAUDE_PROJECT_DIR|CURSOR_PROJECT_DIR)\}?|\$\{(workspaceFolder|localWorkspaceFolder)\}/g, root);
 	for (const token of resolved.replace(/["']/g, '').split(/[\s;&|()<>]+/).slice(0, 40)) {
-		if (!/\/|\.(sh|bash|zsh|js|mjs|cjs|ts|py|rb|pl|ps1|cmd|bat)$/.test(token)) {
+		if (!/\/|\.(sh|bash|zsh|js|mjs|cjs|ts|py|rb|pl|ps1|cmd|bat)$/.test(token) || remote(token)) {
 			continue;
 		}
 		try {

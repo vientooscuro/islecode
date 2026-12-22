@@ -3,6 +3,7 @@
 
 const fs = require('fs/promises');
 const path = require('path');
+const { remote } = require('../../agent-workspace/lib/paths');
 
 const PYTHON = /File "([^"]{1,300})", line (\d{1,7})/g;
 // A name with an extension, and the line a stack frame puts after it. Each repeat takes one character class.
@@ -53,7 +54,7 @@ async function fileInside(file, roots) {
  */
 async function resolvePath(file, roots, search) {
 	const parts = file.replace(/\\/g, '/').split('/').filter(part => part && part !== '.');
-	if (path.isAbsolute(file)) {
+	if (path.isAbsolute(file) && !remote(file)) {
 		const exact = await fileInside(file, roots);
 		if (exact) {
 			return exact;
