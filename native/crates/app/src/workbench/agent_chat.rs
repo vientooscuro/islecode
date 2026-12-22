@@ -21,6 +21,9 @@ use std::{
 };
 
 mod actions;
+mod activity;
+pub(super) use activity::{ChatRow, ChatState};
+pub(super) use activity::{log_directories, log_files, log_title, open_log, provider_label, resume_command};
 pub(crate) use actions::COMMANDS;
 mod attachments;
 mod card;
@@ -553,7 +556,7 @@ impl Workbench {
             title: "Agents",
             open: |wb, window, cx| wb.open_agent_chat(window, cx),
             render: |wb, window, cx| wb.agent_panel(window, cx).into_any_element(),
-            actions: |_, _, _| div().into_any_element(),
+            actions: |wb, _, cx| wb.agent_activity_action(cx).into_any_element(),
             visible: |_| true,
             badge: |wb| wb.agent_badge(),
         });

@@ -276,7 +276,7 @@ impl Imports {
     }
 }
 
-fn history_dir(home: &Path, env: &str, default: &str) -> PathBuf {
+pub(super) fn history_dir(home: &Path, env: &str, default: &str) -> PathBuf {
     std::env::var_os(env)
         .map(PathBuf::from)
         .filter(|p| p.is_absolute())
@@ -285,7 +285,7 @@ fn history_dir(home: &Path, env: &str, default: &str) -> PathBuf {
 
 // Codex uses yyyy/mm/dd, Claude uses one folder per project. Ignore nested
 // subagents and never descend through directory links.
-fn candidates(dir: &Path, depth: usize, budget: &mut usize, files: &mut Vec<(SystemTime, PathBuf, u64)>) {
+pub(super) fn candidates(dir: &Path, depth: usize, budget: &mut usize, files: &mut Vec<(SystemTime, PathBuf, u64)>) {
     if *budget == 0 || !fs::symlink_metadata(dir).is_ok_and(|meta| meta.is_dir()) {
         return;
     }
