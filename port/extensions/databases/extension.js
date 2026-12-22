@@ -6,7 +6,7 @@ const { randomUUID } = require('node:crypto');
 const { readFileSync, existsSync } = require('node:fs');
 const path = require('node:path');
 
-const { scrub, sourceName } = require(path.join(__dirname, 'shared.js'));
+const { scrub, sourceName, dialectOf } = require(path.join(__dirname, 'shared.js'));
 const { refusal } = require(path.join(__dirname, 'readonly.js'));
 const sessionsOf = require(path.join(__dirname, 'session.js'));
 const combines = require(path.join(__dirname, 'combine.js'));
@@ -15,6 +15,16 @@ const sessionLimit = 6;
 // Engines whose editor can send a statement that writes.
 const writable = ['postgres', 'mysql', 'mariadb', 'sqlite'];
 const { sameItem } = sessionsOf;
+const dataFile = /\.(csv|tsv|json|ndjson|jsonl)$/i;
+
+// A source of files is named after its file or folder.
+function filesProfile(uris, name) {
+	if (uris.some(uri => uri.scheme !== 'file')) throw Error('Select local files.');
+	const paths = uris.map(uri => uri.fsPath).sort();
+	const first = path.basename(paths[0]);
+	return { id: randomUUID(), engine: 'files', name: name || (paths.length > 1 ? first + ' +' + (paths.length - 1) : first), paths };
+}
+const sameFiles = (profile, paths) => profile.engine === 'files' && JSON.stringify(profile.paths) === JSON.stringify(paths);
 
 function design() {
 	return vscode.workspace.getConfiguration('rscode').get('design') === 'islands' ? 'islands' : 'classic';
@@ -35,6 +45,11 @@ async function profileFor(input, engines) {
 	const field = key => typeof input[key] === 'string' ? input[key].trim() : '';
 	const id = randomUUID();
 	let name = field('name');
+	if (engine === 'files') {
+		const chosen = await vscode.window.showOpenDialog({ canSelectMany: true, canSelectFiles: true, canSelectFolders: true,
+			openLabel: 'Open as Data', filters: { 'CSV, TSV and JSON': ['csv', 'tsv', 'json', 'ndjson', 'jsonl'] } });
+		return chosen?.length ? filesProfile(chosen, name) : undefined;
+	}
 	if (engine === 'sqlite') {
 		const [file] = await vscode.window.showOpenDialog({ canSelectMany: false, openLabel: 'Open SQLite Database' }) || [];
 		if (!file) return;
@@ -63,7 +78,7 @@ const marked = production => production ? { production: true } : {};
 
 function activate(context, standalone = false) {
 	const ozma = standalone ? context.extensionPath : vscode.extensions.getExtension('rscode.ozma')?.extensionPath;
-	const engines = standalone ? ['ozma'] : ['postgres', 'mysql', 'mariadb', 'mongodb', 'sqlite'];
+	const engines = standalone ? ['ozma'] : ['postgres', 'mysql', 'mariadb', 'mongodb', 'sqlite', 'files'];
 	if (ozma && !standalone) engines.push('ozma');
 	const bundled = path.join(__dirname, 'tokens.js');
 	const tokenPath = existsSync(bundled) ? bundled : path.join(ozma || path.join(__dirname, '../ozma'), 'tokens.js');
@@ -81,7 +96,8 @@ function activate(context, standalone = false) {
 	const allowed = () => trusted && vscode.workspace.isTrusted;
 	const profiles = () => state.get('connections', []);
 	const send = message => allowed() && panel?.webview.postMessage(message);
-	const location = ({ engine, path: file, host, port, database }) => engine === 'sqlite' ? file
+	const location = ({ engine, path: file, paths, host, port, database }) => engine === 'sqlite' ? file
+		: engine === 'files' ? paths[0] + (paths.length > 1 ? ' and ' + (paths.length - 1) + ' more' : '')
 		: engine === 'ozma' ? host : host && host + ':' + port + (database ? '/' + database : '');
 	// The mark can be set or removed after a login started, so it is read when it matters.
 	const production = profile => (profiles().find(p => p.id === profile.id) ?? profile).production === true;
@@ -95,7 +111,7 @@ function activate(context, standalone = false) {
 		sessions: live().map(session => ({ ...card(session.profile), id: session.id })),
 		saved: offline().map(card),
 	});
-	const source = session => ({ id: session.id, name: session.name, engine: session.profile.engine, ...marked(production(session.profile)) });
+	const source = session => ({ id: session.id, name: session.name, engine: dialectOf(session.profile.engine), ...marked(production(session.profile)) });
 	const focused = engine => live().filter(session => !engine || session.profile.engine === engine)
 		.sort((a, b) => b.focus - a.focus)[0];
 
@@ -298,6 +314,18 @@ function activate(context, standalone = false) {
 		}
 	}
 
+	// "Open as Data" from the Explorer: the live source of these files, else a new one.
+	async function openData(profile, owner) {
+		const existing = [...sessions.values()].find(session => sameFiles(session.profile, profile.paths));
+		if (existing?.loaded) return show(existing);
+		home();
+		const wants = { owner, view, home: true };
+		if (existing) return void (existing.wants = wants);
+		send({ type: 'opening' });
+		const outcome = await open(profiles().find(p => sameFiles(p, profile.paths)) ?? profile, { wants });
+		if (outcome.error && owner === panelId) send({ type: 'error', error: outcome.error });
+	}
+
 	// The same connect for an agent: no panel is opened or moved.
 	async function connectSaved(id) {
 		const profile = profiles().find(p => p.id === id);
@@ -354,7 +382,7 @@ function activate(context, standalone = false) {
 		if (type === 'sources') {
 			return {
 				sources: live().map(source),
-				saved: offline().map(p => ({ id: p.id, name: sourceName(p), engine: p.engine, ...marked(p.production) })),
+				saved: offline().map(p => ({ id: p.id, name: sourceName(p), engine: dialectOf(p.engine), ...marked(p.production) })),
 			};
 		}
 		if (type === 'connect') return connectSaved(request.saved);
@@ -374,6 +402,11 @@ function activate(context, standalone = false) {
 	// The page asked for the panel's first screen.
 	function ready(owner) {
 		void offerAgent(owner);
+		if (requested?.files) {
+			const { files } = requested;
+			requested = undefined;
+			return openData(files, owner);
+		}
 		const wanted = requested?.engine;
 		const session = wanted ? requested.session ?? focused(wanted) : focused();
 		if (session && !session.stopped) {
@@ -528,6 +561,24 @@ function activate(context, standalone = false) {
 		if (panelId === owner) send({ type: 'structure', session: session.id, index, columns: items?.[0].columns, error });
 	}
 
+	function revealData(uri, uris) {
+		// Activation asks about trust first; a panel made after that would forget the files.
+		if (checking) return checking.then(() => revealData(uri, uris));
+		const chosen = (uris?.length ? uris : [uri ?? vscode.window.activeTextEditor?.document.uri]).filter(Boolean)
+			// A selection can hold other files too; folders have no known extension.
+			.filter((one, _, all) => all.length === 1 || dataFile.test(one.fsPath));
+		if (!allowed()) return vscode.window.showErrorMessage('Trust this workspace to open databases.');
+		if (!chosen.length) return reveal();
+		let profile;
+		try { profile = filesProfile(chosen); } catch (error) { return vscode.window.showErrorMessage(error.message); }
+		if (panel) {
+			panel.reveal();
+			return openData(profile, panelId);
+		}
+		reveal();
+		requested = { files: profile };
+	}
+
 	async function offerAgent(owner) {
 		askable ??= Promise.resolve(vscode.commands.getCommands?.(false))
 			.then(commands => commands?.includes('_isle.agents.askData') === true, () => false);
@@ -598,6 +649,7 @@ function activate(context, standalone = false) {
 	if (vscode.commands.getCommands) void verifyTrust(true);
 	if (!standalone) register('rscode.databases.open', engine => reveal(engine === 'ozma' ? engine : undefined));
 	else register('rscode.ozma.open', () => reveal('ozma'));
+	if (!standalone) register('rscode.databases.openData', revealData);
 	if (ozma) register(standalone ? 'rscode.ozma.fromEditor' : 'rscode.databases.ozmaEditor', () => {
 		const editor = vscode.window.activeTextEditor;
 		if (!editor) return;

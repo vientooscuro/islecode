@@ -2,7 +2,7 @@
 
 const api = acquireVsCodeApi();
 const $ = id => document.getElementById(id);
-const labels = { postgres: 'PostgreSQL', mysql: 'MySQL', mariadb: 'MariaDB', mongodb: 'MongoDB', sqlite: 'SQLite', ozma: 'OzmaCRM / DB' };
+const labels = { postgres: 'PostgreSQL', mysql: 'MySQL', mariadb: 'MariaDB', mongodb: 'MongoDB', sqlite: 'SQLite', files: 'CSV / JSON Files', ozma: 'OzmaCRM / DB' };
 const ports = { postgres: 5432, mysql: 3306, mariadb: 3306, mongodb: 27017 };
 let revisions = new Map();
 let replaced = new Map();
@@ -13,7 +13,7 @@ const narrow = matchMedia('(max-width:540px)');
 let crm, draftKey, lastPreview, engine, items, index, busy, selectedMode, drafts = new Map();
 let askable, production, result, stats, lastQuery, failure, sort, order, cards, structure, objectView = 'data', inspecting = false, menuAnchor;
 const logic = gridLogic;
-const engineIcons = { sqlite: 'file', mongodb: 'documents', ozma: 'code' };
+const engineIcons = { sqlite: 'file', files: 'table', mongodb: 'documents', ozma: 'code' };
 
 function node(tag, text, parent) {
 	const el = document.createElement(tag);
@@ -55,7 +55,7 @@ function setBusy(value) {
 	for (const el of document.querySelectorAll('button:not(#disconnect,#toggle,#closeInspector,#switcher,.live,#menu button),select,#form input')) el.disabled = value;
 	$('query').readOnly = value;
 	$('disconnect').textContent = value ? 'Stop & Disconnect' : 'Disconnect';
-	$('connect').textContent = value ? 'Connecting…' : engine === 'sqlite' ? 'Choose File…' : 'Connect';
+	$('connect').textContent = value ? 'Connecting…' : engine === 'sqlite' ? 'Choose File…' : engine === 'files' ? 'Choose Files…' : 'Connect';
 	if (!$('work').hidden) $('stats').textContent = value ? 'Working…' : '';
 }
 
@@ -68,7 +68,7 @@ function request(type, extra = {}) {
 
 function choose(key) {
 	engine = key;
-	const ozma = key === 'ozma', file = key === 'sqlite';
+	const ozma = key === 'ozma', data = key === 'files', file = key === 'sqlite' || data;
 	for (const el of $('engines').children) el.setAttribute('aria-pressed', el.dataset.engine === key);
 	for (const field of ['host', 'port', 'database', 'user', 'auth', 'tls']) {
 		const hide = file || (ozma && ['port','tls'].includes(field)) || (field === 'auth' && key !== 'mongodb');
@@ -85,7 +85,8 @@ function choose(key) {
 	$('userLabel').textContent = ozma ? 'Client ID' : 'User';
 	$('user').placeholder = ozma ? 'Optional' : '';
 	$('user').value = $('database').value = '';
-	$('hint').textContent = file ? 'Choose a local SQLite file. Queries can modify this file.'
+	$('hint').textContent = data ? 'Choose CSV, TSV, JSON or NDJSON files, or a folder of them. Each file is a table. The files are only read, and their rows are not written to disk.'
+		: file ? 'Choose a local SQLite file. Queries can modify this file.'
 		: ozma ? 'Enter an OzmaCRM instance name or OzmaDB API URL. Supply a client ID for OAuth, or enter a bearer token at the next prompt. Leave the token blank for anonymous access.'
 		: 'Passwords stay in this session. ' + (key === 'mongodb' ? 'Use Extended JSON to filter documents.' : 'SQL statements run directly on this database.');
 	setBusy(false);
@@ -247,6 +248,7 @@ function showWork() {
 	$('work').hidden = false;
 	$('engine').textContent = labels[engine];
 	$('production').hidden = !production;
+	$('readonly').hidden = engine !== 'files';
 	$('switcher').setAttribute('aria-label', 'Connection ' + $('title').textContent + ', ' + labels[engine] + '. Switch connection');
 }
 
@@ -718,6 +720,7 @@ function receive(data) {
 		clearResults('Source loaded. Changes stay local.');
 	}
 	if (data.type === 'draft') applyDraft(data.draft);
+	if (data.type === 'opening') setBusy(true);
 	if (data.type === 'result') results(data);
 }
 
