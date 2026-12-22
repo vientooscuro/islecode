@@ -919,7 +919,7 @@ impl Workbench {
         }
         self.ozma_refresh_palette();
         let title = match &view.model {
-            Some(model) if view.detail_window() => view.record_title(model, view.detail.unwrap_or(0)),
+            Some(model) if view.detail_window() => view.window_title(model, view.detail.unwrap_or(0)),
             _ => view.page_title().to_owned(),
         };
         let body = self.ozma_view_body(view, &title, window, cx);

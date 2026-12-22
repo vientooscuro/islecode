@@ -390,6 +390,10 @@ impl Model {
         let card_text = if layout == Some("timeline") && self.mapped(col, "text", self.value(row, col)).is_some() {
             let card = self.formatted(row, col, layout);
             (card != display).then(|| card.into_boxed_str())
+        } else if matches!(layout, Some("board" | "timeline")) && self.rows[row][col].kind["type"] == "bool"
+            && let Some(on) = self.value(row, col).as_bool() && display == on.to_string()
+        {
+            Some(crate::nls::localize_key(None, if on { "Yes" } else { "No" }).into())
         } else {
             None
         };

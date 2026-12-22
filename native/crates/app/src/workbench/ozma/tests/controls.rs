@@ -481,3 +481,13 @@ fn a_number_is_typed_the_way_it_is_shown() {
     }
     assert!(model.edit(0, 0, Some("2,5,1")).is_err());
 }
+
+#[test]
+fn a_card_writes_a_boolean_in_words_and_its_form_keeps_the_value() {
+    for (layout, text) in [("board", "Yes"), ("timeline", "Yes"), ("form", "true")] {
+        let mut page = form("bool", json!(true), false);
+        page["result"]["attributes"]["type"] = layout.into();
+        let model = Model::parse(&page).unwrap();
+        assert_eq!((model.rows[0][0].card_text(), model.rows[0][0].display.as_str()), (text, "true"), "{layout}");
+    }
+}

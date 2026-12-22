@@ -33,6 +33,15 @@ impl View {
         if measured > 0. { measured } else if scope == 0 { f32::from(window.viewport_size().width) * 0.9 } else { 560. }
     }
 
+    // A window needs a name to tell it from the next one: the first text of the row, else its ID.
+    pub(super) fn window_title(&self, model: &Model, row: usize) -> String {
+        let titled = model.deleted(row) || model.is_new(row) || super::model::label(&model.row_attrs[row]["title"]).is_some_and(|title| !title.trim().is_empty());
+        let text = self.grid_at(model.scope).visible_columns().iter().map(|&col| &model.rows[row][col])
+            .find(|cell| !titled && cell.select_allowed && cell.kind["type"] == "string" && !cell.display.trim().is_empty())
+            .and_then(|cell| cell.display.trim().lines().next());
+        text.map_or_else(|| self.record_title(model, row), |text| text.chars().take(80).collect())
+    }
+
     fn window_height(&self) -> gpui::Pixels {
         let height = self.grid.form_size.get().height;
         if height > px(0.) { height } else { px(440.) }

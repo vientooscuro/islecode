@@ -560,6 +560,10 @@ fn open_record_is_a_window_over_its_table_and_keeps_staged_changes(cx: &mut gpui
     click(cx, "ozma-open-1");
     let window = cx.debug_bounds("ozma-modal").expect("Open Record opens a window");
     assert!(window.contains(&cx.debug_bounds("ozma-value-1-0").unwrap().center()));
+    wb.read_with(cx, |wb, _| {
+        let view = wb.ozma.as_ref().unwrap();
+        assert_eq!(view.window_title(view.model_at(0).unwrap(), 1), "Row 2");
+    });
     assert!(cx.debug_bounds("ozma-done").is_none() && cx.debug_bounds("ozma-back").is_none());
     wb.read_with(cx, |wb, _| assert!(wb.ozma.as_ref().unwrap().cache.backdrop().is_some()));
     type_in(cx, "ozma-value-1-0", "Edited");

@@ -314,8 +314,9 @@ impl Palette {
             border,
             card_border: border,
             focus: link,
-            input: color_mix(text, 0.06, surface),
-            input_focused: color_mix(text, if light { 0.03 } else { 0.09 }, surface),
+            // Translucent as in workbench/fields.rs, because a search box also stands on the page.
+            input: Rgba { a: 0.06, ..text },
+            input_focused: Rgba { a: if light { 0.03 } else { 0.09 }, ..text },
             field_line: rgba(0),
             focus_line: Rgba { a: 0.5, ..link },
             error_line: self.error_line,

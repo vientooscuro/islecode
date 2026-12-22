@@ -14,7 +14,9 @@ impl Region {
     pub fn of(locale: &str) -> Self {
         let mut parts = locale.split('@').next().unwrap_or_default().split(['-', '_']);
         let language = parts.next().unwrap_or("en").to_ascii_lowercase();
-        let region = parts.find(|part| part.len() == 2).map(str::to_ascii_uppercase);
+        // System Settings can pair a language with the formats of another country: `en_US@rg=ruzzzz`, `en-US-u-rg-ruzzzz`.
+        let formats = locale.split_once("rg=").or_else(|| locale.split_once("-rg-")).and_then(|(_, code)| code.get(..2));
+        let region = formats.or_else(|| parts.find(|part| part.len() == 2)).map(str::to_ascii_uppercase);
         let region = region.as_deref().unwrap_or(match language.as_str() {
             "en" => "US",
             "es" => "ES",
@@ -84,6 +86,9 @@ fn a_region_wins_over_the_language_of_the_interface() {
     let date = |locale| Region::of(locale).date;
     assert_eq!([date("en"), date("en-US"), date("en_GB"), date("en_RU"), date("ru"), date("zh-Hans_CN")],
         ["%m/%d/%Y", "%m/%d/%Y", "%d/%m/%Y", "%d.%m.%Y", "%d.%m.%Y", "%Y/%m/%d"]);
+    for locale in ["en_US@rg=ruzzzz", "en-US-u-rg-ruzzzz", "en_US@currency=RUB;rg=ruzzzz"] {
+        assert_eq!(Region::of(locale), Region::of("ru"), "{locale}");
+    }
     assert_eq!((Region::of("en_RU").group, Region::of("en_RU").decimal, Region::of("en_RU").half_day), (SPACE, ',', false));
     assert_eq!(Region::of("ru").for_number("EN"), Some(Region::of("en-US")));
     assert_eq!(Region::of("de").for_number("auto").unwrap().group, '.');
