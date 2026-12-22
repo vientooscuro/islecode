@@ -461,6 +461,8 @@ impl Workbench {
                     placeholder: "Search boards",
                     loading: false,
                     decorate: |path: &Option<PathBuf>, item| item.icon = Some(if path.is_some() { "dashboard" } else { "add" }.into()),
+                    section: |_| None,
+                    anchor: None,
                 };
                 let mut choices = Self::board_choices(listed);
                 choices.push(("New Board...".into(), String::new(), None));

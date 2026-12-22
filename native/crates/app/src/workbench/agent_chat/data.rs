@@ -5,7 +5,7 @@ use super::card::{Card, Loaded, MAX_ROWS, one_line, release, release_over};
 use super::query_view::{blocks, query_text, source_line, source_names};
 use super::view::DETAIL;
 use super::*;
-use agent_runtime::{DataRequest, Query, Source};
+use agent_runtime::{DataRequest, Finished, Query, Source, Step, StepKind, StepOutcome};
 use futures::{
     channel::oneshot,
     future::{Abortable, Either, select},
@@ -371,7 +371,7 @@ impl Workbench {
             }
         };
         job.label = one_line(&label, 80);
-        turn.actions.push(label);
+        turn.trail.push(Step::new(StepKind::Data, label));
         let answered = self.call_agent_data(request);
         let limit = cx.background_executor().timer(REQUEST_TIMEOUT);
         cx.notify();
@@ -391,7 +391,11 @@ impl Workbench {
                 if session.job.as_ref().is_some_and(|job| Arc::ptr_eq(&job.cancel, &worker))
                     && let Some(turn) = session.turns.last_mut()
                 {
-                    turn.actions.push(format!("Failed · {error}"));
+                    turn.trail.settle(Finished {
+                        outcome: StepOutcome::Failed,
+                        output: error,
+                        ..Default::default()
+                    });
                     cx.notify();
                 }
             });
@@ -428,12 +432,18 @@ impl Workbench {
                     let _ = pending.reply.send(REMOVED.into());
                 } else if let Some((error, hint)) = refusal {
                     let shared = granted || job.shares(&pending.sources);
-                    turn.actions.push(format!("Blocked · Query · {error}"));
+                    turn.trail.push(
+                        Step::new(StepKind::Data, format!("Query Blocked · {}", pending.query.show.title))
+                            .detail(query_text(&pending.query, &pending.sources))
+                            .failed(error.clone()),
+                    );
                     let _ = pending.reply.send(format!("Query refused: {}", if shared { error } else { hint }));
                 } else if granted || job.shares(&pending.sources) {
                     wb.run_agent_query(&key, &worker, pending, true, cx);
                 } else {
+                    turn.trail.close();
                     job.permission = Some(Approval {
+                        step: None,
                         title: pending.query.show.title.clone(),
                         detail: query_text(&pending.query, &pending.sources).into(),
                         read_only: false,
@@ -472,7 +482,11 @@ impl Workbench {
         }
         if !permitted || consent == Consent::Deny {
             if let Some(turn) = session.turns.last_mut() {
-                turn.actions.push(format!("Denied · Query · {}", permission.title));
+                turn.trail.push(
+                    Step::new(StepKind::Data, permission.title.clone())
+                        .detail(query_text(&pending.query, &pending.sources))
+                        .denied(),
+                );
             }
             let _ = pending.reply.send(DENIED.into());
             return;
@@ -501,11 +515,11 @@ impl Workbench {
         job.check_abort = Some(abort);
         job.label = format!("Running Query · {}", pending.query.show.title);
         let rows = if share { "Rows Shared" } else { "Rows Private" };
-        turn.actions.push(format!(
-            "Query · {} · {rows}\n{}",
-            pending.query.show.title,
-            query_text(&pending.query, &pending.sources)
-        ));
+        turn.trail.push(
+            Step::new(StepKind::Data, pending.query.show.title.clone())
+                .note(rows)
+                .detail(query_text(&pending.query, &pending.sources)),
+        );
         cx.notify();
         let (key, worker) = (key.to_owned(), worker.clone());
         cx.spawn(async move |wb, cx| {
@@ -564,7 +578,11 @@ impl Workbench {
             }
             Err(failure) => {
                 let (error, hint) = failure.into_texts();
-                turn.actions.push(format!("Query Failed · {error}"));
+                turn.trail.settle(Finished {
+                    outcome: StepOutcome::Failed,
+                    output: error.clone(),
+                    ..Default::default()
+                });
                 format!("Query failed: {}", if share { error } else { hint })
             }
         };

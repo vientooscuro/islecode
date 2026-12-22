@@ -12,7 +12,7 @@ use crate::{commands::Outcome, input_box::InputBox};
 use futures::{StreamExt, channel::mpsc, future::AbortHandle};
 use gpui::{Context, FocusHandle, ListAlignment, ListState, SharedString, Window, div, prelude::*, px};
 use std::{
-    cell::OnceCell,
+    cell::RefCell,
     path::{Path, PathBuf},
     sync::{
         Arc,
@@ -22,6 +22,7 @@ use std::{
 
 mod actions;
 mod activity;
+mod answer;
 pub(super) use activity::{ChatRow, ChatState};
 pub(super) use activity::{log_directories, log_files, log_title, open_log, provider_label, resume_command};
 pub(crate) use actions::COMMANDS;
@@ -33,15 +34,18 @@ mod card;
 mod card_view;
 mod data;
 mod drop;
+mod feed;
 mod history;
 mod import;
 mod media;
+mod models;
 mod project;
 mod provider_log;
 mod query_view;
 mod tab;
 pub(super) use tab::{BOARD_SCHEME, RESULT_SCHEME, page_scheme};
 mod teamwork;
+mod trail;
 pub(super) use history::private_storage_key;
 mod selection;
 mod source;
@@ -71,10 +75,16 @@ struct Turn {
     finished: Option<SharedString>,
     complete: bool,
     replacement: Option<std::ops::Range<usize>>,
-    markdown: OnceCell<Vec<crate::markdown::Block>>,
+    /// The blocks of the answer as far as they are read, by its length.
+    markdown: RefCell<Option<(usize, std::rc::Rc<Vec<crate::markdown::Block>>)>>,
     model: Option<String>,
     usage: Option<(u64, u64)>,
-    actions: Vec<String>,
+    /// The part of the output that was thought.
+    thinking: u64,
+    /// What the user typed, without the contents of the attachments. In memory only.
+    typed: Option<feed::Typed>,
+    /// The thoughts and steps, in memory only.
+    trail: trail::Trail,
     /// What the turn changed, where it wrote to a worktree. In memory only, as the cards.
     checkpoint: Option<super::agent_checkpoints::TurnRef>,
     /// In memory only: `history.rs` stores the question and the answer.
@@ -84,6 +94,7 @@ struct Turn {
 impl Turn {
     fn finish(&mut self, complete: bool) {
         self.complete = complete;
+        self.trail.finish();
         if complete {
             self.replacement = selection::replacement_range(&self.answer);
         }
@@ -92,6 +103,8 @@ impl Turn {
 }
 
 struct Approval {
+    /// The step it lets happen. A query and a change bring their own.
+    step: Option<agent_runtime::Step>,
     title: String,
     detail: SharedString,
     read_only: bool,
@@ -199,6 +212,8 @@ struct Attachment {
     text: SharedString,
     /// The parts of a query, shown instead of the plain text.
     query: Vec<query_view::Block>,
+    /// The Markdown of an answer, shown instead of the plain text.
+    blocks: Option<std::rc::Rc<Vec<crate::markdown::Block>>>,
 }
 
 pub(super) struct ReviewGuard {
@@ -211,6 +226,7 @@ struct Session {
     provider: Provider,
     title: Option<String>,
     model: Option<String>,
+    effort: Option<String>,
     prefer_extension: bool,
     approved_extension: Option<PathBuf>,
     shared: Option<import::Shared>,
@@ -258,6 +274,7 @@ impl Session {
             provider,
             title: None,
             model: None,
+            effort: None,
             prefer_extension: false,
             approved_extension: None,
             shared: None,
@@ -427,7 +444,11 @@ pub(super) struct AgentChat {
     storage_ready: bool,
     imports: import::Imports,
     detail_page: Option<(String, u64)>,
-    models: [Option<(Cli, Vec<String>)>; 2],
+    models: [Option<(Cli, Vec<agent_runtime::Model>)>; 2],
+    codes: answer::Codes,
+    folds: std::collections::HashMap<(u64, feed::Fold), bool>,
+    /// The copy button that shows its check.
+    copied: Option<String>,
     queries: query_view::Queries,
     /// The results open in editor tabs, by the card's id.
     tabs: Vec<card::Card>,
@@ -467,6 +488,9 @@ impl AgentChat {
             imports: Default::default(),
             detail_page: None,
             models: Default::default(),
+            codes: Default::default(),
+            folds: Default::default(),
+            copied: None,
             queries: Default::default(),
             tabs: Vec::new(),
             boards: Vec::new(),
@@ -489,6 +513,7 @@ impl AgentChat {
     }
     pub(super) fn theme_changed(&self) {
         self.queries.clear();
+        self.codes.clear();
     }
     fn active(&self) -> &Session {
         &self.chats[0]
@@ -571,6 +596,7 @@ impl AgentChat {
         let mut session = self.with_project(Session::new(provider));
         if let Some(last) = self.chats.iter().find(|s| s.provider == provider) {
             session.model = last.model.clone();
+            session.effort = last.effort.clone();
             session.prefer_extension = last.prefer_extension;
             session.approved_extension = last.approved_extension.clone();
         }
@@ -603,6 +629,10 @@ impl AgentChat {
         }
         self.models = Default::default();
     }
+}
+
+fn note(text: String) -> agent_runtime::Step {
+    agent_runtime::Step::new(agent_runtime::StepKind::Note, text)
 }
 
 enum Message {
@@ -837,6 +867,7 @@ impl Workbench {
             prompt: if plain { session.prompt(&question) } else { session.data_prompt(&question) },
             resume: session.remote.clone().filter(|_| plain),
             model: session.model.clone(),
+            effort: session.effort.clone(),
             worktree: None,
             persist: (chat.save && plain) || shared.is_some(),
             session_key: session.scratch.clone().unwrap_or_else(|| key.clone()),
@@ -879,7 +910,7 @@ impl Workbench {
                 agent_runtime::run(request, cancel.clone(), |event| {
                     if matches!(event, Event::Writing) {
                         if let Some(Err(error)) = recorder.as_mut().map(super::agent_checkpoints::Recorder::before_write) {
-                            let _ = tx.unbounded_send(Message::Event(Event::Step(format!("No checkpoint of this turn · {error}"))));
+                            let _ = tx.unbounded_send(Message::Event(Event::Step(note(format!("No checkpoint of this turn · {error}")))));
                         }
                         return;
                     }
@@ -894,7 +925,7 @@ impl Workbench {
             })();
             match recorder.map(super::agent_checkpoints::Recorder::finish) {
                 Some(Ok(Some(turn))) => drop(tx.unbounded_send(Message::Event(Event::Checkpoint(turn)))),
-                Some(Err(error)) => drop(tx.unbounded_send(Message::Event(Event::Step(format!("No checkpoint after this turn · {error}"))))),
+                Some(Err(error)) => drop(tx.unbounded_send(Message::Event(Event::Step(note(format!("No checkpoint after this turn · {error}")))))),
                 _ => {}
             }
             let _ = tx.unbounded_send(Message::Done(result));
@@ -907,6 +938,10 @@ impl Workbench {
         let session = self.agent_chat.active_mut();
         session.job = Some(job);
         session.report = None;
+        let typed = feed::Typed {
+            text: session.input.value.trim_end().to_owned().into(),
+            labels: session.attachments.iter().map(|item| (item.label.clone(), item.path)).collect(),
+        };
         session.submit_context();
         session.notice = None;
         session.detail = None;
@@ -917,21 +952,35 @@ impl Workbench {
             .iter()
             .map(|t| t.question.len() + t.finished.as_ref().map_or(0, |s| s.len()))
             .sum::<usize>();
+        let mut gone = Vec::new();
         while session.turns.len() >= MAX_TURNS || bytes > 1024 * 1024 {
             let removed = session.turns.remove(0);
+            gone.push(removed.trail.id);
             bytes -= removed.question.len() + removed.finished.as_ref().map_or(0, |s| s.len());
         }
         session.turns.push(Turn {
             question: question.into(),
+            typed: Some(typed),
             model: session.model.clone(),
             ..Default::default()
         });
+        self.agent_chat.folds.retain(|(turn, _), _| !gone.contains(turn));
         self.agent_chat.reset_view();
         self.store_agent_sessions();
         cx.notify();
         cx.spawn(async move |wb, cx| {
             loop {
-                let message = rx.next().await.unwrap_or_else(|| Message::Done(Err("Agent worker stopped.".into())));
+                // Without an event the time under the answer still goes on.
+                let tick = cx.background_executor().timer(std::time::Duration::from_secs(1));
+                let message = match futures::future::select(rx.next(), Box::pin(tick)).await {
+                    futures::future::Either::Left((message, _)) => message.unwrap_or_else(|| Message::Done(Err("Agent worker stopped.".into()))),
+                    futures::future::Either::Right(_) => {
+                        if wb.update(cx, |wb, cx| wb.agent_tick(&key, cx)).is_err() {
+                            break;
+                        }
+                        continue;
+                    }
+                };
                 let done = matches!(message, Message::Done(_));
                 if wb.update(cx, |wb, cx| wb.agent_message(&key, &worker, message, cx)).is_err() || done {
                     break;
@@ -939,6 +988,13 @@ impl Workbench {
             }
         })
         .detach();
+    }
+
+    fn agent_tick(&self, key: &str, cx: &mut Context<Self>) {
+        let session = self.agent_chat.active();
+        if session.key == key && session.detail.is_none() && self.panel_view_visible(PANEL) {
+            self.notify_parts(&[CachedPart::Grid(self.agent_part())], cx);
+        }
     }
 
     fn agent_message(&mut self, key: &str, worker: &Arc<AtomicBool>, message: Message, cx: &mut Context<Self>) {
@@ -980,7 +1036,10 @@ impl Workbench {
                         return;
                     }
                     Event::SharedId(id) => session.remote = Some(id),
-                    Event::Text(text) => turn.answer.push_str(&text),
+                    Event::Text(text) => {
+                        turn.trail.close();
+                        turn.answer.push_str(&text);
+                    }
                     Event::CliOrigin(origin) => {
                         job.peer = None;
                         if matches!(origin, agent_runtime::Origin::Standalone(_)) {
@@ -1001,9 +1060,19 @@ impl Workbench {
                     Event::Checkpoint(checkpoint) => turn.checkpoint = Some(checkpoint),
                     Event::Writing => {}
                     Event::Status(label) => job.label = label,
-                    Event::Step(label) => turn.actions.push(label),
-                    Event::Usage { input, output } => turn.usage = Some((input, output)),
+                    Event::Round => turn.trail.close(),
+                    Event::Thinking { text, tokens } => {
+                        turn.trail.think(&text, tokens);
+                        job.label = "Thinking…".into();
+                    }
+                    Event::Step(step) => turn.trail.push(step),
+                    Event::StepDone(end) => turn.trail.settle(end),
+                    Event::Usage(usage) => {
+                        turn.usage = Some((usage.input, usage.output));
+                        turn.thinking = usage.thinking;
+                    }
                     Event::Approval {
+                        step,
                         title,
                         detail,
                         read_only,
@@ -1014,11 +1083,13 @@ impl Workbench {
                             return;
                         }
                         if read_only && job.allow_reads {
-                            turn.actions.push(title);
+                            turn.trail.push(step);
                             let _ = reply.send(true);
                             return;
                         }
+                        turn.trail.close();
                         job.permission = Some(Approval {
+                            step: Some(step),
                             title,
                             detail: detail.into(),
                             read_only,
@@ -1079,8 +1150,8 @@ impl Workbench {
         if granted && remember {
             job.allow_reads = true;
         }
-        if let Some(turn) = session.turns.last_mut() {
-            turn.actions.push(if granted { request.title } else { format!("Denied · {}", request.title) });
+        if let (Some(turn), Some(step)) = (session.turns.last_mut(), request.step) {
+            turn.trail.push(if granted { step } else { step.denied() });
         }
         let _ = reply.send(granted);
         cx.notify();

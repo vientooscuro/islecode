@@ -1,12 +1,12 @@
-use super::super::{HoverContent, HoverOptions, list_scroll::ListId, markdown_view::MarkdownStyle};
+use super::super::{HoverContent, HoverOptions, markdown_view::MARKDOWN_TEXTS};
+use super::actions::{BAR, TOOLS};
+use super::answer::{Prose, provider_icon};
 use super::*;
-use gpui::{AnyElement, Div, FontWeight, MouseButton, Role, Stateful, list};
+use gpui::{Div, FontWeight, MouseButton, Role, Stateful};
 
 pub(super) const DETAIL: &str = "isle-agent-detail";
 /// The height of every control in the header and of every chip.
 pub(super) const CONTROL: f32 = 24.;
-const ROW_PADDING: f32 = 8.;
-const MAX_INLINE: usize = 16 * 1024;
 
 impl Workbench {
     pub(super) fn agent_icon(
@@ -36,7 +36,7 @@ impl Workbench {
     }
 
     /// The icon of a dropped file or folder, the file icon theme's for a file.
-    fn agent_path_icon(&self, name: &str, kind: PathKind, foreground: gpui::Rgba) -> Div {
+    pub(super) fn agent_path_icon(&self, name: &str, kind: PathKind, foreground: gpui::Rgba) -> Div {
         let themed = self.file_icons.as_ref().filter(|_| kind == PathKind::File).and_then(|icons| {
             let path = Path::new(name);
             icons.file_icon(path, self.languages.language_of(path, ""), self.theme.kind, 13., 22., foreground)
@@ -45,7 +45,7 @@ impl Workbench {
     }
 
     /// The icon of attached text, by the label its source gave it.
-    fn agent_context_icon(&self, label: &str, foreground: gpui::Rgba) -> Div {
+    pub(super) fn agent_context_icon(&self, label: &str, foreground: gpui::Rgba) -> Div {
         let (kind, name) = label.split_once(" · ").unwrap_or((label, ""));
         let icon = match kind {
             "Editor" | "File" => return self.agent_path_icon(name, PathKind::File, foreground),
@@ -67,7 +67,8 @@ impl Workbench {
         let hover = self.color("toolbar.hoverBackground");
         let radius = px(self.ui_radius(4.));
         // Every control has one height and one text size, so the row has one baseline.
-        let mut top = div()
+        let mut top = self
+            .action_bar(BAR, false, div(), cx)
             .flex()
             .flex_none()
             .flex_wrap()
@@ -93,10 +94,24 @@ impl Workbench {
             let selected = session.provider == provider;
             let name = provider_name(provider);
             tabs = tabs.child(
-                self.debug_chip(id, name, selected, cx, move |wb, window, cx| {
-                    wb.select_agent_provider(provider);
-                    wb.selected_agent_changed(window, cx);
-                })
+                div()
+                    .id(id)
+                    .debug_selector(move || id.into())
+                    .flex()
+                    .items_center()
+                    .gap(px(5.))
+                    .px(px(8.))
+                    .cursor_pointer()
+                    .whitespace_nowrap()
+                    .when(selected, |tab| tab.bg(self.color("list.inactiveSelectionBackground")).font_weight(FontWeight::SEMIBOLD))
+                    .when(!selected, |tab| tab.hover(move |tab| tab.bg(hover)))
+                    .on_click(cx.listener(move |wb, _, window, cx| {
+                        wb.select_agent_provider(provider);
+                        wb.selected_agent_changed(window, cx);
+                        cx.notify();
+                    }))
+                    .child(self.icon(provider_icon(provider), 14., 13., if selected { self.agent_tint(provider) } else { muted }))
+                    .child(name)
                 .role(Role::Tab)
                 .aria_label(name)
                 .aria_selected(selected)
@@ -104,31 +119,43 @@ impl Workbench {
                 .line_height(px(CONTROL - 4.))
                 .text_size(px(12.))
                 .rounded(px(self.ui_radius(2.)))
-                .text_color(if selected { accent } else { muted }),
+                .text_color(if selected { self.foreground_or("foreground") } else { muted }),
             );
         }
-        let model = session.model.as_deref().unwrap_or("Default");
-        top = top.child(tabs).child(
+        let model = self.agent_model_label(session);
+        let effort = session.effort.as_deref().map(super::models::effort_name);
+        let enabled = session.available();
+        let picking = self.quick_inputs.current().and_then(|input| input.popover).is_some_and(|popover| popover.anchor == Some((BAR, "agents-model")));
+        top = top.child(tabs).child(self.action_bar_item(
+            BAR,
+            "agents-model",
             div()
                 .id("agents-model")
                 .debug_selector(|| "agents-model".into())
                 .role(Role::Button)
-                .aria_label(format!("Select Model · {model}"))
+                .aria_label(match &effort {
+                    Some(effort) => format!("Select Model · {model} · {effort} Reasoning"),
+                    None => format!("Select Model · {model}"),
+                })
+                .aria_expanded(picking)
+                .aria_disabled(!enabled)
                 .flex()
                 .min_w_0()
                 .h(px(CONTROL))
                 .items_center()
-                .cursor_pointer()
-                .pl(px(6.))
-                .pr(px(2.))
+                .gap(px(5.))
+                .pl(px(8.))
+                .pr(px(3.))
                 .rounded(radius)
-                .max_w(px(155.))
-                .text_color(muted)
-                .hover(move |v| v.bg(hover))
-                .child(div().min_w_0().truncate().child(model.to_owned()))
+                .max_w(px(230.))
+                .when(picking, |v| v.bg(hover))
+                .when(enabled, |v| v.cursor_pointer().hover(move |v| v.bg(hover)))
+                .child(div().min_w_0().truncate().child(model))
+                .children(effort.map(|effort| div().flex_none().text_color(muted).child(effort)))
                 .child(self.icon("chevron-down", 16., 12., muted))
                 .on_click(cx.listener(|wb, _, window, cx| wb.pick_agent_model(window, cx))),
-        );
+            cx,
+        ));
         let current = chat.chats.iter().filter(|s| s.job.is_some() || s.unread).count();
         let untitled = session.turns.is_empty() && session.title.is_none() && session.root.is_none() && session.shared.is_none();
         let browsing = chat.browser.open;
@@ -185,9 +212,12 @@ impl Workbench {
             .child(self.agent_icon("agents-task", "git-branch", "New Worktree Task", cx, |wb, window, cx| {
                 wb.new_agent_task(window, cx)
             }))
-            .child(self.agent_icon("agents-manage", "ellipsis", "Manage Chat", cx, |wb, window, cx| {
-                wb.manage_agent_chat(window, cx)
-            }));
+            .child(self.action_bar_item(
+                BAR,
+                "agents-manage",
+                self.agent_icon("agents-manage", "ellipsis", "Manage Chat", cx, |wb, window, cx| wb.manage_agent_chat(window, cx)),
+                cx,
+            ));
         top = top.child(chat_row);
         let mut header = div()
             .flex()
@@ -261,229 +291,19 @@ impl Workbench {
         header
     }
 
-    fn agent_row(&self, index: usize, window: &Window, cx: &mut Context<Self>) -> AnyElement {
-        let session = self.agent_chat.active();
-        let Some(turn) = session.turns.get(index) else {
-            return div().into_any_element();
-        };
-        #[cfg(test)]
-        self.agent_chat.drawn.set(self.agent_chat.drawn.get() + 1);
-        let muted = self.foreground_or("descriptionForeground");
-        let accent = self.foreground_or("textLink.foreground");
-        let hover = self.color("toolbar.hoverBackground");
-        let name = provider_name(session.provider);
-        let question = turn.question.clone();
-        let mut prompt = div().rounded(px(7.)).px_2().py_1().bg(self.color("input.background"));
-        if question.len() > 1024 || question.lines().take(7).count() > 6 {
-            let summary = question.lines().take(3).collect::<Vec<_>>().join("\n");
-            prompt = prompt
-                .child(format!("{}…", &summary[..summary.floor_char_boundary(512.min(summary.len()))]))
-                .child(
-                    div()
-                        .id(("agent-question", index))
-                        .text_color(accent)
-                        .cursor_pointer()
-                        .text_size(px(12.))
-                        .child("Show Full Message")
-                        .on_click(cx.listener(move |wb, _, _, cx| {
-                            wb.agent_chat.active_mut().detail = Some(Attachment {
-                                label: "Your Message".into(),
-                                text: question.clone(),
-                                ..Default::default()
-                            });
-                            cx.notify();
-                        })),
-                );
-        } else {
-            prompt = prompt.child(question);
-        }
-        let mut heading = div()
-            .flex()
-            .items_center()
-            .gap_2()
-            .text_size(px(12.))
-            .text_color(muted)
-            .child(div().text_color(accent).font_weight(FontWeight::SEMIBOLD).child(name));
-        if let Some(model) = &turn.model {
-            heading = heading.child(div().min_w_0().truncate().child(model.clone()));
-        }
-        if let Some((input, output)) = turn.usage {
-            heading = heading.child(div().truncate().child(format!("{input} in · {output} out")));
-        }
-        if !turn.actions.is_empty() {
-            heading = heading.child(
-                div()
-                    .id(("agent-steps", index))
-                    .cursor_pointer()
-                    .text_color(accent)
-                    .child(format!("{} steps", turn.actions.len()))
-                    .on_click(cx.listener(move |wb, _, _, cx| {
-                        let session = wb.agent_chat.active_mut();
-                        if let Some(turn) = session.turns.get(index) {
-                            session.detail = Some(Attachment {
-                                label: "Agent Steps".into(),
-                                text: turn.actions.join("\n").into(),
-                                ..Default::default()
-                            });
-                            cx.notify();
-                        }
-                    })),
-            );
-        }
-        heading = heading.child(div().flex_1());
-        if turn.replacement.is_some() {
-            heading = heading.child(
-                div()
-                    .id(("preview-agent", index))
-                    .role(Role::Button)
-                    .aria_label("Preview in Selection")
-                    .cursor_pointer()
-                    .text_color(accent)
-                    .child("Preview in Selection")
-                    .on_click(cx.listener(move |wb, _, window, cx| wb.preview_agent_replacement(index, window, cx))),
-            );
-        }
-        let answer = turn.finished.clone().unwrap_or_else(|| SharedString::from(turn.answer.clone()));
-        if !answer.is_empty() {
-            let text = answer.clone();
-            heading = heading.child(
-                div()
-                    .id(("open-agent-answer", index))
-                    .debug_selector(move || format!("agents-answer-{index}"))
-                    .cursor_pointer()
-                    .role(Role::Button)
-                    .aria_label("Show Full Answer")
-                    .hover(move |v| v.bg(hover))
-                    .child(self.icon("screen-full", 20., 13., muted))
-                    .on_click(cx.listener(move |wb, _, _, cx| {
-                        wb.agent_chat.active_mut().detail = Some(Attachment {
-                            label: format!("{name} · Answer"),
-                            text: text.clone(),
-                            ..Default::default()
-                        });
-                        cx.notify();
-                    })),
-            );
-            let copy = answer.clone();
-            heading = heading.child(
-                div()
-                    .id(("copy-answer", index))
-                    .role(Role::Button)
-                    .aria_label("Copy Answer")
-                    .cursor_pointer()
-                    .hover(move |v| v.bg(hover))
-                    .child(self.icon("copy", 20., 13., muted))
-                    .on_click(cx.listener(move |_, _, _, cx| cx.write_to_clipboard(gpui::ClipboardItem::new_string(copy.to_string())))),
-            );
-        }
-        let mut row = div().w_full().min_w_0().px_3().py(px(ROW_PADDING)).flex().flex_col().gap_1().child(prompt).child(heading);
-        // The cards follow the prompt and the heading.
-        if let Some(card) = turn.cards.iter().position(|card| self.agent_chat.reveal.get() == Some(card.id)) {
-            row = self.agent_card_reveal(row, index, card + 2);
-        }
-        for card in &turn.cards {
-            row = row.child(self.agent_card(card, super::card_view::Look::Chat, window, cx));
-        }
-        if turn.complete && answer.len() <= MAX_INLINE {
-            let blocks = turn.markdown.get_or_init(|| {
-                crate::markdown::parse_labeling_images(&crate::markdown::MarkdownString {
-                    value: &answer,
-                    is_trusted: &serde_json::Value::Null,
-                    support_theme_icons: false,
-                    support_html: false,
-                })
-            });
-            let style = MarkdownStyle {
-                font_size: 13.,
-                line_height: 19.,
-                foreground: self.foreground_or("foreground"),
-                link_foreground: accent,
-                code_foreground: None,
-                code_background: Some(self.color("textCodeBlock.background")),
-                // The virtual list can measure rows out of order. Full answers
-                // have their own selectable surface outside this list.
-                selectable: false,
-                code_font: None,
-                action_handler: Some(|wb, target, window, cx| {
-                    if target.starts_with("https://") || target.starts_with("http://") {
-                        use super::super::opener::{OpenOptions, Target};
-                        drop(wb.open_link(Target::Text(target.to_owned()), OpenOptions::default(), window, cx));
-                    }
-                }),
+    pub(super) fn agent_detail(&self, title: String, text: SharedString, query: &[super::query_view::Block], blocks: Option<&[crate::markdown::Block]>, window: &Window, cx: &mut Context<Self>) -> Div {
+        let surface = if blocks.is_some() { MARKDOWN_TEXTS } else { DETAIL };
+        self.text_selection.begin(surface);
+        let content = if let Some(blocks) = blocks {
+            // The texts of Markdown are a surface of their own, which `agent_answer_page` begins.
+            let prose = Prose {
+                size: 13.5,
+                line: 21.,
+                color: self.foreground_or("foreground"),
+                selectable: true,
             };
-            row = row.child(self.markdown_blocks(&format!("agent-{}-{index}", session.key), blocks, style, "", cx));
-        } else if answer.len() > MAX_INLINE {
-            let limit = answer.floor_char_boundary(MAX_INLINE);
-            let preview = if turn.finished.is_some() {
-                format!("{}…\nOpen Full Answer to read the rest.", &answer[..limit])
-            } else {
-                super::attachments::tail(&answer, MAX_INLINE)
-            };
-            row = row.child(div().child(preview));
-        } else if !answer.is_empty() {
-            row = row.child(div().child(answer));
-        }
-        if let Some(checkpoint) = turn.checkpoint.as_ref().filter(|_| turn.finished.is_some()) {
-            let (shown, restored) = (checkpoint.clone(), checkpoint.clone());
-            let changes = self.chip_button("agents-turn-changes", "Show Changes of This Turn", false, cx, move |wb, window, cx| wb.show_turn_changes(shown.clone(), window, cx));
-            let restore = self.chip_button("agents-turn-restore", "Restore...", false, cx, move |wb, window, cx| wb.restore_turn(restored.clone(), window, cx));
-            let border = self.color("panel.border");
-            let row_id = ("agent-checkpoint", index);
-            row = row.child(div().id(row_id).flex().flex_wrap().gap_2().pt_1().children([changes, restore].map(|button| button.border_1().border_color(border))));
-        }
-        if !turn.complete && turn.finished.is_some() {
-            row = row.child(div().text_color(muted).text_size(px(11.)).child("Incomplete · Excluded From Follow-Ups"));
-        }
-        row.into_any_element()
-    }
-
-    /// Keeps the newest card's header in a short panel: the list follows its end, where a tall card shows its foot.
-    /// The user's own scroll ends it.
-    fn agent_card_reveal(&self, row: Div, turn: usize, child: usize) -> Div {
-        let (list, reveal) = (self.agent_chat.list.clone(), self.agent_chat.reveal.clone());
-        row.on_children_prepainted(move |children, window, cx| {
-            let (Some(first), Some(card)) = (children.first(), children.get(child)) else { return };
-            let (row, card) = (first.top() - px(ROW_PADDING), card.top());
-            let (list, reveal, view) = (list.clone(), reveal.clone(), window.current_view());
-            // The list's state is in use while it lays out its rows.
-            cx.defer(move |cx| {
-                if list.is_scrolled_to_end() == Some(false) {
-                    reveal.take();
-                } else if card < list.viewport_bounds().top() {
-                    reveal.take();
-                    list.scroll_to(gpui::ListOffset {
-                        item_ix: turn,
-                        offset_in_item: card - row - px(4.),
-                    });
-                    cx.notify(view);
-                }
-            });
-        })
-    }
-
-    fn agent_conversation(&self, window: &Window, cx: &mut Context<Self>) -> Div {
-        let chat = &self.agent_chat;
-        let session = chat.active();
-        if session.turns.is_empty() {
-            return self.agent_start(window, cx);
-        }
-        let rows = list(
-            chat.list.clone(),
-            cx.processor(|wb: &mut Workbench, index: usize, window, cx| wb.agent_row(index, window, cx)),
-        )
-        .size_full();
-        div()
-            .relative()
-            .flex_1()
-            .min_h_0()
-            .overflow_hidden()
-            .child(rows)
-            .child(self.list_scroll_layer(ListId::AgentChat, cx))
-    }
-
-    pub(super) fn agent_detail(&self, title: String, text: SharedString, query: &[super::query_view::Block], window: &Window, cx: &mut Context<Self>) -> Div {
-        self.text_selection.begin(DETAIL);
-        let content = if query.is_empty() {
+            self.agent_prose("agents-detail-answer", blocks, prose, window, cx)
+        } else if query.is_empty() {
             let content = gpui::StyledText::new(text.clone());
             let selection = self.selectable_text(DETAIL, content.layout(), text.clone(), "");
             div().relative().child(selection).child(content)
@@ -505,7 +325,7 @@ impl Workbench {
             .text_size(px(12.))
             .on_mouse_down(MouseButton::Left, |_, window, cx| window.blur(cx))
             .child(content);
-        let body = self.text_selection_root(DETAIL, body, cx);
+        let body = self.text_selection_root(surface, body, cx);
         div()
             .flex_1()
             .min_h_0()
@@ -551,7 +371,7 @@ impl Workbench {
             .min_h_0()
             .flex()
             .flex_col()
-            .child(self.agent_detail(format!("Approval Required · {}", permission.title), permission.detail.clone(), &[], window, cx))
+            .child(self.agent_detail(format!("Approval Required · {}", permission.title), permission.detail.clone(), &[], None, window, cx))
             .child(buttons)
     }
 
@@ -679,7 +499,9 @@ impl Workbench {
             }
             footer = footer.child(files);
         }
-        if session.loading || busy || session.reviewing() {
+        // A turn that runs says so at its end in the feed.
+        let turning = session.turns.last().is_some_and(|turn| turn.finished.is_none());
+        if session.loading || (busy && !turning) || session.reviewing() {
             let status = if session.reviewing() {
                 "Review in progress"
             } else if session.loading {
@@ -692,16 +514,11 @@ impl Workbench {
             footer = footer.child(div().flex_none().text_color(muted).text_size(px(12.)).truncate().child(status.to_owned()));
         }
         let high_contrast = self.theme.kind.is_high_contrast();
-        let background = self.color("input.background");
-        let border = self.theme.color("input.border").unwrap_or_else(|| self.color("editorWidget.border"));
-        let resting_border = border;
-        let border = if !focused {
-            border
-        } else if high_contrast {
-            self.color("focusBorder")
-        } else {
-            crate::theme::color_mix(self.color("focusBorder"), 0.65, border)
-        };
+        let resting = self.theme.color("input.border").unwrap_or_else(|| self.color("editorWidget.border"));
+        let border = self.field_border(focused, None, resting);
+        let resting_border = self.field_border(false, None, resting);
+        let background = self.field_fill(focused);
+        let resting_background = self.field_fill(false);
         let (rows, has_content) = if session.input.value.is_empty() {
             (0, false)
         } else {
@@ -737,6 +554,7 @@ impl Workbench {
                 cx,
             ));
         let input = self.agent_field_drop(input, self.color("focusBorder"), cx);
+        let tool_bar = self.action_bar(TOOLS, false, div(), cx);
         let tool = |id: &'static str, icon: &str, label: &'static str, action: fn(&mut Self, &mut Window, &mut Context<Self>)| {
             div()
                 .id(id)
@@ -756,18 +574,18 @@ impl Workbench {
                     cx.notify();
                 }))
         };
-        let tools = div()
+        let tools = tool_bar
             .flex()
             .flex_none()
             .items_center()
             .h(px(HEIGHT))
             .rounded(px(HEIGHT / 2.))
-            .bg(background)
+            .bg(resting_background)
             .border_1()
             .border_color(resting_border)
             .px(px(5.))
             .gap(px(2.))
-            .child(tool("agents-context", "attach", "Add Context", Self::pick_agent_context))
+            .child(self.action_bar_item(TOOLS, "agents-context", tool("agents-context", "attach", "Add Context", Self::pick_agent_context), cx))
             .child(tool("agents-image", "file-media", "Attach Image", Self::pick_agent_image));
         #[cfg(target_os = "macos")]
         let tools = tools.child(tool("agents-dictate", "mic", "Start Dictation", Self::dictate_agent_prompt));
@@ -790,10 +608,7 @@ impl Workbench {
             } else if high_contrast {
                 (background, self.foreground_or("disabledForeground"))
             } else {
-                (
-                    crate::theme::color_mix(button_background, 0.35, background),
-                    self.foreground_or("input.foreground"),
-                )
+                (gpui::Rgba { a: 0.35, ..button_background }, self.foreground_or("input.foreground"))
             };
             let button_hover = self.color("button.hoverBackground");
             let button_border = self.color("button.border");
@@ -879,7 +694,7 @@ impl Workbench {
         }
         if let Some(detail) = &session.detail {
             let text = detail.text.clone();
-            return panel.child(self.agent_detail(detail.label.clone(), text.clone(), &detail.query, window, cx)).child(
+            return panel.child(self.agent_detail(detail.label.clone(), text.clone(), &detail.query, detail.blocks.as_deref().map(Vec::as_slice), window, cx)).child(
                 div()
                     .flex()
                     .flex_none()

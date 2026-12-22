@@ -119,7 +119,7 @@ impl Workbench {
 
     // Revalidate the repository and Git registration after reopening, and before
     // resolving any path used to run, review or remove a task.
-    fn load_agent_tree(
+    pub(super) fn load_agent_tree(
         &mut self,
         create: bool,
         window: &mut Window,

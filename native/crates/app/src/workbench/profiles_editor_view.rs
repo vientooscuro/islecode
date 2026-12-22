@@ -868,8 +868,8 @@ impl Workbench {
     fn profile_name_input(&self, window: &Window, cx: &mut Context<Self>) -> impl IntoElement + use<> {
         let editor = &self.user_data_profiles.editor;
         let focused = editor.name_focus.as_ref().is_some_and(|focus| focus.is_focused(window));
-        let border = if focused { self.color("focusBorder") } else { self.theme.color("input.border").unwrap_or_default() };
-        div().w(px(400.)).h(px(26.)).flex().items_center().px(px(6.)).border_1().border_color(border).bg(self.color("input.background")).child(self.input_text(InputId::ProfileName, InputLook { password: false, placeholder: Some(crate::nls::localize_key(Some("vs/workbench/contrib/userDataProfile/browser/userDataProfilesEditor#profileName"), "Profile Name").into_owned()), focused }, cx))
+        let border = self.field_border(focused, None, self.theme.color("input.border").unwrap_or_default());
+        div().w(px(400.)).h(px(26.)).flex().items_center().px(px(6.)).border_1().border_color(border).bg(self.field_fill(focused)).child(self.input_text(InputId::ProfileName, InputLook { password: false, placeholder: Some(crate::nls::localize_key(Some("vs/workbench/contrib/userDataProfile/browser/userDataProfilesEditor#profileName"), "Profile Name").into_owned()), focused }, cx))
     }
 
     fn profile_contents(&self, profile: &Profile, current: &Profile, window: &Window, cx: &mut Context<Self>) -> impl IntoElement + use<> {

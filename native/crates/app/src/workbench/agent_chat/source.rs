@@ -249,6 +249,8 @@ impl Workbench {
             placeholder: "Search databases",
             loading: true,
             decorate: |_, item| item.icon = Some("database".into()),
+            section: |_| None,
+            anchor: Some((super::actions::TOOLS, "agents-context")),
         };
         self.agent_pick_with(pick, Vec::new(), rows, window, cx, |wb, choice, window, cx| {
             wb.choose_agent_data(choice, window, cx)

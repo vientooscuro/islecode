@@ -1154,7 +1154,7 @@ impl Workbench {
     fn settings_search(&self, window: &Window, cx: &mut Context<Self>) -> impl IntoElement + use<> {
         let editor = &self.settings_editor;
         let focused = editor.search_focus.is_focused(window);
-        let border = if focused { self.color("focusBorder") } else { self.theme.color("settings.textInputBorder").unwrap_or(transparent()) };
+        let border = self.field_border(focused, None, self.theme.color("settings.textInputBorder").unwrap_or(transparent()));
         let has_value = !editor.search.value.is_empty();
         let foreground = self.foreground_or("icon.foreground");
         let count = editor.results.as_ref().map(|results| match results.len() {
@@ -1208,7 +1208,7 @@ impl Workbench {
             .flex()
             .items_center()
             .rounded(px(self.ui_radius(4.)))
-            .bg(self.color("input.background"))
+            .bg(self.field_fill(focused))
             .border_1()
             .border_color(border)
             // suggestEnabledInput.ts `getSuggestEnabledInputOptions`: fontSize 13.
@@ -1720,6 +1720,7 @@ impl Workbench {
                 Block::Quote(blocks) => self.setting_markdown(&id, blocks, window, cx).into_any_element(),
                 // The browser's `hr`: a 1px inset border on each side.
                 Block::Rule => div().border_1().border_color(gpui::rgb(0x808080)).into_any_element(),
+                Block::Table { .. } => div().into_any_element(),
             });
         }
         column
@@ -2005,9 +2006,8 @@ impl Workbench {
         let shown = editing.map_or_else(|| text_of(&editor.inspections[index].value), |(_, input)| input.value.clone());
         let error = parse_typed_value(schema, kind, &shown).err();
         let border = match (&error, focused) {
-            (Some(_), _) => self.color("inputValidation.errorBorder"),
-            (None, true) => self.color("focusBorder"),
-            (None, false) => self.theme.color(border).unwrap_or(transparent()),
+            (Some(_), _) => self.field_border(focused, Some(self.color("inputValidation.errorBorder")), transparent()),
+            (None, _) => self.field_border(focused, None, self.theme.color(border).unwrap_or(transparent())),
         };
         let text = match editing {
             Some(_) => self.input_text(InputId::SettingsValue, InputLook { password: false, placeholder: None, focused }, cx).into_any_element(),
@@ -2027,7 +2027,7 @@ impl Workbench {
             .rounded(px(self.ui_radius(4.)))
             .border_1()
             .border_color(border)
-            .bg(self.color(background))
+            .bg(self.field_fill_or(focused, self.color(background)))
             .text_color(self.color(foreground))
             // Chromium's `input:disabled` only drops the text cursor; the box looks the same.
             .when(disabled, |input| input.cursor_default())

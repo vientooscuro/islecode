@@ -48,8 +48,13 @@ impl Workbench {
     }
 
     pub(super) fn field_fill(&self, focused: bool) -> Rgba {
+        self.field_fill_or(focused, self.color("input.background"))
+    }
+
+    /// `field_fill` for a field whose fill has another color, `classic`, in upstream's design.
+    pub(super) fn field_fill_or(&self, focused: bool, classic: Rgba) -> Rgba {
         if !self.quiet_fields() {
-            return self.color("input.background");
+            return classic;
         }
         Rgba { a: if focused { FOCUSED } else { REST }, ..self.foreground_or("foreground") }
     }

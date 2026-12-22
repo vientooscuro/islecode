@@ -637,7 +637,8 @@ impl Workbench {
             .mr(px(20.))
             .px(px(4.))
             .flex()
-            .bg(self.color("input.background"))
+            .bg(self.field_fill(focused))
+            .when(self.quiet_fields(), |field| field.rounded(px(6.)))
             .on_key_down(cx.listener(|workbench, event: &KeyDownEvent, window, cx| match event.keystroke.key.as_str() {
                 "enter" => workbench.accept_breakpoint_widget(window, cx),
                 "escape" => workbench.close_breakpoint_widget(window, cx),

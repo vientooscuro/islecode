@@ -5,7 +5,7 @@ use super::data::{DENIED, Failure, REQUEST_TIMEOUT, answer, object_name};
 use super::source::parse;
 use super::*;
 use crate::commands::Outcome;
-use agent_runtime::{DataRequest, Source};
+use agent_runtime::{DataRequest, Finished, Source, Step, StepKind, StepOutcome};
 use gpui::Div;
 use serde_json::{Value, json};
 use std::sync::mpsc::Sender;
@@ -250,7 +250,8 @@ impl Workbench {
             }
             // A refusal says something about the code, so it is only given to a chat that has read it.
             DataRequest::Publish { item, .. } if !self.agent_reads_granted(std::slice::from_ref(&source)) && !self.agent_shares_code(key, &id, &item) => {
-                self.agent_step(key, worker, &format!("Blocked · Publish · {} was not read in this turn", object_name(&item)), cx);
+                let step = Step::new(StepKind::Data, format!("Publish Blocked · {}", object_name(&item))).failed("The source was not read in this turn.");
+                self.agent_step(key, worker, step, cx);
                 let _ = reply.send("Read the source of this object first.".into());
             }
             DataRequest::Publish { item, old, new, .. } => self.prepare_agent_publish(key, worker, source, item, old, new, reply, cx),
@@ -265,7 +266,7 @@ impl Workbench {
 
     /// Sends a request that needs no approval and passes its answer on as text.
     fn ask_agent_project(&mut self, key: &str, worker: &Arc<AtomicBool>, label: String, request: Value, reply: Sender<String>, format: fn(&Value) -> String, cx: &mut Context<Self>) {
-        self.agent_step(key, worker, &label, cx);
+        self.agent_step(key, worker, Step::new(StepKind::Data, label), cx);
         let answered = self.call_agent_data(request);
         let limit = cx.background_executor().timer(REQUEST_TIMEOUT);
         let (key, worker) = (key.to_owned(), worker.clone());
@@ -274,7 +275,7 @@ impl Workbench {
                 Ok(value) => format(&value),
                 Err(failure) => {
                     let (error, hint) = failure.into_texts();
-                    let _ = wb.update(cx, |wb, cx| wb.agent_step(&key, &worker, &format!("Failed · {error}"), cx));
+                    let _ = wb.update(cx, |wb, cx| wb.agent_step_failed(&key, &worker, error, cx));
                     format!("Failed: {hint}")
                 }
             };
@@ -283,12 +284,29 @@ impl Workbench {
         .detach();
     }
 
-    fn agent_step(&mut self, key: &str, worker: &Arc<AtomicBool>, label: &str, cx: &mut Context<Self>) {
+    fn agent_step(&mut self, key: &str, worker: &Arc<AtomicBool>, step: Step, cx: &mut Context<Self>) {
+        self.with_agent_turn(key, worker, cx, |job, turn| {
+            job.label = one_line(&step.title, 80);
+            turn.trail.push(step);
+        });
+    }
+
+    /// The step at work did not succeed.
+    fn agent_step_failed(&mut self, key: &str, worker: &Arc<AtomicBool>, error: String, cx: &mut Context<Self>) {
+        self.with_agent_turn(key, worker, cx, |_, turn| {
+            turn.trail.settle(Finished {
+                outcome: StepOutcome::Failed,
+                output: error,
+                ..Default::default()
+            })
+        });
+    }
+
+    fn with_agent_turn(&mut self, key: &str, worker: &Arc<AtomicBool>, cx: &mut Context<Self>, change: impl FnOnce(&mut Job, &mut Turn)) {
         let Some(session) = self.agent_chat.find_mut(key) else { return };
         let (Some(job), Some(turn)) = (session.job.as_mut(), session.turns.last_mut()) else { return };
         if Arc::ptr_eq(&job.cancel, worker) {
-            job.label = one_line(label, 80);
-            turn.actions.push(label.to_owned());
+            change(job, turn);
             cx.notify();
         }
     }
@@ -298,6 +316,7 @@ impl Workbench {
         let Some(session) = self.agent_chat.find_mut(key).filter(|_| permitted) else { return };
         let Some(job) = session.job.as_mut().filter(|job| Arc::ptr_eq(&job.cancel, worker)) else { return };
         job.permission = Some(Approval {
+            step: None,
             title,
             detail: detail.into(),
             read_only: false,
@@ -329,7 +348,7 @@ impl Workbench {
                     wb.propose_agent_change(&key, &worker, title, detail, Change { source, act: Act::Apply(request), warning, reply }, cx);
                 }
                 Err(error) => {
-                    wb.agent_step(&key, &worker, &format!("Blocked · Publish · {error}"), cx);
+                    wb.agent_step(&key, &worker, Step::new(StepKind::Data, "Publish Blocked").failed(error.to_string()), cx);
                     let _ = reply.send(format!("Not published: {error}"));
                 }
             });
@@ -347,7 +366,7 @@ impl Workbench {
         let attached = session.sources.iter().any(|source| source.id == change.source.id);
         cx.notify();
         if !permitted || !apply || !attached {
-            self.agent_step(key, &worker, &format!("Denied · {}", permission.title), cx);
+            self.agent_step(key, &worker, Step::new(StepKind::Data, permission.title).detail(permission.detail.as_ref()).denied(), cx);
             let _ = change.reply.send(DENIED.into());
             return;
         }
@@ -360,12 +379,13 @@ impl Workbench {
                 return self.ask_agent_project(key, &worker, permission.title, request, change.reply, source_text, cx);
             }
         };
-        self.agent_step(key, &worker, &format!("Applied · {}\n{}", permission.title, permission.detail), cx);
+        let step = Step::new(StepKind::Data, permission.title.clone()).note("Applied").detail(permission.detail.as_ref());
+        self.agent_step(key, &worker, step, cx);
         let ticket = new_key();
         self.agent_chat.approved.insert(ticket.clone(), request);
         let answered = self.call_agent_data(json!({ "type": "change", "ticket": ticket }));
         let limit = cx.background_executor().timer(REQUEST_TIMEOUT);
-        let (key, title) = (key.to_owned(), permission.title);
+        let key = key.to_owned();
         cx.spawn(async move |wb, cx| {
             let result = answer(answered, limit).await;
             let _ = wb.update(cx, |wb, _| wb.agent_chat.approved.remove(&ticket));
@@ -378,7 +398,7 @@ impl Workbench {
                 Err(Failure::Abandoned) => "The database did not answer in time. The change may have been applied. Check before you propose it again.".into(),
                 Err(failure) => {
                     let (error, hint) = failure.into_texts();
-                    let _ = wb.update(cx, |wb, cx| wb.agent_step(&key, &worker, &format!("Failed · {title} · {error}"), cx));
+                    let _ = wb.update(cx, |wb, cx| wb.agent_step_failed(&key, &worker, error, cx));
                     format!("Failed: {hint}")
                 }
             };
@@ -417,7 +437,7 @@ impl Workbench {
                 line.child(div().min_w_0().truncate().child([change.source.name.as_str(), change.source.engine_label(), place].into_iter().filter(|part| !part.is_empty()).collect::<Vec<_>>().join(" · ")))
                     .children(change.source.production.then(|| self.agent_production_label("agents-change-production"))),
             )
-            .child(self.agent_detail(if shares { permission.title.clone() } else { format!("Proposed Change · {}", permission.title) }, permission.detail.clone(), &code, window, cx))
+            .child(self.agent_detail(if shares { permission.title.clone() } else { format!("Proposed Change · {}", permission.title) }, permission.detail.clone(), &code, None, window, cx))
             .children(change.warning.clone().map(|warning| {
                 div()
                     .debug_selector(|| "agents-change-warning".into())

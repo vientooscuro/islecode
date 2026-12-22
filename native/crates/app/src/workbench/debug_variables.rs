@@ -797,12 +797,12 @@ impl Workbench {
     fn variable_filter(&self, window: &Window, cx: &mut Context<Self>) -> Div {
         let focused = self.debug_view.variables.filter_focus.is_focused(window);
         let input = self.input_text(InputId::VariableFilter, InputLook { password: false, placeholder: Some("Filter Variables".to_owned()), focused }, cx);
-        let border = if focused { self.color("focusBorder") } else { self.theme.color("input.border").unwrap_or_else(|| self.color("editorWidget.border")) };
+        let border = self.field_border(focused, None, self.theme.color("input.border").unwrap_or_else(|| self.color("editorWidget.border")));
         let muted = self.foreground_or("descriptionForeground");
         let filtered = !self.debug_view.variables.filter.value.is_empty();
         let icon = if filtered { self.foreground_or("textLink.foreground") } else { muted };
         let field = div().id("isle-variable-filter").debug_selector(|| "isle-variable-filter".into()).flex_1().min_w_0().h(px(26.)).rounded(px(self.ui_radius(7.)))
-            .border_1().border_color(border).bg(self.color("input.background")).cursor_text().flex().items_center().gap(px(5.)).px(px(6.))
+            .border_1().border_color(border).bg(self.field_fill(focused)).cursor_text().flex().items_center().gap(px(5.)).px(px(6.))
             .child(self.icon("list-filter", 15., 14., icon))
             .child(div().flex_1().min_w_0().flex().h(px(18.)).text_size(px(12.)).child(input))
             .on_mouse_down(MouseButton::Left, cx.listener(|wb, _: &MouseDownEvent, window, cx| window.focus(&wb.debug_view.variables.filter_focus, cx)))

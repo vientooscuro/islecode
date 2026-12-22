@@ -13,6 +13,7 @@ use gpui::{
 use serde_json::Value;
 
 use super::Workbench;
+use super::fields::Place;
 use super::hover::{HoverContent, HoverOptions};
 use super::editor_view::selected_columns;
 use super::input_box_view::{InputId, InputLook, InputView};
@@ -936,7 +937,7 @@ impl Workbench {
 
         let replace_part = replace.then(|| {
             div()
-                .mt(px(3.))
+                .mt(px(self.field_gap(3.)))
                 .ml(px(17.))
                 .mr(px(25.))
                 .h(px(replace_height + 2.))
@@ -1038,8 +1039,13 @@ impl Workbench {
     /// `ContextScopedFindInput`'s input box: 25px tall with a 1px border, the focused one outlined in `focusBorder`.
     fn find_input_box(&self, id: InputId, width: f32, placeholder: &str, window: &Window, cx: &mut Context<Self>) -> Div {
         let focused = !self.editor_groups.drawing_inactive && self.input_focus(id).is_focused(window);
-        let border = if focused { self.color("focusBorder") } else { self.color("input.border") };
+        let border = self.field_border(focused, None, self.color("input.border"));
         let controls_width = if id == InputId::Find { 66. } else { 22. };
+        let place = match id {
+            InputId::Find if self.replace_visible() => Place::First,
+            InputId::Find => Place::Alone,
+            _ => Place::Last,
+        };
         let (history, input) = match id {
             InputId::Find => (&self.find.find_history, &self.find.find_input),
             _ => (&self.find.replace_history, &self.find.replace_input),
@@ -1055,10 +1061,10 @@ impl Workbench {
             .w(px(width))
             .h(px(find_input_height(&input.value) + 2.))
             .flex()
-            .bg(self.color("input.background"))
+            .bg(self.field_fill(focused))
             .border_1()
             .border_color(border)
-            .rounded(px(self.ui_radius(4.)))
+            .map(|input| self.field_corners(input, place, 4.))
             .child(div().flex_1().h_full().ml(px(6.)).mr(px(controls_width)).flex().child(self.input_text(id, InputLook { password: false, placeholder: Some(placeholder), focused }, cx)))
     }
 

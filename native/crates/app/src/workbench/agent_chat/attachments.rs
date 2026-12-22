@@ -430,6 +430,8 @@ impl Workbench {
             placeholder: "Search context to add",
             loading: true,
             decorate: Source::decorate,
+            section: |_| None,
+            anchor: Some((super::actions::TOOLS, "agents-context")),
         };
         self.agent_pick_with(pick, rows, sources, window, cx, |wb, source, window, cx| {
             if !wb.workspace_trust.is_trusted() {

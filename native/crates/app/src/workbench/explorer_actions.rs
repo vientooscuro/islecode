@@ -716,6 +716,7 @@ impl Workbench {
             Some(_) => "inputValidation.infoBorder",
             None => "focusBorder",
         };
+        let line = self.field_border(focused, message.is_some().then(|| self.color(border)), self.color(border));
         let message = message.map(|(message, severity)| {
             let (background, foreground, border) = match severity {
                 Severity::Error => ("inputValidation.errorBackground", "inputValidation.errorForeground", "inputValidation.errorBorder"),
@@ -750,8 +751,8 @@ impl Workbench {
                     .h(px(20.))
                     .border_1()
                     .rounded(px(4.))
-                    .border_color(self.color(border))
-                    .bg(self.color("input.background"))
+                    .border_color(line)
+                    .bg(self.field_fill(focused))
                     .text_color(self.foreground_or("input.foreground"))
                     .flex()
                     .child(div().flex_1().h_full().child(self.input_text(InputId::Explorer, InputLook { password: false, placeholder: None, focused }, cx))),

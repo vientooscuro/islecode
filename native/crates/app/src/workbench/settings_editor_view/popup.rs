@@ -315,9 +315,9 @@ impl Workbench {
             .items_center()
             .gap(px(6.))
             .rounded(px(self.ui_radius(4.)))
-            .bg(self.color("input.background"))
+            .bg(self.field_fill(true))
             .border_1()
-            .border_color(self.color("focusBorder"))
+            .border_color(self.input_border(true))
             .when_some(icon, |field, icon| field.child(self.icon(icon, 16., 14., self.foreground_or("icon.foreground")).flex_none()))
             .child(div().flex_1().min_w_0().h(px(20.)).flex().overflow_hidden().child(self.input_text(InputId::SettingsPopup, InputLook { password: false, placeholder: Some(placeholder.into()), focused: true }, cx)))
     }

@@ -106,6 +106,8 @@ impl Workbench {
                 color.a *= 0.5;
                 div().mb(px(-4.)).mx(px(-8.)).h(px(1.)).bg(color)
             }
+            // Only an agent's answer has tables, and `agent_chat/answer.rs` draws it.
+            Block::Table { .. } => div(),
         }
     }
 
@@ -426,7 +428,7 @@ fn html_boxes(inline: &Inline) -> Vec<(Range<usize>, &HtmlStyle)> {
 }
 
 /// The text and spans of `inline` within `range`, shifted to start at 0.
-fn inline_slice(inline: &Inline, range: Range<usize>) -> Inline {
+pub(super) fn inline_slice(inline: &Inline, range: Range<usize>) -> Inline {
     let mut spans = Vec::new();
     for span in &inline.spans {
         let start = span.range.start.max(range.start);

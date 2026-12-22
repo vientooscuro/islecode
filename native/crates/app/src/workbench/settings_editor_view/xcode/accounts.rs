@@ -871,7 +871,7 @@ impl Workbench {
     fn account_field(&self, field: AccountField, width: Option<f32>, placeholder: &str, window: &Window, cx: &mut Context<Self>) -> Div {
         let focused = self.settings_editor.account_input(field).focus.is_focused(window);
         let password = field == AccountField::Password;
-        let border = if focused { self.color("focusBorder") } else { self.theme.color("settings.textInputBorder").unwrap_or_else(|| self.settings_divider()) };
+        let border = self.field_border(focused, None, self.theme.color("settings.textInputBorder").unwrap_or_else(|| self.settings_divider()));
         let look = InputLook { password, placeholder: Some(placeholder.into()), focused };
         let input = div()
             .id(field.selector())
@@ -887,7 +887,7 @@ impl Workbench {
             .flex()
             .items_center()
             .rounded(px(self.ui_radius(4.)))
-            .bg(self.color("input.background"))
+            .bg(self.field_fill(focused))
             .border_1()
             .border_color(border)
             .child(div().flex_1().min_w_0().h(px(20.)).flex().overflow_hidden().child(self.input_text(InputId::Account(field), look, cx)));

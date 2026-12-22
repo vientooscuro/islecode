@@ -424,6 +424,7 @@ fn approvals_stay_with_their_worker_and_only_reads_can_be_remembered(cx: &mut gp
                 &key,
                 &worker,
                 Message::Event(Event::Approval {
+                    step: agent_runtime::Step::new(agent_runtime::StepKind::Read, "file.rs"),
                     title: "Access".into(),
                     detail: "File".into(),
                     read_only,
@@ -979,7 +980,7 @@ fn live_team_and_image_transport(cx: &mut gpui::TestAppContext) {
             let turn = s.turns.last().unwrap();
             assert!(turn.complete, "{provider:?}: {:?}", s.notice);
             assert!(turn.finished.as_ref().unwrap().to_lowercase().contains("blue"), "{provider:?} missing image");
-            assert_eq!(turn.actions.len(), if team { 2 } else { 0 });
+            assert_eq!(turn.trail.entries.iter().filter(|entry| entry.step.kind == agent_runtime::StepKind::Peer).count(), if team { 2 } else { 0 });
             assert!(s.remote.is_none() && s.attachments.is_empty());
         });
     }

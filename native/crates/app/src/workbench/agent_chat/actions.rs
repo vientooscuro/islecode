@@ -1,6 +1,10 @@
 use super::super::panel::NumberBadge;
 use super::*;
-use crate::quick_input::{Entry, Item, Kind, QuickInput};
+use crate::quick_input::{Entry, Item, Kind, Look, Popover, QuickInput};
+
+/// The header of the panel and the tools beside the message field, whose buttons the menus hang from.
+pub(super) const BAR: &str = "agents";
+pub(super) const TOOLS: &str = "agents-tools";
 
 pub(crate) const COMMANDS: &[(&str, &str)] = &[
     ("islecode.agents.focus", "Open Agents"),
@@ -12,6 +16,7 @@ pub(crate) const COMMANDS: &[(&str, &str)] = &[
     ("islecode.agents.selection", "Add Selection to Chat"),
     ("islecode.agents.terminal", "Add Terminal Selection to Chat"),
     ("islecode.agents.model", "Select Model..."),
+    ("islecode.agents.effort", "Select Reasoning Effort..."),
     ("islecode.agents.status", "Show Provider Status"),
     ("islecode.agents.transfer", "Copy Last Answer to Other Agent"),
     ("islecode.agents.build", "Run Worktree Build..."),
@@ -59,7 +64,66 @@ pub(super) struct Pick<T> {
     pub loading: bool,
     /// Adds the icon.
     pub decorate: fn(&T, &mut Item),
+    /// The section a choice is in. Choices of one section stand together.
+    pub section: fn(&T) -> Option<&'static str>,
+    /// The bar and the button the menu hangs from. Without one it stands in the middle of the window.
+    pub anchor: Option<(&'static str, &'static str)>,
 }
+
+impl Manage {
+    fn icon(&self) -> &'static str {
+        match self {
+            Self::Team(_, true) => "rocket",
+            Self::Team(..) => "comment-discussion",
+            Self::Sync => "sync",
+            Self::Shared(_) => "add",
+            Self::Rename => "edit",
+            Self::Clear => "clear-all",
+            Self::Forget => "close",
+            Self::History => "save",
+            Self::Extension(_) => "extensions",
+            Self::Find(_) => "search",
+            Self::Reset | Self::RestorePrompt => "discard",
+            Self::CopyId | Self::CopyResume => "copy",
+            Self::Status => "pulse",
+            Self::SwitchCli => "arrow-swap",
+            Self::Transfer => "reply",
+            Self::File(_, true) => "list-selection",
+            Self::File(..) => "file",
+            Self::TaskInfo => "info",
+            Self::ForgetTask => "link",
+            Self::Remove => "trash",
+            Self::Build => "tools",
+            Self::Test => "beaker",
+            Self::Result => "output",
+        }
+    }
+
+    fn section(&self) -> &'static str {
+        match self {
+            Self::Team(..) => "Send",
+            Self::Rename | Self::Clear | Self::Forget | Self::History | Self::Transfer | Self::RestorePrompt => "Chat",
+            Self::TaskInfo | Self::ForgetTask | Self::Remove | Self::Build | Self::Test | Self::Result => "Worktree",
+            Self::Sync | Self::Shared(_) | Self::Reset | Self::CopyId | Self::CopyResume | Self::Status | Self::SwitchCli => "Provider",
+            Self::Extension(_) | Self::Find(_) | Self::File(..) => "Extension",
+        }
+    }
+}
+
+/// What a picker does to its rows, also to those that come later.
+struct Looks<T> {
+    decorate: fn(&T, &mut Item),
+    section: fn(&T) -> Option<&'static str>,
+    menu: bool,
+}
+
+impl<T> Clone for Looks<T> {
+    fn clone(&self) -> Self {
+        *self
+    }
+}
+
+impl<T> Copy for Looks<T> {}
 
 pub(super) fn sidebar(provider: Provider) -> &'static str {
     match provider {
@@ -104,6 +168,7 @@ impl Workbench {
                     "islecode.agents.build" => wb.choose_agent_check(false, window, cx),
                     "islecode.agents.test" => wb.choose_agent_check(true, window, cx),
                     "islecode.agents.model" => wb.pick_agent_model(window, cx),
+                    "islecode.agents.effort" => wb.pick_agent_effort(window, cx),
                     "islecode.agents.task" => wb.new_agent_task(window, cx),
                     "islecode.agents.review" => wb.review_agent_task(window, cx),
                     "islecode.agents.manage" => wb.manage_agent_chat(window, cx),
@@ -166,7 +231,12 @@ impl Workbench {
         accept: impl FnOnce(&mut Self, T, &mut Window, &mut Context<Self>) + 'static,
     ) {
         let input = Self::agent_pick_input(title, &choices);
-        self.agent_pick_from(input, |_, _| (), choices, std::future::ready(Vec::new()), window, cx, accept);
+        let look = Looks {
+            decorate: |_, _| (),
+            section: |_| None,
+            menu: false,
+        };
+        self.agent_pick_from(input, look, choices, std::future::ready(Vec::new()), window, cx, accept);
     }
 
     /// `agent_pick` that opens at once and puts the `later` choices first when they arrive.
@@ -182,16 +252,43 @@ impl Workbench {
         let mut input = Self::agent_pick_input(pick.title, &[] as &[(String, String, T)]);
         input.placeholder = Some(pick.placeholder.into());
         input.busy = pick.loading;
-        input.set_items(Self::decorated_entries(&choices, pick.decorate));
-        self.agent_pick_from(input, pick.decorate, choices, later, window, cx, accept);
+        if let Some(anchor) = pick.anchor {
+            input.title = None;
+            input.match_on_detail = true;
+            input.popover = Some(Popover {
+                look: Look::Menu,
+                anchor: Some(anchor),
+            });
+        }
+        let look = Looks {
+            decorate: pick.decorate,
+            section: pick.section,
+            menu: pick.anchor.is_some(),
+        };
+        input.set_items(Self::decorated_entries(&choices, look));
+        self.agent_pick_from(input, look, choices, later, window, cx, accept);
     }
 
-    fn decorated_entries<T>(choices: &[(String, String, T)], decorate: fn(&T, &mut Item)) -> Vec<Entry> {
-        let mut entries = Self::agent_pick_entries(choices);
-        for (entry, (_, _, choice)) in entries.iter_mut().zip(choices) {
-            if let Entry::Item(item) = entry {
-                decorate(choice, item);
+    fn decorated_entries<T>(choices: &[(String, String, T)], look: Looks<T>) -> Vec<Entry> {
+        let mut entries = Vec::with_capacity(choices.len());
+        let mut last = None;
+        for (entry, (_, _, choice)) in Self::agent_pick_entries(choices).into_iter().zip(choices) {
+            let section = (look.section)(choice);
+            if section != last {
+                entries.push(Entry::Separator(section.map(str::to_owned)));
+                last = section;
             }
+            entries.push(match entry {
+                Entry::Item(mut item) => {
+                    (look.decorate)(choice, &mut item);
+                    // A menu has the room to say what a row does under its name.
+                    if look.menu {
+                        item.detail = item.description.take();
+                    }
+                    Entry::Item(item)
+                }
+                entry => entry,
+            });
         }
         entries
     }
@@ -199,7 +296,7 @@ impl Workbench {
     fn agent_pick_from<T: 'static>(
         &mut self,
         input: QuickInput,
-        decorate: fn(&T, &mut Item),
+        look: Looks<T>,
         mut choices: Vec<(String, String, T)>,
         later: impl Future<Output = Vec<(String, String, T)>> + 'static,
         window: &mut Window,
@@ -225,7 +322,7 @@ impl Workbench {
                         if count > 0 {
                             // The active row stays, so Enter never picks one that just came.
                             let active = input.active_handles();
-                            let mut entries = Self::decorated_entries(&choices, decorate);
+                            let mut entries = Self::decorated_entries(&choices, look);
                             entries.rotate_right(count);
                             input.set_items(entries);
                             if !active.is_empty() {
@@ -329,82 +426,6 @@ impl Workbench {
         self.focus_agent_chat(window, cx);
         self.refresh_agent_sources(cx);
         cx.notify();
-    }
-
-    pub(super) fn pick_agent_model(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        let session = self.agent_chat.active();
-        if !session.available() {
-            return;
-        }
-        let provider = session.provider;
-        let cli = self.agent_cli(cx);
-        if self.agent_chat.models[provider as usize].as_ref().is_some_and(|(source, _)| *source == cli) {
-            self.show_agent_models(window, cx);
-            return;
-        }
-        let origin = session.generation.clone();
-        let source = cli.clone();
-        let models = cx.background_spawn(async move { agent_runtime::models(provider, source) });
-        cx.spawn_in(window, async move |wb, cx| {
-            let models = models.await;
-            let _ = wb.update_in(cx, |wb, window, cx| {
-                if !Arc::ptr_eq(&origin, &wb.agent_chat.active().generation) || !wb.agent_chat.active().available() {
-                    return;
-                }
-                if !Self::owns_window_focus(window, cx) || cli != wb.agent_cli(cx) {
-                    return;
-                }
-                match models {
-                    Ok(values) => wb.agent_chat.models[provider as usize] = Some((cli, values)),
-                    Err(error) => {
-                        wb.agent_chat.models[provider as usize] = None;
-                        wb.agent_chat.active_mut().notice = Some(error);
-                    }
-                }
-                wb.show_agent_models(window, cx);
-            });
-        })
-        .detach();
-    }
-
-    fn show_agent_models(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        let session = self.agent_chat.active();
-        let mut choices = vec![("CLI Default".into(), provider_name(session.provider).to_owned(), Some(None))];
-        for model in self.agent_chat.models[session.provider as usize].iter().flat_map(|(_, models)| models) {
-            choices.push((
-                model.clone(),
-                if session.model.as_ref() == Some(model) {
-                    "Selected".into()
-                } else {
-                    String::new()
-                },
-                Some(Some(model.clone())),
-            ));
-        }
-        choices.push(("Enter Model ID...".into(), "Use an exact model name".into(), None));
-        self.agent_pick("Select Model", choices, window, cx, |wb, picked, window, cx| match picked {
-            Some(model) => wb.change_agent_model(model),
-            None => wb.agent_ask("Model ID", "", window, cx, |wb, value, _, _| wb.change_agent_model(Some(value))),
-        });
-    }
-
-    fn change_agent_model(&mut self, model: Option<String>) {
-        let session = self.agent_chat.active_mut();
-        if !session.available() {
-            return;
-        }
-        if model.as_ref().is_some_and(|m| !agent_runtime::valid_model(m)) {
-            session.notice = Some("Invalid model ID.".into());
-            return;
-        }
-        if session.model != model {
-            session.model = model;
-            if session.shared.is_none() {
-                session.remote = None;
-            }
-            session.notice = None;
-            self.store_agent_sessions();
-        }
     }
 
     fn agent_provider_status(&mut self, cx: &mut Context<Self>) {
@@ -596,7 +617,18 @@ impl Workbench {
         } else {
             add("Find Extension...", extension, Manage::Find(extension));
         }
-        self.agent_pick("Manage Chat", rows, window, cx, |wb, action, window, cx| {
+        // What people look for first stands first.
+        const ORDER: [&str; 5] = ["Send", "Chat", "Worktree", "Provider", "Extension"];
+        rows.sort_by_key(|(_, _, action): &(String, String, Manage)| ORDER.iter().position(|section| *section == action.section()));
+        let pick = Pick {
+            title: "Manage Chat",
+            placeholder: "Search actions",
+            loading: false,
+            decorate: |action: &Manage, item| item.icon = Some(action.icon().into()),
+            section: |action| Some(action.section()),
+            anchor: Some((BAR, "agents-manage")),
+        };
+        self.agent_pick_with(pick, rows, std::future::ready(Vec::new()), window, cx, |wb, action, window, cx| {
             wb.manage_agent_action(action, window, cx)
         });
     }
