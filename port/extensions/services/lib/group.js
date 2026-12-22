@@ -1,8 +1,8 @@
 'use strict';
 // Which processes are development, whose they are, who started them and which of them are copies.
 
-const { describe, programOf, APP } = require('./names');
-const { maskCommand } = require('./mask');
+const { describe, APP } = require('./names');
+const { maskCommand, plain } = require('./mask');
 
 const inside = (child, parent) => child === parent || child.startsWith(parent.endsWith('/') ? parent : `${parent}/`);
 
@@ -133,11 +133,11 @@ function buildRows({ listening, table, cwds, containers = [] }, { self, uid, hom
 			}
 		}
 		const cwd = cwds.get(entry.pid);
-		const { name, kind } = describe(info.command, table.get(info.ppid)?.command, entry.program);
+		const command = maskCommand(info.command);
+		const { name, kind } = describe(command, maskCommand(table.get(info.ppid)?.command ?? ''), maskCommand(entry.program));
 		const where = classify({ cwd, command: info.command, kind, mine: guarded.has(entry.pid) }, places, home);
 		const userPlace = where.group === 'project' || where.group === 'worktree' || (where.group === 'other' && isUserPlace(cwd, home));
 		const starter = startedBy(table, entry.pid, terminals, userPlace);
-		const command = maskCommand(info.command);
 		rows.push({
 			key: `${entry.pid} ${info.started}`,
 			pid: entry.pid,
@@ -145,15 +145,16 @@ function buildRows({ listening, table, cwds, containers = [] }, { self, uid, hom
 			started: info.started,
 			ports,
 			host: entry.sockets.find(socket => socket.port === ports[0]).host,
-			name: maskCommand(name),
+			name: plain(name),
 			kind,
-			command,
-			program: programOf(info.command, entry.program),
-			cwd,
+			command: plain(command),
+			cwd: plain(cwd),
+			// The folder as it is on disk, never shown.
+			root: cwd,
 			rss: info.rss,
 			cpu: info.cpu,
 			group: where.group,
-			branch: where.place?.branch ?? '',
+			branch: plain(where.place?.branch ?? ''),
 			by: starter.by,
 			terminal: starter.terminal,
 			canStop: info.uid === uid && !guarded.has(entry.pid),
@@ -176,12 +177,13 @@ function buildRows({ listening, table, cwds, containers = [] }, { self, uid, hom
 			container: container.id,
 			ports: container.ports,
 			host: '',
-			name: container.name,
+			name: plain(maskCommand(container.name)),
 			kind: 'container',
-			image: maskCommand(container.image),
-			cwd: container.cwd,
+			image: plain(maskCommand(container.image)),
+			cwd: plain(container.cwd),
+			root: container.cwd,
 			group: found ? (found.here ? 'project' : 'worktree') : 'other',
-			branch: found?.branch ?? '',
+			branch: plain(found?.branch ?? ''),
 			by: '',
 			canStop: true,
 			copies: 1,

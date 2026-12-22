@@ -8,9 +8,9 @@ const parse = require('./parse');
 const PS_COLUMNS = 'pid=,ppid=,uid=,rss=,pcpu=,lstart=,command=';
 
 /** `execFile` without a shell, bounded in time and output. */
-function run(file, args, { timeout = 5000, okCodes = [], cwd } = {}) {
+function run(file, args, { timeout = 5000, okCodes = [], cwd, env: extra } = {}) {
 	// The C time locale for `lstart`; UTF-8 so that paths are not escaped.
-	const env = { ...process.env, LC_ALL: '', LC_TIME: 'C', LC_CTYPE: process.platform === 'darwin' ? 'UTF-8' : 'C.UTF-8' };
+	const env = { ...process.env, LC_ALL: '', LC_TIME: 'C', LC_CTYPE: process.platform === 'darwin' ? 'UTF-8' : 'C.UTF-8', ...extra };
 	return new Promise((resolve, reject) => {
 		childProcess.execFile(file, args, { cwd, env, timeout, maxBuffer: 16 * 1024 * 1024, killSignal: 'SIGKILL' }, (error, stdout) => {
 			if (error && !okCodes.includes(error.code)) {

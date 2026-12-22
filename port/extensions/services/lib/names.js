@@ -1,5 +1,7 @@
 'use strict';
-// A human name for a listening process, from its command line.
+// A human name for a listening process, from its masked command line.
+
+const { MASK } = require('./mask');
 
 const basename = path => path.slice(path.lastIndexOf('/') + 1);
 
@@ -69,10 +71,12 @@ function describe(command, parent = '', fallback = '') {
 		return { name: runner[2], kind: 'runtime' };
 	}
 	const args = command.split(' ').slice(1);
+	// A masked argument is never a name.
+	const named = arg => (arg?.includes(MASK) ? undefined : arg);
 	if (RUNTIMES.test(program)) {
 		const jar = args.indexOf('-jar');
 		const module = args.indexOf('-m');
-		const script = jar >= 0 ? args[jar + 1] : module >= 0 && /^python/i.test(program) ? args[module + 1] : args.find(arg => !arg.startsWith('-') && arg !== 'run');
+		const script = named(jar >= 0 ? args[jar + 1] : module >= 0 && /^python/i.test(program) ? args[module + 1] : args.find(arg => !arg.startsWith('-') && arg !== 'run'));
 		const label = program.toLowerCase().startsWith('python') ? 'python' : program;
 		return { name: script ? `${label} ${basename(script)}` : label, kind: 'runtime' };
 	}

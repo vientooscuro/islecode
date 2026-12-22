@@ -20,7 +20,6 @@ function fakeVscode(state) {
 		TreeItemCollapsibleState: { None: 0, Collapsed: 1, Expanded: 2 },
 		ThemeIcon: class { constructor(id, color) { Object.assign(this, { id, color }); } },
 		ThemeColor: class { constructor(id) { this.id = id; } },
-		MarkdownString: class { value = ''; appendText(text) { this.value += text; } appendCodeblock(text) { this.value += text; } },
 		Uri: { from: parts => parts, parse: text => text },
 		env: { openExternal: async () => true, clipboard: { writeText: async text => (state.copied = text) } },
 		commands: {

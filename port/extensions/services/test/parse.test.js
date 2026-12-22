@@ -46,9 +46,19 @@ test('git worktrees and published docker ports', () => {
 		{ path: '/work/shop', branch: 'main' },
 		{ path: '/work/shop-fix', branch: 'detached' },
 	]);
-	const text = 'abc\tshop-db-1\tpostgres:17\t0.0.0.0:5433->5432/tcp, :::5433->5432/tcp\t/work/shop\ndef\tidle\tredis\t6379/tcp\t\n123\trange\tsvc\t0.0.0.0:8000-8001->8000-8001/tcp\t\n';
+	const container = (id, name, ports, cwd = '') => JSON.stringify({ id, name, image: 'img', ports, cwd });
+	const db = 'a'.repeat(64);
+	const range = '0123456789ab';
+	const text = [
+		container(db, 'shop\tdb\n1', '0.0.0.0:5433->5432/tcp, :::5433->5432/tcp', '/work/shop'),
+		container('b'.repeat(12), 'idle', '6379/tcp'),
+		container(range, 'range', '0.0.0.0:8000-8001->8000-8001/tcp'),
+		container('--all', 'flag', '0.0.0.0:1->1/tcp'),
+		'not json',
+		'null',
+	].join('\n');
 	assert.deepEqual(parse.parseDocker(text), [
-		{ id: 'abc', name: 'shop-db-1', image: 'postgres:17', ports: [5433], cwd: '/work/shop' },
-		{ id: '123', name: 'range', image: 'svc', ports: [8000, 8001], cwd: undefined },
+		{ id: db, name: 'shop\tdb\n1', image: 'img', ports: [5433], cwd: '/work/shop' },
+		{ id: range, name: 'range', image: 'img', ports: [8000, 8001], cwd: undefined },
 	]);
 });

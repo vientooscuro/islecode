@@ -5,6 +5,11 @@ const fs = require('fs');
 const { parseWorktrees, parseDocker, DOCKER_FORMAT } = require('./parse');
 const { buildRows } = require('./group');
 const { run } = require('./system');
+const { plain } = require('./mask');
+
+// The repository's own configuration must not make git run anything.
+const GIT_SAFE = ['-c', 'core.fsmonitor=false', '-c', 'core.hooksPath=/dev/null', '-c', 'safe.bareRepository=explicit'];
+const GIT_ENV = { GIT_NO_LAZY_FETCH: '1', GIT_TERMINAL_PROMPT: '0', GIT_OPTIONAL_LOCKS: '0' };
 
 const EVERY = 3000;
 const SLOWEST = 60_000;
@@ -85,9 +90,9 @@ class Scanner {
 			const rows = buildRows({ listening, table, cwds, containers }, { self: this.self, uid: this.uid, home: this.home, places, terminals });
 			const names = new Map();
 			for (const row of rows) {
-				if (row.group === 'other' && row.cwd) {
-					names.set(row.cwd, this.names.get(row.cwd) ?? (await projectName(row.cwd, this.home)));
-					row.folder = names.get(row.cwd);
+				if (row.group === 'other' && row.root) {
+					names.set(row.root, this.names.get(row.root) ?? (await projectName(row.root, this.home)));
+					row.folder = plain(names.get(row.root));
 				}
 			}
 			this.names = names;
@@ -114,7 +119,7 @@ class Scanner {
 			const path = await real(folder);
 			let worktrees = [];
 			if (this.trusted()) {
-				const text = await this.exec('git', ['-C', path, 'worktree', 'list', '--porcelain'], { timeout: 3000 }).catch(() => '');
+				const text = await this.exec('git', [...GIT_SAFE, '-C', path, 'worktree', 'list', '--porcelain'], { timeout: 3000, env: GIT_ENV }).catch(() => '');
 				worktrees = await Promise.all(parseWorktrees(text).map(async tree => ({ ...tree, path: await real(tree.path) })));
 			}
 			const repository = worktrees[0]?.path ?? path;

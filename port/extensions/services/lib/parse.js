@@ -133,14 +133,25 @@ function parseWorktrees(text) {
 	return worktrees;
 }
 
-const DOCKER_FORMAT = '{{.ID}}\t{{.Names}}\t{{.Image}}\t{{.Ports}}\t{{.Label "com.docker.compose.project.working_dir"}}';
+// JSON per field: a name or a label may hold tabs and newlines.
+const DOCKER_FORMAT = '{"id":{{json .ID}},"name":{{json .Names}},"image":{{json .Image}},"ports":{{json .Ports}},"cwd":{{json (.Label "com.docker.compose.project.working_dir")}}}';
+const CONTAINER_ID = /^[0-9a-f]{12,64}$/;
+
+function json(line) {
+	try {
+		return JSON.parse(line);
+	} catch {
+		return undefined;
+	}
+}
 
 /** `docker ps --format DOCKER_FORMAT`: only containers with a published TCP port. */
 function parseDocker(text) {
 	const containers = [];
 	for (const line of text.split('\n')) {
-		const [id, name, image, published, cwd] = line.split('\t');
-		if (!published) {
+		const { id, name, image, ports: published, cwd } = json(line) ?? {};
+		// The id goes back to `docker stop`: nothing but an id is taken.
+		if (![id, name, image, published].every(value => typeof value === 'string') || !CONTAINER_ID.test(id)) {
 			continue;
 		}
 		const ports = new Set();
@@ -150,7 +161,7 @@ function parseDocker(text) {
 			}
 		}
 		if (ports.size) {
-			containers.push({ id, name, image, ports: [...ports].sort((a, b) => a - b), cwd: cwd || undefined });
+			containers.push({ id, name, image, ports: [...ports].sort((a, b) => a - b), cwd: typeof cwd === 'string' && cwd ? cwd : undefined });
 		}
 	}
 	return containers;

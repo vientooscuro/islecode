@@ -7,10 +7,14 @@ const { Scanner } = require('./lib/scanner');
 const { ServicesProvider, portsLabel } = require('./lib/view');
 const { signal, exited } = require('./lib/stop');
 const { probe, urlFor, taken } = require('./lib/http');
+const { plain } = require('./lib/mask');
 
 const VIEW = 'rscode.services.view';
 const SCHEME = 'rscode-service';
 const CMD = name => `rscode.services.${name}`;
+
+/** The first line of an error: it may quote what a tool printed. */
+const reason = error => plain(String(error.message).split('\n')[0]);
 
 const describeRow = row => `${row.name} on ${row.ports.map(port => `port ${port}`).join(', ')}`;
 
@@ -37,7 +41,7 @@ exports.activate = context => {
 		terminals: async () => new Set((await Promise.all(vscode.window.terminals.map(terminal => terminal.processId))).filter(Boolean)),
 		onRows: ({ rows, error }) => {
 			if (error) {
-				view.message = loaded ? `The list is old: ${error.message.split('\n')[0]}` : undefined;
+				view.message = loaded ? `The list is old: ${reason(error)}` : undefined;
 				setContext('state', loaded ? '' : 'failed');
 				return;
 			}
@@ -142,7 +146,7 @@ exports.activate = context => {
 	}
 
 	async function dockerStop(row) {
-		await run(scanner.docker, ['stop', row.container], { timeout: 30_000 }).catch(error => void vscode.window.showErrorMessage(`Could not stop ${row.name}: ${error.message.split('\n')[0]}`));
+		await run(scanner.docker, ['stop', row.container], { timeout: 30_000 }).catch(error => void vscode.window.showErrorMessage(`Could not stop ${row.name}: ${reason(error)}`));
 		scanner.containers.after = 0;
 		await reread();
 	}

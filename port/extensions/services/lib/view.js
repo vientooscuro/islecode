@@ -45,21 +45,12 @@ function contextValue(row) {
 	return row.container ? `container${web}${stop}` : `service${web}${row.terminal !== undefined ? '.terminal' : ''}${stop}`;
 }
 
-function tooltip(vscode, row) {
-	const text = new vscode.MarkdownString();
-	text.appendText(`${row.name} on ${row.ports.map(port => `port ${port}`).join(', ')}\n\n`);
-	if (row.container) {
-		text.appendText(`Docker container, image ${row.image}\n\n`);
-	} else {
-		text.appendText(`Process ${row.pid}${row.by ? `, ${row.by === 'orphaned' ? 'orphaned: its parent has exited' : `started by ${row.by}`}` : ''}\n\n`);
-	}
-	if (row.cwd) {
-		text.appendText(`${row.cwd}\n\n`);
-	}
-	if (row.command) {
-		text.appendCodeblock(row.command.slice(0, 600), 'text');
-	}
-	return text;
+/** Plain text: nothing from a process is read as Markdown. */
+function tooltip(row) {
+	const origin = row.container
+		? `Docker container, image ${row.image}`
+		: `Process ${row.pid}${row.by ? `, ${row.by === 'orphaned' ? 'orphaned: its parent has exited' : `started by ${row.by}`}` : ''}`;
+	return [`${row.name} on ${row.ports.map(port => `port ${port}`).join(', ')}`, origin, row.cwd, row.command?.slice(0, 600)].filter(Boolean).join('\n\n');
 }
 
 class ServicesProvider {
@@ -102,7 +93,7 @@ class ServicesProvider {
 		item.description = details(element, Date.now());
 		item.iconPath = icon(vscode, element);
 		item.contextValue = contextValue(element);
-		item.tooltip = tooltip(vscode, element);
+		item.tooltip = tooltip(element);
 		return item;
 	}
 }

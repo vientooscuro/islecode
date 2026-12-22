@@ -98,3 +98,14 @@ test('containers replace the ports of the docker proxy and follow their compose 
 	});
 	assert.deepEqual(rows.map(row => [row.name, row.group]), [['db', 'project']]);
 });
+
+test('a row never names itself after a secret or carries link syntax', () => {
+	const [secret, link] = rowsOf(
+		[[60, [1, 'node --token hunter2'], [3000]], [61, [1, 'node [a](command:x).js'], [3001]]],
+		[[60, '/home/dev/shop'], [61, '/home/dev/x(1)']],
+	);
+	assert.equal(secret.name, 'node');
+	assert.doesNotMatch(`${secret.command}`, /hunter2/);
+	assert.doesNotMatch(`${link.name} ${link.command} ${link.cwd}`, /[[\]()]/);
+	assert.equal(link.root, '/home/dev/x(1)');
+});
