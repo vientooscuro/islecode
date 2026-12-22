@@ -53,10 +53,10 @@ const connectionsOf = dir => { try { return file(dir).connections ?? []; } catch
 const vaultOn = secrets => vaultOf({ get: async key => secrets.get(key), store: async (key, value) => void secrets.set(key, value), delete: async key => void secrets.delete(key) }, 'here');
 
 // The extension in a project folder, over real workers unless `fake` is set.
-function host(t, dir, { fake = false, input = () => 'secret', secrets = new Map(), answer = () => undefined, memento = new Map(), used = true } = {}) {
+function host(t, dir, { fake = false, input = () => 'secret', secrets = new Map(), answer = () => undefined, memento = new Map(), used = true, ozma } = {}) {
 	// The person connected these before, unless the test is about the first time.
 	if (used) memento.set('approvedConnections', connectionsOf(dir).map(profile => addressOf(profile))).set('passwordScope', 'here');
-	const commands = new Map(), panels = [], prompts = [], questions = [], errors = [], offered = [], shown = [], documents = [], tickets = new Map();
+	const commands = new Map(), panels = [], prompts = [], questions = [], errors = [], offered = [], shown = [], documents = [], tickets = new Map(), views = [];
 	let provider;
 	FakeWorker.all = [];
 	class Emitter { listeners = []; event = listener => { this.listeners.push(listener); }; fire(value) { this.listeners.forEach(listener => listener(value)); } }
@@ -69,7 +69,8 @@ function host(t, dir, { fake = false, input = () => 'secret', secrets = new Map(
 		workspace: { isTrusted: true, workspaceFolders: [{ uri: { fsPath: dir } }], textDocuments: documents,
 			getConfiguration: () => ({ get() {} }), onDidChangeConfiguration() {},
 			async openTextDocument({ language, content }) { const doc = { languageId: language, getText: () => content }; documents.push(doc); return doc; } },
-		extensions: { getExtension: () => undefined },
+		extensions: { getExtension: id => id === 'rscode.ozma' && ozma ? { extensionPath: path.resolve(__dirname, '../../ozma') } : undefined },
+		languages: { registerDocumentSemanticTokensProvider() { return { dispose() {} }; }, registerCompletionItemProvider() { return { dispose() {} }; } }, SemanticTokensLegend: class {},
 		window: {
 			showInputBox: async options => { prompts.push(options.prompt); return input(prompts.length); },
 			showWarningMessage: async (message, options) => { questions.push({ message, ...options }); return answer(); },
@@ -90,6 +91,7 @@ function host(t, dir, { fake = false, input = () => 'secret', secrets = new Map(
 			async executeCommand(name, value) {
 				if (name === '_isle.databases.workspaceTrusted') return true;
 				if (name === '_isle.agents.projectSources') offered.push(plain(value.sources));
+				if (name === '_isle.ozma.userView') { views.push(plain(value)); return new Promise(() => {}); }
 				if (name === '_isle.agents.takeChange') { const change = tickets.get(value); tickets.delete(value); return change ?? null; }
 			},
 		},
@@ -107,7 +109,7 @@ function host(t, dir, { fake = false, input = () => 'secret', secrets = new Map(
 	t.after(() => context.subscriptions.forEach(item => item?.dispose?.()));
 	const label = node => provider.getTreeItem(node).label;
 	return {
-		vscode, tickets, panels, prompts, questions, errors, offered, secrets, shown, documents, memento,
+		vscode, tickets, views, panels, prompts, questions, errors, offered, secrets, shown, documents, memento,
 		workers: () => FakeWorker.all,
 		run: (name, ...args) => commands.get(name)(...args),
 		agent: async request => plain(await commands.get('_isle.databases.agent')(request)),
@@ -372,4 +374,44 @@ test('a chat opens objects, saves queries and applies only what was approved', a
 	assert.match((await it.agent({ type: 'change', ticket: 't1' })).error, /not approved/);
 	const { rows } = await it.agent({ type: 'query', source, text: 'select distinct name from people' });
 	assert.deepEqual(rows, [['Cy']]);
+});
+
+test('an Ozma project lists its code, opens a UserView natively and publishes only over the source that was read', async t => {
+	const dir = folder(t, [{ id: 'crm', name: 'CRM', engine: 'ozma', host: 'demo', user: '', database: '', remember: true }]);
+	const it = host(t, dir, { fake: true, ozma: true, input: () => '' });
+	await settle();
+	void it.run('rscode.databases.connect', (await it.rows())[0]);
+	await settle();
+	const [worker] = it.workers();
+	const people = { schema: 'crm', name: 'people' };
+	worker.emit('message', { items: [{ ...people, kind: 'Entity', id: 1 }, { ...people, kind: 'View', id: 2 }, { schema: 'crm', name: 'notify', kind: 'Action', id: 3 }, { schema: 'hr', name: 'staff', kind: 'Entity', id: 4 }] });
+	await settle();
+	assert.deepEqual(await it.labels(), ['UserViews', 'Tables', 'Actions', 'Queries']);
+	const [views, tables, actions] = await it.rows();
+	assert.deepEqual(await it.labels(tables), ['crm', 'hr']);
+
+	// The editor keeps its reply until it is closed.
+	void it.run('rscode.databases.openObject', (await it.rows(views))[0]);
+	await settle();
+	assert.ok(it.views.some(view => JSON.stringify(view).includes('crm.people')), 'the native editor is asked');
+	assert.equal(it.panels.length, 0);
+
+	void it.run('rscode.databases.openObject', (await it.rows(actions))[0]);
+	await settle();
+	assert.deepEqual(plain(worker.sent.at(-1)), { type: 'source', index: 2 });
+	worker.emit('message', { source: 'export default 1', revision: 'r1' });
+	await settle();
+	assert.equal(it.shown.at(-1).getText(), 'export default 1');
+
+	const { sources: [{ id: source }] } = await it.agent({ type: 'sources' });
+	const list = async all => (await it.agent({ type: 'schema', source, all })).items.map(item => item.kind);
+	assert.deepEqual([await list(false), await list(true)], [['Entity', 'Entity'], ['Entity', 'View', 'Action', 'Entity']]);
+	it.tickets.set('t', { type: 'publish', source, item: { schema: 'crm', name: 'notify' }, text: 'export default 2', revision: 'r1' });
+	const published = it.agent({ type: 'change', ticket: 't' });
+	await settle();
+	assert.deepEqual(plain(worker.sent.at(-1)), { type: 'publish', index: 2, text: 'export default 2', revision: 'r1' });
+	worker.emit('message', { error: 'Reload the source and merge your edits before publishing.' });
+	assert.match((await published).error, /Reload the source/);
+	it.tickets.set('sql', { type: 'apply', source, text: 'delete from crm.people' });
+	assert.match((await it.agent({ type: 'change', ticket: 'sql' })).error, /cannot be changed with a statement/);
 });

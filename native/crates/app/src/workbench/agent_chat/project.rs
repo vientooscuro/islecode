@@ -405,6 +405,9 @@ impl Workbench {
             .child(button("agents-change-deny", "Deny", false))
             .child(button("agents-change-apply", if shares { "Share Code" } else { "Apply" }, true))
             .child(self.chip_button("agents-stop", "Stop", false, cx, |wb, _, cx| wb.stop_active_agent(cx)));
+        // A statement and a difference read as code, a request to share it is a sentence.
+        let block = super::query_view::Block { label: None, engine: change.source.engine.clone(), text: permission.detail.clone() };
+        let code: Vec<_> = (!shares).then_some(block).into_iter().collect();
         let place = self.agent_chat.project.iter().find(|known| known.source.id == change.source.id).map_or("", |known| known.place.as_str());
         let line = div().flex().flex_none().items_center().gap_2().px_3().py_1().text_size(px(12.)).text_color(self.foreground_or("descriptionForeground"));
         div()
@@ -416,7 +419,7 @@ impl Workbench {
                 line.child(div().min_w_0().truncate().child([change.source.name.as_str(), change.source.engine_label(), place].into_iter().filter(|part| !part.is_empty()).collect::<Vec<_>>().join(" · ")))
                     .children(change.source.production.then(|| self.agent_production_label("agents-change-production"))),
             )
-            .child(self.agent_detail(if shares { permission.title.clone() } else { format!("Proposed Change · {}", permission.title) }, permission.detail.clone(), &[], window, cx))
+            .child(self.agent_detail(if shares { permission.title.clone() } else { format!("Proposed Change · {}", permission.title) }, permission.detail.clone(), &code, window, cx))
             .children(change.warning.clone().map(|warning| {
                 div()
                     .debug_selector(|| "agents-change-warning".into())
