@@ -532,7 +532,7 @@ async function connect({ host, user, database, username }, password = '') {
 		if (!response.ok) {
 			// An OAuth server names what it refused with a code of its own, such as unauthorized_client.
 			const code = url === tokenUrl && response.status < 500 ? (await response.json?.().catch(() => {}))?.error : await response.body?.cancel().catch(() => {});
-			const target = (url === tokenUrl ? 'OAuth' : 'Ozma') + (/^[a-z_]{1,40}$/.test(code) ? ' ' + code : '');
+			const target = (url === tokenUrl ? 'OAuth' : 'Ozma') + (typeof code === 'string' && /^[a-z_]{1,40}$/.test(code) ? ' ' + code : '');
 			const hint = response.status === 403 ? ' Check permissions.' :
 				response.status === 401 ? ' Check credentials.' :
 				response.status === 404 ? ' Check server support for this API.' : '';
