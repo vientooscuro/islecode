@@ -93,30 +93,44 @@ window.dispatchEvent(new MessageEvent('message', { data: { type: 'state', state:
 	capabilityFiles: {}, capabilities: [{ id: 'groups', label: 'App Groups', enabled: true, values: ['group.example'] }]
 } } }));
 const team = () => document.querySelector('#field-team');
-const options = () => [...team().options].map(option => option.textContent);
-const choose = value => { team().value = value; team().dispatchEvent(new Event('change')); };
-const initial = [team().selectedOptions[0].textContent, options()];
-window.dispatchEvent(new MessageEvent('message', { data: { type: 'accountTeams', supported: true, complete: true, teams: [{ id: 'AAAAAAAAAA', name: 'My Company' }, { id: 'FIRST', name: 'Me' }] } }));
-initial.push(team().selectedOptions[0].textContent, options());
-choose('id:AAAAAAAAAA');
-choose('id:');
-choose('accounts');
-choose('type');
-initial.push(document.activeElement === team(), team().tagName);
-choose('SECOND');
-initial.push(team().tagName);
+const rows = () => [...document.querySelectorAll('#team-list [role="option"]')];
+const options = () => rows().map(row => [...row.querySelectorAll('.team-text > *')].map(part => part.textContent).join(' | '));
+const search = () => document.querySelector('#teams input');
+const key = name => search().dispatchEvent(new KeyboardEvent('keydown', { key: name, bubbles: true, cancelable: true }));
+const type = text => { search().value = text; search().dispatchEvent(new Event('input')); };
+team().click();
+const initial = [team().querySelector('.team-name').textContent, options()];
+window.dispatchEvent(new MessageEvent('message', { data: { type: 'accountTeams', supported: true, complete: true, teams: [{ id: 'AAAAAAAAAA', name: 'My Company', kind: 'Company/Organization' }, { id: 'FIRST', name: 'Me', kind: 'Individual' }] } }));
+initial.push(team().querySelector('.team-name').textContent, options(), document.activeElement === search());
+type('comp');
+key('Enter');
+initial.push(document.querySelector('#teams'), document.activeElement === team());
+team().click();
+key('ArrowDown');
+key('Enter');
+team().click();
+document.querySelector('.teams-foot button').click();
+team().click();
+type('zzzzz11111');
+initial.push(options());
+key('Enter');
+team().click();
+key('Enter');
+team().click();
+key('Escape');
+initial.push(document.querySelector('#teams'));
 document.querySelector('#tab-capabilities').click();
 const text = document.querySelector('textarea');
 document.querySelector('.cap-values button')?.click();
 document.body.textContent = JSON.stringify([...initial, text?.value, sent.slice(1)]);
 `)).toEqual([
-		'FIRST', ['None', 'FIRST', 'Other Team ID...'],
-		'Me (FIRST)', ['None', 'My Company (AAAAAAAAAA)', 'Me (FIRST)', 'Other Team ID...', 'Add Account...'],
-		true, 'INPUT', 'SELECT', 'group.example', [
+		'FIRST', ['FIRST | Only named by the project', 'None | Leave the target without a team'],
+		'Me', ['My Company | Organization  ·  AAAAAAAAAA', 'Me | Individual  ·  FIRST', 'None | Leave the target without a team'],
+		true, null, true, ['Use ZZZZZ11111 | A team outside your accounts'], null, 'group.example', [
 			{ type: 'setField', id: 'team', value: 'AAAAAAAAAA' },
 			{ type: 'setField', id: 'team', value: '' },
 			{ type: 'openAccounts' },
-			{ type: 'setField', id: 'team', value: 'SECOND' },
+			{ type: 'setField', id: 'team', value: 'ZZZZZ11111' },
 			{ type: 'setCapability', id: 'groups', enabled: true, values: ['group.example'], requestId: expect.any(Number) },
 		],
 	]);

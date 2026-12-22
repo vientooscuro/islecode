@@ -34,7 +34,7 @@ const SOURCE: &str = "_rscode.xcode.signingSource";
 /// `{ canceled: true }`, or `{ failed: true }`. The app itself shows why: the reason can name teams and what Apple said.
 const PREPARE: &str = "_rscode.xcode.prepareSigning";
 
-/// Answers `{ teams: [{ id, name }], accounts, complete }`: the active developer teams of the signed-in accounts for the Team
+/// Answers `{ teams: [{ id, name, kind }], accounts, complete }`: the active developer teams of the signed-in accounts for the Team
 /// list of a target, how many accounts there are, and whether each of them answered. No Apple ID is in it. An untrusted
 /// workspace learns nothing.
 const TEAMS: &str = "_rscode.xcode.teams";
@@ -100,7 +100,7 @@ impl Workbench {
             cx.background_executor()
                 .spawn(async move {
                     let Ok(listed) = listed.await else { return };
-                    let teams: Vec<Value> = listed.teams.iter().map(|team| json!({ "id": team.id, "name": team.name })).collect();
+                    let teams: Vec<Value> = listed.teams.iter().map(|team| json!({ "id": team.id, "name": team.name, "kind": team.kind })).collect();
                     let _ = reply.send(Ok(json!({ "teams": teams, "accounts": listed.accounts, "complete": listed.complete })));
                 })
                 .detach();

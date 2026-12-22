@@ -152,7 +152,7 @@ After a failure one more question offers Xcode's account for this build.
 
 ### The team of a target
 
-The Team field of Target Settings is a list: the teams of the accounts by name, the ones only the project names, Other Team ID and Add Account (`port/extensions/xcode/webview/target-settings.js`). It writes the ID to `DEVELOPMENT_TEAM`, as the text field before it did. The teams come after the page, and again when the page gets the focus back.
+The Team field of Target Settings opens a list: the teams of the accounts with their kind and ID, the ones only the project names, None and Add Account (`port/extensions/xcode/webview/target-settings.js`). Its search also takes the ID of a team outside the accounts. It writes the ID to `DEVELOPMENT_TEAM`, as the text field before it did. The teams come after the page, and again when the page gets the focus back.
 
 ### Who may call these commands
 
@@ -161,7 +161,7 @@ The app cannot tell which extension calls a command (`port/notes.md`), so any ma
 | Command | Answers |
 |---|---|
 | `_rscode.xcode.signingSource` | `account` or `none` |
-| `_rscode.xcode.teams` | IDs and names of the active developer teams, the number of accounts, and whether all answered. Never an Apple ID. The answer is kept for five minutes, one with a failure for one minute, or until the accounts change. All who ask meanwhile share one read. |
+| `_rscode.xcode.teams` | IDs, names and kinds of the active developer teams, the number of accounts, and whether all answered. Never an Apple ID. The answer is kept for five minutes, one with a failure for one minute, or until the accounts change. All who ask meanwhile share one read. |
 | `_rscode.xcode.openAccounts` | Nothing. It opens the Apple Accounts page. |
 | Any of the next two after an error | That it failed. The app shows why, as the reason can name teams and what Apple said. |
 | `_rscode.xcode.prepareSigning` | Team, certificate hash and profile UUIDs, after the questions |

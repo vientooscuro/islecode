@@ -80,6 +80,75 @@ body .search input[type="search"] { width: 100%; padding-inline-start: 30px; min
 #results [aria-selected="true"], #results [role="option"]:hover { background: var(--tint); }
 #results:has([role="option"]:hover) [aria-selected="true"]:not(:hover) { background: none; }
 
+.team, .team:hover:enabled {
+	width: 100%;
+	gap: 9px;
+	padding: 4px 7px 4px 5px;
+	min-height: 34px;
+	background: var(--surface);
+	color: var(--ink);
+	border: 1px solid var(--control-edge);
+	font-weight: 400;
+	text-align: start;
+}
+.team:hover:enabled { background: var(--hover); }
+.team > .hint { font-size: var(--small); flex: none; font-variant-numeric: tabular-nums; }
+.team > .icon { margin-inline-start: auto; color: var(--muted); flex: none; width: 15px; height: 15px; }
+.team-name { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.badge {
+	display: grid;
+	place-items: center;
+	flex: none;
+	width: 24px;
+	height: 24px;
+	border-radius: 7px;
+	background: var(--tint);
+	color: var(--accent);
+	font-size: 10px;
+	font-weight: 650;
+	letter-spacing: .02em;
+}
+.badge .icon { width: 14px; height: 14px; }
+#teams {
+	position: fixed;
+	z-index: 5;
+	display: flex;
+	flex-direction: column;
+	background: var(--sheet);
+	border: 1px solid var(--edge);
+	border-radius: var(--radius);
+	box-shadow: 0 10px 34px #0004, 0 1px 3px #0002;
+	overflow: hidden;
+}
+#teams .search { padding: 8px; box-shadow: inset 0 -1px var(--line); flex: none; }
+#teams .search > .icon { inset-inline-start: 17px; width: 15px; height: 15px; }
+#team-list { overflow: auto; padding: 5px; min-height: 0; flex: 1 1 auto; }
+#team-list > p { padding: 10px 9px; margin: 0; }
+.team-group { padding: 7px 9px 3px; font-size: var(--small); font-weight: 600; color: var(--muted); }
+#team-list [role="option"] {
+	display: flex;
+	align-items: center;
+	gap: 10px;
+	padding: 6px 9px;
+	border-radius: var(--control-radius);
+	cursor: pointer;
+}
+#team-list [aria-selected="true"] { background: var(--tint); }
+#team-list [role="option"] > .icon { margin-inline-start: auto; color: var(--accent); flex: none; width: 17px; height: 17px; }
+#team-list .badge { width: 30px; height: 30px; border-radius: 9px; font-size: 11.5px; }
+#team-list [data-value=""] { margin-top: 5px; }
+#team-list [role="group"] + [data-value=""] { position: relative; margin-top: 11px; }
+#team-list [role="group"] + [data-value=""]::before { content: ""; position: absolute; inset: -6px 4px auto; border-top: 1px solid var(--line); }
+[data-value=""] .badge { background: var(--well); color: var(--muted); }
+#teams input:focus { outline: none; border-color: var(--focus); }
+.team-text { display: grid; min-width: 0; line-height: 1.35; }
+.team-text .team-name { font-weight: 500; }
+.team-text .hint { font-size: var(--small); font-variant-numeric: tabular-nums; }
+.teams-foot { display: flex; align-items: center; gap: 8px; padding: 5px 8px 5px 14px; box-shadow: inset 0 1px var(--line); flex: none; }
+.teams-foot:not(:has(button:not([hidden]), .hint:not(:empty))) { display: none; }
+.teams-foot button { margin-inline-start: auto; }
+.teams-foot .hint { font-size: var(--small); }
+
 /* Group values by what they describe. Show their origin at the same edge on every row. */
 .field, .identity-actions, .cap, .file-row { padding: 10px var(--pad); }
 .field {
@@ -286,6 +355,7 @@ td.key, .plist-key { font: var(--small)/1.5 var(--mono); }
 }
 @media (forced-colors: active) {
 	.choices label:has(:checked) { outline: 1px solid Highlight; }
+	#team-list [aria-selected="true"] { outline: 1px solid Highlight; }
 	input.switch { appearance: auto; }
 	.switch::before { display: none; }
 }

@@ -10,7 +10,7 @@
 		tab: TABS.some(([id]) => id === saved.tab) ? saved.tab : 'general',
 		config: saved.config, search: saved.search ?? '', adding: saved.adding ?? {},
 		limit: saved.limit ?? MAX_ROWS, sequence: saved.sequence ?? 0,
-		state: undefined, identities: undefined, accounts: undefined, typingTeam: false,
+		state: undefined, identities: undefined, accounts: undefined, teams: undefined,
 	};
 	// A hidden panel releases its webview. Preserve its navigation and unsubmitted form entries only.
 	const expanded = new Set(saved.expanded ?? []);
@@ -68,6 +68,8 @@
 		arrow: 'M5 12h14m-6-6 6 6-6 6',
 		plus: 'M5 12h14M12 5v14',
 		close: 'M6 6l12 12M6 18 18 6',
+		check: 'M5 12.5l4.5 4.5L19 7.5',
+		chevron: 'M8 10l4 4 4-4',
 		trash: 'M3 6h18M9 6V3h6v3M6 6l1 14q0 1 1 1h8q1 0 1-1l1-14M10 10v7m4-7v7',
 		reload: 'M20 5v5h-5M20 10a8 8 0 1 0-.8 6',
 		keychain: 'M15 11a5 5 0 1 0-2-2L3 19v2h4v-3h3v-3h3Z M17 7h.2',
@@ -131,42 +133,144 @@
 		return h('span', { class: 'key-text', title: text }, words.flatMap((word, i) => i ? [h('wbr'), word] : [word]));
 	}
 
-	// The teams of the signed-in Apple Accounts by name, the ones only the project names, and an ID typed by hand.
-	function teamControl(state, field, props, sendValue) {
-		const teams = ui.accounts?.teams ?? [];
-		if (ui.typingTeam) {
-			const done = value => {
-				ui.typingTeam = false;
-				if (value !== undefined && value !== field.value) sendValue(value);
-				renderBody(true);
-			};
-			return h('input', { ...props, type: 'text', value: field.value, placeholder: 'Team ID, like ABCDE12345',
-				onchange: event => done(event.target.value.trim()), onblur: () => ui.typingTeam && done(),
-				onkeydown: event => { if (event.key === 'Escape') done(); } });
-		}
-		const known = new Set(teams.map(team => team.id));
-		const values = [field.value, ...Object.values(field.perConfiguration ?? {}), ...(state.teams ?? [])];
-		const named = [...new Set(values)].filter(id => id && !known.has(id));
-		const choose = event => {
-			const { value } = event.target;
-			if (value === 'type') {
-				ui.typingTeam = true;
-				renderBody(true);
-				document.getElementById(props.id)?.focus();
-			} else if (value === 'accounts') {
-				send({ type: 'openAccounts' });
-				renderBody(true);
-			} else {
-				sendValue(value.slice(3));
+	const TEAM_ID = /^[A-Z0-9]{10}$/;
+	const KINDS = { Individual: 'Individual', 'Company/Organization': 'Organization', 'In-House': 'Enterprise' };
+	const TEAM_FILTER = 'Search or Enter a Team ID';
+	const initials = name => (name.match(/[\p{L}\p{N}]+/gu) ?? ['?']).slice(0, 2).map(word => [...word][0].toUpperCase()).join('');
+	const badge = team => h('span', { class: 'badge', 'aria-hidden': 'true' }, team?.name ? initials(team.name) : icon(team ? 'signing' : 'close'));
+	const accountTeam = id => ui.accounts?.teams.find(team => team.id === id);
+
+	function teamControl(field, props) {
+		const team = field.value ? accountTeam(field.value) ?? { id: field.value } : undefined;
+		const missing = team && !team.name && ui.accounts?.complete && ui.accounts.teams.length > 0;
+		return h('button', { type: 'button', class: 'team', id: props.id, 'aria-label': field.label, role: 'combobox', 'aria-haspopup': 'dialog', 'aria-expanded': String(!!ui.teams),
+			onclick: () => (ui.teams ? closeTeams(true) : openTeams()),
+			onkeydown: event => {
+				if (ui.teams || !['ArrowDown', 'ArrowUp'].includes(event.key)) return;
+				event.preventDefault();
+				openTeams();
+			} },
+			!field.mixed && badge(team),
+			h('span', { class: 'team-name' }, field.mixed ? 'Mixed' : team ? team.name ?? team.id : 'None'),
+			!field.mixed && team && h('span', { class: 'hint' }, team.name ? team.id : missing ? 'Not in your accounts' : ''),
+			icon('chevron'));
+	}
+
+	// The list lives outside the page's body, so an answer that redraws the page keeps it open, with its search.
+	function openTeams() {
+		const input = h('input', { type: 'search', role: 'combobox', 'aria-label': TEAM_FILTER, 'aria-expanded': 'true', 'aria-autocomplete': 'list', 'aria-controls': 'team-list',
+			autocomplete: 'off', spellcheck: false, placeholder: TEAM_FILTER });
+		const list = h('div', { id: 'team-list', role: 'listbox', 'aria-label': 'Teams' });
+		const status = h('span', { class: 'hint', role: 'status' });
+		const add = h('button', { type: 'button', class: 'quiet', onclick: () => { closeTeams(true); send({ type: 'openAccounts' }); } }, icon('plus'), 'Add Account...');
+		const popup = h('div', { id: 'teams', role: 'dialog', 'aria-label': 'Choose a Team' }, h('div', { class: 'search' }, icon('search'), input), list, h('div', { class: 'teams-foot' }, status, add));
+		ui.teams = { popup, input, list, status, add, active: undefined };
+		input.addEventListener('input', () => { ui.teams.active = undefined; drawTeams(); });
+		popup.addEventListener('keydown', event => {
+			const { key } = event;
+			if (key === 'Escape') {
+				event.preventDefault();
+				event.stopPropagation();
+				closeTeams(true);
+			} else if (event.target === input && ['ArrowDown', 'ArrowUp'].includes(key)) {
+				event.preventDefault();
+				moveTeam(key === 'ArrowDown' ? 1 : -1);
+			} else if (event.target === input && key === 'Enter' && !event.isComposing) {
+				event.preventDefault();
+				list.querySelector('[aria-selected="true"]')?.click();
 			}
-		};
-		return h('select', { ...props, onchange: choose },
-			field.mixed && h('option', { selected: true, disabled: true }, 'Mixed'),
-			h('option', { value: 'id:', selected: !field.mixed && !field.value }, 'None'),
-			teams.length > 0 && h('optgroup', { label: 'Apple Accounts' }, teams.map(team => h('option', { value: 'id:' + team.id, selected: !field.mixed && field.value === team.id }, `${team.name} (${team.id})`))),
-			named.length > 0 && h('optgroup', { label: 'In This Project' }, named.map(id => h('option', { value: 'id:' + id, selected: !field.mixed && field.value === id }, id))),
-			h('option', { value: 'type' }, 'Other Team ID...'),
-			ui.accounts?.supported && h('option', { value: 'accounts' }, 'Add Account...'));
+		});
+		// The window can lose the focus and get it back. Only another control closes the list.
+		popup.addEventListener('focusout', event => {
+			if (event.relatedTarget && !popup.contains(event.relatedTarget) && event.relatedTarget.id !== 'field-team') closeTeams();
+		});
+		document.body.append(popup);
+		drawTeams();
+		input.focus({ preventScroll: true });
+	}
+
+	function closeTeams(refocus) {
+		if (!ui.teams) return;
+		const { popup } = ui.teams;
+		ui.teams = undefined;
+		const anchor = document.getElementById('field-team');
+		if (refocus) anchor?.focus({ preventScroll: true });
+		anchor?.setAttribute('aria-expanded', 'false');
+		popup.remove();
+	}
+
+	function moveTeam(step) {
+		const rows = [...ui.teams.list.querySelectorAll('[role="option"]')];
+		if (!rows.length) return;
+		const at = rows.findIndex(row => row.dataset.value === ui.teams.active);
+		markTeam(rows[at < 0 ? 0 : (at + step + rows.length) % rows.length].dataset.value);
+	}
+
+	function markTeam(value) {
+		const { list, input } = ui.teams;
+		ui.teams.active = value;
+		for (const row of list.querySelectorAll('[role="option"]')) {
+			const active = row.dataset.value === value;
+			row.setAttribute('aria-selected', String(active));
+			if (active) {
+				input.setAttribute('aria-activedescendant', row.id);
+				row.scrollIntoView({ block: 'nearest' });
+			}
+		}
+	}
+
+	function drawTeams() {
+		const field = ui.state?.fields.find(entry => entry.id === 'team');
+		const anchor = document.getElementById('field-team');
+		if (!field || !anchor) return closeTeams();
+		const { popup, input, list, status, add } = ui.teams;
+		const teams = ui.accounts?.teams ?? [];
+		const query = input.value.trim();
+		const matches = team => `${team.name ?? ''}\n${team.id}`.toLowerCase().includes(query.toLowerCase());
+		const known = new Set(teams.map(team => team.id));
+		const named = [...new Set([field.value, ...Object.values(field.perConfiguration ?? {}), ...(ui.state.teams ?? [])])].filter(id => id && !known.has(id)).map(id => ({ id }));
+		const typed = query.toUpperCase();
+		const isNew = TEAM_ID.test(typed) && !known.has(typed) && !named.some(team => team.id === typed);
+		const chosen = id => !field.mixed && field.value === id;
+		let count = 0;
+		const row = (id, team, name, detail) => h('div', { id: `team-option-${count++}`, role: 'option', 'data-value': id, 'aria-selected': 'false', 'aria-current': chosen(id) ? 'true' : undefined,
+			onpointermove: () => { if (ui.teams.active !== id) markTeam(id); },
+			// The search keeps the focus until the choice is made.
+			onmousedown: event => event.preventDefault(),
+			onclick: () => {
+				closeTeams(true);
+				if (!chosen(id)) send({ type: 'setField', id: 'team', value: id });
+			} },
+			badge(team), h('span', { class: 'team-text' }, h('span', { class: 'team-name' }, name), detail && h('span', { class: 'hint' }, detail)), chosen(id) && icon('check'));
+		const group = (label, rows) => rows.length > 0 && h('div', { role: 'group', 'aria-label': label }, h('div', { class: 'team-group', 'aria-hidden': 'true' }, label), rows);
+		const detail = team => [KINDS[team.kind], team.id].filter(Boolean).join('  ·  ');
+		list.replaceChildren(...[
+			group('Apple Accounts', teams.filter(matches).map(team => row(team.id, team, team.name, detail(team)))),
+			group('In This Project', named.filter(matches).map(team => row(team.id, team, team.id, 'Only named by the project'))),
+			isNew && group('Team ID', [row(typed, { id: typed }, `Use ${typed}`, 'A team outside your accounts')]),
+			!query && row('', undefined, 'None', 'Leave the target without a team'),
+		].filter(Boolean));
+		if (!count) list.append(h('p', { class: 'hint' }, 'No team matches. A team ID has 10 letters and digits.'));
+		add.hidden = !ui.accounts?.supported;
+		status.textContent = !ui.accounts ? 'Asking Apple for your teams...' : !ui.accounts.complete ? 'Some accounts did not answer.' : ui.accounts.supported && !teams.length ? 'No signed-in account has a team.' : '';
+		const rows = [...list.querySelectorAll('[role="option"]')];
+		input.removeAttribute('aria-activedescendant');
+		const wanted = [ui.teams.active, query ? undefined : field.value].find(value => rows.some(entry => entry.dataset.value === value));
+		if (rows.length) markTeam(wanted ?? rows[0].dataset.value);
+		placeTeams(popup, anchor);
+	}
+
+	function placeTeams(popup, anchor) {
+		const box = anchor.getBoundingClientRect();
+		const [below, above] = [innerHeight - box.bottom - 14, box.top - 14];
+		const up = below < 260 && above > below;
+		const width = Math.min(Math.max(box.width, 320), innerWidth - 16);
+		popup.style.width = `${width}px`;
+		popup.style.left = `${Math.max(8, Math.min(box.left, innerWidth - width - 8))}px`;
+		popup.style.maxHeight = `${Math.min(420, Math.max(160, up ? above : below))}px`;
+		popup.style.top = up ? '' : `${box.bottom + 6}px`;
+		popup.style.bottom = up ? `${innerHeight - box.top + 6}px` : '';
+		anchor.setAttribute('aria-expanded', 'true');
 	}
 
 	function generalField(state, field) {
@@ -201,7 +305,7 @@
 				h('option', { selected: true, disabled: true }, field.value || 'Not Set'),
 				field.options.map(option => h('option', { value: option.value }, option.label)));
 		} else if (field.id === 'team') {
-			control = teamControl(state, field, focused, sendValue);
+			control = teamControl(field, focused);
 		} else {
 			control = h('input', { ...focused, type: 'text', value: field.value, placeholder: field.mixed ? 'Mixed' : 'Not set',
 				onchange: event => sendValue(event.target.value.trim()) });
@@ -615,7 +719,7 @@
 		selectTab(tab);
 		const row = panel.querySelector(`[data-jump="${CSS.escape(jumpKey(tab, key))}"]`);
 		if (!row) return;
-		const control = row.querySelector('input:checked') ?? row.querySelector('input:enabled, textarea:enabled, select:enabled, .disclosure');
+		const control = row.querySelector('input:checked') ?? row.querySelector('input:enabled, textarea:enabled, select:enabled, .team, .disclosure');
 		(control ?? row).focus({ preventScroll: true });
 		row.scrollIntoView({ block: 'center' });
 	}
@@ -754,6 +858,7 @@
 			picker.replaceChildren(targetTitle(ui.state));
 			panel.inert = false;
 			renderBody(true);
+			if (ui.teams) drawTeams();
 		} else if (message?.type === 'applied') {
 			for (const [prefix, id] of pending) {
 				if (id !== message.requestId) continue;
@@ -768,6 +873,7 @@
 			if (JSON.stringify(accounts) === JSON.stringify(ui.accounts)) return;
 			ui.accounts = accounts;
 			renderBody(true);
+			if (ui.teams) drawTeams();
 		} else if (message?.type === 'identities') {
 			ui.identities = Array.isArray(message.lines) ? message.lines.map(String) : [];
 			renderBody(true);
@@ -780,6 +886,11 @@
 			notice.hidden = !text;
 		}
 	});
+	document.addEventListener('pointerdown', event => {
+		if (ui.teams && !ui.teams.popup.contains(event.target) && !event.target.closest?.('#field-team')) closeTeams();
+	});
+	window.addEventListener('resize', () => { if (ui.teams) drawTeams(); });
+	document.addEventListener('scroll', event => { if (ui.teams && !ui.teams.popup.contains(event.target)) closeTeams(true); }, true);
 	// The user may come back from the Apple Accounts page.
 	window.addEventListener('focus', () => { if (ui.state) send({ type: 'listTeams' }); });
 	send({ type: 'ready' });

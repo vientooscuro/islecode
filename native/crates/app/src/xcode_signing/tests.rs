@@ -149,7 +149,7 @@ impl Portal {
         match path {
             "listTeams.action" => {
                 let (team, role) = self.member.unwrap_or((TEAM, "XCODE_TEAM_MEMBER"));
-                json!({ "resultCode": 0, "teams": [{ "teamId": team, "name": "Example \"Team\"", "status": "active", "currentTeamMember": { "roles": [role] } }] })
+                json!({ "resultCode": 0, "teams": [{ "teamId": team, "name": "Example \"Team\"", "type": "Individual", "status": "active", "currentTeamMember": { "roles": [role] } }] })
             }
             "ios/certificate/listCertRequests.action" => page("certRequests", self.certificates.iter().map(cert).collect()),
             "ios/device/listDevices.action" => page("devices", self.devices.clone()),

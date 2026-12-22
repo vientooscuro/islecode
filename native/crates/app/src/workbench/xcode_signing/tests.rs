@@ -777,13 +777,13 @@ fn the_teams_of_all_accounts_are_listed_without_an_apple_id(cx: &mut TestAppCont
     let other = fixture.joined("other@example.com", "OTHER12345", "ADMIN");
     let answer = fixture.start(TEAMS, Value::Null).unwrap();
     let answer = done(answer);
-    assert_eq!(answer, json!({ "teams": [{ "id": "OTHER12345", "name": "Example \"Team\"" }, { "id": TEAM, "name": "Example \"Team\"" }], "accounts": 2, "complete": true }));
+    assert_eq!(answer, json!({ "teams": [{ "id": "OTHER12345", "name": "Example \"Team\"", "kind": "Individual" }, { "id": TEAM, "name": "Example \"Team\"", "kind": "Individual" }], "accounts": 2, "complete": true }));
     let again = fixture.start(TEAMS, Value::Null).unwrap();
     assert_eq!((done(again), other.0.lock().unwrap().calls), (answer, 1), "the list is kept for a moment");
     let places = fixture.workbench.read_with(fixture.cx, |workbench, _| workbench.apple_accounts.clone());
     let _ = places.sign_out(0);
     let after = fixture.start(TEAMS, Value::Null).unwrap();
-    assert_eq!(done(after)["teams"], json!([{ "id": TEAM, "name": "Example \"Team\"" }]), "a sign-out counts at once");
+    assert_eq!(done(after)["teams"], json!([{ "id": TEAM, "name": "Example \"Team\"", "kind": "Individual" }]), "a sign-out counts at once");
 }
 
 /// An extension may ask in a loop, also while an account does not answer.
@@ -797,7 +797,7 @@ fn the_teams_are_read_once_for_all_who_ask(cx: &mut TestAppContext) {
     fixture.cx.run_until_parked();
     for outcome in outcomes {
         let Outcome::Pending(answer) = outcome else { panic!("the answer comes later") };
-        assert_eq!(done(answer), json!({ "teams": [{ "id": TEAM, "name": "Example \"Team\"" }], "accounts": 2, "complete": false }));
+        assert_eq!(done(answer), json!({ "teams": [{ "id": TEAM, "name": "Example \"Team\"", "kind": "Individual" }], "accounts": 2, "complete": false }));
     }
     let again = fixture.start(TEAMS, Value::Null).unwrap();
     assert_eq!(done(again)["complete"], json!(false));
