@@ -52,6 +52,8 @@ test('activate shows the view, squiggles the typo and ignores a finding', async 
 	const diagnostics = new Map();
 	const stored = new Map();
 	const asked = [];
+	let reply;
+	const checked = [];
 	let tree;
 	let copied;
 	let hover;
@@ -110,7 +112,7 @@ test('activate shows the view, squiggles the typo and ignores a finding', async 
 		},
 		window: {
 			createTreeView: (_id, options) => (tree = { provider: options.treeDataProvider, dispose() {} }),
-			showInformationMessage: async (message, options) => (asked.push([message, options?.detail]), undefined),
+			showInformationMessage: async (message, options) => (asked.push([message, options?.detail]), reply),
 			setStatusBarMessage: () => {},
 			withProgress: (_options, run) => run(),
 		},
@@ -129,9 +131,20 @@ test('activate shows the view, squiggles the typo and ignores a finding', async 
 		};
 	}
 	const subscriptions = [];
-	const offline = { check: () => assert.fail('nothing is sent before it is accepted'), batch: () => assert.fail('no'), vulnerabilities: () => assert.fail('no') };
+	// The person's own registry settings must not change what the test sends.
+	const home = process.env.HOME;
+	process.env.HOME = scratch;
+	const client = {
+		check: async item => {
+			assert.ok(stored.get('onlineAccepted'), 'nothing is sent before it is accepted');
+			checked.push(item.name);
+			return item.name === 'requests' ? { info: { exists: false } } : { info: { exists: true } };
+		},
+		batch: async items => items.map(item => (item.name === 'ms' ? ['MAL-1'] : [])),
+		vulnerabilities: async () => [{ id: 'MAL-1', severity: 'MALICIOUS', summary: 'Bad' }],
+	};
 	const { activate } = require('../extension');
-	const { ready } = activate({ subscriptions, workspaceState: { get: (key, fallback) => stored.get(key) ?? fallback, update: async (key, value) => stored.set(key, value) } }, { client: offline });
+	const { ready } = activate({ subscriptions, workspaceState: { get: (key, fallback) => stored.get(key) ?? fallback, update: async (key, value) => stored.set(key, value) } }, { client });
 	await ready;
 	Module._load = load;
 
@@ -156,11 +169,21 @@ test('activate shows the view, squiggles the typo and ignores a finding', async 
 	await commands.get('rscode.dependencyGuard.checkOnline')();
 	assert.match(asked.at(-1)[1], /registry\.npmjs\.org.*api\.osv\.dev/);
 	assert.strictEqual(stored.get('onlineAccepted'), undefined);
+	assert.deepStrictEqual(checked, []);
+
+	reply = 'Check Online';
+	await commands.get('rscode.dependencyGuard.checkOnline')();
+	assert.deepStrictEqual(checked.sort(), ['expres', 'requests', 'serde']);
+	assert.strictEqual(tree.badge.value, 3);
+	assert.match(diagnostics.get(path.join(scratch, 'api/requirements.txt'))[0].message, /Not found in the registry/);
+	const [, , , along] = tree.provider.getChildren();
+	assert.match(tree.provider.getTreeItem(tree.provider.getChildren(along)[0]).description, /malicious/);
+	process.env.HOME = home;
 
 	await commands.get('rscode.dependencyGuard.ignoreFinding')(finding);
-	assert.strictEqual(diagnostics.size, 0);
+	assert.strictEqual(diagnostics.has(manifest), false);
 	assert.strictEqual(context.get('rscode.dependencyGuard.hasIgnored'), true);
 	await commands.get('rscode.dependencyGuard.restoreIgnored')();
-	assert.strictEqual(diagnostics.size, 1);
+	assert.strictEqual(diagnostics.has(manifest), true);
 	subscriptions.forEach(entry => entry.dispose());
 });
