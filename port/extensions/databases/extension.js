@@ -83,7 +83,9 @@ function activate(context, standalone = false) {
 	const send = message => allowed() && panel?.webview.postMessage(message);
 	const location = ({ engine, path: file, host, port, database }) => engine === 'sqlite' ? file
 		: engine === 'ozma' ? host : host && host + ':' + port + (database ? '/' + database : '');
-	const card = p => ({ id: p.id, engine: p.engine, name: p.name, location: location(p), production: p.production === true });
+	// The mark can be set or removed after a login started, so it is read when it matters.
+	const production = profile => (profiles().find(p => p.id === profile.id) ?? profile).production === true;
+	const card = p => ({ id: p.id, engine: p.engine, name: p.name, location: location(p), production: production(p) });
 	const live = () => [...sessions.values()].filter(session => session.loaded);
 	const offline = () => {
 		const open = new Set([...sessions.values()].map(session => session.profile.id));
@@ -93,7 +95,7 @@ function activate(context, standalone = false) {
 		sessions: live().map(session => ({ ...card(session.profile), id: session.id })),
 		saved: offline().map(card),
 	});
-	const source = session => ({ id: session.id, name: session.name, engine: session.profile.engine, ...marked(session.profile.production) });
+	const source = session => ({ id: session.id, name: session.name, engine: session.profile.engine, ...marked(production(session.profile)) });
 	const focused = engine => live().filter(session => !engine || session.profile.engine === engine)
 		.sort((a, b) => b.focus - a.focus)[0];
 
@@ -120,10 +122,10 @@ function activate(context, standalone = false) {
 	const update = notice => send({ type: 'sessions', ...roster(), ...(notice && { notice }) });
 
 	function catalogMessage(session, initial, draft) {
-		const { engine, name, production } = session.profile;
+		const { engine, name } = session.profile;
 		if (draft && requested?.item) draft.index = session.catalog.findIndex(i => sameItem(i, requested.item));
 		return { type: 'catalog', session: session.id, items: session.catalog, engine, name, initial, crm: engine === 'ozma',
-			draft, production: production === true, ...roster() };
+			draft, production: production(session.profile), ...roster() };
 	}
 
 	// Moves the panel to a session.
@@ -237,6 +239,8 @@ function activate(context, standalone = false) {
 
 	async function dial(profile, attempt, save) {
 		const started = epoch;
+		const kept = () => profiles().some(p => p.id === profile.id);
+		const stored = kept();
 		// A panel that closed takes its own question with it, unless an agent waits for the same answer.
 		const wanted = () => started === epoch && allowed() && (attempt.agent || attempt.wants?.owner === panelId);
 		let password = '';
@@ -261,7 +265,8 @@ function activate(context, standalone = false) {
 			password = await turn;
 			if (password === undefined) return { cancelled: true };
 		}
-		if (!wanted() || !await canDispatch() || !wanted()) return { cancelled: true };
+		// A profile forgotten while its password was asked is not connected.
+		if (!wanted() || !await canDispatch() || !wanted() || (stored && !kept())) return { cancelled: true };
 		let name = sourceName(profile);
 		const names = new Set([...sessions.values()].map(session => session.name));
 		for (let n = 2; names.has(name); n++) name = sourceName(profile) + ' ' + n;
@@ -462,7 +467,7 @@ function activate(context, standalone = false) {
 			} finally {
 				if (session.asking === question) session.asking = undefined;
 			}
-		} else if (type === 'query' && profile.production && writable.includes(profile.engine) && typeof text === 'string' && refusal(text, profile.engine)) {
+		} else if (type === 'query' && production(profile) && writable.includes(profile.engine) && typeof text === 'string' && refusal(text, profile.engine)) {
 			await confirmWrite(session, { type, index, text, mode, argumentsText: message.argumentsText }, owner);
 		} else if (['catalog', 'preview', 'source', 'query'].includes(type)) {
 			session.request({ type, index, text, mode, argumentsText: message.argumentsText }, owner);

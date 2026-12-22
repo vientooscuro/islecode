@@ -60,6 +60,7 @@ function host(t, { saved = [], fake = false, input = () => 'secret', clock } = {
 	const agent = async request => plain(await registrations.get('_isle.databases.agent')(request));
 	return {
 		agent, messages, prompts, catalogs, registrations,
+		stored: () => stored,
 		panels: () => panels,
 		workers: () => FakeWorker.all,
 		untrust: () => { trusted = false; return registrations.get('_isle.databases.checkTrust')(); },
@@ -283,7 +284,7 @@ test('cancel and disconnect stop a combine and its processes', async t => {
 	assert.match((await fetching).error, /^orders: .*disconnected/);
 	const { execFileSync } = require('node:child_process');
 	await new Promise(resolve => setTimeout(resolve, 200));
-	const running = execFileSync('ps', ['-Ao', 'ppid=,command='], { encoding: 'utf8' }).split('\n')
+	const running = execFileSync('ps', ['-Ao', 'ppid=,command='], { encoding: 'utf8', maxBuffer: 64 << 20 }).split('\n')
 		.filter(line => Number.parseInt(line, 10) === process.pid && /load\.js|--sqlite/.test(line));
 	assert.deepEqual(running, []);
 });
@@ -384,4 +385,44 @@ test('two Ozma instances route realtime to the owner of the view and share token
 	assert.deepEqual(plain(calls.findLast(data => data.disconnect).sessions), [one.session]);
 	assert.deepEqual([FakeWorker.all[0].stopped, FakeWorker.all[1].stopped], [true, undefined]);
 	assert.deepEqual(catalogs.at(-1), ['second']);
+});
+
+test('a long or comment-heavy query is checked at once, and an oversized one is refused', async t => {
+	const { agent, inputs } = await combined(t);
+	const check = text => agent({ type: 'check', inputs, text });
+	const start = Date.now();
+	assert.match((await check('/**/'.repeat(5000) + ' delete from orders')).error, /Only a read query/);
+	assert.match((await check('--\n'.repeat(5000) + '(pragma)')).error, /Only a read query/);
+	assert.match((await check('explain select 1')).error, /Only a SELECT/);
+	assert.deepEqual(await check('/* a */ -- b\n ((select 1))'), {});
+	assert.ok(Date.now() - start < 2000);
+	const long = 'select 1 ' + ' '.repeat(64 << 10);
+	assert.match((await check(long)).error, /64 KiB/);
+	assert.match((await agent({ type: 'query', source: inputs[0].source, text: long })).error, /64 KiB/);
+	assert.match((await agent({ type: 'check', source: inputs[0].source, text: long })).error, /64 KiB/);
+});
+
+test('the production mark is read when it is used, and a forgotten profile is not connected', async t => {
+	let answer;
+	const input = () => new Promise(resolve => { answer = resolve; });
+	const saved = [server('shop'), server('crm')];
+	const { agent, workers, stored } = host(t, { saved, fake: true, input });
+	const connecting = agent({ type: 'connect', saved: 'shop' });
+	await settle();
+	saved[0].production = true;
+	answer('secret');
+	await settle();
+	workers()[0].emit('message', { items: [] });
+	assert.equal((await connecting).source.production, true);
+	// The panel's menu replaces the stored profiles.
+	delete stored()[0].production;
+	assert.equal((await agent({ type: 'sources' })).sources[0].production, undefined);
+	assert.equal((await agent({ type: 'connect', saved: 'shop' })).source.production, undefined);
+
+	const forgotten = agent({ type: 'connect', saved: 'crm' });
+	await settle();
+	stored().splice(1, 1);
+	answer('secret');
+	assert.deepEqual(await forgotten, { cancelled: true });
+	assert.equal(workers().length, 1);
 });
