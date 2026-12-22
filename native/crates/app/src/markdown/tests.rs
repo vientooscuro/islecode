@@ -146,3 +146,17 @@ fn each_span_with_a_background_is_a_box() {
     assert_eq!(boxes(&Value::Bool(true), false), expected);
     assert!(boxes(&Value::Null, false).iter().all(|(_, number)| *number == 0));
 }
+
+#[test]
+fn an_answer_has_tables_and_tasks_and_a_hover_does_not() {
+    let text = "| Name | Rows |\n|:--|--:|\n| **a** | `1` |\n| b |\n\n- [x] done\n- [ ] open";
+    let blocks = parse_answer(text);
+    let [Block::Table { align, rows }, Block::List { items, .. }] = &blocks[..] else { panic!("{blocks:?}") };
+    assert_eq!(align, &[Align::Start, Align::End]);
+    let cells: Vec<Vec<&str>> = rows.iter().map(|row| row.iter().map(|cell| cell.text.as_str()).collect()).collect();
+    assert_eq!(cells, [["Name", "Rows"], ["a", "1"], ["b", ""]], "a short row is filled");
+    assert!(rows[1][0].spans[0].bold && rows[1][1].spans[0].code);
+    assert_eq!(items.iter().map(|item| plain_text(item)).collect::<Vec<_>>(), ["\u{2611} done", "\u{2610} open"]);
+    let hover = parse(&MarkdownString { value: text, is_trusted: &serde_json::Value::Null, support_theme_icons: false, support_html: false });
+    assert!(!hover.iter().any(|block| matches!(block, Block::Table { .. })));
+}

@@ -45,7 +45,7 @@ pub fn full_ref_name(label: &str) -> Option<String> {
 #[derive(Default)]
 struct Level {
     first: Vec<usize>,
-    folders: Vec<(String, usize, usize)>,
+    folders: indexmap::IndexMap<String, (usize, usize)>,
     rest: Vec<usize>,
 }
 
@@ -126,7 +126,8 @@ impl QuickInput {
         refs.open = refs.open.take().filter(|open| self.rows.iter().any(|row| inside(row, open)));
         let mut levels: Vec<(usize, Level)> = Vec::new();
         for &index in &self.order {
-            let row = &self.rows[index];
+            let row = &mut self.rows[index];
+            row.hidden = true;
             if refs.open.as_ref().is_some_and(|open| !inside(row, open)) {
                 continue;
             }
@@ -146,9 +147,10 @@ impl QuickInput {
             match name[start..].find('/') {
                 Some(slash) => {
                     let path = &name[..=start + slash];
-                    match level.folders.iter_mut().find(|(known, ..)| known == path) {
-                        Some((.., count)) => *count += 1,
-                        None => level.folders.push((path.to_owned(), index, 1)),
+                    if let Some((_, count)) = level.folders.get_mut(path) {
+                        *count += 1;
+                    } else {
+                        level.folders.insert(path.to_owned(), (index, 1));
                     }
                 }
                 None => level.rest.push(index),
@@ -158,12 +160,14 @@ impl QuickInput {
         for (_, mut level) in levels {
             // They are in their folders too.
             for name in level.first.iter().filter_map(|index| ref_name(&self.rows[*index].item.label)) {
-                if let Some((.., count)) = level.folders.iter_mut().find(|(path, ..)| name.starts_with(path.as_str())) {
+                if let Some(slash) = name.find('/')
+                    && let Some((_, count)) = level.folders.get_mut(&name[..=slash])
+                {
                     *count += 1;
                 }
             }
             order.extend(level.first);
-            for (path, first, count) in level.folders {
+            for (path, (first, count)) in level.folders {
                 order.push(self.rows.len());
                 let like = &self.rows[first];
                 let label = path.trim_end_matches('/').rsplit('/').next().unwrap_or_default().to_owned();
@@ -184,6 +188,9 @@ impl QuickInput {
                 self.rows.push(folder);
             }
             order.extend(level.rest);
+        }
+        for &index in &order {
+            self.rows[index].hidden = false;
         }
         self.order = order;
     }
@@ -260,6 +267,18 @@ mod tests {
 
         input.click_row(at(&input, "origin/"));
         assert_eq!(shown(&input), ["[remote branches] origin/story/ 1", "$(cloud) origin/main"]);
+    }
+
+    #[test]
+    fn removing_a_favorite_cannot_accept_the_now_hidden_branch() {
+        let mut input = checkout();
+        input.set_favorite_refs(&HashSet::from(["refs/heads/story/app-1".to_owned()]));
+        input.set_active_items(&[3]);
+        assert_eq!(input.active_handles(), [3]);
+        input.set_favorite_refs(&HashSet::new());
+        assert!(input.active_handles().is_empty());
+        input.accept_from_ui();
+        assert!(input.selected_handles().is_empty());
     }
 
     #[test]

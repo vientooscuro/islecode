@@ -100,6 +100,7 @@ impl Workbench {
         let Some((place, card)) = self.agent_card_mut(id) else { return };
         if let Command::Query = command {
             let detail = Attachment {
+                blocks: None,
                 label: format!("Query · {}", card.query.show.title),
                 text: query_text(&card.query, &card.sources).into(),
                 query: blocks(&card.query, &card.sources),

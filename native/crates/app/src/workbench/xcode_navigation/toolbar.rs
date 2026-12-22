@@ -226,6 +226,8 @@ impl Workbench {
                 }));
             bar = bar.child(self.action_bar_item(BAR, "issues", button, cx));
         }
+        let buttons = self.project_buttons(BAR, cx);
+        let bar = bar.child(div().flex().items_center().gap(px(4.)).children(buttons));
         self.action_bar(BAR, false, bar, cx)
     }
 

@@ -941,8 +941,8 @@ impl Workbench {
 
     fn git_message_editor(&self, window: &Window, cx: &mut Context<Self>) -> Div {
         let focused = self.git.message.focus.is_focused(window);
-        let border = if focused { self.color("focusBorder") } else { self.color("input.border") };
-        div().flex_1().min_h(px(60.)).p(px(6.)).border_1().rounded(px(4.)).bg(self.color("input.background")).border_color(border).text_color(self.foreground_or("input.foreground")).debug_selector(|| "git-message".into()).flex().child(self.input_text(InputId::Git(GitField::Message), InputLook { password: false, placeholder: Some("Commit message".into()), focused }, cx))
+        let border = self.field_border(focused, None, self.color("input.border"));
+        div().flex_1().min_h(px(60.)).p(px(6.)).border_1().rounded(px(4.)).bg(self.field_fill(focused)).border_color(border).text_color(self.foreground_or("input.foreground")).debug_selector(|| "git-message".into()).flex().child(self.input_text(InputId::Git(GitField::Message), InputLook { password: false, placeholder: Some("Commit message".into()), focused }, cx))
     }
 
     fn git_form_buttons(&self, accept: &'static str, run: fn(&mut Workbench, &mut Window, &mut Context<Workbench>), cx: &mut Context<Self>) -> Div {

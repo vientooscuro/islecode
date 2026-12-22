@@ -52,18 +52,6 @@
 				"title": "Clear",
 				"category": "App Log",
 				"icon": "$(clear-all)"
-			},
-			{
-				"command": "rscode.appLog.captureRun",
-				"title": "Capture Run Output",
-				"category": "App Log",
-				"icon": "$(record)"
-			},
-			{
-				"command": "rscode.appLog.stopCaptureRun",
-				"title": "Leave Run Output to SweetPad",
-				"category": "App Log",
-				"icon": "$(terminal)"
 			}
 		],
 		"menus": {
@@ -75,14 +63,6 @@
 				{
 					"command": "rscode.appLog.stopStream",
 					"when": "rscode.appLog.streaming"
-				},
-				{
-					"command": "rscode.appLog.captureRun",
-					"when": "isMac && !rscode.appLog.capturingRun"
-				},
-				{
-					"command": "rscode.appLog.stopCaptureRun",
-					"when": "isMac && rscode.appLog.capturingRun"
 				}
 			],
 			"view/title": [
@@ -100,16 +80,6 @@
 					"command": "rscode.appLog.clear",
 					"when": "view == rscode.appLog.view",
 					"group": "navigation@2"
-				},
-				{
-					"command": "rscode.appLog.captureRun",
-					"when": "view == rscode.appLog.view && isMac && !rscode.appLog.capturingRun",
-					"group": "navigation@0"
-				},
-				{
-					"command": "rscode.appLog.stopCaptureRun",
-					"when": "view == rscode.appLog.view && isMac && rscode.appLog.capturingRun",
-					"group": "navigation@0"
 				}
 			]
 		},
@@ -198,12 +168,6 @@
 					"minimum": 1000,
 					"maximum": 500000,
 					"description": "The number of lines App Log keeps. The oldest line goes when a new one arrives."
-				},
-				"rscode.appLog.captureRun": {
-					"type": "boolean",
-					"scope": "window",
-					"default": false,
-					"markdownDescription": "Run an app on an iOS simulator through the Xcode extension's own launch (`simctl launch --console`) instead of SweetPad's terminal, so that what it prints reaches App Log and the Xcode output. Debugging always captures the output; a device and a destination not chosen yet always stay with SweetPad."
 				}
 			}
 		}

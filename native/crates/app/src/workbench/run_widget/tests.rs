@@ -30,7 +30,7 @@ fn titles(actions: &[MenuAction]) -> Vec<(String, bool)> {
 }
 
 fn buttons(cx: &mut VisualTestContext) -> [bool; 4] {
-    ["run", "start", "restart", "stop"].map(|button| shown(cx, &format!("workbench.action.debug.{button}")).is_some())
+    ["build", "run", "debug", "stop"].map(|button| shown(cx, &format!("rscode.project.{button}")).is_some())
 }
 
 #[gpui::test]
@@ -38,7 +38,7 @@ fn without_a_configuration_the_widget_offers_to_add_one(cx: &mut TestAppContext)
     let folder = Folder::new("run-none");
     let (workbench, cx) = window(&folder, "islands", cx);
     assert!(shown(cx, "run-widget-configuration").is_some());
-    assert_eq!(buttons(cx), [true, true, false, false]);
+    assert_eq!(buttons(cx), [false, true, true, true]);
     let menu = workbench.update(cx, |workbench, _| workbench.run_configuration_menu());
     assert_eq!(titles(&menu), [("Edit Scheme…".to_owned(), false), ("Edit Configurations...".to_owned(), false)]);
     let (widget, search) = (shown(cx, "run-widget").unwrap(), shown(cx, "islands-search").unwrap());
@@ -70,19 +70,22 @@ fn the_menu_selects_a_configuration_without_starting_it(cx: &mut TestAppContext)
 }
 
 #[gpui::test]
-fn a_running_session_has_restart_and_stop(cx: &mut TestAppContext) {
+fn a_running_session_turns_its_own_button_into_restart(cx: &mut TestAppContext) {
     let (_folder, workbench, cx) = configured("run-session", cx);
-    assert_eq!(buttons(cx), [true, true, false, false]);
+    let running = |cx: &mut VisualTestContext| workbench.read_with(cx, |workbench, _| (workbench.is_project_running(true), workbench.is_project_running(false)));
+    assert_eq!(running(cx), (false, false));
+    assert_eq!(buttons(cx), [false, true, true, true]);
     workbench.update(cx, |workbench, cx| {
         workbench.debug.sessions.push(Session::new("s".into(), 1, json!({ "name": "Server", "type": "node", "request": "launch" }), json!({}), None, json!({})));
         cx.notify();
     });
     cx.run_until_parked();
-    assert_eq!(buttons(cx), [false, false, true, true]);
+    assert_eq!(buttons(cx), [false, true, true, true]);
+    assert_eq!(running(cx), (false, true), "Debug is Restart, Run stays");
     workbench.update(cx, |workbench, cx| {
         workbench.debug.sessions.clear();
         cx.notify();
     });
     cx.run_until_parked();
-    assert_eq!(buttons(cx), [true, true, false, false]);
+    assert_eq!(buttons(cx), [false, true, true, true]);
 }

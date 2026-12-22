@@ -76,21 +76,49 @@ async function runDevice(env, scheme, current, signal, onLaunch) {
 	if (failure) throw failure;
 }
 
-async function run(env) {
+// The workbench owns Run and Debug: both are debug sessions, so Stop and Restart have one owner.
+async function launchProject(command) {
 	if (await ui.requireTrust()) {
-		return require('./run').run(env, () => delegate('run', { trusted: false }));
+		return vscode.commands.executeCommand(command, { type: DEBUG_TYPE });
 	}
 }
 
-async function buildAction(env, action) {
+const run = () => launchProject('rscode.project.run');
+const debug = () => launchProject('rscode.project.debug');
+
+async function buildAction(env, action, signal) {
 	try {
-		return await require('./build').perform(env, action);
+		return await require('./build').perform(env, action, { signal });
 	} catch (error) {
-		if (error.name !== 'AbortError') vscode.window.showErrorMessage('Xcode: ' + error.message);
+		if (!signal?.aborted && error.name !== 'AbortError') vscode.window.showErrorMessage('Xcode: ' + error.message);
 	}
 }
 
-const build = env => buildAction(env, 'build');
+// Build pressed again is Restart: the previous one is aborted and drained before the next starts.
+function build(env) {
+	const previous = env.building;
+	previous?.controller.abort();
+	// Stop reaches a build still waiting for the previous one.
+	const controller = new AbortController();
+	const current = env.building = { controller };
+	const launches = env.launches ??= new Set();
+	launches.add(controller);
+	const building = value => vscode.commands.executeCommand('setContext', 'rscode.xcode.building', value);
+	if (!previous) void building(true);
+	return current.done = (async () => {
+		try {
+			await previous?.done;
+			if (!controller.signal.aborted) await buildAction(env, 'build', controller.signal);
+		} finally {
+			launches.delete(controller);
+			if (env.building === current) {
+				env.building = undefined;
+				await building(false);
+			}
+		}
+	})();
+}
+
 const clean = env => buildAction(env, 'clean');
 
 /** For the workbench's Clean Build Folder, which found the projects; it goes on only after `true`. */
@@ -103,18 +131,26 @@ async function cleanBuildFolder(env, paths) {
 	}
 }
 
-// When the console owns Run, leave unrelated builds, debug preparations and SweetPad sessions alone.
-const stop = env => {
-	const runs = env.runSignals;
-	for (const controller of env.running) {
-		if (!runs?.size || runs.has(controller.signal)) {
-			controller.abort();
-		}
+// Builds, Run and Debug preparations and runs; test runs, exports and other tools have their own cancel.
+function cancel(env) {
+	env.launches?.forEach(controller => controller.abort());
+}
+
+// The workbench stops its sessions and tasks; with nothing of ours there, the stop is SweetPad's.
+async function stop(env) {
+	// The workbench's Stop must not come back through here.
+	if (env.stopping) return;
+	const ours = env.launches?.size || vscode.debug.activeDebugSession;
+	env.stopping = true;
+	try {
+		await vscode.commands.executeCommand('rscode.project.stop');
+		// Also what the workbench does not count as a start of its own, such as F5 still building.
+		cancel(env);
+	} finally {
+		env.stopping = false;
 	}
-	if (!runs?.size) {
-		return delegate('stop', { trusted: false });
-	}
-};
+	if (!ours) return delegate('stop', { trusted: false });
+}
 
 async function pickCommand(env, task) {
 	if (!await ui.requireTrust() || !env.container) return;
@@ -156,13 +192,6 @@ async function test(env) {
 	return delegate('test');
 }
 
-async function debug(env) {
-	if (!(await ui.requireTrust())) {
-		return;
-	}
-	return vscode.debug.startDebugging(vscode.workspace.workspaceFolders?.[0], { type: DEBUG_TYPE, request: 'launch', name: 'Xcode: Run and Debug' });
-}
-
 async function open(env, file, args) {
 	const result = await ui.runner(env).capture(file, args, {});
 	if (result.code !== 0) {
@@ -191,4 +220,4 @@ async function profileInstruments(env) {
 	return require('./device-commands').profile(env);
 }
 
-module.exports = { run, runDevice, build, stop, clean, cleanBuildFolder, debug, test, chooseScheme, chooseDestination, applyScheme, applyDestination, openInXcode, openSimulator, pairDevice, profileInstruments };
+module.exports = { run, runDevice, build, stop, cancel, clean, cleanBuildFolder, debug, test, chooseScheme, chooseDestination, applyScheme, applyDestination, openInXcode, openSimulator, pairDevice, profileInstruments };

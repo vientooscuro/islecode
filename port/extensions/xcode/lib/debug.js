@@ -1,5 +1,6 @@
 'use strict';
 const xcodebuild = require('./xcodebuild');
+const { openArgs } = require('./xcode-version');
 const simctl = require('./simctl');
 const diagnosticsLib = require('./diagnostics');
 const { mergeSourceMap } = require('./paths');
@@ -65,16 +66,17 @@ function aborted() {
 	return new Error('Cancelled');
 }
 
-async function buildApplication({ runner, container, selection, cwd, derivedDataPath, signal, log, lastError, diagnostics }) {
+// `extra` and `environment` are the user's own for xcodebuild (build.js configuredOptions), so Run and Debug build what Build does.
+async function buildApplication({ runner, container, selection, cwd, derivedDataPath, extra, environment, signal, log, lastError, diagnostics }) {
 	const { scheme, configuration, destination } = selection;
 	const invalid = diagnosticsLib.validate(diagnostics);
 	if (invalid) {
 		throw new Error(invalid);
 	}
 	const target = { container, scheme, configuration, destination, derivedDataPath };
-	const options = { cwd, signal };
+	const options = { cwd, signal, ...(environment && { env: environment }) };
 	log(`Building ${scheme} (${configuration}) for ${destination.name ?? destination.id}`);
-	const build = await runner.stream('xcodebuild', diagnosticsLib.withFlags(xcodebuild.buildArgs(target), diagnosticsLib.buildFlags(diagnostics)), { ...options, onStdout: log, onStderr: log, report: xcodebuild.report('run', target) });
+	const build = await runner.stream('xcodebuild', diagnosticsLib.withFlags(xcodebuild.buildArgs(target, extra), diagnosticsLib.buildFlags(diagnostics)), { ...options, onStdout: log, onStderr: log, report: xcodebuild.report('run', target) });
 	if (build.aborted || signal?.aborted) {
 		throw aborted();
 	}
@@ -82,7 +84,7 @@ async function buildApplication({ runner, container, selection, cwd, derivedData
 		const detail = lastError?.();
 		throw new Error(`Build failed${detail ? `: ${detail}` : ` (exit ${build.code})`}`);
 	}
-	const settings = await runner.capture('xcodebuild', xcodebuild.settingsArgs(target), options);
+	const settings = await runner.capture('xcodebuild', xcodebuild.settingsArgs(target, extra), options);
 	if (settings.aborted || signal?.aborted) {
 		throw aborted();
 	}
@@ -109,7 +111,7 @@ async function prepareMacSession({ selection, adapterPath, cwd, sourceMap = [], 
 // Both Run and Debug install the selected simulator app. Only Debug launches it paused. `launchEnvironment` (checked
 // by diagnostics.checkLaunchEnvironment) goes to the app on top of the scheme's, and is refused before the build when
 // both insert a library.
-async function prepareSimulatorApp({ diagnostics = diagnosticsLib.fromSettings(() => undefined), onBuildSettings, installDelayMs, launchEnvironment, ...input }) {
+async function prepareSimulatorApp({ diagnostics = diagnosticsLib.fromSettings(() => undefined), onBuildSettings, installDelayMs, launchEnvironment, show, ...input }) {
 	const { runner, selection: { destination }, cwd, signal } = input;
 	const variables = diagnosticsLib.withLaunchEnvironment(diagnosticsLib.launchEnvironment(diagnostics), diagnosticsLib.checkLaunchEnvironment(launchEnvironment));
 	const text = await buildApplication({ ...input, diagnostics });
@@ -124,6 +126,11 @@ async function prepareSimulatorApp({ diagnostics = diagnosticsLib.fromSettings((
 	}
 	if (boot.code !== 0 && boot.code !== 149) {
 		throw new Error(`Could not boot the simulator: ${boot.stderr.trim()}`);
+	}
+	// simctl boots without a window: an app launched there is running and nowhere to be seen.
+	if (show) {
+		await runner.capture('open', openArgs('Simulator'), options);
+		if (signal?.aborted) throw aborted();
 	}
 	const install = await simctl.installApp(args => runner.capture('xcrun', args, options), udid, app.appPath, installDelayMs);
 	if (install.aborted || signal?.aborted) {

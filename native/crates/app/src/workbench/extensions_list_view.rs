@@ -143,7 +143,7 @@ impl Workbench {
     fn extensions_search_header(&self, window: &Window, cx: &mut Context<Self>) -> Div {
         let viewlet = &self.extensions_viewlet;
         let focused = viewlet.search_focus.is_focused(window);
-        let border = if focused { self.color("focusBorder") } else { self.theme.color("input.border").unwrap_or(self.color("input.background")) };
+        let border = self.field_border(focused, None, self.theme.color("input.border").unwrap_or(self.color("input.background")));
         let placeholder = Some(localize_key(Some("vs/workbench/contrib/extensions/browser/extensionsViewlet#searchExtensions"), "Search Extensions in Marketplace").into_owned());
         let has_value = !viewlet.search.value.is_empty();
         let clear = self.search_action("clear-all", "workbench.extensions.action.clearExtensionsSearchResults", has_value, cx);
@@ -165,7 +165,7 @@ impl Workbench {
             .pr(px(2.))
             .border_1()
             .rounded(px(self.ui_radius(4.)))
-            .bg(self.color("input.background"))
+            .bg(self.field_fill(focused))
             .border_color(border)
             .text_color(self.foreground_or("input.foreground"))
             .child(div().flex_1().min_w_0().h_full().flex().child(self.input_text(InputId::ExtensionsSearch, InputLook { password: false, placeholder, focused }, cx)))

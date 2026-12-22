@@ -75,23 +75,28 @@ impl Workbench {
             if !Arc::ptr_eq(&origin, &wb.agent_chat.active().generation) {
                 return Outcome::done();
             }
-            let mut rows = vec![("Cancel".into(), String::new(), None)];
-            for root in wb.workspace_folders().into_iter().filter(|root| wb.agent_root_trusted(root)) {
-                rows.push((
-                    format!("Create From HEAD · {}", root.display()),
-                    "Excludes uncommitted changes".into(),
-                    Some(root),
-                ));
-            }
-            if rows.len() == 1 {
-                wb.agent_chat.active_mut().notice = Some("Open a trusted local Git repository first.".into());
-                cx.notify();
-            } else {
-                wb.agent_pick("New Isolated Task", rows, window, cx, |wb, root, window, cx| {
-                    if let Some(root) = root {
-                        wb.create_agent_task(root, window, cx);
-                    }
-                });
+            let mut roots: Vec<_> = wb.workspace_folders().into_iter().filter(|root| wb.agent_root_trusted(root)).collect();
+            match roots.len() {
+                0 => {
+                    wb.agent_chat.active_mut().notice = Some("Open a trusted local Git repository first.".into());
+                    cx.notify();
+                }
+                // With one repository there is nothing to choose.
+                1 => wb.create_agent_task(roots.remove(0), window, cx),
+                _ => {
+                    let row = |root: PathBuf| (root.file_name().unwrap_or_default().to_string_lossy().into_owned(), root.display().to_string(), root);
+                    let pick = super::actions::Pick {
+                        title: "New Task From the Last Commit".into(),
+                        placeholder: "Select a repository",
+                        loading: false,
+                        decorate: |_: &PathBuf, item| item.icon = Some("repo".into()),
+                        section: |_| None,
+                        anchor: Some((super::actions::BAR, "agents-task")),
+                        question: true,
+                    };
+                    let rows = roots.into_iter().map(row).collect();
+                    wb.agent_pick_with(pick, rows, std::future::ready(Vec::new()), window, cx, |wb, root, window, cx| wb.create_agent_task(root, window, cx));
+                }
             }
             Outcome::done()
         });
@@ -119,7 +124,7 @@ impl Workbench {
 
     // Revalidate the repository and Git registration after reopening, and before
     // resolving any path used to run, review or remove a task.
-    fn load_agent_tree(
+    pub(super) fn load_agent_tree(
         &mut self,
         create: bool,
         window: &mut Window,
@@ -386,7 +391,16 @@ impl Workbench {
             if rows.len() == 1 {
                 ask(wb, None, window, cx);
             } else {
-                wb.agent_pick(title, rows, window, cx, ask);
+                let pick = super::actions::Pick {
+                    title: title.into(),
+                    placeholder: "Select a command",
+                    loading: false,
+                    decorate: |line: &Option<String>, item| item.icon = Some(if line.is_some() { "play" } else { "edit" }.into()),
+                    section: |_| None,
+                    anchor: Some((super::actions::BAR, "agents-manage")),
+                    question: true,
+                };
+                wb.agent_pick_with(pick, rows, std::future::ready(Vec::new()), window, cx, ask);
             }
         });
     }

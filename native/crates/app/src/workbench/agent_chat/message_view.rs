@@ -1,64 +1,32 @@
 //! The user's side of the transcript: the words in a bubble at the right edge, the attachments above it.
 use super::message::{Kind, Sent};
 use super::*;
-use gpui::{AnyElement, Div, Role, relative};
+use gpui::{AnyElement, Div, Role};
 
 /// The largest thumbnail in points.
 const PICTURE: (f32, f32) = (180., 140.);
 
 impl Workbench {
-    pub(super) fn agent_prompt(&self, index: usize, turn: &Turn, window: &mut Window, cx: &mut Context<Self>) -> Div {
-        let muted = self.foreground_or("descriptionForeground");
-        let accent = self.foreground_or("textLink.foreground");
-        let side = div().w_full().min_w_0().flex().flex_col();
-        let show = |id: &'static str, label: &'static str, title: &'static str, text: SharedString, cx: &mut Context<Self>| {
+    pub(super) fn agent_automatic(&self, index: usize, turn: &Turn, cx: &mut Context<Self>) -> Div {
+        let text = turn.question.clone();
+        div().w_full().flex().justify_center().child(
             div()
-                .id((id, index))
+                .id(("agents-automatic", index))
+                .debug_selector(move || format!("agents-automatic-{index}"))
                 .role(Role::Button)
-                .aria_label(label)
+                .aria_label("Automatic Message")
                 .cursor_pointer()
                 .text_size(px(12.))
-                .child(label)
+                .text_color(self.foreground_or("descriptionForeground"))
+                .child("Automatic Message")
                 .on_click(cx.listener(move |wb, _, _, cx| {
-                    wb.agent_chat.active_mut().detail = Some(Attachment { label: title.into(), text: text.clone(), ..Default::default() });
+                    wb.agent_chat.active_mut().detail = Some(Attachment { label: "Automatic Message".into(), text: text.clone(), ..Default::default() });
                     cx.notify();
-                }))
-        };
-        if turn.automatic() {
-            return side
-                .items_center()
-                .text_color(muted)
-                .child(show("agents-automatic", "Automatic Message", "Automatic Message", turn.question.clone(), cx).debug_selector(move || format!("agents-automatic-{index}")));
-        }
-        let own = turn.own().clone();
-        let sent = (!turn.sending.sent.is_empty()).then(|| {
-            let items: Vec<AnyElement> = turn.sending.sent.iter().enumerate().map(|(at, item)| self.agent_sent(index, at, item, window, cx)).collect();
-            div().max_w_full().min_w_0().flex().flex_wrap().justify_end().items_end().gap(px(4.)).children(items)
-        });
-        let bubble = (!own.trim().is_empty()).then(|| {
-            // A tint of the text color shows on every theme's panel, a glass one too.
-            let tint = gpui::Rgba { a: 0.09, ..self.foreground_or("foreground") };
-            let bubble = div()
-                .debug_selector(move || format!("agents-prompt-{index}"))
-                .max_w_full()
-                .min_w_0()
-                .rounded(px(self.ui_radius(10.)))
-                .px_3()
-                .py(px(6.))
-                .bg(tint)
-                .when_some(self.theme.color("contrastBorder"), |bubble, border| bubble.border_1().border_color(border));
-            if own.len() <= 1024 && own.lines().take(13).count() <= 12 {
-                return bubble.child(own);
-            }
-            let summary = own.lines().take(6).collect::<Vec<_>>().join("\n");
-            let summary = format!("{}…", &summary[..summary.floor_char_boundary(512.min(summary.len()))]);
-            bubble.child(summary).child(show("agent-question", "Show Full Message", "Your Message", own, cx).text_color(accent))
-        });
-        // The free space at the left tells the two sides apart in a narrow side bar too.
-        side.items_end().gap(px(4.)).pl(relative(0.14)).children(sent).children(bubble)
+                })),
+        )
     }
 
-    fn agent_sent(&self, turn: usize, at: usize, item: &Sent, window: &mut Window, cx: &mut Context<Self>) -> AnyElement {
+    pub(super) fn agent_sent(&self, turn: usize, at: usize, item: &Sent, window: &mut Window, cx: &mut Context<Self>) -> AnyElement {
         let picture = item.image.as_ref().map(|image| self.agent_chat.thumbnails.get(image, window, cx));
         let foreground = self.foreground_or("foreground");
         let id = SharedString::from(format!("agents-sent-{turn}-{at}"));

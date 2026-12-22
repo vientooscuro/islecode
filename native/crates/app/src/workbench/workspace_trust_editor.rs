@@ -622,12 +622,13 @@ impl Workbench {
     fn trusted_path_input(&self, window: &Window, cx: &mut Context<Self>) -> Div {
         let focused = self.trust_editor.path_focus.as_ref().is_some_and(|focus| focus.is_focused(window));
         let border = if focused { self.theme.color("focusBorder") } else { self.theme.color("input.border") };
+        let border = if self.quiet_fields() { Some(self.input_border(focused)) } else { border };
         div()
             .flex_1()
             .min_w_0()
             .h(px(ROW_HEIGHT))
             .flex()
-            .bg(self.color("input.background"))
+            .bg(self.field_fill(focused))
             .text_color(self.foreground_or("input.foreground"))
             .when_some(border, |input, color| input.border_1().border_color(color))
             .child(div().flex_1().h_full().px(px(4.)).child(self.input_text(InputId::TrustedPath, InputLook { password: false, placeholder: None, focused }, cx)))

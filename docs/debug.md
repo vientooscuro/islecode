@@ -123,6 +123,24 @@ Use the disclosure arrows to inspect a structured result, or press Alt+Up from t
 
 In the split panel, Variables and Watch stay next to the console. Filter Variables narrows the tree without changing the expression. The editor and console use the bundled JetBrains Mono family by default. Set `editor.fontFamily` or `editor.fontLigatures` in Settings to override it. The terminal has its own ligature setting.
 
+## Build, Run, Debug and Stop
+
+The title bar of the Islands design has the same buttons in every project. Build only builds. It shows when the folder has a build. Run builds and launches without a debugger. Debug builds and launches under one. The button whose work runs turns into Restart, and Stop is dimmed while there is nothing to stop. On macOS Ctrl+D is Debug, outside a terminal and a text box. The Command Palette has Build Project, Run Project Without Debugging, Debug Project and Stop Project.
+
+`app/src/workbench/project_run.rs` owns the commands `rscode.project.build`, `rscode.project.run`, `rscode.project.debug` and `rscode.project.stop`. It picks who does the work:
+
+| Project | Build | Run and Debug |
+|---|---|---|
+| The Xcode scheme shows in the title bar | `rscode.xcode.build` | The debug type `rscode-xcode` with the scheme and destination of the toolbar |
+| A launch configuration is selected | The default build task, else the project's build | The selected configuration, with its `preLaunchTask` |
+| No launch configuration | The default build task, else the project's build | The debug type `rscode-project` |
+
+`port/extensions/project-runner` finds the project and knows how to build and start Cargo, SwiftPM, CMake, Make, Node, Go, .NET, Gradle, Maven, Python, Zig and Flutter. It takes the project of the active file, else the only one in the folder, else asks once. Node uses the bundled JavaScript debugger. Cargo, SwiftPM, CMake, Make and Zig use the bundled LLDB DAP. The others need the debugger extension of their language, and the error names it. `app/src/project_kind.rs` only decides which buttons show. It looks at the workspace folders and the folders right below them, on the background.
+
+**Invariant:** Run and Debug are debug sessions, Run with `noDebug`. Stop, Restart and the button's state read the session, so a launch outside of a session breaks all three.
+
+**Trap:** the restart request of an adapter starts the old binary again. Restart of an `rscode-xcode` or `rscode-project` session therefore stops it, waits for its end and starts a new one, which builds. A launch.json session keeps upstream's restart.
+
 ## Build and inspect an Xcode project
 
 Open a local project or workspace in Islands. The navigator above the sidebar switches between Project, Search, Issues, Testing, Debug, Breakpoints and Build Reports. The scheme and destination in the title bar are independent buttons. Type part of a name, move with the arrow keys and press Enter to select or Escape to keep the current choice. Target Settings has a separate product picker so inspecting a framework or test bundle leaves the run scheme selected.

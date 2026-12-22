@@ -32,6 +32,10 @@ pub enum Look {
     Projects,
     /// A short list of values, such as a filter of the Git log.
     Choices,
+    /// Commands or things to attach: an icon, a name and what it does under it.
+    Menu,
+    /// `Menu` for the models of an agent, over their reasoning effort.
+    Models,
     /// Open Quickly: large rows in the middle of the window.
     Quickly,
 }

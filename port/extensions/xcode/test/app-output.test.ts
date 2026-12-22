@@ -1,10 +1,10 @@
 import { afterEach, beforeEach, expect, mock, test } from 'bun:test';
 import { mkdtempSync, readFileSync, rmSync } from 'node:fs';
 import { join } from 'node:path';
+import { run } from './run-session';
 import { reset, state, vscode } from './vscode-mock';
 
 mock.module('vscode', () => vscode);
-const commands = require('../commands');
 const exec = require('../lib/exec');
 const { create } = require('../api');
 const original = { capture: exec.capture, run: exec.run };
@@ -52,7 +52,7 @@ afterEach(() => {
 });
 
 test('a simulator Run with no app output observer hands the Xcode output its own logger, wrapping nothing', async () => {
-	await commands.run(env);
+	await run(env);
 	expect(state.messages).toEqual([]);
 	expect(log).toContain('first line');
 	expect(log).toContain('second line');
@@ -65,7 +65,7 @@ test('observeAppOutput receives each Run line with its simulator, bundle and str
 	const lines: any[] = [];
 	const subscription = api.observeAppOutput((line: any) => lines.push(line));
 	api.observeAppOutput(() => { throw new Error('a broken observer'); });
-	await commands.run(env);
+	await run(env);
 	expect(state.messages).toEqual([]);
 	expect(lines).toEqual([
 		{ udid, bundleId: 'dev.example.Probe', stream: 'stdout', text: 'first line' },
@@ -74,48 +74,26 @@ test('observeAppOutput receives each Run line with its simulator, bundle and str
 	expect(log).toContain('first line');
 	subscription.dispose();
 	lines.length = 0;
-	await commands.run(env);
+	await run(env);
 	expect(lines).toEqual([]);
 	expect(log.filter(line => line === 'second line')).toHaveLength(2);
 });
 
-test('an observer that asks for the Run output gets a plain simulator Run through the console launch, unbuffered', async () => {
+test('a plain simulator Run reaches observers, unbuffered', async () => {
 	delete state.config['rscode.xcode.diagnostics.zombieObjects'];
-	const api = create(env);
 	const lines: any[] = [];
-	let capture = true;
-	const subscription = api.observeAppOutput((line: any) => lines.push(line.text), { captureRun: () => capture });
-	await commands.run(env);
+	create(env).observeAppOutput((line: any) => lines.push(line.text));
+	await run(env);
 	expect(state.messages).toEqual([]);
 	expect(state.executed).toEqual([]);
 	expect(lines).toEqual(['first line', 'second line']);
 	expect(launchOptions.env.SIMCTL_CHILD_NSUnbufferedIO).toBe('YES');
-	capture = false;
-	launchOptions = undefined;
-	await commands.run(env);
-	expect(state.executed).toEqual(['sweetpad.build.launch']);
-	expect(launchOptions).toBeUndefined();
-	capture = true;
-	subscription.dispose();
-	await commands.run(env);
-	expect(state.executed).toEqual(['sweetpad.build.launch', 'sweetpad.build.launch']);
-});
-
-test('a Run on a device or with no destination chosen stays with SweetPad even when its output is asked for', async () => {
-	delete state.config['rscode.xcode.diagnostics.zombieObjects'];
-	create(env).observeAppOutput(() => {}, { captureRun: () => true });
-	state.config['sweetpad.build.destination'] = { type: 'iOSDevice', id: 'PHONE' };
-	await commands.run(env);
-	delete state.config['sweetpad.build.destination'];
-	await commands.run(env);
-	expect(state.executed).toEqual(['sweetpad.build.launch', 'sweetpad.build.launch']);
-	expect(launchOptions).toBeUndefined();
 });
 
 test('the console launch always turns off output buffering, unless the environment sets it', async () => {
-	await commands.run(env);
+	await run(env);
 	expect(launchOptions.env.SIMCTL_CHILD_NSUnbufferedIO).toBe('YES');
 	state.config['rscode.xcode.diagnostics.environment'] = { NSUnbufferedIO: 'NO' };
-	await commands.run(env);
+	await run(env);
 	expect(launchOptions.env.SIMCTL_CHILD_NSUnbufferedIO).toBe('NO');
 });

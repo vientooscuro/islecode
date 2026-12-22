@@ -32,6 +32,8 @@ struct Record {
     scratch: Option<String>,
     #[serde(default)]
     prefer_extension: bool,
+    #[serde(default)]
+    effort: Option<String>,
 }
 
 #[derive(Serialize, Deserialize)]
@@ -61,6 +63,7 @@ impl Session {
             provider: self.provider,
             title: (save && (self.title.is_some() || !self.turns.is_empty())).then(|| self.label()),
             model: save.then(|| self.model.clone()).flatten(),
+            effort: save.then(|| self.effort.clone()).flatten(),
             // A CLI can update the saved thread before it has emitted success.
             // After a crash replay the committed snapshot instead of that thread.
             remote: if save && self.job.is_none() { self.remote.clone() } else { None },
@@ -135,6 +138,7 @@ impl Workbench {
                         .filter(|key| key.len() == 32 && key.bytes().all(|b| b.is_ascii_hexdigit() && !b.is_ascii_uppercase()));
                     session.title = entry.title;
                     session.model = entry.model.filter(|m| agent_runtime::valid_model(m));
+                    session.effort = entry.effort.filter(|effort| agent_runtime::valid_effort(effort));
                     session.remote = entry.remote.filter(|id| agent_runtime::valid_id(id));
                     session.origin = entry.origin;
                     session.pending_history = true;
@@ -208,6 +212,7 @@ impl Workbench {
                         && (!session.turns.is_empty()
                             || session.pending_history
                             || session.model.is_some()
+                            || session.effort.is_some()
                             || session.prefer_extension
                             || session.title.is_some()))
             })

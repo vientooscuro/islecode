@@ -75,7 +75,7 @@ fn main_language(root: &Path) -> Option<&'static str> {
     let mut build: Option<(usize, usize)> = None;
     let mut counts: HashMap<&'static str, usize> = HashMap::new();
     while let Some((folder, depth)) = folders.pop_front() {
-        if build.is_some_and(|(found, _)| found < depth) {
+        if left == 0 || build.is_some_and(|(found, _)| found < depth) {
             break;
         }
         for entry in std::fs::read_dir(&folder).into_iter().flatten().flatten() {

@@ -91,12 +91,11 @@ pub(super) fn drive<E: FnMut(Event)>(
 ) -> Result<Option<String>, String> {
     let mut resume = request.resume.clone();
     let mut prompt = format!("{}\nUser request:\n{}", instructions(request), request.prompt);
-    let (mut input, mut output) = (0u64, 0u64);
+    let mut usage = Usage::default();
     for _ in 0..MAX_STEPS {
         let result = ask(prompt.clone(), resume.as_deref(), emit)?;
-        input = input.saturating_add(result.input);
-        output = output.saturating_add(result.output);
-        emit(Event::Usage { input, output });
+        usage.add(result.usage);
+        emit(Event::Usage(usage));
         if request.persist {
             resume = result.session;
         }

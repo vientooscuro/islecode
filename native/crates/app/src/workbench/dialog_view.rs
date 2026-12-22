@@ -372,9 +372,9 @@ impl Workbench {
         // dialog.css `.dialog-message-input`: 15px above each input, which fills the row.
         let inputs = dialog.inputs.iter().enumerate().map(|(index, input)| {
             let focused = shown.inputs[index].focus.is_focused(window);
-            let border = if focused { self.color("focusBorder") } else { self.theme.color("input.border").unwrap_or_default() };
+            let border = self.field_border(focused, None, self.theme.color("input.border").unwrap_or_default());
             let look = InputLook { password: input.password, placeholder: Some(input.placeholder.clone()), focused };
-            div().flex_none().pt(px(15.)).flex().child(div().flex_1().h(px(26.)).flex().items_center().px(px(6.)).border_1().border_color(border).bg(self.color("input.background")).child(self.input_text(InputId::Dialog(index), look, cx)))
+            div().flex_none().pt(px(15.)).flex().child(div().flex_1().h(px(26.)).flex().items_center().px(px(6.)).border_1().border_color(border).bg(self.field_fill(focused)).child(self.input_text(InputId::Dialog(index), look, cx)))
         });
         let inputs: Vec<_> = inputs.collect();
         let checkbox = dialog.checkbox.as_ref().map(|label| {

@@ -59,7 +59,7 @@ function deviceOf(destination) {
  * Builds or cleans the chosen scheme. `configure` may choose another configuration for this build, or none to give up;
  * `flags` are build settings of this build alone; `done` runs after a successful one with what it was built with.
  */
-async function perform(env, action, { title: heading, configure, flags: own = [], done } = {}) {
+async function perform(env, action, { title: heading, configure, flags: own = [], done, signal: external } = {}) {
 	if (!(await ui.requireTrust())) return;
 	const { root, container } = env;
 	if (!container && vscode.workspace.getConfiguration('sweetpad.build').get('xcodeWorkspacePath')) {
@@ -68,7 +68,8 @@ async function perform(env, action, { title: heading, configure, flags: own = []
 	if (vscode.env?.remoteName || !root || !container) throw new Error('Choose a local Xcode workspace or project.');
 	const current = () => vscode.workspace.isTrusted && env.root === root && env.container?.path === container.path;
 	const title = heading ?? (action === 'clean' ? 'Clean' : 'Build');
-	await ui.withProgress(env, 'Xcode: ' + title, async signal => {
+	await ui.withProgress(env, 'Xcode: ' + title, async progress => {
+		const signal = external ? ui.buildSignal(env, progress, external) : progress;
 		const selection = await ui.resolveSelection(env, { ask: true, signal, allowGeneric: true });
 		if (!selection || selection.missing.length || signal.aborted || !current()) return;
 		if (configure) selection.configuration = await configure(selection);
@@ -181,4 +182,4 @@ async function cleanFolder(env, paths) {
 	});
 }
 
-module.exports = { deviceOf, perform, cleanFolder };
+module.exports = { configuredOptions, deviceOf, perform, cleanFolder };

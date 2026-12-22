@@ -171,6 +171,7 @@ impl Workbench {
         self.dispose_host_debug_service(window, cx);
         self.tasks.dispose_host_providers();
         self.context_keys.remove(super::build_progress::KEY);
+        self.project_host_disposed(window, cx);
         self.dispose_debugger_builds(window, cx);
         self.dispose_host_testing(window, cx);
         // MainThreadDiagnostics: `changeAll(owner, [])` for each owner the host used.

@@ -1357,7 +1357,7 @@ impl Workbench {
     /// A search field of the window, with what stands after its text.
     pub(super) fn git_search(&self, field: GitField, placeholder: &str, trailing: Vec<AnyElement>, window: &Window, cx: &mut Context<Self>) -> Div {
         let focused = self.git.field(field).focus.is_focused(window);
-        let border = if focused { self.color("focusBorder") } else { self.theme.color("input.border").unwrap_or(self.color("input.background")) };
+        let border = self.field_border(focused, None, self.theme.color("input.border").unwrap_or(self.color("input.background")));
         div()
             .h(px(28.))
             .flex()
@@ -1365,7 +1365,7 @@ impl Workbench {
             .px(px(4.))
             .border_1()
             .rounded(px(self.ui_radius(4.)))
-            .bg(self.color("input.background"))
+            .bg(self.field_fill(focused))
             .border_color(border)
             .text_color(self.foreground_or("input.foreground"))
             .child(self.icon("search", 22., 14., self.foreground_or("icon.foreground")))

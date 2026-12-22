@@ -84,7 +84,7 @@
 				"rscode.runWidget.enabled": {
 					"type": "boolean",
 					"default": true,
-					"description": "Controls whether the title bar shows the run configuration with its Run and Debug buttons. Applies to the islands design."
+					"description": "Controls whether the title bar shows the run configuration with the Build, Run, Debug and Stop buttons. Applies to the islands design."
 				},
 				"rscode.semanticHighlighting.enabled": {
 					"type": "boolean",

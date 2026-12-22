@@ -424,6 +424,7 @@ fn approvals_stay_with_their_worker_and_only_reads_can_be_remembered(cx: &mut gp
                 &key,
                 &worker,
                 Message::Event(Event::Approval {
+                    step: agent_runtime::Step::new(agent_runtime::StepKind::Read, "file.rs"),
                     title: "Access".into(),
                     detail: "File".into(),
                     read_only,
@@ -979,7 +980,7 @@ fn live_team_and_image_transport(cx: &mut gpui::TestAppContext) {
             let turn = s.turns.last().unwrap();
             assert!(turn.complete, "{provider:?}: {:?}", s.notice);
             assert!(turn.finished.as_ref().unwrap().to_lowercase().contains("blue"), "{provider:?} missing image");
-            assert_eq!(turn.actions.len(), if team { 2 } else { 0 });
+            assert_eq!(turn.trail.entries.iter().filter(|entry| entry.step.kind == agent_runtime::StepKind::Peer).count(), if team { 2 } else { 0 });
             assert!(s.remote.is_none() && s.attachments.is_empty());
         });
     }
@@ -1153,12 +1154,12 @@ fn the_transcript_puts_the_user_at_the_right_with_what_was_sent(cx: &mut gpui::T
     };
     to_top(cx);
     let list = wb.read_with(cx, |wb, _| wb.agent_chat.list.viewport_bounds());
-    let bubble = shown(cx, "agents-prompt-0").expect("the words have a bubble");
+    let bubble = shown(cx, "agents-question-0").expect("the words have a bubble");
     assert!(list.right() - bubble.right() <= px(16.) && bubble.left() > list.center().x, "a short message hugs the right edge");
     let [text, image] = ["agents-sent-0-0", "agents-sent-0-1"].map(|id| shown(cx, id).unwrap_or_else(|| panic!("{id}")));
     assert!(text.bottom() <= bubble.top() && image.right() <= list.right());
     assert_eq!((image.size.width - px(2.), image.size.height - px(2.)), (px(180.), px(90.)), "the thumbnail keeps the picture's shape");
-    assert!(shown(cx, "agents-prompt-1").is_none() && shown(cx, "agents-automatic-1").is_some(), "the CLI's own message is no bubble");
+    assert!(shown(cx, "agents-question-1").is_none() && shown(cx, "agents-automatic-1").is_some(), "the CLI's own message is no bubble");
 
     click("agents-sent-0-0", cx);
     let detail = |cx: &mut gpui::VisualTestContext| {

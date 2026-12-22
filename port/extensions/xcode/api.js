@@ -65,15 +65,11 @@ exports.create = env => ({
 	 * Lines a simulator Run or debug session prints, as { udid, bundleId, stream: 'stdout'|'stderr', text }, with
 	 * `source: 'debug'` for a debug session. A Run that
 	 * starts while no extension has ever observed passes its lines to the Xcode output alone (run.js::forward).
-	 * `captureRun()`, while true, makes a simulator Run launch through this extension instead of SweetPad's terminal,
-	 * so that its output reaches the listener.
 	 */
-	observeAppOutput(listener, { captureRun } = {}) {
+	observeAppOutput(listener) {
 		const listeners = env.appOutput ??= new Set();
-		const capture = env.appOutputCapture ??= new Set();
 		listeners.add(listener);
-		if (captureRun) capture.add(captureRun);
-		return { dispose: () => void (listeners.delete(listener), capture.delete(captureRun)) };
+		return { dispose: () => void listeners.delete(listener) };
 	},
 	/** Resolves true when the workspace is trusted (asks otherwise). */
 	requireTrust: () => require('./ui').requireTrust(),
@@ -108,8 +104,8 @@ exports.create = env => ({
 	installSimulatorApp: require('./lib/simctl').installApp,
 	/**
 	 * Builds, installs and launches the scheme on an iOS simulator through Run's own console launch, so its lines reach
-	 * observeAppOutput listeners and the Xcode output, and Xcode: Stop ends it. `environment` ({ NAME: 'value' }) goes to
-	 * the app (through simctl's SIMCTL_CHILD_ prefix) on top of the scheme's diagnostics; `args` go after the scheme's.
+	 * observeAppOutput listeners and the Xcode output; `signal` ends it, and so does Xcode: Stop.
+	 * `environment` ({ NAME: 'value' }) goes to the app (through simctl's SIMCTL_CHILD_ prefix) on top of the scheme's diagnostics; `args` go after the scheme's.
 	 * `selection` (from selection()) skips the picker. onLaunch({ udid, bundleId }) when the built app is launched. Resolves
 	 * { code } when the app exits, { aborted: true } when `signal` or Stop ends it, undefined when the picker is cancelled.
 	 * The `rscode-xcode` debug configuration takes the same variables as `launchEnvironment`.

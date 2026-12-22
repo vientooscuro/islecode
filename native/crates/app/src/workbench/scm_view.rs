@@ -1330,6 +1330,8 @@ impl Workbench {
             (true, None) => self.theme.color("focusBorder"),
             (false, None) => self.theme.color("input.border"),
         };
+        let quiet = self.quiet_fields().then(|| self.field_border(focused, border.filter(|_| provider.input.validation.is_some()), gpui::transparent_black().into()));
+        let border = quiet.or(border);
         let look = InputLook { password: false, placeholder: Some(placeholder), focused };
         let input = match editing {
             true => self.input_text(InputId::ScmInput, look, cx).into_any_element(),
@@ -1358,7 +1360,8 @@ impl Workbench {
             .flex()
             .items_start()
             .rounded(px(if in_panel { 4. } else { 2. }))
-            .bg(self.color("input.background"))
+            .when(self.quiet_fields(), |field| field.rounded(px(6.)))
+            .bg(self.field_fill(focused))
             .text_color(self.color("input.foreground"))
             .border_1()
             .border_color(border.unwrap_or(gpui::transparent_black().into()))

@@ -304,6 +304,9 @@ impl Workbench {
         if affects(change, super::agent_checkpoints::SETTINGS) {
             self.watch_agent_activity(cx);
         }
+        if affects(change, "tasks") {
+            self.find_default_build_task(cx);
+        }
         if affects(change, "launch") {
             self.select_default_dynamic(cx);
         }
