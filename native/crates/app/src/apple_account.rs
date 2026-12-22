@@ -1,9 +1,11 @@
-//! The one Apple account of the app, shared by its windows: who is signed in, the App Store Connect session, and the
-//! session's place in the login Keychain. The sign-in itself is the crate `apple_id`.
+//! An Apple account of the app, shared by its windows: who is signed in, the App Store Connect session, and the
+//! session's place in the login Keychain. The sign-in itself is the crate `apple_id`. [`accounts::AppleAccounts`] holds
+//! the several ones.
 //!
 //! [`AppleAccount::state`] never waits. Every other call that says "blocking" asks Apple or the Keychain, one at a time:
 //! run it on the background executor, or through [`AppleAccount::run`].
 
+pub mod accounts;
 pub mod app_password;
 #[cfg(test)]
 pub(crate) mod tests;
@@ -105,15 +107,16 @@ pub trait Vault: Send + Sync {
 /// that API takes no service, so no extension can name this item.
 struct Keychain {
     service: String,
+    /// The item of one account: the first is the one that a version with a single account wrote.
+    item: String,
 }
 
-const KEYCHAIN_ACCOUNT: &str = "session";
 /// errSecItemNotFound.
 const ITEM_NOT_FOUND: i32 = -25300;
 
 impl Vault for Keychain {
     fn read(&self) -> Result<Option<Secret>, String> {
-        match security_framework::passwords::get_generic_password(&self.service, KEYCHAIN_ACCOUNT) {
+        match security_framework::passwords::get_generic_password(&self.service, &self.item) {
             // The buffer becomes the secret, which wipes it.
             Ok(bytes) => Ok(String::from_utf8(bytes).map_err(|error| drop(zeroize::Zeroizing::new(error.into_bytes()))).ok().map(Secret::new)),
             Err(error) if error.code() == ITEM_NOT_FOUND => Ok(None),
@@ -122,11 +125,11 @@ impl Vault for Keychain {
     }
 
     fn write(&self, session: &Secret) -> Result<(), String> {
-        security_framework::passwords::set_generic_password(&self.service, KEYCHAIN_ACCOUNT, session.expose().as_bytes()).map_err(|error| error.to_string())
+        security_framework::passwords::set_generic_password(&self.service, &self.item, session.expose().as_bytes()).map_err(|error| error.to_string())
     }
 
     fn delete(&self) -> Result<(), String> {
-        match security_framework::passwords::delete_generic_password(&self.service, KEYCHAIN_ACCOUNT) {
+        match security_framework::passwords::delete_generic_password(&self.service, &self.item) {
             Err(error) if error.code() != ITEM_NOT_FOUND => Err(error.to_string()),
             _ => Ok(()),
         }
@@ -167,21 +170,6 @@ struct Work {
 }
 
 impl AppleAccount {
-    /// The app's account. A test gets one of its own, without a network or a Keychain.
-    pub fn of_app() -> Self {
-        #[cfg(test)]
-        return tests::nobody();
-        #[cfg(not(test))]
-        {
-            static ACCOUNT: std::sync::LazyLock<AppleAccount> = std::sync::LazyLock::new(|| {
-                let transport = apple_id::CurlTransport::new(|url| apple_id::Proxy { pac: exthost::request::resolve_proxy(url), authorization: exthost::request::proxy_authorization() });
-                let passwords = app_password::KeychainPasswords::new(config::product::credential_service("App-Specific Password"));
-                AppleAccount::new(Arc::new(transport), Box::new(Keychain { service: config::product::credential_service("Apple Account") }), Arc::new(passwords))
-            });
-            ACCOUNT.clone()
-        }
-    }
-
     pub fn new(transport: Arc<dyn Transport>, vault: Box<dyn Vault>, passwords: Arc<dyn AppPasswords>) -> Self {
         let shared = Shared { state: State::Unread, resting: State::Unread, attempt: 0, keychain_error: None, listeners: Vec::new() };
         AppleAccount(Arc::new(Inner { transport, vault, passwords, shared: Mutex::new(shared), work: Mutex::default() }))
@@ -207,10 +195,10 @@ impl AppleAccount {
         self.0.passwords.write(apple_id, password).map_err(Failure::AppPassword)
     }
 
-    /// Deletes them without signing out: Apple refused one. Blocking.
-    pub fn forget_app_passwords(&self) -> Result<(), Failure> {
+    /// Deletes it without signing out: Apple refused it. Blocking.
+    pub fn forget_app_password(&self, apple_id: &str) -> Result<(), Failure> {
         let _work = self.work();
-        self.0.passwords.delete_all().map_err(Failure::AppPassword)
+        self.0.passwords.delete(apple_id).map_err(Failure::AppPassword)
     }
 
     fn owned(&self, apple_id: &str, work: &mut Work) -> Result<(), Failure> {
@@ -370,13 +358,21 @@ impl AppleAccount {
         }
     }
 
-    /// Forgets the app-specific passwords and the session here, then ends the session at Apple. An error of Apple does not
-    /// keep the account. One of the Keychain does, so that it shows and the next try deletes what is left. Blocking.
-    pub fn sign_out(&self) -> Result<(), Failure> {
+    /// Forgets the app-specific password and the session here, then ends the session at Apple. An error of Apple does not
+    /// keep the account. One of the Keychain does, so that it shows and the next try deletes what is left. The `last`
+    /// account takes the passwords of every Apple ID with it. Blocking.
+    pub fn sign_out(&self, last: bool) -> Result<(), Failure> {
         self.cancel_sign_in();
         let mut work = self.work();
+        // Only for the Apple ID: an item that cannot be read still goes.
+        let _ = self.read(&mut work);
         // First, and whatever the session is worth.
-        self.0.passwords.delete_all().map_err(Failure::Password)?;
+        let deleted = match &work.session {
+            _ if last => self.0.passwords.delete_all(),
+            Some(session) => self.0.passwords.delete(&session.account().email),
+            None => Ok(()),
+        };
+        deleted.map_err(Failure::Password)?;
         // Also a session that was never read goes.
         self.0.vault.delete().map_err(Failure::Keychain)?;
         let session = work.session.take().filter(|_| !work.expired);
@@ -386,6 +382,18 @@ impl AppleAccount {
         shared.publish(State::SignedOut);
         drop(shared);
         session.map_or(Ok(()), |session| Ok(session.sign_out()?))
+    }
+
+    /// Forgets the session of `email` here, and leaves its password: another account took the Apple ID over. Blocking.
+    fn give_up(&self, email: &str) {
+        let mut work = self.work();
+        if !work.session.as_ref().is_some_and(|session| session.account().email.eq_ignore_ascii_case(email)) || self.0.vault.delete().is_err() {
+            return;
+        }
+        *work = Work { read: true, ..Work::default() };
+        let mut shared = self.shared();
+        (shared.resting, shared.keychain_error) = (State::SignedOut, None);
+        shared.publish(State::SignedOut);
     }
 
     /// The state comes before the Keychain: from here on it is a sign-out that ends the session, not a cancel.

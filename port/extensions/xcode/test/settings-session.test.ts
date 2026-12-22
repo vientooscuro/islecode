@@ -30,6 +30,8 @@ function harness(overrides: any = {}) {
 			},
 			resolve: async () => ({ ARCHS_STANDARD: 'arm64', PRODUCT_NAME: 'GroupsApp' }),
 			identities: async () => ['1) ABCDEF "Apple Development: Someone (XYZ)"'],
+			accountTeams: async () => ({ supported: true, teams: [{ id: 'ABCDE12345', name: 'Example' }], complete: true }),
+			openAccounts: async () => { posted.push({ type: 'opened' }); },
 			ensureDir: async (dir: string) => { ensured.push(dir); },
 			capabilityChanged: overrides.capabilityChanged,
 			...('checkPath' in overrides ? { checkPath: overrides.checkPath } : { checkPath: async (file: string) => file.startsWith('/w/') }),
@@ -219,4 +221,13 @@ test('draft writes acknowledge only their own successful request and refuse miss
 	await session.onMessage({ type:'ready', requestId:15 });
 	expect(cli.map((item: any) => item.options)).toEqual([{ '--target':'GroupsApp', '--configuration':'Release' }]);
 	expect(posted.filter(m => m.type === 'applied')).toEqual([{ type:'applied', requestId:11 }]);
+});
+
+test('the teams of the accounts come on request and change nothing', async () => {
+	const { session, posted, cli } = harness();
+	await session.onMessage({ type: 'listTeams' });
+	expect(posted).toEqual([{ type: 'accountTeams', supported: true, teams: [{ id: 'ABCDE12345', name: 'Example' }], complete: true }]);
+	await session.onMessage({ type: 'openAccounts' });
+	expect(posted.at(-1)).toEqual({ type: 'opened' });
+	expect(cli).toEqual([]);
 });

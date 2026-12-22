@@ -82,6 +82,9 @@ impl Workbench {
                         })
                         .await?;
                     let signing = job.sign(cx, &export.request).await?;
+                    if action != Action::Export {
+                        job.choose_for_upload(cx, &signing.team).await?;
+                    }
                     Ok((staging, archive, copy, export_options(&method, &signing, export.cloud_kit)))
                 };
                 let (staging, archive, copy, options) = match prepared.await {
@@ -188,7 +191,7 @@ impl Job {
         };
         // The reservation opened the file by its path: it has to be the same one.
         self.unchanged(cx, &build).await?;
-        let (account, progress) = (self.account.clone(), self.kit.progress.clone());
+        let (account, progress) = (self.account()?, self.kit.progress.clone());
         let sent = cx.background_executor().spawn(async move {
             pending.send(account.transport(), &progress.cancel, &mut |sent, total| {
                 progress.total.store(total, Ordering::Relaxed);
@@ -258,7 +261,8 @@ impl Job {
 
     /// Tells what Apple makes of the build, after the command ended. Nothing is sent again.
     fn watch(&self, cx: &mut AsyncWindowContext, id: String, build: &Build) {
-        let (account, title) = (self.account.clone(), format!("{} {} ({})", quoted(&build.name), build.version, build.build));
+        let Ok(account) = self.account() else { return };
+        let title = format!("{} {} ({})", quoted(&build.name), build.version, build.build);
         self.workbench
             .update(cx, |workbench, cx| {
                 workbench.notify(Notification::new(Severity::Info, format!("App Store Connect processes {title}.")));
@@ -307,7 +311,7 @@ impl Job {
 
     async fn altool(&self, cx: &AsyncWindowContext, action: Altool, build: &Arc<Build>, apple_id: &str, provider: Option<&str>, password: Secret) -> Result<(), Stop> {
         let call = altool(action, &build.sealed.path, apple_id, provider, &password, self.developer.clone());
-        let (build, account, owner) = (build.clone(), self.account.clone(), apple_id.to_owned());
+        let (build, account, owner) = (build.clone(), self.account()?, apple_id.to_owned());
         let run = self.local(cx, move |kit| {
             // Signing out, or in with another account, takes back the consent of the question.
             account.check_owner(&owner).map_err(|failure| failure.to_string())?;
@@ -325,7 +329,7 @@ impl Job {
             }
             if result.as_ref().is_err_and(|message| is_wrong_password(message)) {
                 // The next time asks for a new one.
-                let _ = account.forget_app_passwords();
+                let _ = account.forget_app_password(&owner);
             }
             // Whatever altool prints, the password and the private path are no part of it.
             let private = build.sealed.path.to_string_lossy().into_owned();
@@ -341,7 +345,7 @@ impl Job {
 
     /// The saved app-specific password, or the one the user types. Each use of it is asked for.
     async fn password(&self, cx: &mut AsyncWindowContext, apple_id: &str, title: &str, detail: String, action: &str) -> Result<Secret, Stop> {
-        let (owner, account) = (apple_id.to_owned(), self.account.clone());
+        let (owner, account) = (apple_id.to_owned(), self.account()?);
         if let Some(password) = self.local(cx, move |_| account.app_password(&owner).map_err(|failure| failure.to_string())).await? {
             self.ask(cx, title.to_owned(), detail, action).await?;
             return Ok(password);
@@ -370,7 +374,7 @@ impl Job {
                 continue;
             }
             let password = Secret::new(typed.expose().trim().to_owned());
-            let (owner, kept, account) = (apple_id.to_owned(), password.clone(), self.account.clone());
+            let (owner, kept, account) = (apple_id.to_owned(), password.clone(), self.account()?);
             self.local(cx, move |_| account.keep_app_password(&owner, &kept).map_err(|failure| failure.to_string())).await?;
             return Ok(password);
         }

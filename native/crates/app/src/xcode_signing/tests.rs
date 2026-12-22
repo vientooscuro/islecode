@@ -41,6 +41,8 @@ pub(crate) struct Portal {
     pub(crate) uploads: Vec<Value>,
     pub(crate) reservations: usize,
     pub(crate) email: Option<&'static str>,
+    /// The developer team instead of [`TEAM`], and the member's role in it.
+    pub(crate) member: Option<(&'static str, &'static str)>,
     /// Runs while the file is on its way.
     pub(crate) meanwhile: Option<Box<dyn FnOnce() + Send>>,
     pub(crate) no_uploads: bool,
@@ -145,7 +147,10 @@ impl Portal {
             json!({ "provisioningProfileId": index.to_string(), "name": name, "UUID": uuid(index), "status": "Active", "distributionMethod": method, "dateExpire": "2030-01-01T00:00:00Z" })
         };
         match path {
-            "listTeams.action" => json!({ "resultCode": 0, "teams": [{ "teamId": TEAM, "name": "Example \"Team\"", "status": "active", "currentTeamMember": { "roles": ["XCODE_TEAM_MEMBER"] } }] }),
+            "listTeams.action" => {
+                let (team, role) = self.member.unwrap_or((TEAM, "XCODE_TEAM_MEMBER"));
+                json!({ "resultCode": 0, "teams": [{ "teamId": team, "name": "Example \"Team\"", "status": "active", "currentTeamMember": { "roles": [role] } }] })
+            }
             "ios/certificate/listCertRequests.action" => page("certRequests", self.certificates.iter().map(cert).collect()),
             "ios/device/listDevices.action" => page("devices", self.devices.clone()),
             "ios/identifiers/listAppIds.action" => page("appIds", self.app_ids.iter().map(app_id).collect()),

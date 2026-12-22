@@ -3,6 +3,7 @@ use std::sync::atomic::Ordering;
 use super::*;
 use crate::apple_account::tests::{Apple, Memory, PASSWORD, account};
 use crate::apple_account::State;
+use crate::apple_account::accounts::AppleAccounts;
 use crate::secure_input::GUARDS;
 
 const PAGE: &str = "build/xcode/accounts";
@@ -17,7 +18,7 @@ struct Page<'a> {
 
 impl Page<'_> {
     fn state(&mut self) -> State {
-        self.workbench.read_with(self.cx, |workbench, _| workbench.apple_account.state())
+        self.workbench.read_with(self.cx, |workbench, _| workbench.apple_accounts.places()[0].state())
     }
 
     fn error(&mut self) -> String {
@@ -73,7 +74,7 @@ fn page<'a>(folder: &Folder, memory: &Memory, prepare: impl FnOnce(&Apple), cx: 
     let tools = Arc::new(FakeTools::new());
     workbench.update(cx, |workbench, _| {
         *workbench.settings.lock().unwrap() = settings;
-        workbench.apple_account = account;
+        workbench.apple_accounts = AppleAccounts::new(vec![account]);
         let xcode = &mut workbench.settings_editor.xcode;
         (xcode.tools, xcode.home) = (tools.clone(), folder.0.clone());
     });
@@ -399,4 +400,49 @@ fn a_key_file_is_checked_with_apple_before_it_counts(cx: &mut TestAppContext) {
     choose(&mut page);
     page.keys("escape");
     assert_eq!(page.setting("rscode.xcode.distribution.apiKeyId"), "ABC123DEF4", "Escape keeps the old one");
+}
+
+#[gpui::test]
+fn a_second_account_is_added_chosen_and_signed_out(cx: &mut TestAppContext) {
+    let folder = Folder::new("account-second");
+    let mut page = page(&folder, &Memory::of("first@example.com"), |_| {}, cx);
+    let (second, place) = account(&Memory::default());
+    let places = page.workbench.update(page.cx, |workbench, cx| {
+        let accounts = AppleAccounts::new(vec![workbench.apple_accounts.places()[0].clone(), place]);
+        workbench.apple_accounts = accounts.clone();
+        workbench.load_apple_accounts(cx);
+        accounts
+    });
+    page.cx.run_until_parked();
+    assert!(page.shows("account-card-signed-in") && !page.shows("account-card-list"), "one account needs no list");
+    page.click("account-add");
+    assert!(page.shows("account-card-sign-in") && !page.shows("account-card-signed-in"));
+    page.keys("escape");
+    assert!(page.shows("account-card-signed-in"), "back at the first account");
+
+    page.click("account-add");
+    page.cx.simulate_input("first@example.com");
+    page.keys("tab");
+    page.cx.simulate_input(PASSWORD);
+    page.keys("enter");
+    assert_eq!((page.error().as_str(), second.finish().len()), ("This Apple Account is signed in already.", 0));
+    page.keys("cmd-a");
+    page.cx.simulate_input("dev@example.com");
+    second.asks_for_code();
+    page.keys("enter");
+    assert!(page.shows("account-card-code") && !page.shows("account-card-list"));
+    page.cx.simulate_input("123456");
+    second.code_check("trusteddevice", 204);
+    second.session(&["ADMIN"]);
+    page.keys("enter");
+    assert!(page.shows("account-card-list") && page.shows("account-create-key") && !page.shows("account-add"), "both show, and no place is left");
+    assert_eq!(places.known().count(), 2);
+
+    page.click("account-0");
+    assert!(!page.shows("account-create-key"), "the first is a Developer");
+    page.click("account-1");
+    page.click("account-sign-out");
+    answer(&page.workbench, "Sign out of dev@example.com?", 0, page.cx);
+    assert_eq!(places.known().map(|(_, account, _)| account.email.clone()).collect::<Vec<_>>(), ["first@example.com"]);
+    assert!(page.shows("account-card-signed-in") && !page.shows("account-card-list") && page.shows("account-add"));
 }

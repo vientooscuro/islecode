@@ -268,7 +268,7 @@ impl Workbench {
     fn load_xcode_page(&mut self, page: XcodePage, cx: &mut Context<Self>) {
         let xcode = &self.settings_editor.xcode;
         match page {
-            XcodePage::Accounts => self.load_apple_account(cx),
+            XcodePage::Accounts => self.load_apple_accounts(cx),
             XcodePage::Locations => {
                 let (home, chosen) = (xcode.home.clone(), xcode.chosen.clone());
                 self.load_xcode(move |tools| Locations::load(tools, &home, chosen.as_deref()), |xcode| &mut xcode.locations, cx);

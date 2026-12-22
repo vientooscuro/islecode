@@ -5,6 +5,9 @@ import { state, reset, vscode } from './vscode-mock';
 
 mock.module('vscode', () => vscode);
 
+// The teams of the Apple Accounts come after the state.
+const last = (panel: any) => panel.posted.findLast((message: any) => message.type === 'state');
+
 test('duplicate workspace folder names keep enough project path to distinguish the target', () => {
 	reset();
 	try {
@@ -31,18 +34,18 @@ test('settings and signing open targets only inside their own trusted project an
 		await open(first.model());
 		const settings = state.panels[0];
 		await settings.receive({ type: 'ready' });
-		const model = settings.posted.at(-1);
+		const model = last(settings);
 		expect(model.project).toContain('GroupsApp.xcodeproj');
 		expect(model.targets).toContain('GroupsKit');
 		await open(other.model());
 		const second = state.panels[1];
 		await second.receive({ type: 'ready' });
-		expect(second.posted.at(-1).project).not.toEqual(model.project);
+		expect(last(second).project).not.toEqual(model.project);
 		await settings.receive({ type: 'switchTarget', target: 'GroupsKit', project: other.xcodeproj });
 		const kit = state.panels[2];
 		await kit.receive({ type: 'ready' });
-		expect(kit.posted.at(-1).project).toEqual(model.project);
-		expect(kit.posted.at(-1).target.name).toBe('GroupsKit');
+		expect(last(kit).project).toEqual(model.project);
+		expect(last(kit).target.name).toBe('GroupsKit');
 		await kit.receive({ type: 'openSigning' });
 		const signing = state.panels[3];
 		await signing.receive({ type: 'ready' });
@@ -68,7 +71,7 @@ test('settings and signing open targets only inside their own trusted project an
 		state.folders = [other.dir];
 		await signing.receive({ type: 'switchTarget', target: 'AnotherTarget' });
 		expect(state.panels).toHaveLength(5);
-		expect(state.executed).toEqual([]);
+		expect(state.executed.filter((id: string) => id !== '_rscode.xcode.teams')).toEqual([]);
 	} finally {
 		for (const panel of state.panels) for (const dispose of panel.disposeHandlers) dispose();
 		for (const copy of [first, other]) rmSync(copy.dir, { recursive: true, force: true });

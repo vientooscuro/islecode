@@ -92,15 +92,30 @@ window.dispatchEvent(new MessageEvent('message', { data: { type: 'state', state:
 	fields: [{ id: 'team', label: 'Team', value: 'FIRST', sources: {} }],
 	capabilityFiles: {}, capabilities: [{ id: 'groups', label: 'App Groups', enabled: true, values: ['group.example'] }]
 } } }));
-const team = document.querySelector('input[list="teams"]');
-const initial = [team?.value, team?.list?.options[0]?.value];
-if (team) { team.value = 'SECOND'; team.dispatchEvent(new Event('change')); }
+const team = () => document.querySelector('#field-team');
+const options = () => [...team().options].map(option => option.textContent);
+const choose = value => { team().value = value; team().dispatchEvent(new Event('change')); };
+const initial = [team().selectedOptions[0].textContent, options()];
+window.dispatchEvent(new MessageEvent('message', { data: { type: 'accountTeams', supported: true, complete: true, teams: [{ id: 'AAAAAAAAAA', name: 'My Company' }, { id: 'FIRST', name: 'Me' }] } }));
+initial.push(team().selectedOptions[0].textContent, options());
+choose('id:AAAAAAAAAA');
+choose('id:');
+choose('accounts');
+choose('type');
+initial.push(document.activeElement === team(), team().tagName);
+choose('SECOND');
+initial.push(team().tagName);
 document.querySelector('#tab-capabilities').click();
 const text = document.querySelector('textarea');
 document.querySelector('.cap-values button')?.click();
 document.body.textContent = JSON.stringify([...initial, text?.value, sent.slice(1)]);
 `)).toEqual([
-		'FIRST', 'FIRST', 'group.example', [
+		'FIRST', ['None', 'FIRST', 'Other Team ID...'],
+		'Me (FIRST)', ['None', 'My Company (AAAAAAAAAA)', 'Me (FIRST)', 'Other Team ID...', 'Add Account...'],
+		true, 'INPUT', 'SELECT', 'group.example', [
+			{ type: 'setField', id: 'team', value: 'AAAAAAAAAA' },
+			{ type: 'setField', id: 'team', value: '' },
+			{ type: 'openAccounts' },
 			{ type: 'setField', id: 'team', value: 'SECOND' },
 			{ type: 'setCapability', id: 'groups', enabled: true, values: ['group.example'], requestId: expect.any(Number) },
 		],

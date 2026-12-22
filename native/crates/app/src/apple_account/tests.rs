@@ -106,6 +106,14 @@ impl Memory {
         if self.broken.load(Ordering::Relaxed) { Err("locked".into()) } else { Ok(()) }
     }
 
+    /// The one of [`Self::with_session`] with another Apple ID.
+    pub(crate) fn of(email: &str) -> Self {
+        let memory = Memory::with_session(&["DEVELOPER"]);
+        let saved = memory.saved.lock().unwrap().as_ref().unwrap().replace("dev@example.com", email);
+        *memory.saved.lock().unwrap() = Some(saved);
+        memory
+    }
+
     /// A session of an earlier start of the app.
     pub(crate) fn with_session(roles: &[&str]) -> Self {
         let teams = json!([
@@ -131,6 +139,14 @@ impl AppPasswords for Passwords {
 
     fn write(&self, apple_id: &str, password: &Secret) -> Result<(), String> {
         self.saved.lock().unwrap().insert(apple_id.to_lowercase(), password.expose().to_owned());
+        Ok(())
+    }
+
+    fn delete(&self, apple_id: &str) -> Result<(), String> {
+        if self.broken.load(Ordering::Relaxed) {
+            return Err("locked".into());
+        }
+        self.saved.lock().unwrap().remove(&apple_id.to_lowercase());
         Ok(())
     }
 
@@ -311,10 +327,10 @@ fn a_sign_out_forgets_the_account_also_offline() {
     let (_, account) = account(&memory);
     account.load().unwrap();
     memory.broken.store(true, Ordering::Relaxed);
-    assert_eq!(account.sign_out(), Err(Failure::Keychain("locked".into())));
+    assert_eq!(account.sign_out(true), Err(Failure::Keychain("locked".into())));
     assert_eq!(name(&account.state()), "SignedIn(..)", "a session that stays in the Keychain is not signed out");
     memory.broken.store(false, Ordering::Relaxed);
-    assert_eq!(account.sign_out(), Err(Error::Offline.into()));
+    assert_eq!(account.sign_out(true), Err(Error::Offline.into()));
     assert_eq!((account.state(), memory.saved.lock().unwrap().is_none()), (State::SignedOut, true));
     assert_eq!(account.with_session(|session| session.check()), Err(Failure::SignedOut));
 }
@@ -338,7 +354,7 @@ fn a_keychain_that_refuses_is_named() {
 /// An item of the test's own, removed with it.
 #[test]
 fn the_keychain_keeps_and_forgets_a_session() {
-    let keychain = Keychain { service: format!("RSCode Test Apple Account {}", std::process::id()) };
+    let keychain = Keychain { service: format!("RSCode Test Apple Account {}", std::process::id()), item: "session".into() };
     assert!(keychain.read().unwrap().is_none());
     keychain.write(&Secret::new("first".into())).unwrap();
     keychain.write(&Secret::new("second".into())).unwrap();
@@ -384,7 +400,7 @@ fn sign_out_always_deletes_the_app_specific_passwords() {
         if expired {
             let _ = account.with_session(|_| Err::<(), _>(Error::SessionExpired));
         }
-        let _ = account.sign_out();
+        let _ = account.sign_out(true);
         assert_eq!((account.state(), passwords.saved.lock().unwrap().len()), (State::SignedOut, 0), "expired: {expired}");
     }
 }
@@ -395,11 +411,11 @@ fn a_password_that_stays_in_the_keychain_keeps_the_account_and_is_told() {
     passwords.broken.store(true, Ordering::Relaxed);
     let account = AppleAccount::new(Arc::new(Apple::default()), Box::new(Memory::with_session(&[])), Arc::new(passwords.clone()));
     account.load().unwrap();
-    let failure = account.sign_out().unwrap_err();
+    let failure = account.sign_out(true).unwrap_err();
     assert!(failure.to_string().contains("still signed in") && failure.to_string().contains("locked"));
     assert!(matches!(account.state(), State::SignedIn(_)));
     passwords.broken.store(false, Ordering::Relaxed);
-    let _ = account.sign_out();
+    let _ = account.sign_out(true);
     assert_eq!(account.state(), State::SignedOut);
 }
 
@@ -418,7 +434,93 @@ fn only_the_signed_in_apple_id_keeps_and_reads_a_password() {
     account.keep_app_password("Dev@example.com", &password).unwrap();
     assert!(account.app_password("dev@example.com").unwrap().is_some());
     assert_eq!(account.keep_app_password("other@example.com", &password), Err(Failure::Apple(Error::OtherAccount)));
-    let _ = account.sign_out();
+    let _ = account.sign_out(true);
     assert_eq!(account.keep_app_password("dev@example.com", &password), Err(Failure::SignedOut));
     assert_eq!((account.check_owner("dev@example.com"), passwords.saved.lock().unwrap().len()), (Err(Failure::SignedOut), 0));
+}
+
+fn several(memories: &[Memory]) -> (Vec<Arc<Apple>>, Passwords, accounts::AppleAccounts) {
+    let passwords = Passwords::default();
+    let apples: Vec<Arc<Apple>> = memories.iter().map(|_| Arc::default()).collect();
+    let places = memories.iter().zip(&apples).map(|(memory, apple)| AppleAccount::new(apple.clone(), Box::new(memory.clone()), Arc::new(passwords.clone())));
+    let accounts = accounts::AppleAccounts::new(places.collect());
+    (apples, passwords, accounts)
+}
+
+fn emails(accounts: &accounts::AppleAccounts) -> Vec<(usize, String)> {
+    accounts.known().map(|(index, account, _)| (index, account.email.clone())).collect()
+}
+
+#[test]
+fn a_second_account_joins_and_each_signs_out_alone() {
+    let memories = [Memory::of("other@example.com"), Memory::default(), Memory::default()];
+    let (apples, passwords, accounts) = several(&memories);
+    assert_eq!(accounts.free(), None, "no place is free before the Keychain was read");
+    accounts.load().unwrap();
+    assert_eq!((accounts.free(), accounts.place_for("OTHER@example.com", 1), accounts.place_for("dev@example.com", 1)), (Some(1), Err("This Apple Account is signed in already."), Ok(1)));
+    apples[1].password_check(200, json!({}));
+    apples[1].session(&["ADMIN"]);
+    accounts.sign_in(1, "dev@example.com", password()).unwrap();
+    assert_eq!(emails(&accounts), [(0, "other@example.com".into()), (1, "dev@example.com".into())]);
+    assert!(memories.each_ref().map(|memory| memory.saved.lock().unwrap().is_some()) == [true, true, false]);
+
+    for apple_id in ["dev@example.com", "other@example.com"] {
+        passwords.write(apple_id, &Secret::new("abcd-efgh-ijkl-mnop".into())).unwrap();
+    }
+    let _ = accounts.sign_out(1);
+    assert_eq!((emails(&accounts), passwords.saved.lock().unwrap().keys().cloned().collect::<Vec<_>>()), (vec![(0, "other@example.com".into())], vec!["other@example.com".to_owned()]));
+    // One that an earlier Apple ID of the account left goes with the last.
+    passwords.write("old@example.com", &Secret::new("abcd-efgh-ijkl-mnop".into())).unwrap();
+    let _ = accounts.sign_out(0);
+    assert_eq!((emails(&accounts).len(), passwords.saved.lock().unwrap().len(), accounts.free()), (0, 0, Some(0)));
+}
+
+/// Typed as an alias, so only Apple's answer names the Apple ID.
+#[test]
+fn the_same_apple_id_twice_leaves_the_new_session() {
+    let memories = [Memory::with_session(&[]), Memory::default()];
+    let (apples, passwords, accounts) = several(&memories);
+    accounts.load().unwrap();
+    passwords.write("dev@example.com", &Secret::new("abcd-efgh-ijkl-mnop".into())).unwrap();
+    apples[1].password_check(200, json!({}));
+    apples[1].session(&[]);
+    accounts.sign_in(1, "alias@example.com", password()).unwrap();
+    assert_eq!((emails(&accounts), memories[0].saved.lock().unwrap().is_none()), (vec![(1, "dev@example.com".into())], true));
+    assert_eq!(passwords.saved.lock().unwrap().len(), 1, "the password still belongs to a signed-in Apple ID");
+}
+
+#[test]
+fn an_expired_account_keeps_its_place_from_another_apple_id() {
+    let (_, _, accounts) = several(&[Memory::with_session(&[]), Memory::of("other@example.com"), Memory::default()]);
+    accounts.load().unwrap();
+    let _ = accounts.places()[0].with_session(|_| Err::<(), _>(Error::SessionExpired));
+    assert_eq!(accounts.place_for("dev@example.com", 2), Ok(0), "signs in again where it was");
+    assert_eq!(accounts.place_for("third@example.com", 0), Ok(2));
+}
+
+#[test]
+fn a_locked_keychain_is_asked_once_for_all_accounts() {
+    let memories = [Memory::with_session(&[]), Memory::of("other@example.com")];
+    memories[0].broken.store(true, Ordering::Relaxed);
+    let (_, _, accounts) = several(&memories);
+    assert_eq!((accounts.load(), emails(&accounts).len()), (Err(Failure::Keychain("locked".into())), 0));
+    memories[0].broken.store(false, Ordering::Relaxed);
+    accounts.load().unwrap();
+    assert_eq!(emails(&accounts).len(), 2);
+}
+
+#[test]
+fn the_team_decides_which_account_signs() {
+    let member = |apple_id: &str, id: &str, role: &str, active: bool| accounts::Member { account: nobody(), apple_id: apple_id.into(), team: apple_id::portal::PortalTeam { id: id.into(), name: id.into(), kind: String::new(), active, roles: vec![role.into()], rights: Vec::new() } };
+    let choose = |found: &[accounts::Member], failure: Option<(String, Failure)>, wanted: Option<&str>| accounts::Members { found: found.to_vec(), failure }.choose(wanted).map(|member| member.map(|member| member.apple_id));
+    let both = [member("a", "ONE", "MEMBER", true), member("b", "TWO", "MEMBER", true), member("c", "TWO", "ADMIN", true), member("d", "OLD", "ADMIN", false)];
+    let expired = || Some(("e".to_owned(), Failure::from(Error::SessionExpired)));
+    assert_eq!(choose(&both, None, Some("ONE")), Ok(Some("a".into())));
+    assert_eq!(choose(&both, expired(), Some("TWO")), Ok(Some("c".into())), "an Admin can make what is missing");
+    assert_eq!(choose(&both, None, Some("SIX")), Ok(None));
+    assert_eq!(choose(&both, expired(), Some("SIX")), Err("e: The session expired. Sign in again.".into()), "it may be in that team");
+    assert!(choose(&both, None, None).unwrap_err().contains("Apple Accounts have several"));
+    assert_eq!(choose(&both[1..], None, None), Ok(Some("c".into())), "two accounts in one team are no choice of a team");
+    assert!(choose(&both[..1], expired(), None).unwrap_err().starts_with("e: "));
+    assert!(choose(&both[3..], None, None).unwrap_err().contains("no active team"));
 }

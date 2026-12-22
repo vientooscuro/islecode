@@ -10,7 +10,8 @@ use gpui::{Entity, TestAppContext, VisualTestContext};
 
 use super::*;
 use crate::apple_account::State;
-use crate::apple_account::tests::Passwords;
+use crate::apple_account::accounts::AppleAccounts;
+use crate::apple_account::tests::{Memory, Passwords};
 use crate::workbench::part_grid::tests::{open, stores};
 use crate::xcode_signing::tests::{APP, archive, wait_for, Apple, Folder, Mac, TEAM, UDID, account, build, device, own, uuid};
 
@@ -31,7 +32,7 @@ fn fixture<'a>(name: &str, cx: &'a mut TestAppContext) -> Fixture<'a> {
         let mut settings = Settings::load(Registry::with_extensions(&[]), folder.0.join("User"), Some(Workspace::folder(folder.0.join("ws"))));
         settings.update_value("window.dialogStyle", Some(&json!("custom")), Target::User, None, &[]).unwrap();
         *workbench.settings.lock().unwrap() = settings;
-        workbench.apple_account = account(&apple, &password);
+        workbench.apple_accounts = AppleAccounts::new(vec![account(&apple, &password)]);
         workbench.xcode_signing = Kit::new(Arc::new(mac.clone()), Arc::new(mac.clone()), folder.0.clone());
     });
     Fixture { folder, apple, mac, password, workbench, cx }
@@ -296,7 +297,7 @@ fn without_an_account_the_source_is_none_and_apple_is_not_asked(cx: &mut TestApp
     let mut fixture = fixture("source", cx);
     let answer = fixture.start(SOURCE, Value::Null).unwrap();
     assert_eq!(done(answer), json!("account"));
-    fixture.workbench.update(fixture.cx, |workbench, _| workbench.apple_account = AppleAccount::of_app());
+    fixture.workbench.update(fixture.cx, |workbench, _| workbench.apple_accounts = AppleAccounts::of_app());
     let answer = fixture.start(SOURCE, Value::Null).unwrap();
     assert_eq!((done(answer), fixture.apple.0.lock().unwrap().calls), (json!("none"), 0));
 }
@@ -498,7 +499,7 @@ fn entitlements_are_read_once_and_another_account_cannot_take_over(cx: &mut Test
 
     // Somebody signs in with another account in another window, before the last question is answered.
     fixture.apple.0.lock().unwrap().email = Some("other@example.com");
-    let account = fixture.workbench.read_with(fixture.cx, |workbench, _| workbench.apple_account.clone());
+    let account = fixture.workbench.read_with(fixture.cx, |workbench, _| workbench.apple_accounts.places()[0].clone());
     account.with_session(|session| session.check()).unwrap();
     fixture.press(0);
     assert!(fixture.detail().contains("Another Apple Account"), "{}", fixture.detail());
@@ -524,7 +525,7 @@ fn a_commit_that_never_left_waits_for_try_again(cx: &mut TestAppContext) {
     let answer = fixture.start(DISTRIBUTE, request).unwrap();
     fixture.press(0);
     assert!(fixture.messages()[0].contains("not finished: The session expired."), "{:?}", fixture.messages());
-    fixture.workbench.read_with(fixture.cx, |workbench, _| assert!(matches!(workbench.apple_account.state(), State::Expired(_))));
+    fixture.workbench.read_with(fixture.cx, |workbench, _| assert!(matches!(workbench.apple_accounts.places()[0].state(), State::Expired(_))));
     // Without a sign-in the build still waits, and is not sent again.
     let sent = fixture.sent();
     fixture.try_again();
@@ -588,7 +589,7 @@ fn altool_takes_over_with_an_app_specific_password(cx: &mut TestAppContext) {
     assert_eq!(fixture.answer(None), [UPLOADS, "Upload with an app-specific password?"]);
     let message = fixture.failed(answer);
     assert!(message.contains("Unable to authenticate") && message.contains("the build") && !message.contains(PASSWORD));
-    assert!(fixture.password.saved.lock().unwrap().is_empty());
+    assert!(fixture.password.saved.lock().unwrap().keys().eq(["other@example.com"]));
 
     *fixture.mac.altool_error.lock().unwrap() = None;
     let mut validate = request;
@@ -644,8 +645,8 @@ fn after_a_sign_out_no_password_is_kept_and_altool_does_not_run(cx: &mut TestApp
         let answer = fixture.start(DISTRIBUTE, request).unwrap();
         fixture.press(0);
         assert!(fixture.detail().contains("Way: altool"));
-        let account = fixture.workbench.read_with(fixture.cx, |workbench, _| workbench.apple_account.clone());
-        let _ = account.sign_out();
+        let account = fixture.workbench.read_with(fixture.cx, |workbench, _| workbench.apple_accounts.places()[0].clone());
+        let _ = account.sign_out(true);
         match saved {
             true => fixture.press(0),
             false => fixture.type_password(PASSWORD),
@@ -730,4 +731,57 @@ fn no_tool_writes_into_a_question_and_none_inherits_its_xcode(cx: &mut TestAppCo
         assert!(message.starts_with("altool says \"Badbuild"), "{message}");
         assert_eq!(fixture.mac.altool.lock().unwrap().last().unwrap().developer, expected);
     }
+}
+
+impl Fixture<'_> {
+    /// Signs `apple_id` in as well, a member of `team`, before the first account.
+    fn joined(&mut self, apple_id: &'static str, team: &'static str, role: &'static str) -> Apple {
+        let other = Apple::default();
+        {
+            let mut portal = other.0.lock().unwrap();
+            (portal.email, portal.member) = (Some(apple_id), Some((team, role)));
+        }
+        let places = vec![AppleAccount::new(Arc::new(other.clone()), Box::new(Memory::of(apple_id)), Arc::new(self.password.clone())), account(&self.apple, &self.password)];
+        self.workbench.update(self.cx, |workbench, _| workbench.apple_accounts = AppleAccounts::new(places));
+        other
+    }
+}
+
+#[gpui::test]
+fn the_account_in_the_team_signs_and_the_other_makes_nothing(cx: &mut TestAppContext) {
+    let mut fixture = fixture("two-accounts", cx);
+    let other = fixture.joined("other@example.com", "OTHER12345", "ADMIN");
+    let answer = fixture.start(PREPARE, build()).unwrap();
+    assert!(!fixture.answer(None).is_empty());
+    assert_eq!(done(answer)["team"], json!(TEAM));
+    assert!(!fixture.made().is_empty());
+    let portal = other.0.lock().unwrap();
+    assert_eq!((portal.made.len(), portal.calls), (0, 1), "it was only asked for its teams");
+}
+
+/// The profiles are here, so the portal comes into it only to find the account.
+#[gpui::test]
+fn an_upload_goes_through_the_account_of_its_team(cx: &mut TestAppContext) {
+    let mut fixture = fixture("two-uploads", cx);
+    let other = fixture.joined("other@example.com", "OTHER12345", "ADMIN");
+    let request = fixture.archived("upload");
+    let answer = fixture.start(DISTRIBUTE, request).unwrap();
+    assert!(fixture.detail().contains("\"dev@example.com\""), "{}", fixture.detail());
+    assert_eq!(fixture.answer(None), [UPLOADS]);
+    assert_eq!((done(answer)["done"].clone(), fixture.sent().1, other.0.lock().unwrap().commits), (json!(true), 1, 0));
+}
+
+#[gpui::test]
+fn the_teams_of_all_accounts_are_listed_without_an_apple_id(cx: &mut TestAppContext) {
+    let mut fixture = fixture("teams", cx);
+    let other = fixture.joined("other@example.com", "OTHER12345", "ADMIN");
+    let answer = fixture.start(TEAMS, Value::Null).unwrap();
+    let answer = done(answer);
+    assert_eq!(answer, json!({ "teams": [{ "id": "OTHER12345", "name": "Example \"Team\"" }, { "id": TEAM, "name": "Example \"Team\"" }], "accounts": 2, "complete": true }));
+    let again = fixture.start(TEAMS, Value::Null).unwrap();
+    assert_eq!((done(again), other.0.lock().unwrap().calls), (answer, 1), "the list is kept for a moment");
+    let places = fixture.workbench.read_with(fixture.cx, |workbench, _| workbench.apple_accounts.clone());
+    let _ = places.sign_out(0);
+    let after = fixture.start(TEAMS, Value::Null).unwrap();
+    assert_eq!(done(after)["teams"], json!([{ "id": TEAM, "name": "Example \"Team\"" }]), "a sign-out counts at once");
 }

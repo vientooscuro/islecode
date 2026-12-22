@@ -10,7 +10,7 @@
 		tab: TABS.some(([id]) => id === saved.tab) ? saved.tab : 'general',
 		config: saved.config, search: saved.search ?? '', adding: saved.adding ?? {},
 		limit: saved.limit ?? MAX_ROWS, sequence: saved.sequence ?? 0,
-		state: undefined, identities: undefined,
+		state: undefined, identities: undefined, accounts: undefined, typingTeam: false,
 	};
 	// A hidden panel releases its webview. Preserve its navigation and unsubmitted form entries only.
 	const expanded = new Set(saved.expanded ?? []);
@@ -131,6 +131,44 @@
 		return h('span', { class: 'key-text', title: text }, words.flatMap((word, i) => i ? [h('wbr'), word] : [word]));
 	}
 
+	// The teams of the signed-in Apple Accounts by name, the ones only the project names, and an ID typed by hand.
+	function teamControl(state, field, props, sendValue) {
+		const teams = ui.accounts?.teams ?? [];
+		if (ui.typingTeam) {
+			const done = value => {
+				ui.typingTeam = false;
+				if (value !== undefined && value !== field.value) sendValue(value);
+				renderBody(true);
+			};
+			return h('input', { ...props, type: 'text', value: field.value, placeholder: 'Team ID, like ABCDE12345',
+				onchange: event => done(event.target.value.trim()), onblur: () => ui.typingTeam && done(),
+				onkeydown: event => { if (event.key === 'Escape') done(); } });
+		}
+		const known = new Set(teams.map(team => team.id));
+		const values = [field.value, ...Object.values(field.perConfiguration ?? {}), ...(state.teams ?? [])];
+		const named = [...new Set(values)].filter(id => id && !known.has(id));
+		const choose = event => {
+			const { value } = event.target;
+			if (value === 'type') {
+				ui.typingTeam = true;
+				renderBody(true);
+				document.getElementById(props.id)?.focus();
+			} else if (value === 'accounts') {
+				send({ type: 'openAccounts' });
+				renderBody(true);
+			} else {
+				sendValue(value.slice(3));
+			}
+		};
+		return h('select', { ...props, onchange: choose },
+			field.mixed && h('option', { selected: true, disabled: true }, 'Mixed'),
+			h('option', { value: 'id:', selected: !field.mixed && !field.value }, 'None'),
+			teams.length > 0 && h('optgroup', { label: 'Apple Accounts' }, teams.map(team => h('option', { value: 'id:' + team.id, selected: !field.mixed && field.value === team.id }, `${team.name} (${team.id})`))),
+			named.length > 0 && h('optgroup', { label: 'In This Project' }, named.map(id => h('option', { value: 'id:' + id, selected: !field.mixed && field.value === id }, id))),
+			h('option', { value: 'type' }, 'Other Team ID...'),
+			ui.accounts?.supported && h('option', { value: 'accounts' }, 'Add Account...'));
+	}
+
 	function generalField(state, field) {
 		const cid = 'field-' + field.id;
 		const sendValue = value => send({ type: 'setField', id: field.id, value });
@@ -162,10 +200,11 @@
 			control = h('select', { ...focused, onchange: event => sendValue(event.target.value) },
 				h('option', { selected: true, disabled: true }, field.value || 'Not Set'),
 				field.options.map(option => h('option', { value: option.value }, option.label)));
+		} else if (field.id === 'team') {
+			control = teamControl(state, field, focused, sendValue);
 		} else {
-			const team = field.id === 'team';
 			control = h('input', { ...focused, type: 'text', value: field.value, placeholder: field.mixed ? 'Mixed' : 'Not set',
-				list: team ? 'teams' : undefined, onchange: event => sendValue(event.target.value.trim()) });
+				onchange: event => sendValue(event.target.value.trim()) });
 		}
 		const config = field.sourceConfig ?? state.configurations.find(name => field.sources[name]);
 		const source = field.sources[config];
@@ -179,9 +218,9 @@
 			onclick: () => jump({ tab: 'settings', key, config }) }, mixed ? 'Mixed' : settingLabel(source), icon('arrow')) : undefined;
 		return h('div', { class: 'field', ...marker('general', field.id) },
 			h(isGroup ? 'span' : 'label', { class: 'caption', for: isGroup ? undefined : cid, title: field.key }, field.label),
-			h('div', { class: 'entry' }, os ? h('span', { class: 'platform' }, os) : undefined, field.id === 'macCatalyst' ? icon('mac') : undefined, control,
-				field.id === 'team' ? h('datalist', { id: 'teams' }, state.teams.map(team => h('option', { value: team }))) : undefined),
-			origin, (details || field.readOnly) && h('span', { class: 'mixed hint', id: hint }, [details, field.readOnly].filter(Boolean).join('\n')));
+			h('div', { class: 'entry' }, os ? h('span', { class: 'platform' }, os) : undefined, field.id === 'macCatalyst' ? icon('mac') : undefined, control),
+			origin, (details || field.readOnly) && h('span', { class: 'mixed hint', id: hint }, [details, field.readOnly].filter(Boolean).join('\n')),
+			field.id === 'team' && ui.accounts?.complete === false && h('span', { class: 'mixed hint' }, 'Some Apple Accounts did not answer, so teams can be missing. Settings > Xcode > Apple Accounts shows which.'));
 	}
 
 	function general(state) {
@@ -722,6 +761,13 @@
 				renderBody(true);
 				break;
 			}
+		} else if (message?.type === 'accountTeams') {
+			const { supported, teams, complete } = message;
+			const accounts = { supported, teams, complete };
+			// An open list keeps its place when nothing changed.
+			if (JSON.stringify(accounts) === JSON.stringify(ui.accounts)) return;
+			ui.accounts = accounts;
+			renderBody(true);
 		} else if (message?.type === 'identities') {
 			ui.identities = Array.isArray(message.lines) ? message.lines.map(String) : [];
 			renderBody(true);
@@ -734,5 +780,7 @@
 			notice.hidden = !text;
 		}
 	});
+	// The user may come back from the Apple Accounts page.
+	window.addEventListener('focus', () => { if (ui.state) send({ type: 'listTeams' }); });
 	send({ type: 'ready' });
 })();

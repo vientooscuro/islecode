@@ -129,6 +129,8 @@ function createSession({ targetName, deps }) {
 		});
 	}
 
+	const accountTeams = async () => post({ type: 'accountTeams', ...(await deps.accountTeams()) });
+
 	// Runs `work` as one guarded edit, then shows the new state.
 	async function edit(work, message) {
 		const result = await deps.edit(work, message);
@@ -228,6 +230,7 @@ function createSession({ targetName, deps }) {
 			switch (message.type) {
 				case 'ready':
 					await load();
+					await accountTeams();
 					break;
 				case 'setField': {
 					const field = readFields(project, target, await xcconfigs(project, target)).find(entry => entry.id === message.id);
@@ -269,6 +272,12 @@ function createSession({ targetName, deps }) {
 					break;
 				case 'listIdentities':
 					post({ type: 'identities', lines: await deps.identities() });
+					break;
+				case 'listTeams':
+					await accountTeams();
+					break;
+				case 'openAccounts':
+					await deps.openAccounts();
 					break;
 				default:
 					break;

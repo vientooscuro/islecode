@@ -429,7 +429,7 @@ pub struct Workbench {
     pub xcode_developer_dir: Option<String>,
     /// The same one in every window.
     #[cfg(target_os = "macos")]
-    pub(crate) apple_account: crate::apple_account::AppleAccount,
+    pub(crate) apple_accounts: crate::apple_account::accounts::AppleAccounts,
     #[cfg(target_os = "macos")]
     pub(crate) xcode_signing: crate::xcode_signing::Kit,
     /// The window's `--inspect[-brk]-extensions`, `--debugId` and `--extensionEnvironment`.
@@ -956,7 +956,7 @@ impl Workbench {
             #[cfg(target_os = "macos")]
             xcode_developer_dir: None,
             #[cfg(target_os = "macos")]
-            apple_account: crate::apple_account::AppleAccount::of_app(),
+            apple_accounts: crate::apple_account::accounts::AppleAccounts::of_app(),
             #[cfg(target_os = "macos")]
             xcode_signing: crate::xcode_signing::Kit::of_app(),
             extension_host_debug: Default::default(),

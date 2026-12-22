@@ -67,6 +67,9 @@ pub(in crate::workbench) struct AccountInput {
 #[derive(Clone, Debug, PartialEq)]
 pub(in crate::workbench) enum Press {
     Retry,
+    /// Shows the account at this place.
+    Account(usize),
+    AddAccount,
     SignIn,
     /// The open form's own button.
     Submit,
@@ -85,6 +88,8 @@ impl Press {
     pub(super) fn selector(&self) -> String {
         match self {
             Press::Retry => "account-retry".into(),
+            Press::Account(index) => format!("account-{index}"),
+            Press::AddAccount => "account-add".into(),
             Press::SignIn => "account-sign-in".into(),
             Press::Submit => "account-submit".into(),
             Press::Cancel => "account-cancel".into(),
@@ -114,6 +119,9 @@ pub(super) enum Form {
 pub(super) struct AccountPage {
     inputs: [AccountInput; 6],
     pub(super) form: Option<Form>,
+    /// The place of the account whose cards show, and the one to go back to when an added one is canceled.
+    current: usize,
+    previous: Option<usize>,
     role: KeyRole,
     /// What runs now. The page starts nothing else meanwhile.
     busy: Option<&'static str>,
@@ -136,6 +144,8 @@ impl AccountPage {
         AccountPage {
             inputs: AccountField::ALL.map(|field| input(if field == AccountField::Password { InputBox::secret() } else { InputBox::default() })),
             form: None,
+            current: 0,
+            previous: None,
             role: KeyRole::Developer,
             busy: None,
             error: None,
@@ -164,6 +174,9 @@ impl AccountPage {
             field.view.reset();
         }
         self.form = None;
+        if let Some(previous) = self.previous.take() {
+            self.current = previous;
+        }
         self.busy = None;
         self.error = None;
         self.round += 1;
@@ -197,12 +210,35 @@ impl SettingsEditor {
 }
 
 impl Workbench {
-    pub(super) fn load_apple_account(&mut self, cx: &mut Context<Self>) {
-        let account = self.apple_account.clone();
+    /// The Apple Accounts page, from anywhere.
+    pub(in crate::workbench) fn open_apple_accounts(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.open_settings_editor(None, None, window, cx);
+        // Only that design has the page.
+        if self.islands_design() {
+            self.open_settings_page("build/xcode/accounts", window, cx);
+        }
+    }
+
+    /// The place whose cards show: the selected one while it has something to show, else the first account.
+    fn account_place(&self) -> usize {
+        let page = &self.settings_editor.xcode.accounts;
+        let shows = matches!(self.apple_accounts.places()[page.current].state(), State::SignedIn(_) | State::Expired(_) | State::NeedsCode(_));
+        if shows || page.form == Some(Form::SignIn) {
+            return page.current;
+        }
+        self.apple_accounts.known().next().map_or(page.current, |(index, ..)| index)
+    }
+
+    fn shown_account(&self) -> AppleAccount {
+        self.apple_accounts.places()[self.account_place()].clone()
+    }
+
+    pub(super) fn load_apple_accounts(&mut self, cx: &mut Context<Self>) {
+        let accounts = self.apple_accounts.clone();
         let page = &mut self.settings_editor.xcode.accounts;
         page.error = None;
         if page.changes.is_none() {
-            let mut changes = account.changes();
+            let mut changes = futures::stream::select_all(accounts.places().iter().map(AppleAccount::changes));
             page.changes = Some(cx.spawn(async move |workbench, cx| {
                 while changes.next().await.is_some() {
                     if workbench.update(cx, |_, cx| cx.notify()).is_err() {
@@ -212,21 +248,20 @@ impl Workbench {
             }));
         }
         let loaded = cx.background_executor().spawn({
-            let account = account.clone();
-            async move { account.load() }
+            let accounts = accounts.clone();
+            async move { accounts.load() }
         });
         let round = page.round;
         cx.spawn(async move |workbench, cx| {
-            let loaded = match loaded.await {
-                // A sign-in of another window is not disturbed.
-                Ok(State::SignedIn(_)) => account.run(cx.background_executor(), |session| session.check()).await,
-                loaded => loaded.map(drop),
-            };
+            let loaded = loaded.await;
+            let checks: Vec<_> = accounts.known().filter(|(.., expired)| !expired).map(|(index, ..)| accounts.places()[index].run(cx.background_executor(), |session| session.check())).collect();
+            let checked = futures::future::join_all(checks).await;
             let _ = workbench.update(cx, |workbench, cx| {
                 cx.notify();
                 let page = &mut workbench.settings_editor.xcode.accounts;
                 // The card shows an expired session, and somebody signing out meanwhile is no failure.
-                if let Err(failure) = loaded && page.round == round && !matches!(failure, Failure::SignedOut | Failure::Apple(apple_id::Error::SessionExpired)) {
+                let known = |failure: &Failure| matches!(failure, Failure::SignedOut | Failure::Apple(apple_id::Error::SessionExpired));
+                if let Some(failure) = std::iter::once(loaded).chain(checked).filter_map(Result::err).find(|failure| !known(failure)) && page.round == round {
                     page.error = Some(failure.to_string());
                 }
             });
@@ -275,7 +310,7 @@ impl Workbench {
     }
 
     pub(in crate::workbench) fn edit_account_field(&mut self, field: AccountField, edit: impl FnOnce(&mut InputBox), cx: &mut Context<Self>) {
-        let length = match self.apple_account.state() {
+        let length = match self.shown_account().state() {
             State::NeedsCode(request) => request.length,
             _ => usize::MAX,
         };
@@ -290,7 +325,7 @@ impl Workbench {
 
     /// The fields that show, in their order.
     fn account_fields(&self) -> &'static [AccountField] {
-        match (&self.settings_editor.xcode.accounts.form, self.apple_account.state()) {
+        match (&self.settings_editor.xcode.accounts.form, self.shown_account().state()) {
             _ if self.settings_editor.xcode.shown != Some(XcodePage::Accounts) => &[],
             (Some(Form::SignIn) | None, State::NeedsCode(_)) => &[AccountField::Code],
             (None, _) => &[],
@@ -338,22 +373,35 @@ impl Workbench {
             return;
         }
         match press {
-            Press::Retry => self.load_apple_account(cx),
+            Press::Retry => self.load_apple_accounts(cx),
+            Press::Account(index) => {
+                self.close_account_form();
+                self.settings_editor.xcode.accounts.current = index;
+            }
+            Press::AddAccount => {
+                let Some(free) = self.apple_accounts.free() else { return };
+                let previous = self.account_place();
+                self.open_account_form(Form::SignIn, [(AccountField::AppleId, String::new())], AccountField::AppleId, window, cx);
+                let page = &mut self.settings_editor.xcode.accounts;
+                (page.current, page.previous) = (free, Some(previous));
+            }
             Press::SignIn => {
-                let email = if let State::Expired(account) = self.apple_account.state() { account.email.clone() } else { String::new() };
+                let place = self.account_place();
+                let email = if let State::Expired(account) = self.shown_account().state() { account.email.clone() } else { String::new() };
                 let field = if email.is_empty() { AccountField::AppleId } else { AccountField::Password };
                 self.open_account_form(Form::SignIn, [(AccountField::AppleId, email)], field, window, cx);
+                self.settings_editor.xcode.accounts.current = place;
             }
             Press::Cancel => {
-                let form = page.form.clone();
+                let (form, account) = (page.form.clone(), self.shown_account());
                 self.close_account_form();
                 if form.is_none_or(|form| form == Form::SignIn) {
                     // Also a sign-in of another window, whose code shows here.
-                    self.apple_account.cancel_sign_in();
+                    account.cancel_sign_in();
                 }
                 window.focus(&self.settings_editor.tree_focus.clone(), cx);
             }
-            Press::Submit => match (page.form.clone(), self.apple_account.state()) {
+            Press::Submit => match (page.form.clone(), self.shown_account().state()) {
                 (Some(Form::SignIn) | None, State::NeedsCode(request)) => self.submit_account_code(&request, window, cx),
                 (Some(Form::SignIn), _) => self.submit_sign_in(window, cx),
                 (Some(Form::CreateKey), State::SignedIn(account)) => self.confirm_api_key(&account, window, cx),
@@ -361,13 +409,13 @@ impl Workbench {
                 _ => {}
             },
             Press::ResendCode => {
-                if let State::NeedsCode(request) = self.apple_account.state() && let Some(target) = request.target {
+                if let State::NeedsCode(request) = self.shown_account().state() && let Some(target) = request.target {
                     self.send_account_code(target, window, cx);
                 }
             }
             Press::SendCode(target) => self.send_account_code(target, window, cx),
             Press::Team(id) => {
-                if !matches!(self.apple_account.state(), State::SignedIn(account) if account.teams.iter().any(|team| team.id == id && team.selected)) {
+                if !matches!(self.shown_account().state(), State::SignedIn(account) if account.teams.iter().any(|team| team.id == id && team.selected)) {
                     self.run_account("Switching the team...", window, cx, move |account| account.with_session(|session| session.select_team(id)), |_, _, _, _| {});
                 }
             }
@@ -393,7 +441,7 @@ impl Workbench {
         work: impl FnOnce(&AppleAccount) -> Result<T, Failure> + Send + 'static,
         done: impl FnOnce(&mut Workbench, Result<T, Failure>, &mut Window, &mut Context<Workbench>) + 'static,
     ) {
-        let account = self.apple_account.clone();
+        let account = self.shown_account();
         let page = &mut self.settings_editor.xcode.accounts;
         (page.busy, page.error) = (Some(busy), None);
         let round = page.round;
@@ -433,11 +481,17 @@ impl Workbench {
         if page.input(AccountField::Password).value.is_empty() {
             return self.account_error("Enter your password.", AccountField::Password, window, cx);
         }
+        let accounts = self.apple_accounts.clone();
+        let index = match accounts.place_for(&apple_id, page.current) {
+            Ok(index) => index,
+            Err(message) => return self.account_error(message, AccountField::AppleId, window, cx),
+        };
         // The input's own buffer: no copy stays here.
         let password = Secret::new(page.input(AccountField::Password).take());
-        page.signing_in = Some(self.apple_account.clone());
+        page.current = index;
+        page.signing_in = Some(accounts.places()[index].clone());
         let round = page.round;
-        self.run_account("Signing in...", window, cx, move |account| account.sign_in(&apple_id, password), move |workbench, result, window, cx| workbench.sign_in_moved_on(round, result, AccountField::Password, window, cx));
+        self.run_account("Signing in...", window, cx, move |_| accounts.sign_in(index, &apple_id, password), move |workbench, result, window, cx| workbench.sign_in_moved_on(round, result, AccountField::Password, window, cx));
     }
 
     fn submit_account_code(&mut self, request: &CodeRequest, window: &mut Window, cx: &mut Context<Self>) {
@@ -446,8 +500,8 @@ impl Workbench {
             return self.account_error(&format!("Enter the {} digits of the code.", request.length), AccountField::Code, window, cx);
         }
         let code = Secret::new(page.input(AccountField::Code).take());
-        let round = page.round;
-        self.run_account("Checking the code...", window, cx, move |account| account.submit_code(code.expose()), move |workbench, result, window, cx| workbench.sign_in_moved_on(round, result, AccountField::Code, window, cx));
+        let (round, accounts, index) = (page.round, self.apple_accounts.clone(), self.account_place());
+        self.run_account("Checking the code...", window, cx, move |_| accounts.submit_code(index, code.expose()), move |workbench, result, window, cx| workbench.sign_in_moved_on(round, result, AccountField::Code, window, cx));
     }
 
     /// The next field after an answer: the code, the refused field again, or none.
@@ -455,11 +509,12 @@ impl Workbench {
         if self.settings_editor.xcode.accounts.round != round {
             return;
         }
-        match self.apple_account.state() {
+        match self.shown_account().state() {
             State::NeedsCode(_) => self.focus_account_field(AccountField::Code, window, cx),
             State::SignedIn(_) => {
-                // Nothing is left to cancel.
-                self.settings_editor.xcode.accounts.signing_in = None;
+                // Nothing is left to cancel or to go back to.
+                let page = &mut self.settings_editor.xcode.accounts;
+                (page.signing_in, page.previous) = (None, None);
                 self.close_account_form();
                 self.aria_status("Signed in to your Apple Account");
                 window.focus(&self.settings_editor.tree_focus.clone(), cx);
@@ -482,12 +537,19 @@ impl Workbench {
     }
 
     fn confirm_sign_out(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        let (State::SignedIn(account) | State::Expired(account)) = self.apple_account.state() else { return };
+        let (accounts, index) = (self.apple_accounts.clone(), self.account_place());
+        let (State::SignedIn(account) | State::Expired(account)) = accounts.places()[index].state() else { return };
         let detail = format!("{} forgets the session and stops signing and uploading with this account. Keys and certificates stay on this Mac.", product_name());
-        self.confirm_xcode(&format!("Sign out of {}?", account.email), &detail, "Sign Out", window, cx, |workbench, window, cx| {
+        let email = account.email.clone();
+        self.confirm_xcode(&format!("Sign out of {email}?"), &detail, "Sign Out", window, cx, move |workbench, window, cx| {
+            // Another window can have signed out and somebody else in during the question.
+            if !accounts.known().any(|(known, account, _)| known == index && account.email == email) {
+                return;
+            }
             workbench.close_account_form();
-            workbench.run_account("Signing out...", window, cx, AppleAccount::sign_out, |workbench, _, _, _| {
-                if workbench.apple_account.state() == State::SignedOut {
+            let place = accounts.places()[index].clone();
+            workbench.run_account("Signing out...", window, cx, move |_| accounts.sign_out(index), move |workbench, _, _, _| {
+                if place.state() == State::SignedOut {
                     // The account is gone here, whether or not Apple heard of it.
                     workbench.settings_editor.xcode.accounts.error = None;
                     workbench.aria_status("Signed out of your Apple Account");
@@ -647,7 +709,9 @@ impl Workbench {
                 presses.push(Press::Submit);
             }
         };
-        match (&page.form, self.apple_account.state()) {
+        let add = self.apple_accounts.free().map(|_| Press::AddAccount);
+        let listed = self.listed_accounts();
+        match (&page.form, self.shown_account().state()) {
             (Some(Form::SignIn) | None, State::NeedsCode(request)) => {
                 if !busy {
                     presses.extend(request.phones.iter().flat_map(|phone| [Delivery::Text, Delivery::Call].map(|delivery| Press::SendCode(CodeTarget::Phone { id: phone.id, delivery }))));
@@ -658,9 +722,13 @@ impl Workbench {
             (Some(Form::SignIn), _) => submit(&mut presses),
             (_, State::Unread) => presses.extend(page.error.is_some().then_some(Press::Retry)),
             (_, State::SignedOut) if !busy => presses.push(Press::SignIn),
-            (_, State::Expired(_)) if !busy => presses.extend([Press::SignOut, Press::SignIn]),
+            (_, State::Expired(_)) if !busy => {
+                presses.extend(add);
+                presses.extend([Press::SignOut, Press::SignIn]);
+            }
             (form, State::SignedIn(account)) => {
                 if !busy {
+                    presses.extend(add);
                     presses.push(Press::SignOut);
                     teams.extend(account.teams.iter().map(|team| Press::Team(team.id)));
                 }
@@ -680,15 +748,21 @@ impl Workbench {
             key.push(Press::AddKey);
             key.extend((!self.api_key().is_empty()).then_some(Press::RemoveKey));
         }
-        let teams_card = matches!(self.apple_account.state(), State::SignedIn(_));
+        let teams_card = matches!(self.shown_account().state(), State::SignedIn(_));
         let place = |card: usize, presses: Vec<Press>| presses.into_iter().map(move |press| (card, Control::Account(press)));
-        place(0, presses).chain(place(1, teams)).chain(place(1 + usize::from(teams_card), key)).collect()
+        let first = usize::from(!listed.is_empty());
+        let list = listed.into_iter().filter(|_| !busy).map(|(index, ..)| Press::Account(index)).collect();
+        place(0, list).chain(place(first, presses)).chain(place(first + 1, teams)).chain(place(first + 1 + usize::from(teams_card), key)).collect()
     }
 
     pub(super) fn account_cards(&self, framed: Option<&Control>, window: &Window, cx: &mut Context<Self>) -> Vec<AnyElement> {
         let page = &self.settings_editor.xcode.accounts;
         let mut cards = Vec::new();
-        match (&page.form, self.apple_account.state()) {
+        let listed = self.listed_accounts();
+        if !listed.is_empty() {
+            cards.push(self.accounts_card(&listed, framed, cx));
+        }
+        match (&page.form, self.shown_account().state()) {
             (Some(Form::SignIn) | None, State::NeedsCode(request)) => cards.push(self.code_card(&request, framed, window, cx)),
             (Some(Form::SignIn), _) => cards.push(self.sign_in_card(framed, window, cx)),
             (_, State::Unread) => cards.push(self.unread_card(framed, cx)),
@@ -698,6 +772,42 @@ impl Workbench {
         }
         cards.push(self.api_key_card(framed, window, cx));
         cards
+    }
+
+    /// The accounts of the list, which shows when there is something to choose. A sign-in form stands alone.
+    fn listed_accounts(&self) -> Vec<(usize, std::sync::Arc<Account>, bool)> {
+        if self.settings_editor.xcode.accounts.form == Some(Form::SignIn) || matches!(self.shown_account().state(), State::NeedsCode(_)) {
+            return Vec::new();
+        }
+        let known: Vec<_> = self.apple_accounts.known().collect();
+        if known.len() > 1 { known } else { Vec::new() }
+    }
+
+    fn accounts_card(&self, accounts: &[(usize, std::sync::Arc<Account>, bool)], framed: Option<&Control>, cx: &mut Context<Self>) -> AnyElement {
+        let (dimmed, hover, warning) = (self.color("descriptionForeground"), self.color("list.hoverBackground"), self.color("editorWarning.foreground"));
+        let shown = self.account_place();
+        let rows: Vec<_> = accounts
+            .iter()
+            .map(|(index, account, expired)| {
+                let selected = *index == shown;
+                let mark = div().w(px(18.)).flex_none().when(selected, |mark| mark.child(self.icon("check", 16., 14., self.foreground_or("icon.foreground"))));
+                let name = if account.name.is_empty() { account.email.clone() } else { account.name.clone() };
+                let row = div()
+                    .px(px(6.))
+                    .py(px(4.))
+                    .flex()
+                    .items_center()
+                    .gap(px(6.))
+                    .border_color(transparent())
+                    .child(mark)
+                    .child(div().flex_1().min_w_0().truncate().child(name.clone()))
+                    .when(*expired, |row| row.child(self.icon("warning", 16., 14., warning).flex_none()))
+                    .child(div().flex_none().max_w(px(280.)).truncate().text_color(dimmed).child(account.email.clone()));
+                let label = format!("{name}, {}{}", account.email, if *expired { ", session expired" } else { "" });
+                self.xcode_control(Control::Account(Press::Account(*index)), label, row, framed, cx).aria_selected(selected).hover(move |row| row.bg(hover))
+            })
+            .collect();
+        self.xcode_card("account-card-list").child(div().font_weight(FontWeight::SEMIBOLD).child("Apple Accounts")).children(rows).into_any_element()
     }
 
     /// Logo, title and grey line, as each card of the account starts.
@@ -771,7 +881,7 @@ impl Workbench {
     }
 
     fn invitation(&self, framed: Option<&Control>, cx: &mut Context<Self>) -> AnyElement {
-        let elsewhere = self.apple_account.state() == State::SigningIn;
+        let elsewhere = self.shown_account().state() == State::SigningIn;
         let own = self.settings_editor.xcode.accounts.form.is_none();
         let card = self.xcode_card("account-card-signed-out").child(self.account_head("Sign in to your Apple Account".into(), "Sign apps, run them on your devices, and upload builds to App Store Connect.".into()));
         let button = match elsewhere || self.settings_editor.xcode.accounts.busy.is_some() {
@@ -850,10 +960,11 @@ impl Workbench {
             let text = "Session expired. Sign in again to sign and upload with this account.";
             div().debug_selector(|| "account-expired".into()).flex().gap(px(6.)).child(self.icon("warning", 16., 14., warning).flex_none()).child(div().min_w_0().child(text))
         });
-        let unkept = self.apple_account.keychain_error().map(|error| self.account_note(format!("The Keychain did not take the session, so it ends with {}: {error}", product_name())));
+        let unkept = self.shown_account().keychain_error().map(|error| self.account_note(format!("The Keychain did not take the session, so it ends with {}: {error}", product_name())));
         let buttons = page.busy.is_none().then(|| {
             let out = self.account_press(Press::SignOut, "Sign Out", format!("Sign Out of {}", account.email), framed, cx);
-            div().flex().justify_end().gap(px(8.)).child(out).children(expired.then(|| self.xcode_primary_button(Control::Account(Press::SignIn), "Sign In Again...", framed, cx)))
+            let add = self.apple_accounts.free().map(|_| self.account_press(Press::AddAccount, "Add Account...", "Add Another Apple Account".into(), framed, cx));
+            div().flex().justify_end().gap(px(8.)).children(add).child(out).children(expired.then(|| self.xcode_primary_button(Control::Account(Press::SignIn), "Sign In Again...", framed, cx)))
         });
         // A form shows its own error and what runs.
         let own = page.form.is_none();

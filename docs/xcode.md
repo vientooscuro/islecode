@@ -77,6 +77,8 @@ The sign-in is the web protocol of Apple's own sign-in page. It is private: Appl
 4. If Apple asks for a second factor, `apple_id/src/second_factor.rs::SecondFactor` takes a code from a trusted device, a text message or a call, then asks Apple to trust this browser. An account that has only security keys, or the old two-step verification, is refused with a sentence that names the API key.
 5. `apple_id/src/session.rs::Session` reads the name, the email and the teams from App Store Connect. The state becomes `SignedIn` and the session goes to the Keychain.
 
+Several accounts can be signed in. `app/src/apple_account/accounts.rs::AppleAccounts` holds ten places, each an `AppleAccount` with a session and a Keychain item of its own, and the page shows the cards of the selected one. The first item has the name that 1.151.0.7 gave its only one. A sign-in takes the first free place, and an expired account signs in again where it was. Only Apple's answer tells that an Apple ID is here twice, because it can be typed as an alias: `AppleAccounts::settle` then keeps the new session.
+
 Later calls go through `app/src/apple_account.rs::AppleAccount::with_session` or `run`, one at a time. Each saves the session again, because Apple renews its cookies. A refused session becomes `Expired`, and no later call asks Apple until the next sign-in. `state` never waits, so a render may call it.
 
 An account without a team of the Apple Developer Program, such as a free personal team, has no App Store Connect session, so it cannot sign in here. Xcode still signs for it.
@@ -86,15 +88,15 @@ An account without a team of the Apple Developer Program, such as a free persona
 | What | Where |
 |---|---|
 | Password, derived key, SRP secret | Memory only, wiped after use. |
-| Session: cookies, name, email, teams | The login Keychain, an item of its own that no extension can name. No other place has the name or the email. |
-| App-specific password for `altool` | The login Keychain, one for each Apple ID under a service of its own. Sign Out deletes them. |
+| Session: cookies, name, email, teams | The login Keychain, one item for each account that no extension can name. No other place has the name or the email. |
+| App-specific password for `altool` | The login Keychain, one for each Apple ID under a service of its own. Sign Out deletes the one of the account, and the last Sign Out all of them. |
 | A signing key | The login Keychain. Nobody can export it. |
 | A created API key | `~/.appstoreconnect/private_keys/AuthKey_<id>.p8`, folder 0700, file 0600. A taken name gets a number, never an overwrite. |
 | Path, key ID and issuer ID of the key in use | The user settings `rscode.xcode.distribution.apiKeyPath`, `apiKeyId` and `apiKeyIssuerId`. |
 
 **Invariant:** the password never leaves the process, and no secret is in an argument, a log, an error or a `Debug` text. `apple_id/src/secret.rs::Secret` and the hand-written `Debug` of requests, sessions and states keep that. curl gets the whole request, cookies included, on stdin, because other users of the machine can read a command line.
 
-Sign Out deletes the app-specific passwords, forgets the session here and then ends it at Apple. When the Keychain keeps a password, the account stays signed in and the page says why. API keys, signing keys, certificates and profiles stay.
+Sign Out deletes the app-specific password of the account, forgets the session here and then ends it at Apple. When the Keychain keeps a password, the account stays signed in and the page says why. API keys, signing keys, certificates and profiles stay.
 
 ## Host rules
 
@@ -116,9 +118,9 @@ Sign Out deletes the app-specific passwords, forgets the session here and then e
 
 ## Signing, export and upload with the account
 
-A build for a device or an export takes the first of these: a complete API key, the signed-in Apple Account, Xcode's own account. An incomplete key stops with the names of the missing settings. The output channel names the one in use. Without a key and an account the arguments are the same as before, and a project on manual signing stays as it is.
+A build for a device or an export takes the first of these: a complete API key, a signed-in Apple Account, Xcode's own account. Of several accounts the one in the team of the project signs, an Admin before the others (`app/src/apple_account/accounts.rs::Members::choose`). An account that did not answer counts only when no other one fits: it may be the right one, so the user is told. An incomplete key stops with the names of the missing settings. The output channel names the one in use. Without a key and an account the arguments are the same as before, and a project on manual signing stays as it is.
 
-A build for a simulator and a clean use none of them, so they neither ask nor read the Keychain. A build or an archive for the Mac or Catalyst takes the key or Xcode's account. So does a build whose targets have several teams, whose team is not the account's, or that embeds an app or an extension of another project: the output channel says which. `port/extensions/xcode/signing-source.js::platformOf` decides by the destination of the picker, because the arguments do not tell a simulator from a device.
+A build for a simulator and a clean use none of them, so they neither ask nor read the Keychain. A build or an archive for the Mac or Catalyst takes the key or Xcode's account. So does a build whose targets have several teams, whose team is no account's, or that embeds an app or an extension of another project: the output channel says which. `port/extensions/xcode/signing-source.js::platformOf` decides by the destination of the picker, because the arguments do not tell a simulator from a device.
 
 ### A build for a device
 
@@ -148,6 +150,10 @@ After a failure one more question offers Xcode's account for this build.
 
 **Invariant:** the commit is repeated only when it never left, and only after Try Again. When its answer is lost, App Store Connect is asked and nothing is sent twice.
 
+### The team of a target
+
+The Team field of Target Settings is a list: the teams of the accounts by name, the ones only the project names, Other Team ID and Add Account (`port/extensions/xcode/webview/target-settings.js`). It writes the ID to `DEVELOPMENT_TEAM`, as the text field before it did. The teams come after the page, and again when the page gets the focus back.
+
 ### Who may call these commands
 
 The app cannot tell which extension calls a command (`port/notes.md`), so any may:
@@ -155,13 +161,15 @@ The app cannot tell which extension calls a command (`port/notes.md`), so any ma
 | Command | Answers |
 |---|---|
 | `_rscode.xcode.signingSource` | `account` or `none` |
+| `_rscode.xcode.teams` | IDs and names of the active developer teams, the number of accounts, and whether all answered. Never an Apple ID. The answer is kept for five minutes, or until the accounts change. |
+| `_rscode.xcode.openAccounts` | Nothing. It opens the Apple Accounts page. |
 | Any of the next two after an error | That it failed. The app shows why, as the reason can name teams and what Apple said. |
 | `_rscode.xcode.prepareSigning` | Team, certificate hash and profile UUIDs, after the questions |
 | `_rscode.xcode.distribute` | That it is done, with the folder of a kept export |
 | `_rscode.xcode.distributionProgress` | Bytes and the output of the export, without the private path |
 | `_rscode.xcode.cancelDistribution` | Nothing |
 
-**Invariant:** a request needs a trusted workspace, one runs at a time, and a No ends it. A question says only what the app read or checked itself, with foreign names in quotes, and Return answers Cancel. No tool's output gets into a question. After a No further requests rest for one to eight seconds. What was read before a question is not read again after it. All calls of one request use the Apple ID of the first.
+**Invariant:** a request needs a trusted workspace, one runs at a time, and a No ends it. A question says only what the app read or checked itself, with foreign names in quotes, and Return answers Cancel. No tool's output gets into a question. After a No further requests rest for one to eight seconds. What was read before a question is not read again after it. All calls of one request use the account that was chosen for its team, with the same Apple ID.
 
 ## Check a change
 

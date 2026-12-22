@@ -5,7 +5,7 @@
 //! the questions say only what the app read or checked itself, with foreign names in quotes, and Return answers Cancel.
 //! No session, password or key goes back: only a certificate's hash, profile UUIDs and paths that the app chose.
 
-use std::sync::{Arc, Mutex};
+use std::sync::Mutex;
 use std::time::Instant;
 
 use apple_id::{Error, Session};
@@ -15,7 +15,8 @@ use gpui::{AsyncWindowContext, Context, WeakEntity, Window};
 use serde_json::{Value, json};
 
 use super::Workbench;
-use crate::apple_account::{AppleAccount, Failure, State};
+use crate::apple_account::accounts::{AppleAccounts, Member};
+use crate::apple_account::{AppleAccount, Failure};
 use crate::commands::Outcome;
 use crate::product::name_long;
 use crate::xcode_settings::Developer;
@@ -26,12 +27,19 @@ mod distribution;
 #[cfg(test)]
 mod tests;
 
-/// Answers `account` while an Apple Account is signed in, else `none`. Nothing is asked or changed.
+/// Answers `account` while any Apple Account is signed in, else `none`. Nothing is asked or changed.
 const SOURCE: &str = "_rscode.xcode.signingSource";
 /// Signs the targets of one build: see [`Request::of_build`]. Answers [`Signing::json`], `{ source: "xcode" }` when the
 /// user goes on with Xcode's account, the same with `reason: "team"` when the account is not in the project's team,
 /// `{ canceled: true }`, or `{ failed: true }`. The app itself shows why: the reason can name teams and what Apple said.
 const PREPARE: &str = "_rscode.xcode.prepareSigning";
+
+/// Answers `{ teams: [{ id, name }], accounts, complete }`: the active developer teams of the signed-in accounts for the Team
+/// list of a target, how many accounts there are, and whether each of them answered. No Apple ID is in it. An untrusted
+/// workspace learns nothing.
+const TEAMS: &str = "_rscode.xcode.teams";
+/// Shows the page where accounts are added.
+const ACCOUNTS: &str = "_rscode.xcode.openAccounts";
 
 /// Why a request ended without a signature.
 #[derive(Debug, PartialEq)]
@@ -39,7 +47,7 @@ pub(super) enum Stop {
     /// The user said no. Nothing is asked again.
     Canceled,
     Failed(String),
-    /// The account is not in the team of the project, which is no error: Xcode's account signs, and nothing is asked.
+    /// No account is in the team of the project, which is no error: Xcode's account signs, and nothing is asked.
     OtherTeam,
 }
 
@@ -55,15 +63,15 @@ impl From<Failure> for Stop {
     }
 }
 
-/// One running request: its window, the account and what it signs with.
+/// One running request: its window, the accounts and what it signs with.
 pub(super) struct Job {
     pub(super) workbench: WeakEntity<Workbench>,
     pub(super) kit: Kit,
-    pub(super) account: AppleAccount,
+    accounts: AppleAccounts,
+    /// The account in the team, with its Apple ID. The questions are about this one, so no later call may use another.
+    chosen: Mutex<Option<(AppleAccount, String)>>,
     /// The Xcode whose tools run.
     pub(super) developer: Developer,
-    /// The Apple ID of the first call. The questions are about this account, so no later call may use another.
-    owner: Arc<Mutex<Option<String>>>,
     _busy: Busy,
 }
 
@@ -71,16 +79,39 @@ impl Workbench {
     pub(super) fn register_xcode_signing(&mut self, cx: &mut Context<Self>) {
         self.register_xcode_distribution(cx);
         self.commands.register(SOURCE, |workbench, _, _, cx| {
-            let account = workbench.apple_account.clone();
+            let accounts = workbench.apple_accounts.clone();
             let (reply, receiver) = oneshot::channel();
             cx.background_executor()
                 .spawn(async move {
                     // A Keychain that does not answer leaves the build to Xcode's account.
-                    let signed_in = matches!(account.load(), Ok(State::SignedIn(_) | State::Expired(_)));
+                    let _ = accounts.load();
+                    let signed_in = accounts.known().next().is_some();
                     let _ = reply.send(Ok(json!(if signed_in { "account" } else { "none" })));
                 })
                 .detach();
             Outcome::Pending(receiver)
+        });
+        self.commands.register(TEAMS, |workbench, _, _, cx| {
+            if !workbench.workspace_trust.is_trusted() {
+                return Outcome::Ready(Ok(json!({ "teams": [], "accounts": 0, "complete": true })));
+            }
+            let accounts = workbench.apple_accounts.clone();
+            let (reply, receiver) = oneshot::channel();
+            cx.background_executor()
+                .spawn(async move {
+                    let (teams, complete) = match accounts.teams() {
+                        Ok(teams) => teams,
+                        Err(failure) => (Vec::new(), failure == Failure::SignedOut),
+                    };
+                    let teams: Vec<Value> = teams.iter().map(|team| json!({ "id": team.id, "name": team.name })).collect();
+                    let _ = reply.send(Ok(json!({ "teams": teams, "accounts": accounts.known().count(), "complete": complete })));
+                })
+                .detach();
+            Outcome::Pending(receiver)
+        });
+        self.commands.register(ACCOUNTS, |workbench, _, window, cx| {
+            workbench.open_apple_accounts(window, cx);
+            Outcome::done()
         });
         self.commands.register(PREPARE, |workbench, args, window, cx| {
             let (argument, folders) = (args.into_iter().next().unwrap_or(Value::Null), workbench.workspace_folders());
@@ -114,7 +145,7 @@ impl Workbench {
         self.xcode_signing.progress.reset();
         // Never the inherited variable: the tools get the identity and the password of the user.
         let developer = self.xcode_developer_dir.clone().map_or(Developer::Selected, Developer::Folder);
-        let job = Job { workbench: cx.entity().downgrade(), kit: self.xcode_signing.clone(), account: self.apple_account.clone(), developer, owner: Arc::default(), _busy: busy };
+        let job = Job { workbench: cx.entity().downgrade(), kit: self.xcode_signing.clone(), accounts: self.apple_accounts.clone(), developer, chosen: Mutex::default(), _busy: busy };
         let (reply, receiver) = oneshot::channel();
         cx.spawn_in(window, async move |workbench, cx| {
             let answer = run(&job, cx).await;
@@ -156,15 +187,47 @@ impl Job {
 
     /// A call to Apple.
     pub(super) async fn apple<T: Send + 'static>(&self, cx: &AsyncWindowContext, call: impl FnOnce(&mut Session) -> apple_id::Result<T> + Send + 'static) -> Result<T, Failure> {
-        let owner = self.owner.clone();
-        let checked = move |session: &mut Session| {
-            let email = session.account().email.clone();
-            if *owner.lock().unwrap().get_or_insert_with(|| email.clone()) != email {
-                return Err(Error::OtherAccount);
-            }
-            call(session)
-        };
-        self.account.run(cx.background_executor(), checked).await
+        let (account, owner) = self.chosen.lock().unwrap().clone().ok_or(Failure::SignedOut)?;
+        let checked = move |session: &mut Session| if session.account().email == owner { call(session) } else { Err(Error::OtherAccount) };
+        account.run(cx.background_executor(), checked).await
+    }
+
+    /// The account of this request. A call before [`Self::choose`] finds none.
+    pub(super) fn account(&self) -> Result<AppleAccount, Stop> {
+        Ok(self.chosen.lock().unwrap().as_ref().map(|(account, _)| account.clone()).ok_or(Failure::SignedOut)?)
+    }
+
+    /// Finds the account that signs for the team `wanted`, or for the only one there is.
+    async fn choose(&self, cx: &AsyncWindowContext, wanted: Option<String>) -> Result<PortalTeam, Stop> {
+        let accounts = self.accounts.clone();
+        let chosen = cx.background_executor().spawn(async move { accounts.members().map_err(|failure| failure.to_string())?.choose(wanted.as_deref()) }).await?;
+        let Member { account, apple_id, team } = chosen.ok_or(Stop::OtherTeam)?;
+        *self.chosen.lock().unwrap() = Some((account, apple_id));
+        Ok(team)
+    }
+
+    /// The account that talks to App Store Connect about a build of `team`. A single one needs no question to Apple's
+    /// portal, where not every member of App Store Connect has access.
+    pub(super) async fn choose_for_upload(&self, cx: &AsyncWindowContext, team: &str) -> Result<(), Stop> {
+        if self.chosen.lock().unwrap().is_some() {
+            return Ok(());
+        }
+        let accounts = self.accounts.clone();
+        let only = cx.background_executor().spawn(async move {
+            accounts.load().map_err(|failure| failure.to_string())?;
+            let mut known = accounts.known();
+            let only = known.next().filter(|_| known.next().is_none());
+            Ok::<_, String>(only.map(|(index, account, _)| (accounts.places()[index].clone(), account.email.clone())))
+        });
+        if let Some(only) = only.await? {
+            *self.chosen.lock().unwrap() = Some(only);
+            return Ok(());
+        }
+        match self.choose(cx, Some(team.to_owned())).await {
+            Ok(_) => Ok(()),
+            Err(Stop::OtherTeam) => Err(Stop::Failed(format!("No signed-in Apple Account is in the team {} of this build. Add one in Settings > Build, Execution, Debugging > Xcode > Apple Accounts.", quoted(team)))),
+            Err(stop) => Err(stop),
+        }
     }
 
     /// Signs with what is installed, or makes what is missing, one question for each object.
@@ -183,8 +246,7 @@ impl Job {
             (Some(signing), _) => return Ok(signing),
             (None, identities) => identities,
         };
-        let wanted = request.team.clone();
-        let team = self.apple(cx, move |session| signing::find_team(session, wanted.as_deref())).await??.ok_or(Stop::OtherTeam)?;
+        let team = self.choose(cx, request.team.clone()).await?;
         if request.app_clip {
             return Err(Stop::Failed("App Clips cannot be signed with the Apple Account from here: the app ID of a clip belongs to the one of its app.".into()));
         }
