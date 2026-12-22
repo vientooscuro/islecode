@@ -102,7 +102,7 @@ const usesAccount = async auth => auth.source === 'Xcode account' && allowsProvi
 /**
  * The app exports, validates or uploads the archive itself, in a private copy, and asks what has to be asked: this only
  * shows how far it is. Answers { done, path }, { source: 'xcode' } when the user goes on with Xcode's account, and
- * undefined after a Cancel or an error, which is told here.
+ * undefined after a Cancel or a failure.
  */
 async function distributeWithAccount(env, summary, action, title, method) {
 	const app = (id, argument) => vscode.commands.executeCommand(`_rscode.xcode.${id}`, argument);
@@ -125,10 +125,8 @@ async function distributeWithAccount(env, summary, action, title, method) {
 		const timer = setInterval(() => show().catch(() => {}), 1000);
 		try {
 			const answer = await app('distribute', { archive: summary.path, action, method });
-			return answer?.canceled ? undefined : answer;
-		} catch (error) {
-			vscode.window.showErrorMessage(error.message);
-			return undefined;
+			// The app has shown why it failed.
+			return answer?.canceled || answer?.failed ? undefined : answer;
 		} finally {
 			clearInterval(timer);
 			await show().catch(() => {});
@@ -187,14 +185,16 @@ async function archiveCommand(env) {
 	});
 	const destination = archive.genericDestination(chosen.destination).replace('generic/platform=', '').replace(',variant=', ' · ');
 	const report = { action: 'archive', container: env.container, scheme: chosen.scheme, configuration, destination };
-	let args;
+	let signed;
 	try {
-		args = await ui.withProgress(env, `Preparing to archive ${chosen.scheme}`, signal => require('./signing-source').signBuild(env, plain, { signal }));
+		// An archive is for the platform, also when a simulator is chosen.
+		const { type } = chosen.destination;
+		signed = await ui.withProgress(env, `Preparing to archive ${chosen.scheme}`, signal => require('./signing-source').signBuild(env, plain, { destination: { type: type.replace(/Simulator$/, 'Device') }, signal }));
 	} catch (error) {
 		if (error.name !== 'AbortError') vscode.window.showErrorMessage(error.message);
 		return;
 	}
-	const result = await stream(env, `Archiving ${chosen.scheme}`, args, { report });
+	const result = await stream(env, `Archiving ${chosen.scheme}`, signed.args, { report, ...(Object.keys(signed.env).length > 0 && { env: { ...process.env, ...signed.env } }) });
 	if (result.aborted) {
 		return;
 	}

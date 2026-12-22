@@ -156,9 +156,9 @@ test('a run gets the arguments its trace prepares, and a refusal starts nothing'
 	const activate = async () => ({
 		beginSweetPadBuild: () => ({
 			finish() {},
-			buildArguments(args: string[]) {
+			buildArguments(args: string[], environment: any) {
 				if (refuse) throw new Error('The key is incomplete');
-				return [...args, '-key'];
+				return { args: [...args, '-key'], env: { XCODE_XCCONFIG_FILE: environment.SOURCE } };
 			},
 		}),
 	});
@@ -167,9 +167,9 @@ test('a run gets the arguments its trace prepares, and a refusal starts nothing'
 	manager.emit('buildSessionStarted', { command: 'launch', scheme: 'App' });
 	const started: any[] = [];
 	const spec = { command: 'xcodebuild', args: ['-scheme', 'App', 'build'] };
-	const run = () => execute(manager, { execute: (command: any) => started.push(command.args) }, spec);
+	const run = () => execute(manager, { buildExecuteEnv: async () => ({ SOURCE: '/login.xcconfig' }), execute: (command: any) => started.push([command.args, command.env]) }, spec);
 	await run();
-	expect([started, spec.args]).toEqual([[['-scheme', 'App', 'build', '-key']], ['-scheme', 'App', 'build']]);
+	expect([started, spec.args]).toEqual([[[['-scheme', 'App', 'build', '-key'], { XCODE_XCCONFIG_FILE: '/login.xcconfig' }]], ['-scheme', 'App', 'build']]);
 	refuse = true;
 	await expect(run()).rejects.toThrow('incomplete');
 	expect(started).toHaveLength(1);

@@ -77,10 +77,10 @@ async function perform(env, action) {
 		if (action === 'build' && !extra.includes('-showBuildTimingSummary')) extra.push('-showBuildTimingSummary');
 		const log = line => env.output.appendLine(line);
 		log(`${title} ${scheme} (${configuration}) · ${destinationLabel(destination)}`);
-		const args = await require('./signing-source').signBuild(env, [...selectionArgs(target, extra), ...extra, ...flags, action], { device: deviceOf(destination), signal });
+		const signed = await require('./signing-source').signBuild(env, [...selectionArgs(target, extra), ...extra, ...flags, action], { destination, device: deviceOf(destination), signal, environment });
 		if (signal.aborted || !current()) return;
-		const result = await ui.waitForBuilds(env, options => ui.runBuild(env, args, options, current), {
-			cwd: root, signal, env: environment, onStdout: log, onStderr: log, report: report(action, target),
+		const result = await ui.waitForBuilds(env, options => ui.runBuild(env, signed.args, options, current), {
+			cwd: root, signal, env: Object.keys(signed.env).length > 0 ? { ...(environment ?? process.env), ...signed.env } : environment, onStdout: log, onStderr: log, report: report(action, target),
 		});
 		if (result.aborted || signal.aborted || !current()) return;
 		if (result.code !== 0) throw new Error(`${title} failed. See Build Reports or the Xcode output.`);

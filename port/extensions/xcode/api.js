@@ -29,7 +29,7 @@ exports.create = env => ({
 		const container = env.container;
 		const session = env.reports.start({ action, scheme, configuration, destination: label, container, cancel });
 		if (!session) return session;
-		const buildArguments = args => require('./signing-source').signBuild(env, args, { device: require('./build').deviceOf(destination) });
+		const buildArguments = (args, environment) => require('./signing-source').signBuild(env, args, { destination, device: require('./build').deviceOf(destination), environment });
 		if (!session.progress) return { ...session, buildArguments };
 		return {
 			...session,

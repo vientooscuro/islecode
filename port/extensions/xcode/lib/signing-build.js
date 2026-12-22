@@ -17,7 +17,7 @@ const macro = bundleId => bundleId.replace(/^[^A-Za-z_]|[^A-Za-z0-9_]/g, '_');
 function signedTargets(text) {
 	const found = new Map();
 	for (const { target, buildSettings: settings } of JSON.parse(text)) {
-		if (!PROFILED.test(settings?.PRODUCT_TYPE ?? '') || settings.CODE_SIGNING_ALLOWED === 'NO' || !settings.PRODUCT_BUNDLE_IDENTIFIER) continue;
+		if (!PROFILED.test(settings?.PRODUCT_TYPE ?? '') || settings.CODE_SIGNING_ALLOWED === 'NO' || /simulator$|^macosx$/.test(settings.PLATFORM_NAME ?? '') || !settings.PRODUCT_BUNDLE_IDENTIFIER) continue;
 		found.set(`${settings.PROJECT_FILE_PATH}\0${target}`, {
 			target,
 			project: settings.PROJECT_FILE_PATH,
@@ -28,6 +28,7 @@ function signedTargets(text) {
 			platform: settings.PLATFORM_NAME,
 			team: settings.DEVELOPMENT_TEAM ?? '',
 			manual: settings.CODE_SIGN_STYLE === 'Manual',
+			appClip: settings.PRODUCT_TYPE.endsWith('.on-demand-install-capable'),
 			entitlements: settings.CODE_SIGN_ENTITLEMENTS ? path.resolve(settings.SRCROOT ?? '/', settings.CODE_SIGN_ENTITLEMENTS) : undefined,
 		});
 	}
@@ -51,23 +52,55 @@ function withDependencies(project, names) {
 	return queue.map(target => target.name);
 }
 
-// The options of xcodebuild with a value, after which a word like `build` is no action.
-const VALUED = new Set(['-project', '-workspace', '-scheme', '-target', '-configuration', '-destination', '-sdk', '-arch', '-derivedDataPath', '-xcconfig', '-toolchain', '-jobs',
-	'-destination-timeout', '-resultBundlePath', '-resultBundleVersion', '-archivePath', '-clonedSourcePackagesDirPath', '-packageCachePath', '-testPlan', '-only-testing', '-skip-testing',
-	'-authenticationKeyPath', '-authenticationKeyID', '-authenticationKeyIssuerID', '-maximum-concurrent-test-simulator-destinations', '-parallel-testing-enabled', '-enableCodeCoverage']);
-const DROPPED = new Set(['-resultBundlePath', '-archivePath', '-allowProvisioningUpdates', '-showBuildTimingSummary', '-quiet', '-verbose', '-hideShellScriptEnvironment']);
-
-/** The same build, asked to print its settings instead. */
-function settingsArgs(args) {
-	const kept = [];
-	for (let index = 0; index < args.length; index++) {
-		const option = args[index];
-		const words = VALUED.has(option) ? [option, args[++index]] : [option];
-		// Any other bare word is an action; NAME=value is a setting.
-		if (!DROPPED.has(option) && (option.startsWith('-') || option.includes('='))) kept.push(...words);
+/** The apps and extensions that `names` embed and no target of the project makes: another project signs them. */
+function foreignProducts(project, names) {
+	const { objects } = project;
+	const own = new Set(project.targets.map(target => objects[target.id]?.productReference));
+	const found = new Set();
+	for (const target of project.targets.filter(target => names.includes(target.name))) {
+		for (const phase of (objects[target.id]?.buildPhases ?? []).map(id => objects[id]).filter(phase => phase?.isa === 'PBXCopyFilesBuildPhase')) {
+			for (const reference of (phase.files ?? []).map(id => objects[id]?.fileRef)) {
+				const product = objects[reference]?.path ?? objects[reference]?.name ?? '';
+				if (!own.has(reference) && /\.(?:app|appex)$/.test(product)) found.add(path.basename(product));
+			}
+		}
 	}
-	return [...kept, '-showBuildSettings', '-json'];
+	return [...found];
 }
+
+// The options of `xcodebuild -help` with a value, after which a word like `build` is no action. -only-testing and
+// -skip-testing take theirs after a colon.
+const VALUED = new Set(['-project', '-workspace', '-scheme', '-target', '-configuration', '-destination', '-destination-timeout', '-sdk', '-arch', '-toolchain', '-jobs', '-xcconfig',
+	'-derivedDataPath', '-archivePath', '-resultBundlePath', '-resultStreamPath', '-resultBundleVersion', '-clonedSourcePackagesDirPath', '-packageCachePath', '-packageAuthorizationProvider',
+	'-packageDependencySCMToRegistryTransformation', '-packageFingerprintPolicy', '-packageSigningEntityPolicy', '-defaultPackageRegistryURL', '-scmProvider',
+	'-authenticationKeyPath', '-authenticationKeyID', '-authenticationKeyIssuerID',
+	'-enableAddressSanitizer', '-enableThreadSanitizer', '-enableUndefinedBehaviorSanitizer', '-enableCodeCoverage', '-enablePerformanceTestsDiagnostics', '-enableCodesizeProfile', '-codesizeProfileOutputDir',
+	'-testPlan', '-testProductsPath', '-xctestrun', '-testLanguage', '-testRegion', '-test-iterations', '-test-timeouts-enabled', '-test-repetition-relaunch-enabled', '-only-test-configuration', '-skip-test-configuration',
+	'-default-test-execution-time-allowance', '-maximum-test-execution-time-allowance', '-parallel-testing-enabled', '-parallel-testing-worker-count', '-maximum-parallel-testing-workers',
+	'-maximum-concurrent-test-device-destinations', '-maximum-concurrent-test-simulator-destinations', '-collect-test-diagnostics', '-test-enumeration-format', '-test-enumeration-output-path', '-test-enumeration-style']);
+const DROPPED = new Set(['-resultBundlePath', '-resultStreamPath', '-archivePath', '-allowProvisioningUpdates', '-showBuildTimingSummary', '-quiet', '-verbose', '-hideShellScriptEnvironment', '-enumerate-tests']);
+
+/** The words of an xcodebuild call, each option with its value. */
+function words(args) {
+	const found = [];
+	for (let index = 0; index < args.length; index++) {
+		found.push(VALUED.has(args[index]) && index + 1 < args.length ? [args[index], args[++index]] : [args[index]]);
+	}
+	return found;
+}
+
+const isAction = ([word, value]) => value === undefined && !word.startsWith('-') && !word.includes('=');
+
+/** The actions of the call, as `build` and `archive`. */
+const actionsOf = args => words(args).filter(isAction).map(([word]) => word);
+
+/** The same build, asked to print its settings instead. The action stays: `archive` builds another configuration. */
+const settingsArgs = args => [...words(args).filter(([option]) => !DROPPED.has(option)).flat(), '-showBuildSettings', '-json'];
+
+const SHARED = new Set(['-xcconfig', '-toolchain', '-clonedSourcePackagesDirPath', '-packageCachePath']);
+
+/** What a second call over targets of the same build has to repeat: NAME=value and where the packages are. */
+const sharedArgs = args => words(args).filter(([word, value]) => SHARED.has(word) || value === undefined && !word.startsWith('-') && word.includes('=')).flat();
 
 /** xcodebuild takes one -xcconfig: the user's own is taken out, to be included in ours. */
 function takeXcconfig(args) {
@@ -103,4 +136,4 @@ function xcconfig({ team, certificate, targets, includes = [] }) {
 	].join('\n');
 }
 
-module.exports = { signedTargets, withDependencies, settingsArgs, takeXcconfig, xcconfig };
+module.exports = { VALUED, signedTargets, withDependencies, foreignProducts, actionsOf, settingsArgs, sharedArgs, takeXcconfig, xcconfig };

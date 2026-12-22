@@ -8,7 +8,7 @@ beforeAll(async () => {
 	await Promise.race([new Promise(resolve => child.on('close', resolve)), Bun.sleep(500)]);
 });
 
-const { signedTargets, withDependencies, settingsArgs, takeXcconfig, xcconfig } = require('../lib/signing-build');
+const { VALUED, actionsOf, sharedArgs, signedTargets, withDependencies, settingsArgs, takeXcconfig, xcconfig } = require('../lib/signing-build');
 const { load } = require('../lib/pbxproj');
 const { addTarget } = require('../lib/target-new');
 const exec = require('../lib/exec');
@@ -42,9 +42,26 @@ test('the user\'s own xcconfig is taken out of the arguments', () => {
 	expect(takeXcconfig(['-quiet', 'build'])).toEqual({ args: ['-quiet', 'build'] });
 });
 
-test('a build is asked for its settings without its action, also when a value is named like one', () => {
-	expect(settingsArgs(['-scheme', 'build', '-configuration', 'test', '-quiet', '-allowProvisioningUpdates', '-archivePath', '/a', 'A=b', 'clean', 'archive'])).toEqual(['-scheme', 'build', '-configuration', 'test', 'A=b', '-showBuildSettings', '-json']);
+test('a build is asked for the settings of its own action, also when a value is named like one', () => {
+	const args = ['-scheme', 'build', '-configuration', 'test', '-quiet', '-allowProvisioningUpdates', '-archivePath', '/a', '-enableAddressSanitizer', 'YES', 'A=b', 'archive'];
+	expect(settingsArgs(args)).toEqual(['-scheme', 'build', '-configuration', 'test', '-enableAddressSanitizer', 'YES', 'A=b', 'archive', '-showBuildSettings', '-json']);
+	expect(actionsOf(args)).toEqual(['archive']);
+	expect(actionsOf(['-parallel-testing-worker-count', '2', '-scmProvider', 'system', '-resultStreamPath', '/r'])).toEqual([]);
+	expect(sharedArgs(['-scheme', 'S=1', '-clonedSourcePackagesDirPath', '/p', '-destination', 'id=1', 'A=b', 'build'])).toEqual(['-clonedSourcePackagesDirPath', '/p', 'A=b']);
 });
+
+// Options whose help names no value, and yet have one.
+const UNNAMED = ['-authenticationKeyID', '-authenticationKeyIssuerID', '-authenticationKeyPath', '-defaultPackageRegistryURL', '-only-test-configuration', '-packageCachePath', '-packageDependencySCMToRegistryTransformation', '-packageFingerprintPolicy', '-packageSigningEntityPolicy', '-scmProvider', '-skip-test-configuration', '-test-enumeration-format', '-test-enumeration-output-path', '-test-enumeration-style', '-testLanguage', '-testPlan', '-testProductsPath', '-testRegion', '-xctestrun'];
+// Options of the other uses of xcodebuild, which are no build.
+const OTHER = /^-(?:architecture|checkFirst.*|convert-project|create-.*|delete.*|download.*|export.*|find-.*|import.*|localizationPath|modelCode|osVersion|platform|prepare.*|show.*)$/;
+
+test.skipIf(process.env.RSCODE_XCODE_BUILD !== '1' || !existsSync('/usr/bin/xcodebuild'))('every option of this Xcode that names a value is known', async () => {
+	const help = await exec.capture('/usr/bin/xcodebuild', ['-help'], {});
+	const named = [...`${help.stdout}\n${help.stderr}`.matchAll(/^ +(-[A-Za-z][A-Za-z-]*) (?! )(<\w+>|[A-Z][A-Z_]+\b|YES\|NO|\d+|[a-zA-Z-]+\|[a-zA-Z|-]+|DMG_Path)/gm)].map(match => match[1]);
+	expect(named.length).toBeGreaterThan(30);
+	expect([...new Set(named)].filter(option => !OTHER.test(option) && !VALUED.has(option))).toEqual([]);
+	expect(UNNAMED.filter(option => !VALUED.has(option))).toEqual([]);
+}, 60000);
 
 test('only products that carry a profile count, a UI test by its runner', () => {
 	const entry = (target: string, PRODUCT_TYPE: string, more = {}) => ({ target, buildSettings: { PRODUCT_TYPE: `com.apple.product-type.${PRODUCT_TYPE}`, PRODUCT_BUNDLE_IDENTIFIER: `com.example.${target}`, PROJECT_FILE_PATH: '/w/A.xcodeproj', SRCROOT: '/w', PLATFORM_NAME: 'iphoneos', DEVELOPMENT_TEAM: 'TEAM123456', CODE_SIGN_STYLE: 'Automatic', ...more } });
@@ -106,6 +123,16 @@ test.skipIf(process.env.RSCODE_XCODE_BUILD !== '1' || !existsSync('/usr/bin/xcod
 		const settings = new Map(JSON.parse(shown.stdout).map(({ target, buildSettings: s }: any) => [target, [s.CODE_SIGN_STYLE, s.DEVELOPMENT_TEAM, s.CODE_SIGN_IDENTITY, s.PROVISIONING_PROFILE_SPECIFIER ?? '', s.MY_FLAG]]));
 		const signed = (profile: string) => ['Manual', 'TEAM123456', CERTIFICATE, profile, 'from-user'];
 		expect(Object.fromEntries(settings)).toEqual({ GroupsApp: signed(APP), 'Widget-X': signed(WIDGET), GroupsKit: signed(''), GroupsAppTests: signed('') });
+		// The variable stands over -xcconfig, and over ours it has to name ours.
+		const other = join(folder, 'other.xcconfig');
+		writeFileSync(other, 'DEVELOPMENT_TEAM = OTHERTEAM1\n');
+		const team = async (variable: string) => {
+			const result = await exec.capture('/usr/bin/xcodebuild', ['-project', project, '-scheme', 'All', '-destination', 'generic/platform=iOS', '-xcconfig', own, '-derivedDataPath', join(folder, 'derived'), '-clonedSourcePackagesDirPath', join(folder, 'packages'), 'archive', '-showBuildSettings', '-json'], { cwd: folder, env: { ...process.env, XCODE_XCCONFIG_FILE: variable }, maxBytes: 32 * 1024 * 1024 });
+			const [{ buildSettings }] = JSON.parse(result.stdout);
+			return [buildSettings.DEVELOPMENT_TEAM, buildSettings.CONFIGURATION];
+		};
+		expect(await team(other)).toEqual(['OTHERTEAM1', 'Release']);
+		expect(await team(own)).toEqual(['TEAM123456', 'Release']);
 		const built = await run('-scheme', 'GroupsApp', '-destination', 'generic/platform=iOS Simulator', 'build');
 		expect(built.stdout).toContain('BUILD SUCCEEDED');
 		expect(built.stdout).toContain("in target 'Helpers' from project 'Helpers'");
