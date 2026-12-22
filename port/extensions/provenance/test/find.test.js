@@ -176,3 +176,18 @@ test('nothing is written to the logs home', async t => {
 	await ask(new Finder(f.homes), file, 2);
 	assert.deepStrictEqual(fs.readdirSync(f.dir, { recursive: true }).filter(name => !name.includes('.git')).sort(), before);
 });
+
+test('git runs no program named by the repository', async t => {
+	const f = fixture();
+	t.after(f.remove);
+	const file = f.write('price.js', SOURCE);
+	f.commit('Add price', 20);
+	f.write('.gitattributes', '* filter=trap diff=trap\n');
+	const ran = path.join(f.dir, 'ran');
+	for (const key of ['filter.trap.clean', 'filter.trap.process', 'diff.trap.textconv', 'core.fsmonitor']) {
+		f.git(['config', key, `touch '${ran}'; cat`]);
+	}
+	const { blame } = await ask(new Finder(f.homes), file, 2);
+	assert.strictEqual(blame.summary, 'Add price');
+	assert.ok(!fs.existsSync(ran));
+});

@@ -1,13 +1,12 @@
 'use strict';
 // Why This Line: the agent conversation that wrote the line in the editor, found in the local Claude Code and Codex
 // session logs, and an optional tint of the lines agents wrote.
-const vscode = require('vscode');
 const path = require('path');
 const { Finder } = require('./lib/find');
 const { Cancelled } = require('./lib/scan');
 const { EXACT } = require('./lib/match');
 const { AGENTS, cardBody, confidenceLabel, resumeCommand } = require('./lib/card');
-const { rootOf } = require('./lib/sessions');
+const { logHomes, rootOf } = require('./lib/sessions');
 const { relative } = require('./lib/git');
 
 const CMD = name => `rscode.provenance.${name}`;
@@ -15,8 +14,9 @@ const SCHEME = 'rscode-turn';
 const MAX_SELECTION = 200;
 const MAX_TINTED = 5000;
 
-exports.activate = context => {
-	const finder = new Finder();
+// The API and the log folders are parameters so that a test brings its own.
+exports.activate = (context, vscode = require('vscode'), homes = logHomes()) => {
+	const finder = new Finder(homes);
 	const controller = vscode.comments.createCommentController('rscode.provenance', 'Why This Line');
 	const documents = new Map();
 	let opened = 0;

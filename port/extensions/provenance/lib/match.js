@@ -7,14 +7,14 @@ const LIKELY = 1;
 const NONE = 0;
 
 const PUNCTUATION = /^[\s{}()[\];,<>/*#=+\-:.|&!?`'"]*$/;
-const BOILERPLATE = /^\s*(import\b|export \{|from\b|use\b|using\b|#include\b|package\b|(const|let|var)\s+[\w{}\s,]+=\s*require\(|(else|try|finally|do)\s*\{|return( (true|false|null|undefined|nil|None|self|this))?;?$|break;?$|continue;?$|pass$|'use strict';?$|@\w+$|#\[[\w()]+\]$)/;
+const BOILERPLATE = /^\s*(import\b|export \{|from\b|use\b|using\b|#include\b|package\b|(const|let|var)\s[\w{}\s,]*=\s*require\(|(else|try|finally|do)\s*\{|return( (true|false|null|undefined|nil|None|self|this))?;?$|break;?$|continue;?$|pass$|'use strict';?$|@\w+$|#\[[\w()]+\]$)/;
 
 const isTrivial = text => {
 	const bare = text.trim();
 	return bare.length < 4 || PUNCTUATION.test(bare) || BOILERPLATE.test(text);
 };
 
-const trimEnd = text => text.replace(/[\s\r]+$/, '');
+const trimEnd = text => text.trimEnd();
 
 // The neighbours of the line that the block holds in the same places. Blank and punctuation lines do not break a run
 // and do not count towards it.
