@@ -1,0 +1,396 @@
+'use strict';
+// Worktrees: every worktree of the open repositories in the Agent Workspace, grouped by what is safe to do with it.
+const fs = require('fs');
+const path = require('path');
+const { git } = require('./lib/git');
+const { scan } = require('./lib/worktrees');
+const { measure, sizeOf } = require('./lib/size');
+const cleanup = require('./lib/cleanup');
+const { GROUPS, formatSize, formatAge, mergedText, description, name } = require('./lib/model');
+
+const VIEW = 'rscode.worktrees.view';
+const CMD = command => `rscode.worktrees.${command}`;
+const LISTED = 12;
+
+const list = lines => [...lines.slice(0, LISTED), ...(lines.length > LISTED ? [`and ${lines.length - LISTED} more`] : [])].join('\n');
+const count = (n, one) => `${n} ${one}${n === 1 ? '' : 's'}`;
+
+exports.activate = (context, vscode = require('vscode')) => {
+	const changed = new vscode.EventEmitter();
+	const sizes = new Map();
+	let items = [];
+	let repos = [];
+	let scanning;
+	let sizing;
+	let stale = true;
+	let watchers = [];
+	let timer;
+	let redraw;
+	let disposed = false;
+
+	const folders = () => (vscode.workspace.workspaceFolders ?? []).filter(folder => folder.uri.scheme === 'file').map(folder => folder.uri.fsPath);
+	const multiple = () => repos.length > 1;
+
+	const treeData = {
+		onDidChangeTreeData: changed.event,
+		getChildren(node) {
+			if (!node) {
+				return GROUPS.filter(group => items.some(item => item.group === group.id)).map(group => ({ type: 'group', group }));
+			}
+			return node.type === 'group'
+				? items.filter(item => item.group === node.group.id)
+					.sort((a, b) => (sizes.get(b.path)?.total ?? 0) - (sizes.get(a.path)?.total ?? 0) || name(a).localeCompare(name(b)))
+					.map(item => ({ type: 'item', item }))
+				: [];
+		},
+		getTreeItem(node) {
+			if (node.type === 'group') {
+				const { group } = node;
+				const row = new vscode.TreeItem(group.label, group.open ? vscode.TreeItemCollapsibleState.Expanded : vscode.TreeItemCollapsibleState.Collapsed);
+				const own = items.filter(item => item.group === group.id);
+				const bytes = own.reduce((sum, item) => sum + (sizes.get(item.path)?.total ?? 0), 0);
+				row.id = group.id;
+				row.description = `${own.length}${bytes && group.id === 'ready' ? ` · ${formatSize(bytes)}` : ''}`;
+				row.iconPath = new vscode.ThemeIcon(group.icon, group.color && new vscode.ThemeColor(group.color));
+				row.contextValue = 'group';
+				return row;
+			}
+			const { item } = node;
+			const row = new vscode.TreeItem(name(item), vscode.TreeItemCollapsibleState.None);
+			row.id = item.path;
+			const own = description(item, sizes.get(item.path));
+			row.description = multiple() ? `${path.basename(item.repo.root)} · ${own}` : own;
+			row.iconPath = new vscode.ThemeIcon(item.main ? 'home' : item.locked ? 'lock' : item.detached ? 'git-commit' : 'git-branch');
+			row.contextValue = ['worktree', item.group === 'missing' && item.locked ? 'locked' : item.group, item.missing ? '' : 'present', item.base && item.ahead ? 'comparable' : ''].filter(Boolean).join(' ');
+			row.tooltip = tooltip(item);
+			return row;
+		},
+	};
+
+	/** Everything from the repository goes through appendText, which escapes it. */
+	function tooltip(item) {
+		const text = new vscode.MarkdownString();
+		const line = (label, value) => {
+			if (value) {
+				text.appendMarkdown(`**${label}:** `).appendText(value).appendMarkdown('  \n');
+			}
+		};
+		line('Path', item.path);
+		line('Branch', item.branch ?? (item.detached ? 'detached HEAD' : undefined));
+		line('Base', item.base && `${item.base.label} (${item.ahead} ahead, ${item.behind} behind)`);
+		line('Last commit', item.lastCommit && `${item.lastCommit.short} ${item.lastCommit.subject} (${formatAge(item.lastCommit.time)} ago)`);
+		line('Merged', mergedText(item.merged));
+		line('Locked', item.locked ? item.lockReason || 'no reason given' : undefined);
+		line('Changed files', item.changed ? list(item.changedPaths) : undefined);
+		line('Processes', item.processes.length ? list(item.processes.map(entry => `${entry.command} (${entry.pid})`)) : undefined);
+		const size = sizes.get(item.path);
+		line('Size', size && `${formatSize(size.total)}, of it ${formatSize(size.build)} ignored build output`);
+		line('Error', item.error);
+		return text;
+	}
+
+	const treeView = vscode.window.createTreeView(VIEW, { treeDataProvider: treeData });
+
+	/** Sizes arrive in bursts, and a tree that is refreshed while it asks for a group's rows loses them. */
+	function renderSoon() {
+		redraw ??= setTimeout(render, 500);
+	}
+
+	function render() {
+		clearTimeout(redraw);
+		redraw = undefined;
+		if (disposed) {
+			return;
+		}
+		const ready = items.filter(item => item.group === 'ready');
+		const bytes = ready.reduce((sum, item) => sum + (sizes.get(item.path)?.total ?? 0), 0);
+		const pending = ready.some(item => !sizes.has(item.path));
+		treeView.description = !ready.length ? '' : pending && !bytes ? 'Measuring...' : `${formatSize(bytes)}${pending ? '+' : ''} reclaimable`;
+		changed.fire();
+	}
+
+	async function measureAll() {
+		sizing?.abort();
+		const controller = (sizing = new AbortController());
+		// The ready ones first: they make up the reclaimable total.
+		const queue = items.filter(item => !item.missing && !sizes.has(item.path)).sort((a, b) => Number(b.group === 'ready') - Number(a.group === 'ready'));
+		for (const item of queue) {
+			try {
+				const skip = new Set(items.map(other => other.path).filter(other => other !== item.path));
+				sizes.set(item.path, await sizeOf(item.path, { signal: controller.signal, skip }));
+			} catch {
+				if (controller.signal.aborted) {
+					return;
+				}
+				continue;
+			}
+			renderSoon();
+		}
+	}
+
+	function refresh() {
+		scanning?.controller.abort();
+		const controller = new AbortController();
+		stale = false;
+		const promise = (async () => {
+			try {
+				const result = await scan(folders(), { signal: controller.signal });
+				if (controller.signal.aborted) {
+					return;
+				}
+				({ items, repos } = result);
+				treeView.message = undefined;
+				render();
+				watch();
+				if (treeView.visible) {
+					void measureAll();
+				}
+			} catch (error) {
+				if (!controller.signal.aborted) {
+					stale = true;
+					treeView.message = error.code === 'ENOENT' ? 'Git was not found.' : error.message;
+				}
+			}
+		})();
+		scanning = { controller, promise };
+		return promise;
+	}
+
+	function unwatch() {
+		clearTimeout(timer);
+		clearTimeout(redraw);
+		redraw = undefined;
+		watchers.forEach(watcher => watcher.close());
+		watchers = [];
+	}
+
+	function later() {
+		clearTimeout(timer);
+		timer = setTimeout(() => void refresh(), 1500);
+	}
+
+	function watch() {
+		unwatch();
+		if (!treeView.visible || disposed) {
+			return;
+		}
+		for (const { commonDir } of repos) {
+			for (const [dir, recursive] of [[commonDir, false], [path.join(commonDir, 'refs'), true], [path.join(commonDir, 'worktrees'), true]]) {
+				try {
+					const watcher = fs.watch(dir, { recursive }, (_event, file) => file !== 'objects' && later());
+					watcher.on('error', () => {});
+					watchers.push(watcher);
+				} catch {
+					// No worktrees folder yet; adding the first one changes the common folder.
+				}
+			}
+		}
+	}
+
+	function visibility() {
+		if (treeView.visible) {
+			void refresh();
+		} else {
+			stale = true;
+			scanning?.controller.abort();
+			sizing?.abort();
+			unwatch();
+		}
+	}
+
+	const inform = message => void vscode.window.showInformationMessage(message);
+	const fail = message => void vscode.window.showErrorMessage(message);
+	const others = item => items.map(other => other.path).filter(other => other !== item.path);
+
+	/** Ignored files and the size of a removal, for its confirmation. */
+	function losses(item, keep) {
+		const size = sizes.get(item.path);
+		return [
+			item.path,
+			[size && formatSize(size.total), mergedText(item.merged)].filter(Boolean).join(', '),
+			keep.length ? `\nIgnored files that will be lost:\n${list(keep)}` : '',
+		].filter(Boolean).join('\n');
+	}
+
+	async function removeOne(item) {
+		let fresh;
+		let keep;
+		try {
+			fresh = await cleanup.removable(item, folders());
+			keep = await cleanup.keepers(fresh.path);
+		} catch (error) {
+			fail(`${name(item)} was not removed. ${error.message}`);
+			return refresh();
+		}
+		const branch = cleanup.removableBranch(fresh);
+		const actions = branch ? ['Remove Worktree', 'Remove Worktree and Branch'] : ['Remove Worktree'];
+		const detail = `${losses(fresh, keep)}${branch ? `\n\nThe branch ${branch} stays unless you remove it too.` : ''}`;
+		const answer = await vscode.window.showWarningMessage(`Remove the worktree ${name(fresh)}?`, { modal: true, detail }, ...actions);
+		if (!answer) {
+			return;
+		}
+		try {
+			const result = await cleanup.remove(fresh, folders(), { deleteBranch: answer === 'Remove Worktree and Branch', known: keep });
+			sizes.delete(fresh.path);
+			inform(`Removed the worktree ${name(fresh)}${result.branch ? ` and its branch (was ${result.head.slice(0, 10)})` : ''}.`);
+		} catch (error) {
+			fail(`${name(fresh)} was not removed. ${error.message}`);
+		}
+		await refresh();
+	}
+
+	async function cleanUp() {
+		await refresh();
+		const ready = items.filter(item => item.group === 'ready');
+		if (!ready.length) {
+			inform('No worktree is ready to clean.');
+			return;
+		}
+		const picks = ready.map(item => {
+			const size = sizes.get(item.path);
+			return { label: name(item), description: [size && formatSize(size.total), mergedText(item.merged)].filter(Boolean).join(' · '), detail: item.path, picked: true, item };
+		});
+		const picked = await vscode.window.showQuickPick(picks, { canPickMany: true, placeHolder: 'The worktrees to remove' });
+		if (!picked?.length) {
+			return;
+		}
+		const skipped = [];
+		const planned = [];
+		for (const { item } of picked) {
+			try {
+				planned.push({ item, keep: await cleanup.keepers(item.path) });
+			} catch (error) {
+				skipped.push(`${name(item)}: ${error.message}`);
+			}
+		}
+		const lines = planned.map(({ item }) => `${name(item)}${sizes.has(item.path) ? `, ${formatSize(sizes.get(item.path).total)}` : ''}`);
+		const kept = planned.flatMap(({ item, keep }) => keep.map(file => `${name(item)}: ${file}`));
+		const detail = `${list(lines)}${kept.length ? `\n\nIgnored files that will be lost:\n${list(kept)}` : ''}\n\nMerged branches stay unless you remove them too.`;
+		const both = 'Remove Worktrees and Branches';
+		const answer = await vscode.window.showWarningMessage(`Remove ${count(planned.length, 'worktree')}?`, { modal: true, detail }, 'Remove Worktrees', both);
+		if (!answer) {
+			return;
+		}
+		let removed = 0;
+		await vscode.window.withProgress({ location: vscode.ProgressLocation.Notification, title: 'Removing worktrees', cancellable: true }, async (progress, token) => {
+			for (const { item, keep } of planned) {
+				if (token.isCancellationRequested) {
+					break;
+				}
+				progress.report({ message: name(item) });
+				try {
+					await cleanup.remove(item, folders(), { deleteBranch: answer === both, known: keep });
+					sizes.delete(item.path);
+					removed++;
+				} catch (error) {
+					skipped.push(`${name(item)}: ${error.message}`);
+				}
+			}
+		});
+		if (skipped.length) {
+			void vscode.window.showWarningMessage(`Removed ${count(removed, 'worktree')}, kept ${skipped.length}. ${skipped.join('; ')}`);
+		} else {
+			inform(`Removed ${count(removed, 'worktree')}.`);
+		}
+		await refresh();
+	}
+
+	async function prune(item) {
+		try {
+			const lost = await cleanup.orphaned(item);
+			const detail = [
+				item.path,
+				'Git forgets this worktree. If it is on a disk that is not connected, connect it first.',
+				lost ? `\nNo branch or tag holds its commit ${item.head.slice(0, 10)}; create a branch first to keep it.` : '',
+			].filter(Boolean).join('\n');
+			if (await vscode.window.showWarningMessage(`Prune the missing worktree ${name(item)}?`, { modal: true, detail }, 'Prune Worktree') !== 'Prune Worktree') {
+				return;
+			}
+			await cleanup.prune(item);
+		} catch (error) {
+			fail(`${name(item)} was not pruned. ${error.message}`);
+		}
+		await refresh();
+	}
+
+	async function deleteBuildOutput(item) {
+		try {
+			const found = await cleanup.buildFolders(item.path, others(item));
+			if (!found.length) {
+				inform(`${name(item)} has no Git-ignored build output.`);
+				return;
+			}
+			const lines = [];
+			let total = 0;
+			for (const folder of found) {
+				const bytes = (await measure(folder)).total;
+				total += bytes;
+				lines.push(`${path.relative(item.path, folder)} (${formatSize(bytes)})`);
+			}
+			const busy = item.processes.length ? `\n\nProcesses are working in this worktree: ${[...new Set(item.processes.map(entry => entry.command))].join(', ')}.` : '';
+			const detail = `${item.path}\n\n${list(lines)}${busy}`;
+			const action = 'Delete Build Output';
+			if (await vscode.window.showWarningMessage(`Delete ${formatSize(total)} of build output in ${name(item)}?`, { modal: true, detail }, action) !== action) {
+				return;
+			}
+			await cleanup.deleteBuildOutput(item.path, found, others(item));
+			sizes.delete(item.path);
+		} catch (error) {
+			fail(`Build output of ${name(item)} was not deleted. ${error.message}`);
+		}
+		await refresh();
+	}
+
+	async function compare(item) {
+		try {
+			const fork = (await git(item.repo.root, ['merge-base', item.base.ref, item.head])).trim();
+			const fields = (await git(item.repo.root, ['diff', '--name-status', '-z', '--no-renames', fork, item.head])).split('\0');
+			// Read through the open repository, which shares its objects with every worktree.
+			const uri = (file, ref) => {
+				const full = vscode.Uri.file(path.join(item.repo.root, file));
+				return full.with({ scheme: 'git', query: JSON.stringify({ path: full.fsPath, ref }) });
+			};
+			const resources = [];
+			for (let i = 0; i + 1 < fields.length; i += 2) {
+				const [status, file] = [fields[i], fields[i + 1]];
+				resources.push({ originalUri: status === 'A' ? undefined : uri(file, fork), modifiedUri: status === 'D' ? undefined : uri(file, item.head) });
+			}
+			if (!resources.length) {
+				inform(`${name(item)} has no committed changes compared with ${item.base.label}.`);
+				return;
+			}
+			const source = vscode.Uri.from({ scheme: 'rscode-worktree', path: item.path, query: item.head });
+			await vscode.commands.executeCommand('_workbench.openMultiDiffEditor', { multiDiffSourceUri: source, title: `${name(item)} compared with ${item.base.label}`, resources });
+		} catch (error) {
+			fail(error.message);
+		}
+	}
+
+	const onItem = (command, run) => vscode.commands.registerCommand(CMD(command), node => (node?.item ? run(node.item) : undefined));
+
+	context.subscriptions.push(
+		treeView,
+		changed,
+		{ dispose: () => ((disposed = true), scanning?.controller.abort(), sizing?.abort(), unwatch()) },
+		treeView.onDidChangeVisibility(visibility),
+		vscode.workspace.onDidChangeWorkspaceFolders(() => (treeView.visible ? void refresh() : (stale = true))),
+		// Edits in a worktree do not touch the repository folder that is watched.
+		vscode.window.onDidChangeWindowState(state => state.focused && treeView.visible && later()),
+		vscode.commands.registerCommand(CMD('refresh'), () => (sizes.clear(), refresh())),
+		vscode.commands.registerCommand(CMD('cleanUp'), cleanUp),
+		onItem('openInNewWindow', item => vscode.commands.executeCommand('vscode.openFolder', vscode.Uri.file(item.path), { forceNewWindow: true })),
+		onItem('reveal', item => vscode.commands.executeCommand('revealFileInOS', vscode.Uri.file(item.path))),
+		onItem('openTerminal', item => vscode.window.createTerminal({ name: name(item), cwd: item.path }).show()),
+		onItem('compare', compare),
+		onItem('remove', removeOne),
+		onItem('prune', prune),
+		onItem('deleteBuildOutput', deleteBuildOutput),
+	);
+
+	if (treeView.visible && stale) {
+		void refresh();
+	}
+	return { settled: () => scanning?.promise };
+};
+
+exports.deactivate = () => {};
