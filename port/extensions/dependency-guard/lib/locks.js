@@ -2,6 +2,7 @@
 // Every package of each lockfile format: versions, install scripts and sources other than the public registry.
 const { parseToml } = require('./toml');
 const { normalize, clean, swiftIdentity } = require('./manifests');
+const { registrySource } = require('./hosts');
 
 /** Lockfiles by ecosystem, the one a folder is most likely to use first. */
 const LOCK_FILES = {
@@ -15,13 +16,11 @@ const LOCK_FILES = {
 	php: ['composer.lock'],
 };
 
-const PUBLIC = /^https?:\/\/(registry\.npmjs\.org|registry\.yarnpkg\.com|crates\.io|pypi\.org|files\.pythonhosted\.org|rubygems\.org|repo\.packagist\.org)\b/;
-
 function builder(ecosystem) {
 	const packages = new Map();
 	return {
 		packages,
-		add(name, version, { source = 'registry', url, installScript, top } = {}) {
+		add(name, version, { source = 'registry', url, host, installScript, top } = {}) {
 			if (!name) {
 				return;
 			}
@@ -29,7 +28,7 @@ function builder(ecosystem) {
 			const key = normalize(ecosystem, shown);
 			let entry = packages.get(key);
 			if (!entry) {
-				packages.set(key, (entry = { name: shown, versions: [], source, url: undefined, installScript: false, top: undefined }));
+				packages.set(key, (entry = { name: shown, versions: [], source, url: undefined, hosts: [], installScript: false, top: undefined }));
 			}
 			const v = version ? clean(version) : '';
 			if (v && !entry.versions.includes(v)) {
@@ -38,6 +37,9 @@ function builder(ecosystem) {
 			if (source !== 'registry') {
 				entry.source = source;
 				entry.url = url ? clean(url) : entry.url;
+			}
+			if (host !== undefined && !entry.hosts.includes(host)) {
+				entry.hosts.push(host);
 			}
 			entry.installScript ||= Boolean(installScript);
 			if (top) {
@@ -49,17 +51,16 @@ function builder(ecosystem) {
 
 /** The source of a resolved URL of a JavaScript lockfile. */
 function resolvedSource(url) {
-	if (!url || PUBLIC.test(url)) {
+	if (!url) {
 		return {};
 	}
-	if (/^git(\+|:|@)|^(ssh|github):|codeload\.github\.com|\.git(#|$)/.test(url)) {
+	if (/^git(\+|:|@)|^(ssh|github):|^https?:\/\/codeload\.github\.com\/|\.git(#|$)/.test(url)) {
 		return { source: 'git', url };
 	}
 	if (/^(file|link|portal|workspace):|^\.{0,2}\//.test(url)) {
 		return { source: 'path', url };
 	}
-	// A registry that is not the public one serves tarballs at this path.
-	return /\/-\/|registry/.test(url) ? { source: 'private', url } : { source: 'url', url };
+	return registrySource('npm', url);
 }
 
 function npmLock(text) {
@@ -196,17 +197,22 @@ function tomlLock(ecosystem) {
 					found = { source: 'path' };
 				} else if (source.startsWith('git+')) {
 					found = { source: 'git', url: source.slice(4) };
-				} else if (!/crates\.io/.test(source)) {
-					found = { source: 'private', url: source };
+				} else {
+					found = registrySource('cargo', source);
 				}
 			} else if (source?.git || source?.type === 'git') {
 				found = { source: 'git', url: source.git ?? source.url };
-			} else if (source?.type === 'legacy' || (source?.registry && !PUBLIC.test(source.registry))) {
-				found = { source: 'private', url: source.registry ?? source.url };
+			} else if (source?.type === 'legacy') {
+				found = registrySource('python', source.url);
 			} else if (source?.url || source?.type === 'url') {
 				found = { source: 'url', url: source.url };
 			} else if (source?.editable || source?.virtual || source?.directory || source?.path || source?.type === 'directory' || source?.type === 'file') {
 				found = { source: 'path' };
+			}
+			if (ecosystem === 'python' && !found.source) {
+				// uv names the archives apart from the index they are listed in.
+				const urls = [source?.registry, entry.sdist?.url, ...(Array.isArray(entry.wheels) ? entry.wheels.map(wheel => wheel.url) : [])];
+				found = urls.map(url => registrySource('python', url)).find(answer => answer.source) ?? {};
 			}
 			out.add(entry.name, String(entry.version ?? ''), found);
 		}
@@ -245,8 +251,7 @@ function gemfileLock(text) {
 		}
 		const spec = /^ {4}([\w.-]+) \(([^)]+)\)/.exec(line);
 		if (spec && ['GEM', 'GIT', 'PATH'].includes(section)) {
-			const found =
-				section === 'GIT' ? { source: 'git', url: remote } : section === 'PATH' ? { source: 'path' } : remote && !/rubygems\.org/.test(remote) ? { source: 'private', url: remote } : {};
+			const found = section === 'GIT' ? { source: 'git', url: remote } : section === 'PATH' ? { source: 'path' } : registrySource('ruby', remote);
 			out.add(spec[1], spec[2], found);
 		}
 	}
@@ -257,7 +262,8 @@ function composerLock(text) {
 	const json = JSON.parse(text);
 	const out = builder('php');
 	for (const entry of [...(json.packages ?? []), ...(json['packages-dev'] ?? [])]) {
-		out.add(entry.name, String(entry.version ?? '').replace(/^v/, ''), entry.dist?.type === 'path' ? { source: 'path' } : {});
+		const found = entry.dist?.type === 'path' ? { source: 'path' } : registrySource('php', entry.dist?.url ?? entry.source?.url);
+		out.add(entry.name, String(entry.version ?? '').replace(/^v/, ''), found);
 	}
 	return out.packages;
 }
@@ -278,7 +284,12 @@ const PARSERS = {
 
 /** Packages by normalized name; undefined for a format that cannot be read (bun.lockb is binary). */
 function parseLock(file, text) {
-	return PARSERS[file]?.(text);
+	const packages = PARSERS[file]?.(text);
+	if (packages) {
+		// Only these formats say which packages run scripts, so only between them can one be seen to gain one.
+		packages.recordsScripts = /^(package-lock\.json|npm-shrinkwrap\.json|pnpm-lock\.yaml)$/.test(file);
+	}
+	return packages;
 }
 
 module.exports = { parseLock, LOCK_FILES };

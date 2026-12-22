@@ -51,7 +51,10 @@ class DependenciesProvider {
 		const { None, Collapsed } = vscode.TreeItemCollapsibleState;
 		if (node.type === 'transitive') {
 			const all = node.model.transitive;
-			const row = new vscode.TreeItem(count(all.length, 'transitive package'), Collapsed);
+			const changed = all.filter(item => item.changed).length;
+			const added = all.length - changed;
+			const label = [added ? count(added, 'transitive package') : '', changed ? (added ? `${changed} changed` : count(changed, 'changed transitive package')) : ''].filter(Boolean).join(', ');
+			const row = new vscode.TreeItem(label, Collapsed);
 			const flagged = all.filter(item => weightOf(item) >= SERIOUS).length;
 			row.id = 'transitive';
 			row.description = flagged ? `${flagged} to check` : '';

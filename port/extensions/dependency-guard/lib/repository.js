@@ -1,13 +1,13 @@
 'use strict';
 // Reads the dependency files of a repository at the base, at HEAD and in the working tree, through git.
 const childProcess = require('child_process');
-const fs = require('fs');
 const path = require('path');
 const { parseManifest, manifestKind, clean } = require('./manifests');
 const { parseLock, LOCK_FILES } = require('./locks');
 const { compareProject } = require('./compare');
+const { privateRules } = require('./private');
+const { readBounded, MAX_FILE } = require('./files');
 
-const MAX_FILE = 24 * 1024 * 1024;
 const MAX_MANIFESTS = 60;
 
 const lockNames = [...new Set(Object.values(LOCK_FILES).flat())];
@@ -21,8 +21,8 @@ function git(cwd, args, signal) {
 		// A repository must not get to run a program of its own while it is read.
 		childProcess.execFile(
 			'git',
-			['-c', 'core.fsmonitor=false', '-c', 'core.quotepath=false', ...args],
-			{ cwd, signal, maxBuffer: MAX_FILE, timeout: 15_000, env: { ...process.env, GIT_OPTIONAL_LOCKS: '0' } },
+			['-c', 'core.fsmonitor=false', '-c', 'core.hooksPath=/dev/null', '-c', 'safe.bareRepository=explicit', '-c', 'core.quotepath=false', ...args],
+			{ cwd, signal, maxBuffer: MAX_FILE, timeout: 15_000, env: { ...process.env, GIT_OPTIONAL_LOCKS: '0', GIT_NO_LAZY_FETCH: '1', GIT_TERMINAL_PROMPT: '0' } },
 			(error, stdout) => (error ? reject(error) : resolve(stdout)),
 		);
 	});
@@ -68,17 +68,6 @@ async function changedFiles(root, base, signal) {
 	return new Map([...changed].filter(([file]) => !SKIPPED.test(file)));
 }
 
-/** A file of the working tree; a symbolic link or a huge file is not read. */
-async function readWork(root, file) {
-	try {
-		const full = path.join(root, file);
-		const stat = await fs.promises.lstat(full);
-		return stat.isFile() && stat.size <= MAX_FILE ? await fs.promises.readFile(full, 'utf8') : undefined;
-	} catch {
-		return undefined;
-	}
-}
-
 function ancestors(dir) {
 	const out = [dir];
 	while (dir !== '.') {
@@ -87,22 +76,43 @@ function ancestors(dir) {
 	return out;
 }
 
-async function scanRepository(folder, { signal } = {}) {
+async function scanRepository(folder, { signal, home, env } = {}) {
 	const root = (await git(folder, ['rev-parse', '--show-toplevel'], signal)).trim();
 	const { base, head, ref } = await findBase(root);
 	const changed = await changedFiles(root, base, signal);
 	const problems = [];
+	const unread = (file, problem) => {
+		const why = { large: `is larger than ${MAX_FILE / 1024 / 1024} MB`, link: 'links out of the repository', unreadable: 'is not a readable file' }[problem];
+		const note = `${clean(file)} ${why} and was not read.`;
+		if (!problems.includes(note)) {
+			problems.push(note);
+		}
+	};
 	const show = new Map();
 	const at = (rev, file) => {
 		const key = `${rev}:${file}`;
 		let content = show.get(key);
 		if (!content) {
-			show.set(key, (content = rev ? git(root, ['show', '--no-textconv', key], signal).catch(() => undefined) : Promise.resolve(undefined)));
+			const read = () =>
+				git(root, ['show', '--no-ext-diff', '--no-textconv', key], signal).catch(error => {
+					if (error.code === 'ERR_CHILD_PROCESS_STDIO_MAXBUFFER') {
+						unread(file, 'large');
+					}
+					return undefined;
+				});
+			show.set(key, (content = rev ? read() : Promise.resolve(undefined)));
 		}
 		return content;
 	};
 	const works = new Map();
-	const work = file => works.get(file) ?? works.set(file, readWork(root, file)).get(file);
+	const entry = file => works.get(file) ?? works.set(file, readBounded(path.join(root, file), { within: root })).get(file);
+	const work = async file => {
+		const found = await entry(file);
+		if (found?.problem) {
+			unread(file, found.problem);
+		}
+		return found?.text;
+	};
 
 	const parsed = new Map();
 	const parse = (file, rev, text, parser) => {
@@ -142,7 +152,8 @@ async function scanRepository(folder, { signal } = {}) {
 		for (const folderPath of ancestors(dir)) {
 			for (const name of LOCK_FILES[kind]) {
 				const file = path.posix.join(folderPath, name);
-				if ((await work(file)) !== undefined) {
+				// One that is there and cannot be read is still this project's lockfile, and is said.
+				if ((await entry(file)) !== undefined) {
 					return { file, name };
 				}
 			}
@@ -159,6 +170,17 @@ async function scanRepository(folder, { signal } = {}) {
 		}
 		return undefined;
 	}
+
+	// Hosts the repository already trusted: a registry added now does not vouch for itself.
+	const atBase = {
+		read: async file => {
+			const text = await at(base, path.relative(root, file).split(path.sep).join('/'));
+			return text === undefined ? undefined : { text };
+		},
+		list: async folder => (base ? (await git(root, ['ls-tree', '--name-only', base, '--', `${path.relative(root, folder) || '.'}/`], signal).catch(() => '')).split('\n').map(name => path.posix.basename(name)) : []),
+	};
+	const dirs = [...new Set([...manifests].map(file => path.posix.dirname(file)))].filter(dir => dir !== '.');
+	const { hosts } = await privateRules(root, dirs, { home, env, project: atBase });
 
 	const result = { root, base, ref: base && base !== head ? ref : undefined, added: [], major: [], transitive: [], problems, files: [] };
 	const seen = new Set();
@@ -190,7 +212,7 @@ async function scanRepository(folder, { signal } = {}) {
 		if (kind === 'cargo') {
 			await Promise.all([[baseSide, base], [headSide, head], [workSide, '']].map(([value, rev]) => inherit(value, path.posix.dirname(file), rev)));
 		}
-		const compared = compareProject({ kind, file: clean(file), lockFile: found && clean(found.file), sides: { base: baseSide, head: headSide, work: workSide } });
+		const compared = compareProject({ kind, file: clean(file), lockFile: found && clean(found.file), sides: { base: baseSide, head: headSide, work: workSide }, hosts });
 		result.added.push(...compared.added);
 		result.major.push(...compared.major);
 		// Members of a workspace share a lockfile: count what it gained once.

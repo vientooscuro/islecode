@@ -3,7 +3,7 @@
 const path = require('path');
 const { typoOf } = require('./typo');
 const { PURPOSES } = require('./purposes');
-const { normalize, ecosystemOf } = require('./manifests');
+const { normalize, ecosystemOf, clean } = require('./manifests');
 
 /** Findings at least this heavy get a squiggle and count in the badge. */
 const SERIOUS = 55;
@@ -11,7 +11,7 @@ const SERIOUS = 55;
 const finding = (kind, weight, title, detail) => ({ kind, weight, title, detail });
 
 /** `1.2.3` of a requirement or a resolved version. */
-const firstVersion = text => /\d+(\.\d+)*([-.+]?[A-Za-z][\w.-]*)?/.exec(text ?? '')?.[0];
+const firstVersion = text => /\d[\d.]*(?:[-+]?[A-Za-z][\w.-]*)?/.exec(text ?? '')?.[0];
 
 /** The part of a version that breaks callers when it changes: below 1.0 that is the minor. */
 function majorOf(version) {
@@ -41,7 +41,13 @@ function leavesRepository(dir, target) {
 	return path.posix.isAbsolute(relative) || path.posix.normalize(path.posix.join(dir, relative)).startsWith('..');
 }
 
-function sourceFinding(dep, entry, dir) {
+/** A lockfile entry served from a host that is neither public nor one the person configured. */
+function hostFinding(entry, hosts) {
+	const unknown = entry?.hosts?.find(host => !hosts.has(host));
+	return unknown === undefined ? undefined : { ...finding('host', 65, 'Unlisted host', entry.url ?? unknown), id: unknown };
+}
+
+function sourceFinding(dep, entry, dir, hosts) {
 	const source = dep.source !== 'registry' ? dep.source : entry?.source;
 	const url = dep.url ?? entry?.url ?? dep.spec;
 	if (source === 'git') {
@@ -54,10 +60,37 @@ function sourceFinding(dep, entry, dir) {
 		const target = dep.path ?? (dep.source === 'path' ? dep.spec : '');
 		return target && leavesRepository(dir, target) ? finding('source', 60, 'Path outside repository', target) : undefined;
 	}
-	return undefined;
+	return hostFinding(entry, hosts);
 }
 
-function offlineFindings({ ecosystem, dep, entry, dir, others, pins, lock, baseLock }) {
+/** Where a package comes from: the kind, and what tells two places of that kind apart. */
+function origin(dep, entry) {
+	const source = dep && dep.source !== 'registry' ? dep.source : entry?.source ?? 'registry';
+	// A registry's tarball URL changes with every version, its host does not.
+	const place = source === 'private' ? entry.hosts.join(' ') || entry.url : source === 'registry' ? '' : [dep?.url ?? dep?.path, entry?.url].filter(Boolean).join(' ');
+	return { source, place: clean(place ?? '') };
+}
+
+const named = from => (from.source === 'registry' ? 'the public registry' : from.place || from.source);
+
+/** What changed about where an existing package comes from, and whether it started to run a script. */
+function changeFindings(before, after, baseLock, lock, baseEntry, entry) {
+	const out = [];
+	// Without both sides of the lockfile only the manifest can be compared.
+	const locked = baseEntry && entry;
+	const was = origin(before, locked ? baseEntry : undefined);
+	const is = origin(after, locked ? entry : undefined);
+	if (was.source !== is.source || was.place !== is.place) {
+		const weight = is.source === 'registry' ? 25 : 65;
+		out.push({ ...finding('source-changed', weight, 'Source changed', `Was ${named(was)}, now ${named(is)}.`), id: `${is.source} ${is.place}` });
+	}
+	if (locked && entry.installScript && !baseEntry.installScript && baseLock.recordsScripts && lock.recordsScripts) {
+		out.push(finding('install-script', 55, 'New install script', 'It ran no script when installed before.'));
+	}
+	return out;
+}
+
+function offlineFindings({ ecosystem, dep, entry, dir, others, pins, lock, baseLock, hosts }) {
 	const out = [];
 	const local = dep.source === 'path' || dep.source === 'workspace' || entry?.source === 'path';
 	if (!local) {
@@ -69,7 +102,7 @@ function offlineFindings({ ecosystem, dep, entry, dir, others, pins, lock, baseL
 	if (entry?.installScript) {
 		out.push(finding('install-script', 55, 'Install script', 'The lockfile says it runs a script when installed.'));
 	}
-	const source = sourceFinding(dep, entry, dir);
+	const source = sourceFinding(dep, entry, dir, hosts);
 	if (source) {
 		out.push(source);
 	}
@@ -98,7 +131,7 @@ function offlineFindings({ ecosystem, dep, entry, dir, others, pins, lock, baseL
  * One manifest of one project. `sides.base`, `.head` and `.work` are each `{ deps, lock }`: the parsed manifest and the
  * parsed lockfile, undefined where the file is not there.
  */
-function compareProject({ kind, file, lockFile, sides }) {
+function compareProject({ kind, file, lockFile, sides, hosts = new Set() }) {
 	const ecosystem = ecosystemOf(kind);
 	const dir = path.posix.dirname(file);
 	const { base = {}, head = {}, work = {} } = sides;
@@ -153,25 +186,30 @@ function compareProject({ kind, file, lockFile, sides }) {
 				...common,
 				change: 'added',
 				wasTransitive: Boolean(base.lock?.has(dep.key)),
-				findings: offlineFindings({ ecosystem, dep, entry, dir, others: existing, pins, lock: work.lock, baseLock: base.lock }),
+				findings: offlineFindings({ ecosystem, dep, entry, dir, others: existing, pins, lock: work.lock, baseLock: base.lock, hosts }),
 			});
 			continue;
 		}
 		const from = version(base.lock, old);
 		const to = common.version;
 		const moved = ecosystem === 'go' && old.name !== dep.name;
-		if (moved || (from && to && majorOf(from) !== majorOf(to))) {
-			const findings = [];
-			const entry = work.lock?.get(dep.key);
-			if (entry?.installScript && !base.lock?.get(dep.key)?.installScript) {
-				findings.push(finding('install-script', 55, 'New install script', 'The old version ran no script when installed.'));
-			}
-			const source = old.source === dep.source ? undefined : sourceFinding(dep, entry, dir);
+		const isMajor = moved || Boolean(from && to && majorOf(from) !== majorOf(to));
+		const entry = work.lock?.get(dep.key);
+		const findings = changeFindings(old, dep, base.lock, work.lock, base.lock?.get(dep.key), entry);
+		if (!isMajor && !findings.length) {
+			continue;
+		}
+		if (findings.some(found => found.kind === 'source-changed')) {
+			const source = sourceFinding(dep, entry, dir, hosts);
 			if (source) {
 				findings.push(source);
 			}
-			major.push({ ...common, change: 'major', from, uncommitted: committed.get(dep.key)?.spec !== dep.spec || resolved(head.lock, dep) !== resolved(work.lock, dep), findings });
 		}
+		const uncommitted =
+			committed.get(dep.key)?.spec !== dep.spec ||
+			resolved(head.lock, dep) !== resolved(work.lock, dep) ||
+			changeFindings(committed.get(dep.key), dep, head.lock, work.lock, head.lock?.get(dep.key), entry).length > 0;
+		major.push({ ...common, change: isMajor ? 'major' : 'changed', from, uncommitted, findings });
 	}
 
 	// Packages that came along. A lockfile that did not exist before lists everything, which says nothing.
@@ -179,8 +217,20 @@ function compareProject({ kind, file, lockFile, sides }) {
 	const comparable = base.lock ?? (base.deps === undefined ? new Map() : undefined);
 	if (work.lock && comparable) {
 		for (const [key, entry] of work.lock) {
-			if (!comparable.has(key) && !after.has(key) && entry.source !== 'path') {
-				transitive.push({ ecosystem, file, lockFile, name: entry.name, key, version: entry.versions[entry.versions.length - 1], installScript: entry.installScript, source: entry.source, url: entry.url });
+			if (after.has(key)) {
+				continue;
+			}
+			const old = comparable.get(key);
+			const changes = old ? changeFindings(undefined, undefined, base.lock, work.lock, old, entry) : [];
+			if (old ? changes.length : entry.source !== 'path') {
+				const host = hostFinding(entry, hosts);
+				transitive.push({
+					ecosystem, file, lockFile, name: entry.name, key,
+					version: entry.versions[entry.versions.length - 1],
+					installScript: entry.installScript, source: entry.source, url: entry.url,
+					changed: Boolean(old),
+					found: host ? [...changes, host] : changes,
+				});
 			}
 		}
 	}
@@ -198,13 +248,13 @@ function compareProject({ kind, file, lockFile, sides }) {
 
 /** Findings a transitive package deserves offline. */
 function transitiveFindings(item) {
-	const out = [];
+	const out = [...(item.found ?? [])];
 	const near = item.source === 'registry' ? typoOf(item.ecosystem, item.name) : undefined;
 	// Transitive names are chosen by publishers, not by the agent: a near name is a note, not an alarm.
 	if (near) {
 		out.push(finding('typo', 40, `Close to ${near}`, `${item.name} came with another package and is one edit from ${near}.`));
 	}
-	if (item.installScript) {
+	if (item.installScript && !item.changed) {
 		out.push(finding('install-script', 55, 'Install script', 'The lockfile says it runs a script when installed.'));
 	}
 	if (item.source === 'git' || item.source === 'url') {

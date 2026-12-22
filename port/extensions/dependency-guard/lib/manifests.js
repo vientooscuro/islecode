@@ -18,7 +18,7 @@ const manifestKind = file => MANIFESTS.find(([pattern]) => pattern.test(path.pos
 const ecosystemOf = kind => (kind === 'requirements' ? 'python' : kind);
 
 /** Names from a repository are shown and put in URLs: no control, bidi or zero width characters, bounded length. */
-const clean = text => String(text).replace(/[\u0000-\u001f\u007f-\u009f\u200b-\u200f\u2028-\u202e\u2060-\u2069\ufeff]/g, '�').slice(0, 214);
+const clean = text => String(text).slice(0, 2000).replace(/:\/\/[^/\s@]*@/g, '://').replace(/[\u0000-\u001f\u007f-\u009f\u200b-\u200f\u2028-\u202e\u2060-\u2069\ufeff]/g, '�').slice(0, 214);
 
 const pythonName = name => name.toLowerCase().replace(/[-_.]+/g, '-');
 
@@ -284,7 +284,7 @@ function packageSwift(text) {
 		const local = /\bpath:\s*"([^"]*)"/.exec(call)?.[1];
 		const id = /\bid:\s*"([^"]*)"/.exec(call)?.[1];
 		const line = code.slice(0, match.index).split('\n').length - 1;
-		const version = /"(\d+(\.\d+)*[\w.+-]*)"/.exec(call.replace(/\b(url|path|id|name):\s*"[^"]*"/g, ''))?.[1] ?? '';
+		const version = /"(\d[\w.+-]*)"/.exec(call.replace(/\b(url|path|id|name):\s*"[^"]*"/g, ''))?.[1] ?? '';
 		const moving = /\bbranch\b/.test(call) ? 'branch' : /\brevision\b/.test(call) ? 'revision' : undefined;
 		const exact = /\bexact\b/.test(call);
 		if (url) {
@@ -355,7 +355,8 @@ function parseManifest(kind, text) {
 	const ecosystem = ecosystemOf(kind);
 	return PARSERS[kind](text).map(dep => {
 		const name = clean(dep.name);
-		return { ...dep, name, key: normalize(ecosystem, name), spec: clean(dep.spec) };
+		// Credentials in a URL must not reach a tooltip or a report.
+		return { ...dep, name, key: normalize(ecosystem, name), spec: clean(dep.spec), url: dep.url && clean(dep.url), path: dep.path && clean(dep.path) };
 	});
 }
 

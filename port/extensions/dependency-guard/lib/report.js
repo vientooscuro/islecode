@@ -13,7 +13,8 @@ const count = (n, one, many = `${one}s`) => `${n} ${n === 1 ? one : many}`;
 function facts(item, online) {
 	const lines = [];
 	const version = item.change === 'major' ? `${item.from} to ${item.version}` : [item.version, item.spec && item.spec !== item.version ? `(${item.spec})` : ''].filter(Boolean).join(' ');
-	lines.push(`${item.change === 'major' ? 'Major version change' : 'New dependency'}${version ? `: ${version}` : ''}`);
+	const heading = { major: 'Major version change', changed: 'Changed dependency' }[item.change] ?? 'New dependency';
+	lines.push(`${heading}${version ? `: ${version}` : ''}`);
 	lines.push(`In ${item.file}${item.section ? `, ${item.section}` : ''}${item.uncommitted ? ', not committed' : ''}`);
 	if (item.wasTransitive) {
 		lines.push('Was already installed as a transitive dependency');
@@ -54,12 +55,18 @@ function report(model, online) {
 		'## New dependencies',
 		'',
 		...section('Added', model.added),
-		...section('Major version changes', model.major),
+		...section('Version and source changes', model.major),
 		...(model.transitive.length
 			? [
 					`### Transitive`,
 					'',
-					`${count(model.transitive.length, 'transitive package')} added.`,
+					[
+						[model.transitive.filter(item => !item.changed).length, 'added'],
+						[model.transitive.filter(item => item.changed).length, 'changed'],
+					]
+						.filter(([n]) => n)
+						.map(([n, verb]) => `${count(n, 'transitive package')} ${verb}.`)
+						.join(' '),
 					'',
 					...flagged.map(item => `- **${escape(item.name)}** ${escape(item.version ?? '')}: ${escape(item.findings.map(found => found.title).join(', '))}`),
 					'',
