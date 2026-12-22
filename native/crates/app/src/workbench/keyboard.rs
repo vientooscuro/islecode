@@ -315,6 +315,11 @@ impl Workbench {
             cx.stop_propagation();
             return;
         }
+        if self.settings_editor.has_popup() && self.settings_popup_key(keystroke, window, cx) {
+            self.cancel_keybinding_repeat();
+            cx.stop_propagation();
+            return;
+        }
         if self.ozma.is_some() && self.ozma_input_key(keystroke, window, cx) {
             self.cancel_keybinding_repeat();
             cx.stop_propagation();

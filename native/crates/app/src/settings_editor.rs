@@ -5,6 +5,9 @@
 #[cfg(test)]
 mod tests;
 
+pub mod code_style;
+pub mod color_scheme;
+pub mod islands;
 pub mod lists;
 pub mod validation;
 
@@ -42,6 +45,8 @@ struct TocNode {
 const fn leaf(id: &'static str, label: fn() -> String, settings: &'static [&'static str]) -> TocNode {
     TocNode { id, label, settings, children: &[], hide: false }
 }
+
+const COMMONLY_USED: &str = "commonlyUsed";
 
 /// `COMMONLY_USED_SETTINGS`.
 const COMMONLY_USED_SETTINGS: &[&str] = &[
@@ -233,6 +238,22 @@ pub struct Group {
     pub label: String,
     pub settings: Vec<usize>,
     pub children: Vec<Group>,
+    /// A titled part of its parent's page in the Islands design, not a category.
+    pub section: bool,
+    /// The settings belong to another group too, which counts and finds them.
+    pub borrowed: bool,
+    pub page: islands::Page,
+}
+
+impl Group {
+    fn is_page(&self) -> bool {
+        !self.settings.is_empty() || !self.children.is_empty()
+    }
+
+    /// The groups of the table of contents.
+    pub fn categories(&self) -> impl Iterator<Item = &Group> {
+        self.children.iter().filter(|child| !child.section)
+    }
 }
 
 /// The registered settings and the resolved settings tree, Commonly Used first and Extensions last.
@@ -266,7 +287,7 @@ impl Model {
         }
         let mut children = Vec::new();
         let commonly_used = COMMONLY_USED_SETTINGS.iter().filter_map(|key| settings.iter().position(|setting| setting.key == *key)).collect();
-        children.push(Group { id: "commonlyUsed".into(), label: crate::nls::localize_key(Some("vs/workbench/contrib/preferences/browser/settingsLayout#commonlyUsed"), "Commonly Used").into_owned(), settings: commonly_used, children: Vec::new() });
+        children.push(Group { id: COMMONLY_USED.into(), label: crate::nls::localize_key(Some("vs/workbench/contrib/preferences/browser/settingsLayout#commonlyUsed"), "Commonly Used").into_owned(), settings: commonly_used, children: Vec::new(), ..Group::default() });
         for node in TOC_DATA.iter().filter(|node| !node.hide) {
             let group = resolve_node(node, &settings, &mut left, exclude_advanced);
             if !group.children.is_empty() || !group.settings.is_empty() {
@@ -275,7 +296,30 @@ impl Model {
         }
         let extension_groups: Vec<(&SettingsGroup, &Vec<usize>)> = groups.iter().zip(&group_indexes).filter(|(group, _)| group.extension_id.is_some()).collect();
         children.push(extensions_group(&extension_groups, &settings, exclude_advanced, extension_name));
-        Model { settings, root: Group { id: "root".into(), label: "root".into(), settings: Vec::new(), children } }
+        Model { settings, root: Group { id: "root".into(), label: "root".into(), children, ..Group::default() } }
+    }
+
+    /// `new` with the categories of the Islands design.
+    pub fn islands(groups: &[SettingsGroup], show_advanced: bool, is_language: impl Fn(&str) -> bool, extension_name: impl Fn(&str) -> String) -> Model {
+        let mut settings: Vec<Setting> = Vec::new();
+        let mut extensions = Vec::new();
+        for group in groups {
+            let start = settings.len();
+            settings.extend(group.settings.iter().cloned());
+            if group.extension_id.is_some() {
+                extensions.push((group, start..settings.len()));
+            }
+        }
+        settings.iter_mut().for_each(islands::simplify);
+        let (mut children, owned) = islands::resolve(&settings, !show_advanced, &is_language);
+        let extensions: Vec<(&SettingsGroup, Vec<usize>)> = extensions.into_iter().map(|(group, range)| (group, range.filter(|&index| !owned[index]).collect::<Vec<_>>())).filter(|(_, indexes)| !indexes.is_empty()).collect();
+        let extensions: Vec<(&SettingsGroup, &Vec<usize>)> = extensions.iter().map(|(group, indexes)| (*group, indexes)).collect();
+        let installed = extensions_group(&extensions, &settings, !show_advanced, extension_name);
+        match children.last_mut().filter(|group| group.id == installed.id) {
+            Some(own) => own.children.extend(installed.children),
+            None => children.push(installed),
+        }
+        Model { settings, root: Group { id: "root".into(), label: "root".into(), children, ..Group::default() } }
     }
 
     pub fn index_of(&self, key: &str) -> Option<usize> {
@@ -321,7 +365,7 @@ fn resolve_node(node: &TocNode, settings: &[Setting], left: &mut Vec<usize>, exc
         !included || MULTI_GROUP_TOC_SETTINGS.contains(&setting.key.as_str())
     });
     sort_settings(&mut matched, settings);
-    Group { id: node.id.into(), label: (node.label)(), settings: matched, children }
+    Group { id: node.id.into(), label: (node.label)(), settings: matched, children, ..Group::default() }
 }
 
 /// `createTocTreeForExtensionSettings`.
@@ -332,7 +376,7 @@ fn extensions_group(groups: &[(&SettingsGroup, &Vec<usize>)], settings: &[Settin
         let mut matched: Vec<usize> = indexes.iter().copied().filter(|&index| !(exclude_advanced && has_tag(&settings[index], ADVANCED_SETTING_TAG))).collect();
         sort_settings(&mut matched, settings);
         let id = if !group.id.is_empty() && group.id != extension_id { group.id.clone() } else { group.title.clone() };
-        let child = Group { id, label: group.title.clone(), settings: matched, children: Vec::new() };
+        let child = Group { id, label: group.title.clone(), settings: matched, ..Group::default() };
         let index = match by_extension.iter().position(|(id, ..)| *id == extension_id) {
             Some(index) => index,
             None => {
@@ -348,7 +392,7 @@ fn extensions_group(groups: &[(&SettingsGroup, &Vec<usize>)], settings: &[Settin
     for (_, mut root, orders) in by_extension {
         if root.children.len() == 1 {
             let only = root.children.remove(0);
-            extension_groups.push(Group { id: root.id, label: only.label, settings: only.settings, children: Vec::new() });
+            extension_groups.push(Group { id: root.id, label: only.label, settings: only.settings, children: Vec::new(), ..Group::default() });
             continue;
         }
         let mut ordered: Vec<(Option<f64>, Group)> = orders.into_iter().zip(root.children).collect();
@@ -362,7 +406,7 @@ fn extensions_group(groups: &[(&SettingsGroup, &Vec<usize>)], settings: &[Settin
         extension_groups.push(root);
     }
     extension_groups.sort_by(|a, b| locale_compare(&a.label, &b.label));
-    Group { id: "extensions".into(), label: crate::nls::localize_key(Some("vs/workbench/contrib/preferences/browser/settingsTree#extensions"), "Extensions").into_owned(), settings: Vec::new(), children: extension_groups }
+    Group { id: "extensions".into(), label: crate::nls::localize_key(Some("vs/workbench/contrib/preferences/browser/settingsTree#extensions"), "Extensions").into_owned(), children: extension_groups, ..Group::default() }
 }
 
 /// `createSettingMatchRegExp`: `*` matches anything, the rest literally, ignoring case.
@@ -919,6 +963,9 @@ pub fn sort_results(matches: &mut Vec<SettingMatch>, toc_order: &[Option<usize>]
 /// `settingsOrderByTocIndex`: each setting's position in a depth-first walk of the tree.
 pub fn toc_order(model: &Model) -> Vec<Option<usize>> {
     fn walk(group: &Group, order: &mut Vec<Option<usize>>, next: &mut usize) {
+        if group.borrowed {
+            return;
+        }
         for &index in &group.settings {
             if order[index].is_none() {
                 order[index] = Some(*next);
@@ -932,7 +979,7 @@ pub fn toc_order(model: &Model) -> Vec<Option<usize>> {
     let mut order = vec![None; model.settings.len()];
     let mut next = 0;
     // `createSettingsOrderByTocIndex` skips Commonly Used.
-    for child in model.root.children.iter().skip(1) {
+    for child in model.root.children.iter().filter(|child| child.id != COMMONLY_USED) {
         walk(child, &mut order, &mut next);
     }
     order
@@ -1115,6 +1162,10 @@ pub fn matches_all_languages(setting: &Setting, language_filter: Option<&str>, i
     is_language(language) && setting.scope == Some(Scope::LanguageOverridable)
 }
 
+pub fn matches_language_overridable(setting: &Setting) -> bool {
+    setting.scope == Some(Scope::LanguageOverridable)
+}
+
 /// `shouldShowSetting`: an advanced setting shows when an id filter, the query or `@hasPolicy` names it.
 pub fn should_show_setting(setting: &Setting, parsed: &ParsedQuery, raw_query: &str) -> bool {
     !has_tag(setting, ADVANCED_SETTING_TAG)
@@ -1133,6 +1184,8 @@ pub fn can_show_advanced(always_show: bool, parsed: &ParsedQuery) -> bool {
 #[derive(Clone, Debug, PartialEq)]
 pub enum Row {
     Group { id: String, label: String, level: usize },
+    /// The way to a category from its parent's page.
+    Link { id: String, label: String },
     Setting(usize, String),
 }
 
@@ -1220,16 +1273,27 @@ pub fn tree_rows(model: &Model, search: Option<&[usize]>, category: Option<&str>
     rows
 }
 
-/// The page of the group `category` in the Islands design: its settings, then its subgroups under their titles. The page's
-/// own title is the breadcrumb.
+/// The page of the group `category` in the Islands design: its settings, then its sections under their titles, then the
+/// way to its categories. The page's own title is the breadcrumb.
 pub fn page_rows(model: &Model, category: &str, target: Target) -> Vec<Row> {
     let mut rows = Vec::new();
-    if let Some(group) = find_group(&model.root, category) {
-        push_group_rows(group, 1, &|index| matches_scope(&model.settings[index], target), &mut rows);
+    let Some(group) = find_group(&model.root, category) else { return rows };
+    let shown = |group: &Group| -> Vec<Row> { group.settings.iter().filter(|&&index| matches_scope(&model.settings[index], target)).map(|&index| Row::Setting(index, group.id.clone())).collect() };
+    rows.extend(shown(group));
+    for section in group.children.iter().filter(|child| child.section) {
+        let settings = shown(section);
+        if !settings.is_empty() {
+            if !section.label.is_empty() {
+                rows.push(Row::Group { id: section.id.clone(), label: section.label.clone(), level: 2 });
+            }
+            rows.extend(settings);
+        }
     }
-    if !rows.is_empty() {
-        rows.remove(0);
+    let links: Vec<Row> = group.categories().filter(|child| group_count(child, &|index| matches_scope(&model.settings[index], target)) > 0).map(|child| Row::Link { id: child.id.clone(), label: child.label.clone() }).collect();
+    if !rows.is_empty() && !links.is_empty() {
+        rows.push(Row::Group { id: format!("{category}#more"), label: "More Settings".into(), level: 2 });
     }
+    rows.extend(links);
     rows
 }
 
@@ -1250,7 +1314,7 @@ pub fn toc_rows(model: &Model, search: Option<&[usize]>, target: Target, expande
     let counted = |index: usize| search.is_none_or(|found| found.contains(&index)) && matches_scope(&model.settings[index], target);
     let mut rows = Vec::new();
     for child in &model.root.children {
-        push_toc_rows(child, 1, &counted, expanded, &mut rows);
+        push_toc_rows(child, 1, search.is_some(), &counted, expanded, &mut rows);
     }
     rows
 }
@@ -1259,16 +1323,25 @@ fn group_count(group: &Group, counted: &impl Fn(usize) -> bool) -> usize {
     group.settings.iter().filter(|&&index| counted(index)).count() + group.children.iter().map(|child| group_count(child, counted)).sum::<usize>()
 }
 
-fn push_toc_rows(group: &Group, level: usize, counted: &impl Fn(usize) -> bool, expanded: &HashSet<String>, rows: &mut Vec<TocRow>) {
-    let count = group_count(group, counted);
+/// Whether a search counts `group`: the settings of a borrowed section are found where they belong.
+fn searched_count(group: &Group, search: bool, counted: &impl Fn(usize) -> bool) -> usize {
+    if !search {
+        return group_count(group, counted);
+    }
+    let own = if group.borrowed { 0 } else { group.settings.iter().filter(|&&index| counted(index)).count() };
+    own + group.children.iter().map(|child| searched_count(child, search, counted)).sum::<usize>()
+}
+
+fn push_toc_rows(group: &Group, level: usize, search: bool, counted: &impl Fn(usize) -> bool, expanded: &HashSet<String>, rows: &mut Vec<TocRow>) {
+    let count = searched_count(group, search, counted);
     if count == 0 {
         return;
     }
-    let has_children = group.children.iter().any(|child| group_count(child, counted) > 0);
+    let has_children = group.categories().any(|child| searched_count(child, search, counted) > 0);
     rows.push(TocRow { id: group.id.clone(), label: group.label.clone(), level, count, has_children });
     if has_children && expanded.contains(&group.id) {
-        for child in &group.children {
-            push_toc_rows(child, level + 1, counted, expanded, rows);
+        for child in group.categories() {
+            push_toc_rows(child, level + 1, search, counted, expanded, rows);
         }
     }
 }
@@ -1276,9 +1349,11 @@ fn push_toc_rows(group: &Group, level: usize, counted: &impl Fn(usize) -> bool, 
 /// The TOC entry of a setting for `onDidClickSetting`: the deepest group holding it, Commonly Used last.
 pub fn group_of(model: &Model, index: usize) -> Option<&Group> {
     fn deepest(group: &Group, index: usize) -> Option<&Group> {
-        group.children.iter().find_map(|child| deepest(child, index)).or_else(|| group.settings.contains(&index).then_some(group))
+        let own = group.settings.contains(&index) || group.children.iter().any(|child| child.section && !child.borrowed && child.settings.contains(&index));
+        group.categories().find_map(|child| deepest(child, index)).or_else(|| own.then_some(group))
     }
-    model.root.children.iter().skip(1).find_map(|child| deepest(child, index)).or_else(|| model.root.children.first().filter(|common| common.settings.contains(&index)))
+    let (common, rest): (Vec<&Group>, Vec<&Group>) = model.root.children.iter().partition(|child| child.id == COMMONLY_USED);
+    rest.into_iter().chain(common).find_map(|child| deepest(child, index))
 }
 
 /// The ancestors of the group `id`, outermost first, for expanding the TOC to it.

@@ -390,6 +390,7 @@ impl Workbench {
             editor.model.borrow_mut().document.tokens.theme_changed();
         }
         self.recolor_rainbow();
+        self.settings_editor.theme_changed();
         self.recolor_ozma_input();
         self.restyle_webviews();
     }

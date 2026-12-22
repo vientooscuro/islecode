@@ -2,22 +2,28 @@
 //! preferencesWidgets.ts and settingsSearchMenu.ts) in the modal editor part, styled as media/settingsEditor2.css,
 //! media/settingsWidgets.css and the modern UI overrides draw it.
 
+mod color_scheme;
 mod islands;
 mod list_widget;
+mod popup;
+mod sample;
 mod search_suggest;
 #[cfg(test)]
 mod tests;
 
 use std::collections::HashSet;
 use std::path::PathBuf;
+use std::rc::Rc;
 use std::time::Duration;
 
 use config::service::Target;
 use gpui::{
-    AnyElement, ClipboardItem, Context, Div, FocusHandle, FontStyle, FontWeight, InteractiveText, KeyDownEvent, ListAlignment, ListState, MouseButton, MouseDownEvent, Rgba, StyledText, Task,
+    AnyElement, ClipboardItem, Context, Div, FocusHandle, FontStyle, FontWeight, InteractiveText, KeyDownEvent, ListAlignment, ListState, MouseButton, MouseDownEvent, Rgba, StyledText, Task, ScrollHandle,
     MouseMoveEvent, MouseUpEvent, StrikethroughStyle, TextRun, Window, anchored, canvas, deferred, div, font, list, point, prelude::*, px,
 };
 use serde_json::{Value, json};
+
+pub(super) use popup::hex_text;
 
 use super::Workbench;
 use super::find_widget::HISTORY_LIMIT;
@@ -120,6 +126,21 @@ pub struct SettingsEditor {
     /// `ISettingUpdateDestination.layoutResource`: the named layout active when the pending value was typed, whose
     /// settings it is written to, also if another layout or none becomes active before it is written.
     writing_layout: Option<String>,
+    /// The font list or the color picker of the Islands design, with its input.
+    popup: Option<popup::Popup>,
+    pub popup_input: InputBox,
+    pub popup_view: InputView,
+    pub popup_focus: FocusHandle,
+    /// The installed fonts, once a font list asked for them.
+    fonts: Option<Rc<Vec<popup::FontFamily>>>,
+    loading_fonts: Option<Task<()>>,
+    dropdown_scroll: ScrollHandle,
+    /// The code of the Font and Code Style pages.
+    sample: Option<sample::Sample>,
+    /// The selected element of the Color Scheme pages.
+    element: Option<&'static str>,
+    /// The language whose `[language]` block the inspections show.
+    language: Option<String>,
 }
 
 impl SettingsEditor {
@@ -163,13 +184,66 @@ impl SettingsEditor {
             searching: None,
             writing: None,
             writing_layout: None,
+            popup: None,
+            popup_input: InputBox::default(),
+            popup_view: InputView::default(),
+            popup_focus: cx.focus_handle(),
+            fonts: None,
+            loading_fonts: None,
+            dropdown_scroll: ScrollHandle::new(),
+            sample: None,
+            element: None,
+            language: None,
         }
+    }
+
+    fn highlight_option(&mut self, option: usize) {
+        self.dropdown = Some(option);
+        self.dropdown_scroll.scroll_to_item(option);
+    }
+
+    /// The sample caches the colors of its brackets.
+    pub(super) fn theme_changed(&mut self) {
+        self.sample = None;
+    }
+
+    pub(super) fn has_popup(&self) -> bool {
+        self.popup.is_some()
+    }
+
+    pub(super) fn color_picker(&self) -> Option<&super::color_picker::HoverColorPicker> {
+        match &self.popup {
+            Some(popup::Popup::Color { picker, .. }) => Some(picker),
+            _ => None,
+        }
+    }
+
+    pub(super) fn color_picker_mut(&mut self) -> Option<&mut super::color_picker::HoverColorPicker> {
+        match &mut self.popup {
+            Some(popup::Popup::Color { picker, .. }) => Some(picker),
+            _ => None,
+        }
+    }
+
+    /// The settings of the model read in the shown target and language.
+    fn inspect(&mut self, configuration: &config::configuration::Configuration) {
+        let search = parse_query(&self.search.value).language_filter;
+        let page = self.page_language();
+        let language = search.as_deref().or(page);
+        let (target, folder) = (self.target, self.folder.as_deref());
+        self.inspections = self.model.settings.iter().map(|setting| inspect_setting(configuration, &setting.key, target, folder, language)).collect();
+        if let Some(page) = page {
+            for (setting, inspection) in self.model.settings.iter().zip(&mut self.inspections) {
+                islands::inherit_base_value(configuration, setting, inspection, target, folder, page);
+            }
+        }
+        self.language = language.map(str::to_string);
     }
 
     fn focused_setting(&self) -> Option<usize> {
         match self.rows.get(self.focused?)? {
             Row::Setting(index, _) => Some(*index),
-            Row::Group { .. } => None,
+            Row::Group { .. } | Row::Link { .. } => None,
         }
     }
 }
@@ -428,8 +502,9 @@ impl Workbench {
             self.flush_settings_search(cx);
         } else if opening {
             // Initial category: the first one (Commonly Used), focused and selected in the TOC.
+            let islands = self.islands_design();
             let editor = &mut self.settings_editor;
-            editor.category = editor.model.root.children.first().map(|group| group.id.clone());
+            editor.category = editor.model.root.children.first().filter(|_| !islands).map(|group| group.id.clone());
             editor.toc_focused = editor.category.as_ref().map(|_| 0);
             self.render_settings(cx);
         }
@@ -444,6 +519,9 @@ impl Workbench {
         editor.searching = None;
         editor.dropdown = None;
         editor.value = None;
+        editor.popup = None;
+        editor.sample = None;
+        editor.fonts = None;
         editor.list.reset();
         editor.suggest = None;
         editor.search_view.reset();
@@ -453,7 +531,7 @@ impl Workbench {
     pub(super) fn settings_editor_focused(&self, window: &Window) -> bool {
         let editor = &self.settings_editor;
         editor.open
-            && ([&editor.modal_focus, &editor.search_focus, &editor.value_focus, &editor.control_focus, &editor.tree_focus, &editor.toc_focus].into_iter().any(|focus| focus.is_focused(window))
+            && ([&editor.modal_focus, &editor.search_focus, &editor.value_focus, &editor.control_focus, &editor.tree_focus, &editor.toc_focus, &editor.popup_focus].into_iter().any(|focus| focus.is_focused(window))
                 || editor.list.is_focused(window))
     }
 
@@ -483,22 +561,31 @@ impl Workbench {
             context.insert("treeElementCanExpand".into(), json!(row.has_children && !expanded));
             context.insert("treeElementHasParent".into(), json!(row.level > 1));
         }
-        if search || editor.value_focus.is_focused(window) || editor.list.key_focus.is_focused(window) || editor.list.value_focus.is_focused(window) {
+        if search || editor.popup_focus.is_focused(window) || editor.value_focus.is_focused(window) || editor.list.key_focus.is_focused(window) || editor.list.value_focus.is_focused(window) {
             context.insert("inputFocus".into(), json!(true));
         }
     }
 
     /// `onConfigUpdate`: the groups of the target, the tree, and each setting's state in the target.
     fn refresh_settings_model(&mut self) {
+        let islands = self.islands_design();
+        let languages = &self.languages;
         let settings = self.settings.lock().unwrap();
         let editor = &mut self.settings_editor;
         editor.groups = registered_groups(&settings.registry, editor.target);
         let groups = &editor.groups;
         let show_advanced = settings.get_value(Some("workbench.settings.alwaysShowAdvancedSettings"), &Default::default()) == Some(json!(true));
-        editor.model = Model::new(groups, show_advanced, |id| groups.iter().find(|group| group.extension_id.as_deref() == Some(id)).map_or_else(|| id.to_string(), |group| group.title.clone()));
-        let folder = editor.folder.as_deref();
-        let language = parse_query(&editor.search.value).language_filter;
-        editor.inspections = editor.model.settings.iter().map(|setting| inspect_setting(&settings.configuration, &setting.key, editor.target, folder, language.as_deref())).collect();
+        let extension_name = |id: &str| groups.iter().find(|group| group.extension_id.as_deref() == Some(id)).map_or_else(|| id.to_string(), |group| group.title.clone());
+        let count = editor.model.settings.len();
+        editor.model = match islands {
+            true => Model::islands(groups, show_advanced, |id| languages.is_registered(id), extension_name),
+            false => Model::new(groups, show_advanced, extension_name),
+        };
+        if editor.model.settings.len() != count {
+            // An open popup names its setting by the index.
+            editor.popup = None;
+        }
+        editor.inspect(&settings.configuration);
         editor.model.hide_deprecated(&editor.inspections);
     }
 
@@ -518,6 +605,16 @@ impl Workbench {
     /// `triggerSearch` and `renderTree`: the results of the query, then the rows of the tree and the TOC.
     pub(super) fn render_settings(&mut self, cx: &mut Context<Self>) {
         let islands = self.islands_design();
+        if islands {
+            let editor = &mut self.settings_editor;
+            if editor.search.value.trim().is_empty() && editor.category.is_none() {
+                editor.return_to_page();
+            }
+            let language = parse_query(&editor.search.value).language_filter.or_else(|| editor.page_language().map(str::to_string));
+            if language != editor.language {
+                editor.inspect(&self.settings.lock().unwrap().configuration);
+            }
+        }
         let languages = &self.languages;
         let editor = &mut self.settings_editor;
         let raw_query = editor.search.value.trim().replace('\u{203A}', " ");
@@ -645,6 +742,7 @@ impl Workbench {
         let editor = &mut self.settings_editor;
         editor.value = None;
         editor.dropdown = None;
+        editor.popup = None;
         editor.list.reset();
         editor.suggest = None;
         editor.focused = row.filter(|&row| row < editor.rows.len());
@@ -669,6 +767,11 @@ impl Workbench {
         if editor.inspections[index].has_policy_value && (kind == ValueType::Enum || is_text_control(kind)) {
             return;
         }
+        if self.islands_rows() && model::islands::is_font_family(&self.settings_editor.model.settings[index]) {
+            self.open_font_popup(index, window, cx);
+            return;
+        }
+        let editor = &mut self.settings_editor;
         if is_text_control(kind) {
             let text = text_of(&editor.inspections[index].value);
             let mut input = InputBox::new(text);
@@ -724,7 +827,7 @@ impl Workbench {
         let editor = &self.settings_editor;
         let key = editor.model.settings[index].key.clone();
         let (target, folder) = (editor.target, editor.folder.clone());
-        let language = parse_query(&editor.search.value).language_filter;
+        let language = parse_query(&editor.search.value).language_filter.or_else(|| editor.page_language().map(str::to_string));
         let workspace_target = matches!(target, Target::Workspace | Target::WorkspaceFolder);
         // A value in the layout is kept also if it equals the default value, so that it takes precedence over the values
         // of other scopes.
@@ -784,6 +887,7 @@ impl Workbench {
         editor.target = target;
         editor.folder = folder;
         editor.value = None;
+        editor.popup = None;
         self.refresh_settings_model();
         self.render_settings(cx);
     }
@@ -805,6 +909,10 @@ impl Workbench {
         if count == 0 {
             return true;
         }
+        if self.step_color_element(key, cx) {
+            return true;
+        }
+        let editor = &mut self.settings_editor;
         let page = (f32::from(editor.tree.viewport_bounds().size.height) / 80.).floor().max(1.) as usize;
         let current = editor.focused;
         let next = match key {
@@ -815,6 +923,10 @@ impl Workbench {
             "home" => 0,
             "end" => count - 1,
             "enter" | "space" => {
+                if let Some(Row::Link { id, .. }) = current.and_then(|index| editor.rows.get(index)).cloned() {
+                    self.open_settings_page(&id, window, cx);
+                    return true;
+                }
                 self.focus_setting_control(window, cx);
                 return true;
             }
@@ -1358,6 +1470,8 @@ impl Workbench {
                     .into_any_element()
             }
             Row::Setting(setting, group) => self.setting_item(index, *setting, group, list_focused, window, cx),
+            // Only the pages of the Islands design link to others.
+            Row::Link { .. } => div().into_any_element(),
         };
         div()
             .id(("settings-tree-row", index))
@@ -1644,25 +1758,8 @@ impl Workbench {
 
     /// `SettingBoolRenderer`: the 18px checkbox before the description; a press on either toggles it.
     fn bool_control(&self, index: usize, checked: bool, description: AnyElement, cx: &mut Context<Self>) -> impl IntoElement + use<> {
-        let border = self.theme.color("settings.checkboxBorder").unwrap_or(transparent());
         let key = &self.settings_editor.model.settings[index].key;
-        let checkbox = div()
-            .debug_selector(|| format!("setting-checkbox-{key}"))
-            .size(px(18.))
-            .flex_none()
-            .mr(px(9.))
-            .rounded(px(self.ui_radius(3.)))
-            .border_1()
-            .border_color(border)
-            .bg(self.color("settings.checkboxBackground"))
-            .map(|checkbox| match checked {
-                true if self.islands_rows() && !self.theme.kind.is_high_contrast() => {
-                    let accent = self.color("button.background");
-                    checkbox.bg(accent).border_color(accent).child(self.icon("check", 16., 14., self.color("button.foreground")))
-                }
-                true => checkbox.child(self.icon("check", 16., 16., self.color("settings.checkboxForeground"))),
-                false => checkbox,
-            });
+        let checkbox = self.checkbox_box(checked).debug_selector(|| format!("setting-checkbox-{key}"));
         // settingsEditor2.css: `.setting-item-description` (margin-top -1px) holds the checkbox and the description.
         let row = div().id(("setting-bool", index)).mt(px(-1.)).flex();
         // `.monaco-custom-toggle.disabled` under a policy: dimmed, the row does not toggle it.
@@ -1674,10 +1771,30 @@ impl Workbench {
             .child(div().debug_selector(|| format!("setting-description-{key}")).flex_1().min_w_0().child(description))
     }
 
+    fn checkbox_box(&self, checked: bool) -> Div {
+        div()
+            .size(px(18.))
+            .flex_none()
+            .mr(px(9.))
+            .rounded(px(self.ui_radius(3.)))
+            .border_1()
+            .border_color(self.theme.color("settings.checkboxBorder").unwrap_or(transparent()))
+            .bg(self.color("settings.checkboxBackground"))
+            .map(|checkbox| match checked {
+                true if self.islands_rows() && !self.theme.kind.is_high_contrast() => {
+                    let accent = self.color("button.background");
+                    checkbox.bg(accent).border_color(accent).child(self.icon("check", 16., 14., self.color("button.foreground")))
+                }
+                true => checkbox.child(self.icon("check", 16., 16., self.color("settings.checkboxForeground"))),
+                false => checkbox,
+            })
+    }
+
     /// The control of a non-boolean setting: a select, a text input, a list of values, or Edit in settings.json.
     fn setting_control(&mut self, row: usize, index: usize, kind: ValueType, window: &mut Window, cx: &mut Context<Self>) -> AnyElement {
         match kind {
             ValueType::Enum => self.enum_control(index, cx),
+            _ if self.islands_rows() && model::islands::is_font_family(&self.settings_editor.model.settings[index]) => self.font_control(index, cx),
             kind if is_text_control(kind) => self.text_control(row, index, kind, window, cx),
             kind if is_list_control(kind) => self.list_widget(index, kind, window, cx),
             _ => self.edit_in_settings_json(index, cx),
@@ -1716,15 +1833,29 @@ impl Workbench {
         let setting = &self.settings_editor.model.settings[index];
         let value = &self.settings_editor.inspections[index].value;
         let options = setting.enum_values.clone().unwrap_or_default();
-        let label = text_of(value);
+        let islands = self.islands_rows();
+        let encoding = setting.key.ends_with("ncoding");
+        let labels = &setting.schema["enumItemLabels"];
+        let option_text = |value: &Value| match value {
+            _ if islands && labels.is_array() => {
+                let position = options.iter().position(|option| option == value);
+                position.and_then(|position| labels[position].as_str()).filter(|label| !label.is_empty()).map_or_else(|| text_of(value), str::to_string)
+            }
+            Value::Null if islands => "None".to_string(),
+            value if islands && !encoding => model::islands::option_label(&text_of(value)),
+            value => text_of(value),
+        };
+        let label = option_text(value);
+        let width = if islands { popup::FIELD_WIDTH } else { 320. };
         let dropdown = self.settings_editor.dropdown.filter(|_| self.settings_editor.focused_setting() == Some(index));
         let disabled = self.settings_editor.inspections[index].has_policy_value;
         let select = div()
             .id(("setting-enum", index))
             .debug_selector(|| format!("setting-enum-{}", setting.key))
-            .w(px(320.))
+            .w(px(width))
+            .max_w_full()
             .h(px(26.))
-            .px(px(6.))
+            .px(px(if islands { 9. } else { 6. }))
             .flex()
             .items_center()
             .justify_between()
@@ -1742,6 +1873,7 @@ impl Workbench {
                 let selected = workbench.selected_enum_option(index);
                 workbench.focus_setting_control(window, cx);
                 workbench.settings_editor.dropdown = Some(selected);
+                workbench.settings_editor.dropdown_scroll.scroll_to_item(selected);
                 cx.notify();
             })));
         let Some(highlighted) = dropdown else { return select.into_any_element() };
@@ -1751,13 +1883,15 @@ impl Workbench {
             div()
                 .id(("setting-enum-option", option))
                 .debug_selector(|| format!("setting-enum-option-{}", text_of(value)))
-                .h(px(22.))
+                .h(px(if islands { 26. } else { 22. }))
+                .flex_none()
                 .pl(px(6.))
+                .when(islands, |item| item.mx(px(5.)).pr(px(6.)).rounded(px(self.ui_radius(4.))))
                 .flex()
                 .items_center()
                 .cursor_pointer()
                 .when(active, |item| item.bg(self.color("list.activeSelectionBackground")).text_color(self.foreground_or("list.activeSelectionForeground")))
-                .child(text_of(value))
+                .child(option_text(value))
                 // selectBoxCustom.ts `selectList.onMouseOver`: the option under the mouse is the focused one.
                 .on_hover(cx.listener(move |workbench, hovered: &bool, _, cx| {
                     if *hovered && workbench.settings_editor.dropdown != Some(option) {
@@ -1767,9 +1901,14 @@ impl Workbench {
                 }))
                 .on_click(cx.listener(move |workbench, _, window, cx| workbench.select_enum_option(index, option, window, cx)))
         });
-        let description = descriptions.get(highlighted).and_then(Value::as_str).map(str::to_string);
+        let description = descriptions.get(highlighted).and_then(Value::as_str).filter(|description| !(islands && description.is_empty())).map(str::to_string);
+        let options = match islands {
+            // A list of themes is longer than the window.
+            true => div().id("setting-enum-options").flex().flex_col().max_h(px(312.)).py(px(3.)).overflow_y_scroll().track_scroll(&self.settings_editor.dropdown_scroll).children(items).into_any_element(),
+            false => div().children(items).into_any_element(),
+        };
         let menu = div()
-            .w(px(320.))
+            .w(px(width))
             .flex()
             .flex_col()
             .py(px(2.))
@@ -1782,7 +1921,7 @@ impl Workbench {
             // The list paints over the rows below: they take neither its hover nor its mouse-down, which would refocus the
             // tree and close the list before the click.
             .occlude()
-            .children(items)
+            .child(options)
             .when_some(description, |menu, description| menu.child(div().px(px(6.)).py(px(5.)).border_t_1().border_color(self.color("settings.dropdownBorder")).text_size(px(12.)).child(description)));
         div()
             .relative()
@@ -1818,6 +1957,7 @@ impl Workbench {
     /// `SettingTextRenderer` (420px) and `SettingNumberRenderer` (200px min), with the validation message.
     fn text_control(&self, row: usize, index: usize, kind: ValueType, window: &Window, cx: &mut Context<Self>) -> AnyElement {
         let editor = &self.settings_editor;
+        let islands = self.islands_rows();
         let number = !matches!(kind, ValueType::String | ValueType::MultilineString);
         let (background, foreground, border) = match number {
             true => ("settings.numberInputBackground", "settings.numberInputForeground", "settings.numberInputBorder"),
@@ -1841,8 +1981,9 @@ impl Workbench {
         let input = div()
             .id(("setting-text", index))
             .debug_selector(|| format!("setting-text-{}", editor.model.settings[index].key))
-            .when(number, |input| input.min_w(px(200.)))
-            .when(!number, |input| input.w(px(420.)))
+            .when(number && !islands, |input| input.min_w(px(200.)))
+            .when(number && islands, |input| input.w(px(96.)).pr(px(2.)))
+            .when(!number, |input| input.w(px(420.)).max_w_full())
             // inputBox.css: 4px padding around a `line-height: normal` 15px line, in a 1px border; 6px at the sides.
             .h(px(25.))
             .px(px(6.))
@@ -1870,10 +2011,14 @@ impl Workbench {
                     workbench.focus_setting_control(window, cx);
                 }))
             })
-            .child(text);
+            .map(|input| match number && islands && !disabled {
+                true => input.child(div().flex_1().min_w_0().h(px(20.)).flex().items_center().overflow_hidden().child(text)).child(self.number_steps(index, cx)),
+                false => input.child(text),
+            });
         // settingsEditor2.css: the message is absolute under the input, over the next row.
         div()
             .relative()
+            .when(islands, |control| control.min_w_0())
             .child(input)
             .when_some(error, |control, error| {
                 let message = self.validation_message(error).w(px(if number { 200. } else { 420. }));
@@ -1895,7 +2040,7 @@ impl Workbench {
         }
         let key = event.keystroke.key.as_str();
         match value_type(&editor.model.settings[index]) {
-            ValueType::Boolean if key == "space" || key == "enter" => {
+            ValueType::Boolean if (key == "space" || key == "enter") && !editor.inspections[index].value.is_string() => {
                 let checked = editor.inspections[index].value == json!(true);
                 cx.stop_propagation();
                 self.write_setting(index, Some(json!(!checked)), false, cx);
@@ -1905,10 +2050,10 @@ impl Workbench {
                 let dropdown = editor.dropdown;
                 cx.stop_propagation();
                 match (dropdown, key) {
-                    (None, "space" | "enter" | "down" | "up") => self.settings_editor.dropdown = Some(self.selected_enum_option(index)),
+                    (None, "space" | "enter" | "down" | "up") => self.settings_editor.highlight_option(self.selected_enum_option(index)),
                     (Some(option), "enter" | "space") => self.select_enum_option(index, option, window, cx),
-                    (Some(option), "down") => self.settings_editor.dropdown = Some((option + 1).min(count.saturating_sub(1))),
-                    (Some(option), "up") => self.settings_editor.dropdown = Some(option.saturating_sub(1)),
+                    (Some(option), "down") => self.settings_editor.highlight_option((option + 1).min(count.saturating_sub(1))),
+                    (Some(option), "up") => self.settings_editor.highlight_option(option.saturating_sub(1)),
                     (Some(_), "escape") => self.settings_editor.dropdown = None,
                     _ => {}
                 }

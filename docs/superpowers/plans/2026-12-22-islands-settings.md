@@ -10,3 +10,12 @@
 - [x] Rows: a checkbox beside its title, other controls in a column beside the title (stacked when the page is narrow), descriptions dimmed below.
 - [x] Settings still apply at once, so there is no OK, Cancel or Apply.
 - [x] Tests for the page rows, the Back and Forward history, the return from a search and the classic look. Screenshots in dark and light themes.
+
+## Second Pass
+
+- [x] Categories arranged like IDEA's: Appearance & Behavior, Keymap, Editor, Version Control, Build, Tools, Extensions. Every classic setting keeps one page.
+- [x] Fields: a searchable font list, number steppers, readable option names, a reset beside a changed setting.
+- [x] Font page with a live sample.
+- [x] Code Style, general and per language, with a sample, visible indents and a notice while indents are detected from the file.
+- [x] Color Scheme: General, Language Defaults and Console Colors, with an element list, attributes and a sample that selects the element clicked.
+- [x] Tests for the tree, the color rules, the font list, the steppers, the language blocks and the resets. Screenshots in dark and light themes and in a narrow window.

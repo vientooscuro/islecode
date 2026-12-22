@@ -85,7 +85,7 @@ impl PickerColor {
         [self.rgb[0] as f64 / 255., self.rgb[1] as f64 / 255., self.rgb[2] as f64 / 255., self.alpha]
     }
 
-    fn fill(&self) -> Rgba {
+    pub(super) fn fill(&self) -> Rgba {
         Rgba { r: self.rgb[0] as f32 / 255., g: self.rgb[1] as f32 / 255., b: self.rgb[2] as f32 / 255., a: self.alpha as f32 }
     }
 
@@ -122,6 +122,18 @@ enum DragPart {
 }
 
 impl HoverColorPicker {
+    /// The picker of a color in the settings, which has no document to write to.
+    pub(super) fn for_settings(color: PickerColor) -> HoverColorPicker {
+        let start = Position::default();
+        let mut picker = HoverColorPicker { model_id: 0, start, end: start, handle: None, original: color, color, presentations: Vec::new(), index: 0, drag: None, updated_by_picker: false, standalone: false, bounds: Rc::default() };
+        picker.label_with_hex();
+        picker
+    }
+
+    pub(super) fn label_with_hex(&mut self) {
+        self.presentations = vec![json!({ "label": super::settings_editor_view::hex_text(self.color.fill()) })];
+    }
+
     fn presentation_label(&self) -> &str {
         self.presentations.get(self.index).and_then(|presentation| presentation["label"].as_str()).unwrap_or_default()
     }
@@ -212,8 +224,11 @@ impl Workbench {
         receiver
     }
 
-    /// The standalone picker while it shows, else the hover's.
+    /// The settings' picker or the standalone one while it shows, else the hover's.
     fn picker(&self) -> Option<&HoverColorPicker> {
+        if let Some(picker) = self.settings_editor.color_picker() {
+            return Some(picker);
+        }
         match &self.color_detector.standalone {
             Some(standalone) => Some(&standalone.picker),
             None => self.color_detector.picker.as_ref(),
@@ -221,6 +236,9 @@ impl Workbench {
     }
 
     fn picker_mut(&mut self) -> Option<&mut HoverColorPicker> {
+        if self.settings_editor.color_picker().is_some() {
+            return self.settings_editor.color_picker_mut();
+        }
         match &mut self.color_detector.standalone {
             Some(standalone) => Some(&mut standalone.picker),
             None => self.color_detector.picker.as_mut(),
@@ -234,7 +252,10 @@ impl Workbench {
             return;
         }
         picker.color = color;
-        self.update_picker_presentations(None, cx);
+        match self.settings_editor.color_picker_mut() {
+            Some(picker) => picker.label_with_hex(),
+            None => self.update_picker_presentations(None, cx),
+        }
         cx.notify();
     }
 
@@ -260,6 +281,9 @@ impl Workbench {
 
     /// `onColorFlushed`.
     fn flush_picker_color(&mut self, cx: &mut Context<Self>) {
+        if self.settings_editor.color_picker().is_some() {
+            return self.settings_color_picked(cx);
+        }
         self.update_picker_presentations(Some(()), cx);
     }
 
@@ -509,7 +533,7 @@ impl Workbench {
     /// `selectNextColorPresentation` then `flushColor`.
     fn select_next_color_presentation(&mut self, cx: &mut Context<Self>) {
         let Some(picker) = self.picker_mut() else { return };
-        if picker.presentations.is_empty() {
+        if picker.presentations.len() < 2 {
             return;
         }
         picker.index = (picker.index + 1) % picker.presentations.len();

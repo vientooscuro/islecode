@@ -13,8 +13,13 @@ use super::super::input_box_view::{InputId, InputLook};
 use super::super::islands::{CELL_RADIUS, TREE_ROW_HEIGHT, TREE_ROW_INSET};
 use super::super::layout::{Grid, ISLANDS_GAP};
 use super::super::list_scroll::ListId;
+use super::popup::FIELD_WIDTH;
 use super::{EDITOR_MIN_WIDTH, SettingsEditor, is_list_control, transparent};
-use crate::settings_editor::{self as model, Row, ValueType, setting_key_to_display_format, value_type};
+use crate::default_settings::Setting;
+use crate::settings_editor::islands::{Page, setting_title};
+use crate::settings_editor::{self as model, Inspection, Row, ValueType, inspect_setting, matches_language_overridable, setting_key_to_display_format, value_type};
+use config::configuration::Configuration;
+use config::service::Target;
 
 pub(super) const TOC_WIDTH: f32 = 240.;
 const NARROW_TOC_SHARE: f32 = 0.34;
@@ -22,13 +27,18 @@ const TOC_INDENT: f32 = 14.;
 const SEARCH_HEIGHT: f32 = 28.;
 const PAGE_HEADER_HEIGHT: f32 = 48.;
 /// The text of the page starts here, under the breadcrumb.
-const PAGE_INSET: f32 = 24.;
+pub(super) const PAGE_INSET: f32 = 24.;
 /// The space inside a row's focus frame, which starts left of the text.
 const ROW_INSET: f32 = 12.;
 const TITLE_WIDTH: f32 = 220.;
 const TITLE_GAP: f32 = 20.;
-/// The narrowest page with the titles beside the controls: the widest control is 420px.
-const COLUMNS_MIN_WIDTH: f32 = 2. * PAGE_INSET + TITLE_WIDTH + TITLE_GAP + 420.;
+/// The narrowest page with the titles beside the controls.
+const COLUMNS_MIN_WIDTH: f32 = 2. * PAGE_INSET + TITLE_WIDTH + TITLE_GAP + FIELD_WIDTH;
+/// The titles of a page with a sample, which leaves the form less room.
+const FORM_TITLE_WIDTH: f32 = 150.;
+const FORM_WIDTH: f32 = 430.;
+/// The narrowest page with the sample beside the form.
+const SAMPLE_MIN_WIDTH: f32 = 700.;
 const TEXT_MAX_WIDTH: f32 = 720.;
 const HISTORY_LIMIT: usize = 50;
 
@@ -60,11 +70,57 @@ impl PageHistory {
     }
 }
 
+/// How a page lays its rows out.
+#[derive(Clone, Copy)]
+struct RowLook {
+    /// The keyboard shows the focused row.
+    framed: bool,
+    /// The titles stand beside the controls.
+    columns: bool,
+    /// The form of a page with a sample: descriptions wait behind a help icon.
+    form: bool,
+}
+
+/// A language page shows the value a file of the language gets: without a `[language]` block, the one of the scope.
+pub(super) fn inherit_base_value(configuration: &Configuration, setting: &Setting, inspection: &mut Inspection, target: Target, folder: Option<&std::path::Path>, language: &str) {
+    if !matches_language_overridable(setting) {
+        return;
+    }
+    inspection.overridden_scopes.clear();
+    let language_default = inspection.overridden_default_languages.iter().any(|id| id == language);
+    inspection.overridden_default_languages.clear();
+    if inspection.is_configured || inspection.has_policy_value || language_default {
+        return;
+    }
+    let base = inspect_setting(configuration, &setting.key, target, folder, None);
+    if base.is_configured {
+        inspection.value = base.value;
+    }
+}
+
 impl SettingsEditor {
+    /// What the shown category is; a search shows plain settings.
+    pub(super) fn page(&self) -> Page {
+        let browsing = self.search.value.trim().is_empty();
+        self.category.as_ref().filter(|_| browsing).and_then(|page| model::find_group(&self.model.root, page)).map_or(Page::Settings, |group| group.page)
+    }
+
+    pub(super) fn page_language(&self) -> Option<&'static str> {
+        if let Page::CodeStyle(language) = self.page() { language } else { None }
+    }
+
     /// The page shown before the search, else the first one, with its ancestors expanded.
     pub(super) fn return_to_page(&mut self) {
         let page = self.pages.page().filter(|page| model::find_group(&self.model.root, page).is_some()).map(str::to_string);
-        self.category = page.or_else(|| self.model.root.children.first().map(|group| group.id.clone()));
+        // A category without settings of its own only leads to others.
+        let landing = || {
+            let mut group = self.model.root.children.first()?;
+            while group.settings.is_empty() && group.children.iter().all(|child| !child.section) {
+                group = group.children.first()?;
+            }
+            Some(group.id.clone())
+        };
+        self.category = page.or_else(landing);
         if let Some(page) = &self.category {
             self.expanded.extend(model::group_path(&self.model, page));
         }
@@ -119,7 +175,7 @@ impl Workbench {
     }
 
     /// A hairline that shows on every theme's card.
-    fn settings_divider(&self) -> Rgba {
+    pub(super) fn settings_divider(&self) -> Rgba {
         self.theme.color("contrastBorder").unwrap_or_else(|| Rgba { a: 0.14, ..self.color("foreground") })
     }
 
@@ -308,16 +364,109 @@ impl Workbench {
         window.focus(&editor.toc_focus.clone(), cx);
     }
 
-    fn settings_page(&self, width: f32, window: &Window, cx: &mut Context<Self>) -> AnyElement {
+    /// Opens a category from anywhere, also one the tree does not show yet.
+    pub(super) fn open_settings_page(&mut self, id: &str, window: &mut Window, cx: &mut Context<Self>) {
+        self.settings_write_now(cx);
+        let ancestors = model::group_path(&self.settings_editor.model, id);
+        self.settings_editor.expanded.extend(ancestors);
+        self.render_settings(cx);
+        self.open_toc_group(id, window, cx);
+    }
+
+    fn settings_page(&mut self, width: f32, window: &Window, cx: &mut Context<Self>) -> AnyElement {
+        let page = self.settings_editor.page();
+        let rows = |workbench: &Self, width: f32, form: bool, cx: &mut Context<Self>| workbench.settings_rows(width, form, window, cx);
+        let column = || div().flex_1().min_h_0().flex().flex_col();
+        match page {
+            Page::Settings => rows(self, width, false, cx),
+            Page::Keymap => column().child(self.keymap_link(cx)).child(rows(self, width, false, cx)).into_any_element(),
+            Page::ColorScheme(area) => {
+                let focus = self.settings_editor.tree_focus.clone();
+                let page = self.color_scheme_page(area, window, cx);
+                column().track_focus(&focus).on_key_down(cx.listener(|workbench, event, window, cx| workbench.setting_control_key(event, window, cx))).child(page).into_any_element()
+            }
+            Page::Font | Page::CodeStyle(_) => {
+                let beside = width >= SAMPLE_MIN_WIDTH;
+                let form = rows(self, if beside { FORM_WIDTH } else { width }, true, cx);
+                let sample = self.settings_sample(page, window, cx);
+                let banner = matches!(page, Page::CodeStyle(_)).then(|| self.indent_detection_banner(cx)).flatten();
+                let body = div().flex_1().min_h_0().flex();
+                let body = match beside {
+                    true => body.child(div().w(px(FORM_WIDTH)).flex_none().flex().flex_col().child(form)).child(div().flex_1().min_w_0().pt(px(14.)).pr(px(PAGE_INSET)).pb(px(14.)).child(sample)),
+                    false => body.flex_col().child(form).child(div().h(gpui::relative(0.45)).flex_none().px(px(PAGE_INSET)).pb(px(14.)).child(sample)),
+                };
+                column().children(banner).child(body).into_any_element()
+            }
+        }
+    }
+
+    fn keymap_link(&self, cx: &mut Context<Self>) -> Div {
+        div().flex_none().px(px(PAGE_INSET)).pt(px(16.)).pb(px(4.)).flex().items_center().gap(px(14.)).child(
+            div()
+                .id("settings-open-keymap")
+                .debug_selector(|| "settings-open-keymap".into())
+                .role(gpui::Role::Button)
+                .h(px(28.))
+                .px(px(14.))
+                .flex()
+                .items_center()
+                .rounded(px(self.ui_radius(4.)))
+                .bg(self.color("button.background"))
+                .text_color(self.color("button.foreground"))
+                .cursor_pointer()
+                .hover(|button| button.bg(self.color("button.hoverBackground")))
+                .child("Open Keyboard Shortcuts")
+                .on_click(cx.listener(|workbench, _, window, cx| {
+                    let outcome = workbench.execute_command(super::super::keybindings_editor_view::OPEN_COMMAND, Vec::new(), window, cx);
+                    super::super::keyboard::report_failure(outcome, cx);
+                })),
+        )
+    }
+
+    /// The indent of an open file can win over the one set here.
+    fn indent_detection_banner(&self, cx: &mut Context<Self>) -> Option<Div> {
+        let editor = &self.settings_editor;
+        let index = editor.model.index_of("editor.detectIndentation").filter(|&index| editor.inspections[index].value == json!(true))?;
+        let disable = div()
+            .id("settings-disable-detection")
+            .debug_selector(|| "settings-disable-detection".into())
+            .flex_none()
+            .text_color(self.color("textLink.foreground"))
+            .cursor_pointer()
+            .hover(|link| link.underline())
+            .child("Disable")
+            .on_click(cx.listener(move |workbench, _, _, cx| workbench.write_setting(index, Some(json!(false)), false, cx)));
+        let warning = self.color("editorWarning.foreground");
+        Some(
+            div()
+                .flex_none()
+                .mx(px(PAGE_INSET))
+                .mt(px(14.))
+                .px(px(12.))
+                .py(px(7.))
+                .flex()
+                .items_center()
+                .gap(px(8.))
+                .rounded(px(CELL_RADIUS))
+                .border_1()
+                .border_color(Rgba { a: 0.4, ..warning })
+                .bg(Rgba { a: 0.1, ..warning })
+                .child(self.icon("warning", 16., 14., warning).flex_none())
+                .child(div().min_w_0().child("Tab size and indents may be overridden by their detection from file contents"))
+                .child(disable),
+        )
+    }
+
+    fn settings_rows(&self, width: f32, form: bool, window: &Window, cx: &mut Context<Self>) -> AnyElement {
         let editor = &self.settings_editor;
         if editor.rows.is_empty() {
             // The header has the count.
             return div().flex_1().into_any_element();
         }
-        let columns = width >= COLUMNS_MIN_WIDTH;
+        let columns = form || width >= COLUMNS_MIN_WIDTH;
         // Only the keyboard shows the focused row, as a click already shows where it went.
         let framed = editor.tree_focus.is_focused(window) && window.last_input_was_keyboard();
-        let rows = list(editor.tree.clone(), cx.processor(move |workbench: &mut Workbench, index: usize, window, cx| workbench.settings_page_row(index, framed, columns, window, cx))).size_full();
+        let rows = list(editor.tree.clone(), cx.processor(move |workbench: &mut Workbench, index: usize, window, cx| workbench.settings_page_row(index, RowLook { framed, columns, form }, window, cx))).size_full();
         div()
             .id("settings-tree")
             .relative()
@@ -330,8 +479,9 @@ impl Workbench {
             .into_any_element()
     }
 
-    fn settings_page_row(&mut self, index: usize, framed: bool, columns: bool, window: &mut Window, cx: &mut Context<Self>) -> AnyElement {
-        let framed = framed && self.settings_editor.focused == Some(index);
+    fn settings_page_row(&mut self, index: usize, look: RowLook, window: &mut Window, cx: &mut Context<Self>) -> AnyElement {
+        let look = RowLook { framed: look.framed && self.settings_editor.focused == Some(index), ..look };
+        let framed = look.framed;
         let contents = match self.settings_editor.rows[index].clone() {
             Row::Group { label, .. } => div()
                 .debug_selector(|| format!("settings-group-{index}"))
@@ -347,7 +497,24 @@ impl Workbench {
                 .child(div().flex_none().font_weight(FontWeight::SEMIBOLD).text_color(self.color("settings.headerForeground")).child(label))
                 .child(div().flex_1().h(px(1.)).bg(self.settings_divider()))
                 .into_any_element(),
-            Row::Setting(setting, group) => self.islands_setting(index, setting, &group, framed, columns, window, cx),
+            Row::Setting(setting, group) => self.islands_setting(index, setting, &group, look, window, cx),
+            Row::Link { id, label } => div()
+                .id(("settings-link", index))
+                .debug_selector(|| format!("settings-link-{id}"))
+                .px(px(ROW_INSET))
+                .h(px(28.))
+                .flex()
+                .items_center()
+                .gap(px(4.))
+                .rounded(px(CELL_RADIUS))
+                .border_1()
+                .border_color(if framed { self.color("focusBorder") } else { transparent() })
+                .text_color(self.color("textLink.foreground"))
+                .cursor_pointer()
+                .hover(|link| link.bg(self.color("list.hoverBackground")))
+                .child(label)
+                .on_click(cx.listener(move |workbench, _, window, cx| workbench.open_settings_page(&id, window, cx)))
+                .into_any_element(),
         };
         let count = self.settings_editor.rows.len();
         div()
@@ -377,14 +544,27 @@ impl Workbench {
     }
 
     /// A setting: a checkbox beside its title, a list under it, any other control in the column right of the title.
-    #[allow(clippy::too_many_arguments, reason = "the row, its setting and how to draw them")]
-    fn islands_setting(&mut self, row: usize, index: usize, group: &str, framed: bool, columns: bool, window: &mut Window, cx: &mut Context<Self>) -> AnyElement {
+    fn islands_setting(&mut self, row: usize, index: usize, group: &str, look: RowLook, window: &mut Window, cx: &mut Context<Self>) -> AnyElement {
+        let RowLook { framed, columns, form } = look;
         let editor = &self.settings_editor;
         let setting = &editor.model.settings[index];
         let inspection = &editor.inspections[index];
-        let kind = value_type(setting);
+        // Ligatures and variations can also be a string of font features, which the file keeps.
+        let kind = match value_type(setting) {
+            ValueType::Boolean if inspection.value.is_string() => ValueType::Complex,
+            kind => kind,
+        };
+        let key = setting.key.clone();
         let hovered = editor.hovered == Some(row);
-        let (category, label) = setting_key_to_display_format(&setting.key, group, !setting.overrides.is_empty());
+        let (category, label) = match editor.results {
+            Some(_) => setting_key_to_display_format(&setting.key, group, !setting.overrides.is_empty()),
+            None => {
+                // The page and the section name the feature already.
+                let (category, label) = setting_title(&setting.key);
+                let named = |id: Option<&str>| id.and_then(|id| model::find_group(&editor.model.root, id)).is_some_and(|group| group.label.to_lowercase().contains(&category.to_lowercase()));
+                if named(Some(group)) || named(editor.category.as_deref()) { (String::new(), label) } else { (category, label) }
+            }
+        };
         let indicators = self.setting_indicators(setting, inspection);
         let indicators = (!indicators.is_empty()).then(|| div().flex().flex_wrap().items_center().text_size(px(12.)).text_color(self.color("descriptionForeground")).children(indicators));
         let modified = inspection.is_configured;
@@ -398,7 +578,13 @@ impl Workbench {
             .flex_wrap()
             .when(!category.is_empty(), |title| title.child(div().mr(px(4.)).text_color(self.color("descriptionForeground")).child(format!("{category}:"))))
             .child(div().text_color(self.color("settings.headerForeground")).child(label));
-        let has_description = !setting.description.is_empty();
+        let has_description = !setting.description.is_empty() && !form;
+        let title = title.when(form && !setting.description.is_empty(), |title| {
+            let text = setting.description.join("\n").replace("`#", "`").replace("#`", "`");
+            let content = if setting.description_is_markdown { HoverContent::Markdown(json!({ "value": text })) } else { HoverContent::Text(text) };
+            let help = self.icon("question", 18., 14., self.color("descriptionForeground")).id(("setting-help", index)).relative().ml(px(4.));
+            title.child(help.child(self.hover_target(("setting-help-hover", index), content, HoverOptions::mouse())))
+        });
         let checked = inspection.value == json!(true);
         let description = has_description.then(|| div().max_w(px(TEXT_MAX_WIDTH)).text_size(px(12.)).child(self.setting_description(index, window, cx)));
         let body = match kind {
@@ -415,7 +601,7 @@ impl Workbench {
                         .flex()
                         .gap(px(TITLE_GAP))
                         // The title sits on the line of a 26px control's text.
-                        .child(title.w(px(TITLE_WIDTH)).flex_none().content_start().pt(px(4.)))
+                        .child(title.w(px(if form { FORM_TITLE_WIDTH } else { TITLE_WIDTH })).flex_none().content_start().pt(px(4.)))
                         .child(div().flex_1().min_w_0().child(control).child(notes.mt(px(5.)))),
                     false => div().child(title).child(notes.mt(px(2.))).child(control.mt(px(8.))),
                 }
@@ -430,7 +616,7 @@ impl Workbench {
             .rounded(px(CELL_RADIUS))
             .border_1()
             .border_color(if framed { self.color("focusBorder") } else { transparent() })
-            .child(div().pr(px(24.)).child(body))
+            .child(div().pr(px(if modified { 50. } else { 24. })).child(body))
             .when(modified, |item| {
                 let text = crate::nls::localize_key(Some("vs/workbench/contrib/preferences/browser/settingsTree#modified"), "The setting has been configured in the current scope.").into_owned();
                 item.child(
@@ -444,6 +630,26 @@ impl Workbench {
                         .rounded(px(1.5))
                         .bg(self.color("settings.modifiedItemIndicator"))
                         .child(self.hover_target(("setting-modified-hover", index), HoverContent::Text(text), HoverOptions::mouse())),
+                )
+            })
+            .when(modified, |item| {
+                item.child(
+                    self.icon("discard", 22., 14., self.foreground_or("icon.foreground"))
+                        .id(("setting-reset", index))
+                        .debug_selector(|| format!("setting-reset-{key}"))
+                        .absolute()
+                        .right(px(28.))
+                        .top(px(6.))
+                        .rounded(px(self.ui_radius(4.)))
+                        .cursor_pointer()
+                        .hover(|button| button.bg(self.color("toolbar.hoverBackground")))
+                        .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
+                        .on_click(cx.listener(move |workbench, _, _, cx| {
+                            workbench.settings_editor.value = None;
+                            workbench.settings_editor.writing = None;
+                            workbench.write_setting(index, None, true, cx);
+                        }))
+                        .child(self.hover_target(("setting-reset-hover", index), HoverContent::Text("Reset Setting".into()), HoverOptions::mouse())),
                 )
             })
             .when(hovered || framed, |item| {

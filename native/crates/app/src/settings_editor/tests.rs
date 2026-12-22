@@ -315,3 +315,78 @@ fn search_uses_translated_core_descriptions_and_keeps_extension_text_and_values(
     assert_eq!(setting("sample.size").description, ["Controls the font size in pixels."]);
     assert_eq!(setting("sample.size").value, "Czcionka");
 }
+
+fn islands_model() -> Model {
+    let groups = registered_groups(&Registry::with_extensions(&[]), Target::UserLocal);
+    Model::islands(&groups, true, |_| true, str::to_string)
+}
+
+/// Every setting of the classic categories has one page, apart from those of the removed features.
+#[test]
+fn the_islands_categories_hold_every_setting_once() {
+    fn owned(group: &Group, found: &mut Vec<usize>) {
+        if !group.borrowed {
+            found.extend(&group.settings);
+        }
+        group.children.iter().for_each(|child| owned(child, found));
+    }
+    let model = islands_model();
+    let mut found = Vec::new();
+    owned(&model.root, &mut found);
+    let keys: HashSet<&str> = found.iter().map(|&index| model.settings[index].key.as_str()).collect();
+    assert_eq!(keys.len(), found.len(), "no setting has two pages");
+    let missing: Vec<&str> = model.settings.iter().filter(|setting| setting.overrides.is_empty() && !islands::is_removed(&setting.key)).map(|setting| setting.key.as_str()).filter(|key| !keys.contains(key)).collect();
+    assert!(missing.is_empty(), "{missing:?}");
+}
+
+#[test]
+fn the_islands_settings_have_the_most_specific_page() {
+    let model = islands_model();
+    let page = |key: &str| group_of(&model, model.index_of(key).unwrap()).map(|group| group.id.clone()).unwrap();
+    assert_eq!(page("editor.fontSize"), "editor/font");
+    assert_eq!(page("editor.tabSize"), "editor/codeStyle");
+    assert_eq!(page("editor.minimap.enabled"), "editor/general/appearance");
+    assert_eq!(page("terminal.integrated.fontFamily"), "tools/terminal");
+    assert_eq!(page("workbench.colorTheme"), "appearance/appearance");
+    assert_eq!(page("files.trimTrailingWhitespace"), "editor/codeStyle");
+}
+
+/// A borrowed setting counts once in a search, and a language's page has only what its block can hold.
+#[test]
+fn borrowed_settings_are_found_once() {
+    let model = islands_model();
+    let index = model.index_of("editor.fontSize").unwrap();
+    let rows = toc_rows(&model, Some(&[index]), Target::UserLocal, &HashSet::from(["editor".to_string()]));
+    let ids: Vec<(&str, usize)> = rows.iter().map(|row| (row.id.as_str(), row.count)).collect();
+    assert_eq!(ids, [("editor", 1), ("editor/font", 1)]);
+    let java = find_group(&model.root, "editor/codeStyle/java").unwrap();
+    assert!(java.children.iter().all(|section| section.borrowed && !section.settings.is_empty()));
+    assert!(java.children.iter().flat_map(|section| &section.settings).all(|&index| matches_language_overridable(&model.settings[index])));
+}
+
+#[test]
+fn every_sample_span_names_an_element() {
+    use islands::ColorArea;
+    for area in [ColorArea::General, ColorArea::LanguageDefaults, ColorArea::Console] {
+        let ids: Vec<&str> = color_scheme::elements(area).iter().map(|element| element.id).collect();
+        let spans: Vec<_> = color_scheme::sample(area).split('\n').flat_map(color_scheme::spans).collect();
+        for (text, id) in &spans {
+            assert!(!text.contains(['⟦', '⟧']) && id.is_none_or(|id| ids.contains(&id)), "{text:?} {id:?}");
+        }
+        for id in ids.iter().filter(|id| **id != color_scheme::SEMANTIC) {
+            assert!(area == ColorArea::Console || spans.iter().any(|(_, span)| span == &Some(*id)), "{id} shows in the sample");
+        }
+    }
+}
+
+#[test]
+fn a_color_rule_leaves_the_users_own_customizations() {
+    let element = color_scheme::elements(islands::ColorArea::LanguageDefaults).iter().find(|element| element.id == "comment").unwrap();
+    let own = json!({ "comments": "#111111", "[Dark]": { "textMateRules": [{ "scope": "string", "settings": { "foreground": "#222222" } }] } });
+    let settings = json!({ "foreground": "#333333" });
+    let changed = color_scheme::with_token_rule(&own, "Dark", element, Some(&settings));
+    assert_eq!(color_scheme::token_rule(&changed, "Dark", element), Some(&settings));
+    assert_eq!(color_scheme::token_rule(&changed, "Light", element), None);
+    assert_eq!(color_scheme::with_token_rule(&changed, "Dark", element, None), own);
+    assert_eq!(color_scheme::with_color(&json!({}), "Dark", "editor.background", None), json!({}));
+}

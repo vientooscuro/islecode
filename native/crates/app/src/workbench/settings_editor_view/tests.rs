@@ -586,15 +586,15 @@ fn islands_settings_show_a_page_per_category_with_a_history(cx: &mut TestAppCont
     let folder = Folder::new("settings-pages");
     let (workbench, cx) = islands_settings(&folder, cx);
     let first = category(&workbench, cx);
-    assert!(!first.is_empty(), "a page is open from the start");
+    assert_eq!(first, "appearance/appearance", "the first page with settings is open from the start");
 
     click("settings-toc-editor", cx);
-    click("settings-toc-editor/cursor", cx);
-    assert_eq!(category(&workbench, cx), "editor/cursor");
+    click("settings-toc-editor/font", cx);
+    assert_eq!(category(&workbench, cx), "editor/font");
     workbench.read_with(cx, |workbench, _| {
         let editor = &workbench.settings_editor;
         assert!(!editor.rows.is_empty());
-        assert!(editor.rows.iter().all(|row| matches!(row, Row::Setting(_, group) if group == "editor/cursor")), "the page has its category's settings only");
+        assert!(editor.rows.iter().all(|row| matches!(row, Row::Setting(_, group) if group == "editor/font")), "the page has its category's settings only");
     });
 
     click("settings-page-back", cx);
@@ -604,7 +604,7 @@ fn islands_settings_show_a_page_per_category_with_a_history(cx: &mut TestAppCont
     click("settings-page-forward", cx);
     assert_eq!(category(&workbench, cx), "editor");
 
-    click("settings-toc-editor/cursor", cx);
+    click("settings-toc-editor/font", cx);
     click("settings-crumb-0", cx);
     assert_eq!(category(&workbench, cx), "editor", "the breadcrumb leads to the parent");
 }
@@ -615,14 +615,14 @@ fn islands_settings_return_to_the_page_after_a_search(cx: &mut TestAppContext) {
     let folder = Folder::new("settings-search-page");
     let (workbench, cx) = islands_settings(&folder, cx);
     click("settings-toc-editor", cx);
-    click("settings-toc-editor/cursor", cx);
+    click("settings-toc-editor/font", cx);
     for (query, results) in [("font size", true), ("", false)] {
         workbench.update_in(cx, |workbench, window, cx| workbench.set_settings_search(query.to_string(), window, cx));
         cx.executor().advance_clock(std::time::Duration::from_secs(1));
         cx.run_until_parked();
         assert_eq!(workbench.read_with(cx, |workbench, _| workbench.settings_editor.results.is_some()), results, "{query:?}");
     }
-    assert_eq!(category(&workbench, cx), "editor/cursor");
+    assert_eq!(category(&workbench, cx), "editor/font");
 }
 
 /// The search and the categories are in the left card, the page in the right one, both inside the dialog.
@@ -640,7 +640,7 @@ fn islands_settings_put_the_search_over_the_categories(cx: &mut TestAppContext) 
     assert!(modal.left() < search.left() && search.right() < sash.center().x, "{search:?} {sash:?}");
     assert!(search.bottom() < category.top());
     assert!(category.right() < sash.center().x && sash.center().x < title.left());
-    assert!(bounds("setting-item-0", cx).right() < modal.right());
+    assert!(bounds("setting-item-1", cx).right() < modal.right());
 }
 
 /// A write redraws the page where it was scrolled to.
@@ -670,4 +670,131 @@ fn narrow_islands_settings_keep_the_categories(cx: &mut TestAppContext) {
     assert!(shown(cx, "settings-sash").is_none());
     click("settings-toc-editor", cx);
     assert_eq!(category(&workbench, cx), "editor");
+}
+
+fn effective(workbench: &gpui::Entity<Workbench>, key: &str, language: Option<&str>, cx: &mut VisualTestContext) -> Value {
+    workbench.read_with(cx, |workbench, _| {
+        let overrides = config::configuration::Overrides { resource: None, override_identifier: language };
+        workbench.settings.lock().unwrap().get_value(Some(key), &overrides).unwrap_or_default()
+    })
+}
+
+fn open_page(workbench: &gpui::Entity<Workbench>, page: &str, cx: &mut VisualTestContext) {
+    workbench.update_in(cx, |workbench, window, cx| workbench.open_settings_page(page, window, cx));
+    cx.run_until_parked();
+    assert_eq!(category(workbench, cx), page);
+}
+
+/// The font list filters while it is typed into, and a picked font keeps the fallbacks. Escape leaves the dialog open.
+#[gpui::test]
+fn a_font_is_picked_from_the_list(cx: &mut TestAppContext) {
+    use crate::workbench::islands::tests::{Folder, click, shown};
+    let folder = Folder::new("settings-font");
+    let (workbench, cx) = islands_settings(&folder, cx);
+    open_page(&workbench, "editor/font", cx);
+    assert!(shown(cx, "settings-sample").is_some(), "the font has a sample");
+    let families = |names: [&'static str; 2]| std::rc::Rc::new(names.map(|name| popup::FontFamily { name: name.into(), monospaced: true }).into_iter().collect::<Vec<_>>());
+    workbench.update(cx, |workbench, _| workbench.settings_editor.fonts = Some(families(["Fira Code", "JetBrains Mono"])));
+
+    click("setting-font-editor.fontFamily", cx);
+    assert!(shown(cx, "settings-font-Fira Code").is_some() && shown(cx, "settings-font-JetBrains Mono").is_some());
+    cx.simulate_keystrokes("escape");
+    cx.run_until_parked();
+    assert!(shown(cx, "settings-font-popup").is_none() && shown(cx, "modal-editor").is_some());
+
+    click("setting-font-editor.fontFamily", cx);
+    cx.simulate_input("fira");
+    cx.run_until_parked();
+    assert!(shown(cx, "settings-font-JetBrains Mono").is_none());
+    let before = effective(&workbench, "editor.fontFamily", None, cx);
+    cx.simulate_keystrokes("enter");
+    cx.run_until_parked();
+    let after = effective(&workbench, "editor.fontFamily", None, cx);
+    assert_eq!(after, json!(popup::with_primary_font(before.as_str().unwrap(), "Fira Code")));
+    assert!(shown(cx, "settings-font-popup").is_none());
+
+    click("setting-reset-editor.fontFamily", cx);
+    assert_eq!(effective(&workbench, "editor.fontFamily", None, cx), before);
+}
+
+#[gpui::test]
+fn a_number_steps_and_a_link_opens_its_page(cx: &mut TestAppContext) {
+    use crate::workbench::islands::tests::{Folder, click};
+    let folder = Folder::new("settings-steps");
+    let (workbench, cx) = islands_settings(&folder, cx);
+    open_page(&workbench, "editor/font", cx);
+    let size = effective(&workbench, "editor.fontSize", None, cx).as_f64().unwrap();
+    click("setting-increase-editor.fontSize", cx);
+    click("setting-increase-editor.fontSize", cx);
+    click("setting-decrease-editor.fontSize", cx);
+    assert_eq!(effective(&workbench, "editor.fontSize", None, cx).as_f64(), Some(size + 1.));
+
+    open_page(&workbench, "editor", cx);
+    click("settings-link-editor/diff", cx);
+    assert_eq!(category(&workbench, cx), "editor/diff");
+}
+
+/// A language's page shows the general value until the language has its own, which goes to its `[language]` block.
+#[gpui::test]
+fn a_code_style_page_writes_the_language_block(cx: &mut TestAppContext) {
+    use crate::workbench::islands::tests::{Folder, click, set, shown};
+    let folder = Folder::new("settings-code-style");
+    let (workbench, cx) = islands_settings(&folder, cx);
+    let java = scan_extension(&Path::new(env!("VSCODE_SRC")).join("extensions/java"), true).unwrap();
+    workbench.update(cx, |workbench, _| workbench.languages = Languages::new(&[java]));
+    set(&workbench, "editor.tabSize", json!(3), cx);
+    let shown_value = |workbench: &gpui::Entity<Workbench>, cx: &mut VisualTestContext| {
+        workbench.read_with(cx, |workbench, _| {
+            let editor = &workbench.settings_editor;
+            let inspection = &editor.inspections[editor.model.index_of("editor.tabSize").unwrap()];
+            (inspection.value.clone(), inspection.is_configured)
+        })
+    };
+    open_page(&workbench, "editor/codeStyle/java", cx);
+    assert_eq!(shown_value(&workbench, cx), (json!(3), false));
+    click("setting-increase-editor.tabSize", cx);
+    assert_eq!(shown_value(&workbench, cx), (json!(4), true));
+    assert_eq!(effective(&workbench, "editor.tabSize", Some("java"), cx), json!(4));
+    assert_eq!(effective(&workbench, "editor.tabSize", None, cx), json!(3));
+    click("setting-reset-editor.tabSize", cx);
+    assert_eq!(shown_value(&workbench, cx), (json!(3), false));
+
+    open_page(&workbench, "editor/codeStyle", cx);
+    assert_eq!(shown_value(&workbench, cx), (json!(3), true), "the general page has no language");
+    click("settings-disable-detection", cx);
+    assert_eq!(effective(&workbench, "editor.detectIndentation", None, cx), json!(false));
+    assert!(shown(cx, "settings-disable-detection").is_none());
+}
+
+/// The sample selects an element; its attributes are rules of the current theme, which the reset takes away again.
+#[gpui::test]
+fn a_color_scheme_page_edits_the_theme(cx: &mut TestAppContext) {
+    use crate::workbench::islands::tests::{Folder, click, shown};
+    let folder = Folder::new("settings-colors");
+    let (workbench, cx) = islands_settings(&folder, cx);
+    open_page(&workbench, "editor/colorScheme/language", cx);
+    click("color-element-comment", cx);
+    let theme = workbench.read_with(cx, |workbench, _| format!("[{}]", workbench.theme.settings_id));
+    click("color-field-comment-0", cx);
+    assert!(shown(cx, "settings-color-popup").is_some());
+    cx.simulate_input("#12ab34");
+    cx.simulate_keystrokes("enter");
+    cx.run_until_parked();
+    assert!(shown(cx, "settings-color-popup").is_none() && shown(cx, "modal-editor").is_some());
+    click("color-bold", cx);
+    let tokens = effective(&workbench, "editor.tokenColorCustomizations", None, cx);
+    let rule = &tokens[&theme]["textMateRules"][0]["settings"];
+    assert_eq!(rule["foreground"], json!("#12AB34"));
+    assert!(rule["fontStyle"].as_str().unwrap().contains("bold"));
+    assert_eq!(effective(&workbench, "editor.semanticTokenColorCustomizations", None, cx)[&theme]["rules"]["comment"], *rule);
+    click("color-reset-token", cx);
+    assert_eq!(effective(&workbench, "editor.tokenColorCustomizations", None, cx), json!({}));
+
+    open_page(&workbench, "editor/colorScheme/general", cx);
+    click("color-element-caret", cx);
+    click("color-field-editorCursor.foreground-0", cx);
+    cx.simulate_input("f00");
+    cx.simulate_keystrokes("escape");
+    cx.run_until_parked();
+    assert_eq!(effective(&workbench, "workbench.colorCustomizations", None, cx)[&theme]["editorCursor.foreground"], json!("#FF0000"));
 }
