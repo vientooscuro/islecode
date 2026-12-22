@@ -18,6 +18,12 @@ fn workspace(page: &Page) -> &Workspace {
     }
 }
 
+impl Page {
+    fn text(&self, field: DatabaseField) -> &str {
+        &self.input(field).input.value
+    }
+}
+
 struct Fixture<'a> {
     workbench: Entity<Workbench>,
     cx: &'a mut VisualTestContext,

@@ -193,10 +193,6 @@ impl Page {
         &mut self.inputs[field as usize]
     }
 
-    fn text(&self, field: DatabaseField) -> &str {
-        &self.input(field).input.value
-    }
-
     /// Whether the field is on the screen and takes text now.
     fn accepts(&self, field: DatabaseField) -> bool {
         self.visible
