@@ -130,17 +130,33 @@ test('PostgreSQL calls a function written after a dot, so denied names are refus
 	for (const text of [
 		"select ('/etc/passwd'::text).pg_read_file", 'select (t.x).pg_read_file from t', 'select t.pg_read_file from t',
 		'select ((x)) . "pg_ls_dir" from t', "select ('a'::text)/* c */.query_to_xml", 'select t.nextval from t',
-		'select (t.x).pg_catalog.pg_read_file from t', 'select a, pg_catalog.pg_read_file from t pg_catalog',
-		'select 1 from t where pg_catalog.pg_read_file is null', 'select 1 from t order by 1, pg_catalog.pg_read_file',
-		'select public.pg_stat_statements from t',
+		// A schema of the catalog before the name changes nothing.
+		'select trim(from pg_catalog.pg_read_file) from t', 'select x is distinct from pg_catalog.pg_read_file from t',
+		'select t.pg_catalog.pg_read_file from t', 'select (t).pg_catalog.pg_read_file from t', 'select (t.x).pg_catalog.pg_read_file from t',
+		'select x is distinct from y, pg_catalog.pg_read_file from t', 'select substring(a from 1), pg_catalog.pg_ls_dir from t',
+		'select * from pg_catalog.pg_ls_dir', 'select public.pg_stat_statements from t', 'select (t).information_schema.pg_read_file from t',
+		// Names that are a relation and a function at once stay refused.
+		'select t.pg_config from t', 'select * from pg_catalog.pg_timezone_names',
+		// A listed name followed by a parenthesis is a call.
+		'select pg_catalog.pg_class(1)', 'select $1.pg_read_file', 'select $1. pg_read_file',
 	]) refused(text, ['postgres']);
 	for (const text of [
 		'select * from pg_catalog.pg_class', 'select * from pg_catalog.pg_class c join pg_catalog.pg_namespace n on n.oid = c.relnamespace',
-		'select * from pg_catalog.pg_class, pg_catalog.pg_namespace', 'select * from t a, lateral (select 1) b, pg_catalog.pg_type',
-		'select pg_catalog.pg_class.relname from pg_catalog.pg_class', 'table pg_catalog.pg_tables', 'select * from only pg_catalog.pg_class',
-		'select * from information_schema.tables', 'select c.relname, n.nspname from pg_class c, pg_namespace n',
-		'select pg_catalog.pg_get_userbyid(10)', 'select t.pg_typeof from t',
+		'select * from pg_catalog.pg_class, pg_catalog.pg_namespace', 'select pg_catalog.pg_class.relname from pg_catalog.pg_class',
+		'table pg_catalog.pg_tables', 'select * from information_schema.tables', 'select c.relname, n.nspname from pg_class c, pg_namespace n',
+		"select table_name from information_schema.tables where table_schema = 'pg_catalog'",
+		'select pg_catalog.pg_get_userbyid(10)', 'select t.pg_typeof from t', 'select x from t where x = $1',
 	]) allowed(text, ['postgres']);
+});
+
+test('pg_catalog and information_schema only qualify a name', () => {
+	for (const text of [
+		'select 1 from t pg_catalog', 'select 1 from t as pg_catalog', 'select 1 from t as "information_schema"',
+		'select 1 from (values (1)) pg_catalog(x)', 'select 1 from (select 1) information_schema', 'with pg_catalog as (select 1) select 1',
+		'select 1 as pg_catalog', 'select x from t as a(information_schema)', 'select * from pg_catalog',
+	]) refused(text, ['postgres']);
+	allowed('select * from information_schema . columns', ['postgres']);
+	allowed('select * from information_schema.tables', ['mysql', 'mariadb']);
 });
 
 test('a MySQL function name must be ASCII', () => {

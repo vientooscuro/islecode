@@ -27,35 +27,37 @@ function harmful(name, engine) {
 	return functions.mysql.has(name) || mysqlFamilies.test(name);
 }
 
-// In `from pg_catalog.pg_class` the name is a relation. Anywhere else PostgreSQL reads
-// `x.name` as name(x): `('/etc/passwd'::text).pg_read_file` reads the file.
-function inRelationPosition(tokens, dot) {
-	const schema = tokens[dot - 1]?.value;
-	if (schema !== 'pg_catalog' && schema !== 'information_schema') return false;
-	// pg_catalog.pg_class.relname names a column.
-	if (punct(tokens[dot + 2], '.')) return true;
-	const before = tokens[dot - 2];
-	if (before?.type === 'word' && ['from', 'join', 'table', 'only'].includes(before.value)) return true;
-	if (!punct(before, ',')) return false;
-	// Another item of a FROM list, not of a select list or a later clause.
-	for (let at = dot - 3, depth = 0; at >= 0; at--) {
-		const { type, value } = tokens[at];
-		if (punct(tokens[at], ')')) depth++;
-		else if (punct(tokens[at], '(')) {
-			if (!depth--) return false;
-		} else if (!depth && type === 'word') {
-			if (value === 'from') return true;
-			if (['select', 'where', 'group', 'order', 'having', 'window', 'limit', 'offset', 'returning'].includes(value)) return false;
-		}
-	}
-	return false;
-}
+// PostgreSQL reads `x.name` as name(x): `('/etc/passwd'::text).pg_read_file` reads the file. After a dot
+// a denied name passes only if it is one of these: the relations of pg_catalog and information_schema on
+// PostgreSQL 19, and their one such column, leaving out every name that is also a function (pg_proc).
+const catalogNames = new Set((
+	'pg_aggregate pg_aios pg_am pg_amop pg_amproc pg_attrdef pg_attribute pg_auth_members pg_authid pg_backend_memory_contexts pg_cast ' +
+	'pg_class pg_collation pg_constraint pg_conversion pg_cursors pg_database pg_db_role_setting pg_default_acl pg_depend ' +
+	'pg_description pg_dsm_registry_allocations pg_enum pg_event_trigger pg_extension pg_file_settings pg_foreign_data_wrapper ' +
+	'pg_foreign_server pg_foreign_table pg_group pg_index pg_indexes pg_inherits pg_init_privs pg_language pg_largeobject ' +
+	'pg_largeobject_metadata pg_locks pg_matviews pg_namespace pg_opclass pg_operator pg_opfamily pg_parameter_acl pg_partitioned_table ' +
+	'pg_policies pg_policy pg_prepared_statements pg_prepared_xacts pg_proc pg_publication pg_publication_namespace pg_publication_rel ' +
+	'pg_publication_sequences pg_publication_tables pg_range pg_replication_origin pg_replication_origin_status pg_replication_slots ' +
+	'pg_rewrite pg_roles pg_rules pg_seclabel pg_seclabels pg_sequence pg_sequences pg_settings pg_shadow pg_shdepend pg_shdescription ' +
+	'pg_shmem_allocations pg_shmem_allocations_numa pg_shseclabel pg_stat_activity pg_stat_all_indexes pg_stat_all_tables ' +
+	'pg_stat_archiver pg_stat_autovacuum_scores pg_stat_bgwriter pg_stat_checkpointer pg_stat_database pg_stat_database_conflicts ' +
+	'pg_stat_gssapi pg_stat_io pg_stat_lock pg_stat_progress_analyze pg_stat_progress_basebackup pg_stat_progress_cluster ' +
+	'pg_stat_progress_copy pg_stat_progress_create_index pg_stat_progress_repack pg_stat_progress_vacuum pg_stat_recovery ' +
+	'pg_stat_recovery_prefetch pg_stat_replication pg_stat_replication_slots pg_stat_slru pg_stat_ssl pg_stat_subscription ' +
+	'pg_stat_subscription_stats pg_stat_sys_indexes pg_stat_sys_tables pg_stat_user_functions pg_stat_user_indexes pg_stat_user_tables ' +
+	'pg_stat_wal pg_stat_wal_receiver pg_stat_xact_all_tables pg_stat_xact_sys_tables pg_stat_xact_user_functions ' +
+	'pg_stat_xact_user_tables pg_statio_all_indexes pg_statio_all_sequences pg_statio_all_tables pg_statio_sys_indexes ' +
+	'pg_statio_sys_sequences pg_statio_sys_tables pg_statio_user_indexes pg_statio_user_sequences pg_statio_user_tables pg_statistic ' +
+	'pg_statistic_ext pg_statistic_ext_data pg_stats pg_stats_ext pg_stats_ext_exprs pg_subscription pg_subscription_rel pg_tables ' +
+	'pg_tablespace pg_timezone_abbrevs pg_transform pg_trigger pg_ts_config pg_ts_config_map pg_ts_dict pg_ts_parser pg_ts_template ' +
+	'pg_type pg_user pg_user_mapping pg_user_mappings pg_username pg_views pg_wait_events').split(' '));
 
 const space = /[ \t\n\r\f\v]+/y;
 const word = /[A-Za-z_\u0080-\uffff][A-Za-z0-9_$\u0080-\uffff]*/y;
 // A numeric literal as PostgreSQL and SQLite end it. What may follow it differs by version,
 // so anything that runs on from it is refused.
 const number = /0[xX]_?[0-9a-fA-F]+(_[0-9a-fA-F]+)*|0[bB]_?[01]+(_[01]+)*|0[oO]_?[0-7]+(_[0-7]+)*|[0-9]+(_[0-9]+)*(\.([0-9]+(_[0-9]+)*)?)?([eE][+-]?[0-9]+)?/y;
+const parameter = /[0-9]+/y;
 // MySQL: digits can start a name, but a decimal or an exponent ends the literal by itself.
 const run = /[A-Za-z0-9_$\u0080-\uffff]+/y;
 const exponent = /[0-9]+[eE][+-]?[0-9]+/y;
@@ -94,7 +96,8 @@ function tokenize(text, engine) {
 	// The token a numeric literal or a digit-leading name makes, and its end.
 	const numeric = () => {
 		if (!mysql) {
-			const end = i + match(number, text, i).length;
+			// In PostgreSQL's $1.name the dot belongs to the name, not to the digits.
+			const end = i + match(pg && text[i - 1] === '$' ? parameter : number, text, i).length;
 			// PostgreSQL allows a dollar quote right after a number.
 			ends(end, pg ? /[A-Za-z0-9_\u0080-\uffff]/ : identifier);
 			return push('number'), end;
@@ -227,8 +230,12 @@ function checkStatement(text, engine) {
 		// MySQL matches function names with a collation that ignores accents and letter variants,
 		// and even reads a dotless i as an i.
 		if (call && (engine === 'mysql' || engine === 'mariadb') && /[^\x00-\x7f]/.test(value)) refuse('Function names must be ASCII.');
-		const attribute = engine === 'postgres' && value && punct(previous, '.') && !inRelationPosition(tokens, i - 1);
+		const attribute = engine === 'postgres' && value && punct(previous, '.') && !catalogNames.has(value);
 		if ((call || attribute) && harmful(value, engine)) refuse('The function ' + value + ' is not allowed.');
+		// The two schemas may only qualify a name, never stand for a table or a column of the query.
+		if (engine === 'postgres' && (value === 'pg_catalog' || value === 'information_schema') && !punct(next, '.')) {
+			refuse(value + ' cannot be used as a name.');
+		}
 		if (type !== 'word') return;
 		// MySQL can put a result into session variables, which changes nothing stored.
 		if (value === 'outfile' || value === 'dumpfile' || (value === 'into' && !((engine === 'mysql' || engine === 'mariadb') && punct(next, '@')))) {
