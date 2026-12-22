@@ -685,3 +685,31 @@ fn no_keybinding_sees_or_takes_the_keys_of_a_dialogs_password(cx: &mut TestAppCo
     assert_eq!(answer.try_recv().unwrap().unwrap().values, ["oh so 5ecret"]);
     assert!(calls.borrow().is_empty(), "{:?}", calls.borrow());
 }
+
+/// dialog.css: the box is at most 90vh and its message scrolls (`.dialog-message-container`), so the buttons of a dialog
+/// with a long message stay in the window.
+#[gpui::test]
+fn a_long_dialog_message_scrolls_between_the_title_and_the_buttons(cx: &mut TestAppContext) {
+    use crate::workbench::dialog_view::{CustomDialog, DialogButton};
+
+    let (workbench, cx, _) = workbench_with(Vec::new(), cx);
+    let show = |detail: String, cx: &mut VisualTestContext| {
+        workbench.update(cx, |workbench, cx| {
+            let buttons = vec![DialogButton { label: "Apply".into(), detail: None }];
+            drop(workbench.show_custom_dialog(CustomDialog { icon: "info", message: "Title".into(), detail: Some(detail), details: Vec::new(), inputs: Vec::new(), checkbox: None, checkbox_checked: false, buttons, cancel: Some(0) }, cx));
+        });
+        cx.run_until_parked();
+        let window = cx.update(|window, _| window.viewport_size().height);
+        let button = cx.debug_bounds("dialog-button-Apply").expect("the button draws");
+        let message = workbench.read_with(cx, |workbench, _| workbench.dialogs[0].message_scroll.clone());
+        assert!(message.bounds().size.height > gpui::px(40.), "{:?}", message.bounds());
+        assert!(message.bounds().top() > gpui::px(0.) && message.bounds().bottom() <= button.top() && button.bottom() < window);
+        (message.max_offset().y, message.bounds().center())
+    };
+    assert_eq!(show("One line".into(), cx).0, gpui::px(0.));
+    workbench.update(cx, |workbench, cx| workbench.close_custom_dialog(0, cx));
+    let (hidden, center) = show((1..=60).map(|line| format!("line {line}")).collect::<Vec<_>>().join("\n"), cx);
+    assert!(hidden > gpui::px(0.));
+    cx.simulate_event(gpui::ScrollEvent { position: center, delta: gpui::ScrollDelta::Pixels(gpui::point(gpui::px(0.), gpui::px(-100.))), ..Default::default() });
+    assert!(workbench.read_with(cx, |workbench, _| workbench.dialogs[0].message_scroll.offset().y) < gpui::px(0.));
+}

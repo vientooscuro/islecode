@@ -850,6 +850,8 @@ pub struct OpenEditor {
     /// folding.ts `onDidChangeModelContent` from another editor of the model: the regions moved with its edits and
     /// are computed again when the update Delayer runs (`EditorsState::refresh_stale_folding`).
     pub folding_stale: bool,
+    /// What a reveal before the editor had a size shows once it has one, as an editor opens at its size upstream.
+    pub reveal_after_layout: Option<(Position, Position, VerticalReveal)>,
     /// `editor.foldingMaximumRegions` of the indentation provider, and the limit its last regions were cut to.
     pub folding_limit: usize,
     pub folding_limited: Option<usize>,
@@ -918,7 +920,7 @@ impl OpenEditor {
             let model = model.borrow();
             (model.version_id, word_wrap::WordWrap::new(&model.document.lines, model.document.too_large_for_tokenization))
         };
-        let mut editor = OpenEditor { seen_version, model, preview, sticky: false, model_id, selections: vec![Selection::default()], cursor_changed: false, last_added: 0, leftovers: Vec::new(), past_injections: None, column_select: None, selection_start: None, smart_select: None, cursor_states: Default::default(), highlights: Vec::new(), word_query: None, value_set_replacement: None, selection_anchor: None, folding: FoldingModel::default(), syntax_folding: false, folded_imports: false, folding_stale: false, sticky_model: Default::default(), folding_limit: folding::MAX_FOLDING_REGIONS_FOR_INDENT, folding_limited: None, sticky_outline: None, scroll: Scroll::default(), max_line_width: 0., view_zones: Vec::new(), snippet_session: None, auto_closed: Vec::new(), word_wrap, text_decorations: Vec::new(), injected_text: Vec::new(), cursor_style_override: None, line_numbers_override: None, peek_preview: None };
+        let mut editor = OpenEditor { seen_version, model, preview, sticky: false, model_id, selections: vec![Selection::default()], cursor_changed: false, last_added: 0, leftovers: Vec::new(), past_injections: None, column_select: None, selection_start: None, smart_select: None, cursor_states: Default::default(), highlights: Vec::new(), word_query: None, value_set_replacement: None, selection_anchor: None, folding: FoldingModel::default(), syntax_folding: false, folded_imports: false, folding_stale: false, reveal_after_layout: None, sticky_model: Default::default(), folding_limit: folding::MAX_FOLDING_REGIONS_FOR_INDENT, folding_limited: None, sticky_outline: None, scroll: Scroll::default(), max_line_width: 0., view_zones: Vec::new(), snippet_session: None, auto_closed: Vec::new(), word_wrap, text_decorations: Vec::new(), injected_text: Vec::new(), cursor_style_override: None, line_numbers_override: None, peek_preview: None };
         editor.refresh_highlights();
         editor.refresh_folding_ranges();
         editor
@@ -1053,8 +1055,6 @@ pub struct EditorGroup {
     pub viewport: Viewport,
     /// The width of the group's diff or multi diff editor, as last laid out.
     pub diff_part_width: Rc<Cell<f32>>,
-    /// A line to center once the code editor has its first size: a diff opened before any editor showed (`revealFirstDiff`).
-    pub reveal_after_layout: Option<Position>,
     /// unicodeHighlighter.ts `_bannerClosed`: the banner was closed for the model the code editor shows.
     pub unicode_banner_closed: bool,
     /// The diff editors among `editors`, by their entry's model id: each shows two models found with `model`.
@@ -1134,6 +1134,11 @@ impl EditorGroup {
 
     pub fn focused_zone_editor(&self) -> Option<u32> {
         self.zone_editor.filter(|(tab, _)| self.recent.first() == Some(tab)).map(|(_, id)| id)
+    }
+
+    /// The code editors the groups other than the active one show, without those of the panel's views.
+    pub fn other_shown_editors(&self) -> impl Iterator<Item = &OpenEditor> {
+        self.other_groups.iter().filter(|group| !is_panel_group(group.id)).filter_map(|group| self.code_editor_of(&group.editors[group.active_index()?]))
     }
 
     /// The code editor a tab shows: a diff's focused side editor, a merge editor's result model, else the tab itself.
@@ -1741,9 +1746,10 @@ impl EditorGroup {
         stale
     }
 
-    /// The update Delayer of the editors `sync_editors` left stale: their indentation regions are computed again.
-    pub fn refresh_stale_folding(&mut self) {
-        for editor in self.synced_editors_mut().filter(|editor| editor.folding_stale) {
+    /// The update Delayer of the editors `sync_editors` left stale: their indentation regions are computed again,
+    /// except those `skip` names.
+    pub fn refresh_stale_folding(&mut self, skip: impl Fn(u32) -> bool) {
+        for editor in self.synced_editors_mut().filter(|editor| editor.folding_stale && !skip(editor.model_id)) {
             editor.refresh_folding_ranges();
         }
     }
@@ -1757,6 +1763,11 @@ impl EditorGroup {
         let input_editors = self.merges.values_mut().flat_map(|merge| &mut merge.input_editors).flatten();
         let peek_editors = self.peek_editors.iter_mut().map(|peek| &mut peek.editor);
         self.editors.iter_mut().chain(&mut self.models).chain(others).chain(diff_editors).chain(file_editors).chain(input_editors).chain(peek_editors)
+    }
+
+    /// The code editor `model_id` of any group.
+    pub fn any_code_editor_mut(&mut self, model_id: u32) -> Option<&mut OpenEditor> {
+        self.synced_editors_mut().find(|editor| editor.model_id == model_id)
     }
 
     /// Shows the model at `index` of `models` in a new editor.

@@ -850,7 +850,9 @@ impl Workbench {
             .child(div().flex_none().ml_auto().invisible().group_hover(row_id, |actions| actions.visible()).when(selected || is_focus, |actions| actions.visible()).child(actions))
             .on_click(cx.listener(move |workbench, _: &ClickEvent, window, cx| workbench.tree_item_clicked(id, &clicked, window, cx)))
             .on_mouse_down(MouseButton::Right, cx.listener(move |workbench, event: &MouseDownEvent, window, cx| {
-                workbench.show_context_menu(MenuId::ViewItemContext, &context_menu, gpui::Bounds::new(event.position, Default::default()), menu_args.clone(), window, cx);
+                // treeView.ts `getResourceContextActions`: the `inline` groups are the row's buttons only.
+                let actions = crate::menus::menu_group_actions(&workbench.menus, MenuId::ViewItemContext, &context_menu, |group| group != "inline");
+                workbench.show_context_menu_actions(actions, &context_menu, gpui::Bounds::new(event.position, Default::default()), menu_args.clone(), window, cx);
             }))
     }
 

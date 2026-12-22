@@ -56,6 +56,11 @@ fn reply(receiver: &Receiver<HostMessage>, method: &str, answer: impl Fn(&[Value
     count
 }
 
+/// The lens groups of the active editor.
+fn groups(workbench: &Workbench) -> &[super::LensGroup] {
+    &workbench.code_lenses.of(workbench.editors.active().unwrap().model_id).unwrap().groups
+}
+
 #[gpui::test]
 fn lenses_get_zones_above_their_lines_and_resolve_in_view(cx: &mut TestAppContext) {
     let (workbench, cx, receiver) = open(cx);
@@ -63,11 +68,11 @@ fn lenses_get_zones_above_their_lines_and_resolve_in_view(cx: &mut TestAppContex
     assert_eq!(reply(&receiver, "$provideCodeLenses", |_| lenses.clone(), cx), 1);
     workbench.read_with(cx, |workbench, _| {
         let editor = workbench.editors.active().unwrap();
-        let lines: Vec<usize> = workbench.code_lenses.groups.iter().map(|group| editor.view_zone(group.zone_id).unwrap().anchor.unwrap().line).collect();
+        let lines: Vec<usize> = groups(workbench).iter().map(|group| editor.view_zone(group.zone_id).unwrap().anchor.unwrap().line).collect();
         assert_eq!(lines, [0, 1]);
         // The first group shows its lens with a command at once; the second waits for its resolve.
-        assert_eq!(workbench.code_lenses.groups[0].shown.as_ref().map(Vec::len), Some(1));
-        assert!(workbench.code_lenses.groups[1].shown.is_none());
+        assert_eq!(groups(workbench)[0].shown.as_ref().map(Vec::len), Some(1));
+        assert!(groups(workbench)[1].shown.is_none());
         assert!(editor.line_top(0, workbench.editors.viewport) > 0.);
     });
     cx.executor().advance_clock(DELAY);
@@ -79,19 +84,19 @@ fn lenses_get_zones_above_their_lines_and_resolve_in_view(cx: &mut TestAppContex
     }, cx);
     assert_eq!(resolved, 2);
     workbench.read_with(cx, |workbench, _| {
-        let shown = workbench.code_lenses.groups[1].shown.as_ref().unwrap();
+        let shown = groups(workbench)[1].shown.as_ref().unwrap();
         assert_eq!(shown[0].as_ref().unwrap()["command"]["title"], "$(gear) resolved");
-        assert_eq!(workbench.code_lenses.groups[0].shown.as_ref().unwrap().len(), 2);
+        assert_eq!(groups(workbench)[0].shown.as_ref().unwrap().len(), 2);
     });
     // An edit asks again; lenses on the same lines keep their zones.
-    let zones: Vec<u32> = workbench.read_with(cx, |workbench, _| workbench.code_lenses.groups.iter().map(|group| group.zone_id).collect());
+    let zones: Vec<u32> = workbench.read_with(cx, |workbench, _| groups(workbench).iter().map(|group| group.zone_id).collect());
     workbench.update_in(cx, |workbench, window, cx| _ = workbench.execute_command("type", vec![json!({ "text": "x" })], window, cx));
     cx.executor().advance_clock(DELAY);
     cx.run_until_parked();
     assert_eq!(reply(&receiver, "$provideCodeLenses", |_| lenses.clone(), cx), 1);
     let released: Vec<Value> = receiver.try_iter().filter(|message| message.method == "$releaseCodeLenses").map(|message| message.args[1].clone()).collect();
     assert_eq!(released, [json!(4)]);
-    workbench.read_with(cx, |workbench, _| assert_eq!(workbench.code_lenses.groups.iter().map(|group| group.zone_id).collect::<Vec<_>>(), zones));
+    workbench.read_with(cx, |workbench, _| assert_eq!(groups(workbench).iter().map(|group| group.zone_id).collect::<Vec<_>>(), zones));
 }
 
 #[gpui::test]
@@ -190,7 +195,7 @@ fn a_model_shown_again_draws_its_cached_lenses_at_once(cx: &mut TestAppContext) 
     };
     let titles = |cx: &mut VisualTestContext| {
         workbench.read_with(cx, |workbench, _| {
-            let groups = workbench.code_lenses.groups.iter();
+            let groups = groups(workbench).iter();
             groups.map(|group| group.shown.iter().flatten().flatten().map(|symbol| format!("{}:{}", symbol["command"]["id"], symbol["command"]["title"])).collect::<String>()).collect::<Vec<_>>()
         })
     };
@@ -208,17 +213,17 @@ fn a_model_shown_again_draws_its_cached_lenses_at_once(cx: &mut TestAppContext) 
     show(&a, cx);
     let lines = workbench.read_with(cx, |workbench, _| {
         let editor = workbench.editors.active().unwrap();
-        workbench.code_lenses.groups.iter().map(|group| (editor.view_zone(group.zone_id).unwrap().anchor.unwrap().line, group.shown.is_none())).collect::<Vec<_>>()
+        groups(workbench).iter().map(|group| (editor.view_zone(group.zone_id).unwrap().anchor.unwrap().line, group.shown.is_none())).collect::<Vec<_>>()
     });
     assert_eq!(lines, [(0, true), (2, true)]);
     // Without a provider the cached lenses show, then go after 30 seconds.
     workbench.update(cx, |workbench, _| drop(workbench.language_features.unregister(3)));
     show(&b, cx);
     show(&a, cx);
-    assert_eq!(workbench.read_with(cx, |workbench, _| workbench.code_lenses.groups.len()), 2);
+    assert_eq!(workbench.read_with(cx, |workbench, _| groups(workbench).len()), 2);
     cx.executor().advance_clock(Duration::from_secs(30));
     cx.run_until_parked();
-    assert_eq!(workbench.read_with(cx, |workbench, _| workbench.code_lenses.groups.len()), 0);
+    assert_eq!(workbench.read_with(cx, |workbench, _| groups(workbench).len()), 0);
 }
 
 /// languageSelector.ts `score` is 0 for a model the host was not given: a notebook editor with no cell focused shows
@@ -247,4 +252,47 @@ fn no_provider_is_asked_for_a_notebook_editor_placeholder(cx: &mut TestAppContex
     assert_eq!(reply(&receiver, "$provideCodeLenses", |_| json!({ "lenses": [] }), cx), 0, "nor does the execute command");
     let Outcome::Pending(mut answer) = answer else { panic!("the command answers later") };
     assert_eq!(answer.try_recv().ok().flatten().map(|result| result.ok()), Some(Some(json!([]))));
+}
+
+/// codelensController.ts is a contribution of every editor: one shown beside gets its lenses while another is active,
+/// and both keep theirs when the active one changes.
+#[gpui::test]
+fn an_editor_shown_beside_has_its_own_lenses(cx: &mut TestAppContext) {
+    let (workbench, cx, receiver) = open(cx);
+    reply(&receiver, "$provideCodeLenses", |_| json!({ "cacheId": 1, "lenses": [lens(1, 1, Some("left"))] }), cx);
+    let dir = workbench.read_with(cx, |workbench, _| workbench.editors.active().unwrap().document().path.parent().unwrap().to_path_buf());
+    std::fs::write(dir.join("b.ts"), "one\ntwo\n").unwrap();
+    workbench.update_in(cx, |workbench, window, cx| {
+        let uri = crate::editor::uri_value("file", &dir.join("b.ts"));
+        workbench.show_host_text_document(&uri, json!({ "position": -2, "preserveFocus": true }), window, cx).unwrap();
+    });
+    cx.executor().advance_clock(DELAY);
+    cx.run_until_parked();
+    assert_eq!(reply(&receiver, "$provideCodeLenses", |_| json!({ "cacheId": 2, "lenses": [lens(2, 1, None)] }), cx), 1);
+    cx.executor().advance_clock(DELAY);
+    cx.run_until_parked();
+    let resolve = |args: &[Value]| {
+        let mut symbol = args[1].clone();
+        symbol["command"] = json!({ "id": "lens.run", "title": "right" });
+        symbol
+    };
+    assert_eq!(reply(&receiver, "$resolveCodeLens", resolve, cx), 1);
+    let titles = |cx: &mut VisualTestContext| {
+        workbench.read_with(cx, |workbench, _| {
+            let shown = workbench.groups_in_grid_order().into_iter().map(|group| {
+                let editor = workbench.editors.group_active(group).unwrap().0;
+                let lenses = &workbench.code_lenses.of(editor.model_id).unwrap().groups;
+                assert!(lenses.iter().all(|group| editor.view_zone(group.zone_id).is_some()));
+                lenses.iter().map(|group| group.shown.as_ref().unwrap()[0].as_ref().unwrap()["command"]["title"].as_str().unwrap().to_owned()).collect::<Vec<_>>()
+            });
+            shown.collect::<Vec<_>>()
+        })
+    };
+    assert_eq!(titles(cx), [["left"], ["right"]]);
+    workbench.update_in(cx, |workbench, window, cx| {
+        let group = workbench.groups_in_grid_order()[1];
+        workbench.focus_group(group, window, cx);
+    });
+    cx.run_until_parked();
+    assert_eq!(titles(cx), [["left"], ["right"]]);
 }

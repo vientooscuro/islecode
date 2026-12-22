@@ -202,19 +202,40 @@ fn stars_to_regex(star_count: usize, is_last_pattern: bool) -> String {
     }
 }
 
+/// Deeper groups are read as upstream reads any nested group, which also bounds the recursion of `parse_regex`.
+const MAX_BRACE_DEPTH: usize = 16;
+
+/// Whether the braces of `pattern` nest and pair up. glob.ts closes a group at the first `}` and so matches nothing of
+/// `*.{json,{yml,yaml}}` but `json`; ripgrep, which gets the same glob, matches all three. The port reads nested groups as
+/// ripgrep does, and every other pattern as glob.ts does.
+fn has_nested_braces(pattern: &str) -> bool {
+    let (mut depth, mut deepest) = (0usize, 0);
+    for char in pattern.chars() {
+        match char {
+            '{' => depth += 1,
+            '}' if depth == 0 => return false,
+            '}' => depth -= 1,
+            _ => {}
+        }
+        deepest = deepest.max(depth);
+    }
+    depth == 0 && (2..=MAX_BRACE_DEPTH).contains(&deepest)
+}
+
 pub fn split_glob_aware(pattern: &str, split_char: char) -> Vec<String> {
+    let nested = has_nested_braces(pattern);
     let mut segments = Vec::new();
-    let mut in_braces = false;
+    let mut depth = 0;
     let mut in_brackets = false;
     let mut current = String::new();
     for char in pattern.chars() {
-        if char == split_char && !in_braces && !in_brackets {
+        if char == split_char && depth == 0 && !in_brackets {
             segments.push(std::mem::take(&mut current));
             continue;
         }
         match char {
-            '{' => in_braces = true,
-            '}' => in_braces = false,
+            '{' => depth = if nested { depth + 1 } else { 1 },
+            '}' => depth = if nested { depth - 1 } else { 0 },
             '[' => in_brackets = true,
             ']' => in_brackets = false,
             _ => {}
@@ -253,13 +274,19 @@ fn parse_regex(pattern: &str, max_length: usize) -> Option<String> {
             previous_segment_was_globstar = true;
             continue;
         }
-        let mut in_braces = false;
+        let nested = has_nested_braces(segment);
+        let mut depth = 0;
         let mut brace_value = String::new();
         let mut in_brackets = false;
         let mut bracket_value = String::new();
         let mut previous_char_was_star = false;
         for char in segment.chars() {
-            if char != '}' && in_braces {
+            if depth > 0 && (char != '}' || depth > 1) {
+                match char {
+                    '{' if nested => depth += 1,
+                    '}' => depth -= 1,
+                    _ => {}
+                }
                 brace_value.push(char);
                 continue;
             }
@@ -286,7 +313,7 @@ fn parse_regex(pattern: &str, max_length: usize) -> Option<String> {
             }
             previous_char_was_star = false;
             match char {
-                '{' => in_braces = true,
+                '{' => depth = 1,
                 '[' => in_brackets = true,
                 '}' => {
                     let mut remaining = max_length.checked_sub(regex.len() + 4)?;
@@ -300,7 +327,7 @@ fn parse_regex(pattern: &str, max_length: usize) -> Option<String> {
                         parts.push(part);
                     }
                     regex += &format!("(?:{})", parts.join("|"));
-                    in_braces = false;
+                    depth = 0;
                     brace_value.clear();
                 }
                 ']' => {
@@ -754,6 +781,36 @@ mod tests {
 
     fn no(pattern: &str, path: &str, ignore_case: bool) {
         assert!(!match_pattern(pattern, path, Options { ignore_case, ..Options::default() }), "{pattern} should not match {path}");
+    }
+
+    /// Not in glob.test.ts, where only the first alternative of these matches: see `has_nested_braces`.
+    #[test]
+    fn nested_braces() {
+        for extension in ["json", "yml", "yaml"] {
+            yes("**/{locales,i18n}/**/*.{json,{yml,yaml}}", &format!("src/locales/en/a.{extension}"), false);
+            yes("**/*.{{yml,yaml},json}", &format!("a.{extension}"), false);
+        }
+        no("**/{locales,i18n}/**/*.{json,{yml,yaml}}", "src/locales/en/a.", false);
+        no("**/{locales,i18n}/**/*.{json,{yml,yaml}}", "other/a.yml", false);
+        yes("{src/{a,b},lib}/*.ts", "src/b/x.ts", false);
+        yes("{src/{a,b},lib}/*.ts", "lib/x.ts", false);
+        no("{src/{a,b},lib}/*.ts", "src/x.ts", false);
+        yes("{a,b{c,{d,e}}f}", "bef", false);
+        no("{a,b{c,{d,e}}f}", "be", false);
+        // Too deep to nest: read as glob.ts reads it, without recursing per brace.
+        no(&format!("{}a{}*", "{".repeat(4000), "}".repeat(4000)), "ab", false);
+    }
+
+    /// glob.ts has no escapes: a backslash is a character (a separator once on its way to ripgrep), a brace is literal in
+    /// brackets. Braces that do not pair up keep upstream's reading.
+    #[test]
+    fn escaped_and_unpaired_braces() {
+        no("\\{a,b\\}.x", "{a,b}.x", false);
+        yes("\\{a,b}.x", "\\a.x", false);
+        yes("[{]a[}].x", "{a}.x", false);
+        yes("[{]{a,{b,c}}.x", "{a.x", false);
+        yes("{a,{b}.x", "a.x", false);
+        no("{a,b}}", "a}", false);
     }
 
     #[test]
