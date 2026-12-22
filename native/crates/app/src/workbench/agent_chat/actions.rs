@@ -138,17 +138,55 @@ impl Workbench {
     pub(super) fn agent_pick<T: 'static>(
         &mut self,
         title: &str,
-        mut choices: Vec<(String, String, T)>,
+        choices: Vec<(String, String, T)>,
         window: &mut Window,
         cx: &mut Context<Self>,
         accept: impl FnOnce(&mut Self, T, &mut Window, &mut Context<Self>) + 'static,
     ) {
+        self.agent_pick_with(title, choices, std::future::ready(Vec::new()), window, cx, accept);
+    }
+
+    /// `agent_pick` that opens at once and puts the `later` choices first when they arrive.
+    pub(super) fn agent_pick_with<T: 'static>(
+        &mut self,
+        title: &str,
+        mut choices: Vec<(String, String, T)>,
+        later: impl Future<Output = Vec<(String, String, T)>> + 'static,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+        accept: impl FnOnce(&mut Self, T, &mut Window, &mut Context<Self>) + 'static,
+    ) {
+        use futures::future::{Either, select};
         let origin = self.agent_chat.active().generation.clone();
         let input = Self::agent_pick_input(title, &choices);
         let picked = self.choose(input, window, cx);
+        let id = self.quick_inputs.current().map(|input| input.id);
         cx.spawn_in(window, async move |wb, cx| {
+            let picked = match select(picked, Box::pin(later)).await {
+                Either::Left((picked, _)) => picked,
+                Either::Right((more, picked)) => {
+                    if !more.is_empty() {
+                        // A choice's handle is its index, so the new ones go last in the list and first in the picker.
+                        let count = more.len();
+                        choices.extend(more);
+                        let _ = wb.update_in(cx, |wb, _, cx| {
+                            let Some(input) = wb.quick_inputs.current_mut().filter(|input| Some(input.id) == id) else {
+                                return;
+                            };
+                            let active = input.active_handles();
+                            let mut entries = Self::agent_pick_entries(&choices);
+                            entries.rotate_right(count);
+                            input.set_items(entries);
+                            if !active.is_empty() {
+                                input.set_active_items(&active);
+                            }
+                            cx.notify();
+                        });
+                    }
+                    picked.await
+                }
+            };
             let Some(i) = picked
-                .await
                 .ok()
                 .and_then(Result::ok)
                 .and_then(|v| v.as_u64())
