@@ -156,3 +156,29 @@ test('the copied step is bounded', () => {
 	const plan = parse(text);
 	assert.ok(copyText('p.md', text, plan, plan.tasks[0]).length <= LIMIT + 10);
 });
+
+test('toggle ticks the selected tasks and fold takes the finished sections', async () => {
+	const root = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), 'plans-editor-')));
+	const file = path.join(root, 'PLAN.md');
+	fs.writeFileSync(file, '# P\n## Done\n- [x] a\n## Open\n- [x] b\n- [ ] c\n');
+	try {
+		const { vscode, state, document } = fake(root);
+		const context = { subscriptions: [] };
+		activate(context, vscode);
+		await state.loaded;
+		const doc = document(file);
+		const select = (from, to) => (vscode.window.activeTextEditor = { document: doc, selections: [{ start: { line: from }, end: { line: to } }] });
+
+		select(4, 5);
+		await state.commands.get('rscode.plans.toggleTask')();
+		assert.strictEqual(doc.text, '# P\n## Done\n- [x] a\n## Open\n- [x] b\n- [x] c\n');
+		await state.commands.get('rscode.plans.toggleTask')();
+		assert.strictEqual(doc.text, '# P\n## Done\n- [x] a\n## Open\n- [ ] b\n- [ ] c\n');
+
+		await state.commands.get('rscode.plans.foldFinished')();
+		assert.deepStrictEqual(state.executed.at(-1), ['editor.fold', { selectionLines: [1], levels: 1, direction: 'down' }]);
+		context.subscriptions.forEach(item => item.dispose());
+	} finally {
+		fs.rmSync(root, { recursive: true, force: true });
+	}
+});
