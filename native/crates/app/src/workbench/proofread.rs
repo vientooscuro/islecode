@@ -267,6 +267,7 @@ fn is_mistake(text: &str, range: Range<usize>, grammar: bool, source: Source) ->
 fn check_parts(parts: Vec<Part>) -> Lines {
     let mut lines = Lines::new();
     let mut cache: HashMap<String, std::sync::Arc<[String]>> = HashMap::new();
+    let mut known: HashMap<String, bool> = HashMap::new();
     for Part { line, offset, text, source } in parts {
         if !text.chars().any(char::is_alphabetic) {
             continue;
@@ -276,6 +277,17 @@ fn check_parts(parts: Vec<Part>) -> Lines {
             let byte = |column: usize| text.char_indices().nth(column).map_or(text.len(), |(byte, _)| byte);
             if !is_mistake(&text, byte(start)..byte(end), grammar, source) {
                 continue;
+            }
+            if !grammar {
+                let word = &text[byte(start)..byte(end)];
+                let is_known = known.get(word).copied().unwrap_or_else(|| {
+                    let is_known = macos::known(word);
+                    known.insert(word.to_owned(), is_known);
+                    is_known
+                });
+                if is_known {
+                    continue;
+                }
             }
             let columns = offset + start..offset + end;
             // Limit dictionary lookups per viewport, including repeats of a misspelled name.
@@ -317,6 +329,18 @@ mod tests {
         assert_eq!(marked(Source::Comment, "// MAX(id)+1 на момент деплоя, секунды/мс, до 5 мс"), Vec::<String>::new());
         assert_eq!(marked(Source::Comment, "// Для itemForPerson это превет мир"), ["превет"]);
         assert_eq!(marked(Source::String, "'превет'"), ["превет"]);
+    }
+
+    /// macOS takes these short Russian texts for Ukrainian and marks the words Ukrainian lacks.
+    #[test]
+    fn proofread_keeps_words_of_the_persons_languages_unmarked() {
+        for text in ["'Показать статус записи'", "'Сохранить запись'", "'Скрыть статус записи'", "'Удалить'"] {
+            assert_eq!(marked(Source::String, text), Vec::<String>::new(), "{text}");
+        }
+        assert_eq!(marked(Source::String, "'Покозать статус записи'"), ["Покозать"]);
+        // The `a` is Latin.
+        assert_eq!(marked(Source::String, "'Покaзать статус записи'"), ["Покaзать"]);
+        assert_eq!(marked(Source::String, "'Save the documnt'"), ["documnt"]);
     }
 
     #[test]
