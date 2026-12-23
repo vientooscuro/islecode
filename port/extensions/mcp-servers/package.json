@@ -61,6 +61,12 @@
 				"icon": "$(copy)"
 			},
 			{
+				"command": "rscode.mcpServers.connect",
+				"title": "Connect IsleCode...",
+				"category": "MCP Servers",
+				"icon": "$(plug)"
+			},
+			{
 				"command": "rscode.mcpServers.disable",
 				"title": "Disable",
 				"category": "MCP Servers",
@@ -102,6 +108,11 @@
 					"command": "rscode.mcpServers.refresh",
 					"when": "view == rscode.mcpServers.view",
 					"group": "navigation@2"
+				},
+				{
+					"command": "rscode.mcpServers.connect",
+					"when": "view == rscode.mcpServers.view",
+					"group": "1_connect@1"
 				}
 			],
 			"view/item/context": [
