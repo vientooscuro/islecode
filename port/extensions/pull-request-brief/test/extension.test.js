@@ -21,8 +21,18 @@ function tools(storage) {
 
 function fake(root, storage) {
 	const commands = new Map();
-	const seen = { clipboard: '', messages: [], documents: [] };
+	const seen = { clipboard: '', messages: [], documents: [], asked: [], edits: 0, choice: undefined };
 	const event = () => ({ dispose() {} });
+	const plain = class {
+		constructor(...values) {
+			Object.assign(this, values);
+		}
+	};
+	const untitled = content => {
+		const document = { uri: { toString: () => 'untitled:1' }, isClosed: false, getText: () => content, positionAt: offset => offset, set: text => (content = text) };
+		seen.documents.push(document);
+		return document;
+	};
 	const vscode = {
 		ProgressLocation: { Notification: 15 },
 		Selection: class {
@@ -32,20 +42,48 @@ function fake(root, storage) {
 		},
 		extensions: tools(storage),
 		env: { clipboard: { writeText: async value => (seen.clipboard = value) } },
-		commands: { registerCommand: (id, run) => (commands.set(id, run), { dispose() {} }), executeCommand: async () => {} },
+		commands: {
+			registerCommand: (id, run) => (commands.set(id, run), { dispose() {} }),
+			executeCommand: async (id, request) => (id === '_isle.agents.quick' ? (seen.asked.push(request), request.stop ? undefined : seen.answer(request)) : undefined),
+		},
+		languages: { registerCodeLensProvider: (selector, provider) => ((seen.lenses = provider), { dispose() {} }) },
+		EventEmitter: class {
+			event = event;
+			fire() {}
+			dispose() {}
+		},
+		CodeLens: class {
+			constructor(range, command) {
+				Object.assign(this, { range, command });
+			}
+		},
+		Range: plain,
+		WorkspaceEdit: class {
+			changes = [];
+			replace(uri, range, text) {
+				this.changes.push([range[0], range[1], text]);
+			}
+		},
 		workspace: {
 			workspaceFolders: [{ uri: { scheme: 'file', fsPath: root } }],
 			getWorkspaceFolder: () => undefined,
 			getConfiguration: () => ({ get: (key, value) => value, inspect: () => undefined }),
-			openTextDocument: async ({ content }) => ({ uri: { toString: () => 'untitled:1' }, getText: () => content, positionAt: offset => offset }),
+			textDocuments: seen.documents,
+			openTextDocument: async ({ content }) => untitled(content),
+			applyEdit: async ({ changes }) => {
+				const [document] = seen.documents;
+				document.set(changes.sort((a, b) => b[0] - a[0]).reduce((text, [start, end, value]) => text.slice(0, start) + value + text.slice(end), document.getText()));
+				seen.edits++;
+				return true;
+			},
 			onDidCloseTextDocument: event,
 		},
 		window: {
 			activeTextEditor: undefined,
 			onDidChangeActiveTextEditor: event,
-			withProgress: (options, run) => run({ report() {} }, { onCancellationRequested() {} }),
+			withProgress: (options, run) => run({ report() {} }, { onCancellationRequested: stop => (seen.cancel = stop) }),
 			showTextDocument: async document => (vscode.window.activeTextEditor = { document }),
-			showInformationMessage: async message => void seen.messages.push(message),
+			showInformationMessage: async (message, ...items) => (seen.messages.push(message), items.find(item => item === seen.choice)),
 			showErrorMessage: async message => void seen.messages.push(message),
 			setStatusBarMessage() {},
 		},
@@ -124,4 +162,77 @@ test('a recorded run counts only for the state it ran on', async t => {
 	assert.match(await compose(), /Passed on this working tree[\s\S]*`node --test`/);
 	write(root, { 'a.js': '3\n' });
 	assert.match(await compose(), /Not tested on this state of the code\. The last recorded run/);
+});
+
+/** A composed brief of a branch with one commit, its summary not written yet. */
+async function draft(t) {
+	const root = temporary(t);
+	git(root, 'init', '-q', '-b', 'main');
+	commit(root, 'Base', { 'a.js': '1\n' });
+	git(root, 'switch', '-qc', 'feature');
+	commit(root, 'Change a', { 'a.js': '2\n' });
+	const made = fake(root, temporary(t));
+	made.vscode.extensions = { getExtension: () => undefined };
+	const document = await made.commands.get('rscode.pullRequestBrief.compose')();
+	made.seen.messages.length = 0;
+	return { ...made, root, document, summarize: made.commands.get('rscode.pullRequestBrief.summarize') };
+}
+
+test('an agent writes the summary at the placeholder, as one edit', async t => {
+	const { seen, document, summarize } = await draft(t);
+	const [lens] = seen.lenses.provideCodeLenses(document);
+	assert.equal(lens.command.title, 'Write Summary with Agent');
+	const before = document.getText();
+	seen.answer = ({ purpose, prompt }) => {
+		assert.equal(purpose, 'pullRequest');
+		assert.match(prompt, /\* Change a[\s\S]*-1\n\+2\n/);
+		assert.equal(document.getText(), before, 'nothing changes before the answer');
+		return 'Use two\n\nOne was not enough.';
+	};
+	await summarize(...lens.command.arguments);
+	assert.equal(seen.edits, 1);
+	assert.ok(document.getText().startsWith('<!-- Suggested title: Use two -->\n\nOne was not enough.\n\n## What Changed'), document.getText());
+	assert.deepEqual(seen.lenses.provideCodeLenses(document), []);
+	await summarize();
+	assert.equal(seen.asked.length, 1, 'a written summary is not replaced');
+});
+
+test('a refusal, a stop and an error leave the brief as it is', async t => {
+	const { seen, document, summarize } = await draft(t);
+	const before = document.getText();
+	seen.answer = () => null;
+	await summarize();
+	assert.deepEqual(seen.messages, []);
+	seen.answer = () => Promise.reject(new Error('Codex is not installed.'));
+	await summarize();
+	assert.deepEqual(seen.messages, ['Pull Request Brief: Codex is not installed.']);
+	seen.answer = () => {
+		seen.cancel();
+		return 'Late\n\nLate.';
+	};
+	await summarize();
+	assert.deepEqual(seen.asked.at(-1), { purpose: 'pullRequest', stop: true });
+	assert.equal(seen.messages.length, 1);
+	assert.equal(document.getText(), before);
+	assert.equal(seen.edits, 0);
+});
+
+test('a summary typed meanwhile stays, and the other one can be copied', async t => {
+	const { seen, document, summarize } = await draft(t);
+	seen.choice = 'Copy';
+	seen.answer = () => {
+		document.set('My own summary.\n');
+		return 'Title\n\nThe other one.';
+	};
+	await summarize();
+	assert.equal(document.getText(), 'My own summary.\n');
+	assert.equal(seen.clipboard, 'The other one.');
+});
+
+test('uncommitted work alone has no summary', async t => {
+	const { seen, root, summarize } = await draft(t);
+	git(root, 'reset', '-q', '--soft', 'main');
+	await summarize();
+	assert.equal(seen.asked.length, 0);
+	assert.match(seen.messages[0], /^Commit your changes first/);
 });

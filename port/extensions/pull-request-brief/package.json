@@ -31,6 +31,12 @@
 				"command": "rscode.pullRequestBrief.copy",
 				"title": "Copy Pull Request Brief",
 				"icon": "$(copy)"
+			},
+			{
+				"command": "rscode.pullRequestBrief.summarize",
+				"title": "Write Summary with Agent",
+				"category": "Pull Request Brief",
+				"icon": "$(sparkle)"
 			}
 		],
 		"menus": {
@@ -43,12 +49,21 @@
 			],
 			"editor/title": [
 				{
+					"command": "rscode.pullRequestBrief.summarize",
+					"when": "rscode.pullRequestBrief.active",
+					"group": "navigation@1"
+				},
+				{
 					"command": "rscode.pullRequestBrief.copy",
 					"when": "rscode.pullRequestBrief.active",
 					"group": "navigation"
 				}
 			],
 			"commandPalette": [
+				{
+					"command": "rscode.pullRequestBrief.summarize",
+					"when": "rscode.pullRequestBrief.active"
+				},
 				{
 					"command": "rscode.pullRequestBrief.copy",
 					"when": "rscode.pullRequestBrief.active"

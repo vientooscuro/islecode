@@ -1,0 +1,15 @@
+diff --git a/src/vs/workbench/api/common/extHost.api.impl.ts b/src/vs/workbench/api/common/extHost.api.impl.ts
+index 6569e11..c79b801 100644
+--- a/src/vs/workbench/api/common/extHost.api.impl.ts
++++ b/src/vs/workbench/api/common/extHost.api.impl.ts
+@@ -414,6 +414,10 @@ export function createApiFactoryAndRegisterActors(accessor: ServicesAccessor): I
+ 				}, undefined, undefined, extension);
+ 			},
+ 			executeCommand<T>(id: string, ...args: unknown[]): Thenable<T> {
++				// It spends the requests of the user's own agent.
++				if (id === '_isle.agents.quick' && !extension.isBuiltin) {
++					return Promise.reject(new Error(`command '${id}' is reserved for built-in extensions`));
++				}
+ 				return extHostCommands.executeCommand<T>(id, ...args);
+ 			},
+ 			getCommands(filterInternal: boolean = false): Thenable<string[]> {

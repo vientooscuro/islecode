@@ -167,7 +167,7 @@ pub(super) fn nonce() -> String {
 }
 
 /// A name that keys and passwords usually have. The content is not read for this.
-pub(super) fn secret(path: &str) -> bool {
+pub(in crate::workbench) fn secret(path: &str) -> bool {
     let name = path.rsplit('/').next().unwrap_or(path).to_lowercase();
     let example = [".example", ".sample", ".template", ".dist"].iter().any(|end| name.ends_with(end));
     if name == ".env" || (name.starts_with(".env.") && !example) || name.ends_with(".env") {

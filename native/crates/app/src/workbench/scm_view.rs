@@ -9,6 +9,7 @@ use gpui::{Bounds, ClickEvent, Context, Div, FocusHandle, MouseButton, MouseDown
 use serde_json::{Value, json};
 
 use super::Workbench;
+use super::agent_message::{LINE_HEIGHT, MessagePlace};
 use super::hover::{HoverContent, HoverOptions};
 use super::input_box_view::{InputId, InputLook, InputView, WordWrap};
 use super::scm_tree::TreeRow;
@@ -95,6 +96,7 @@ impl ScmRows {
 struct ScmFrameConfig {
     view_mode: super::scm_tree::ScmViewMode,
     show_action_button: bool,
+    show_input_button: bool,
     tree_indent: f32,
     has_folder_icons: bool,
     input_line_height: f32,
@@ -309,6 +311,8 @@ impl Workbench {
         if method == "$setInputBoxValue"
             && let Some(handle) = handle
         {
+            // After a commit, or for a merge: what an agent wrote for the old text has no place now.
+            self.forget_message(MessagePlace::Scm(handle));
             let value = self.scm.model.provider(handle).map(|provider| provider.input.value.clone()).unwrap_or_default();
             self.sync_scm_input_model(handle, &value, cx);
             if self.focused_scm_provider().map(|provider| provider.handle) == Some(handle) {
@@ -365,6 +369,7 @@ impl Workbench {
     /// repository shows, and the first shown repository takes the removed one's focus.
     fn remove_scm_repository_view(&mut self, handle: u64, cx: &mut Context<Self>) {
         self.eventually_finish_scm_loading(cx);
+        self.forget_message(MessagePlace::Scm(handle));
         self.scm.visible.retain(|visible| *visible != handle);
         if self.visible_scm_providers().is_empty() {
             self.scm.visible.extend(self.scm_repositories().first().map(|provider| provider.handle));
@@ -469,6 +474,7 @@ impl Workbench {
     /// while per-session provider handles and view state are reset so restarted handles starting from 0 register cleanly.
     pub(super) fn scm_extension_host_stopping(&mut self) {
         self.store_scm_view_state();
+        self.forget_host_messages();
         self.scm.finished_loading = false;
         self.scm.finish_loading = None;
         self.scm.did_select_repository = false;
@@ -1039,6 +1045,7 @@ impl Workbench {
         ScmFrameConfig {
             view_mode: self.scm_view_mode(),
             show_action_button: self.setting("scm.showActionButton") != json!(false),
+            show_input_button: self.setting("scm.showInputActionButton") != json!(false),
             tree_indent: self.tree_indent(),
             has_folder_icons: self.file_icons.as_ref().is_some_and(crate::file_icons::FileIconTheme::has_folder_icons),
             input_line_height: self.scm_input_line_height(),
@@ -1054,7 +1061,8 @@ impl Workbench {
         if provider.input.visible {
             // scmViewPane.ts `InputRenderer.getHeight`: the input editor's content height and 10px around it.
             let content_height = frame.input_content_height(self.input_row_count(InputId::ScmInput, frame.input_word_wrap, &provider.input.value, window));
-            let height = content_height + 10.;
+            let line = if self.has_message_line(MessagePlace::Scm(provider.handle)) { LINE_HEIGHT } else { 0. };
+            let height = content_height + 10. + line;
             if rows.in_view(height) {
                 rows.push(1 + level, false, height, self.scm_input_row(provider, level, content_height, frame, window, cx).into_any_element());
             } else {
@@ -1366,7 +1374,15 @@ impl Workbench {
             .border_1()
             .border_color(border.unwrap_or(gpui::transparent_black().into()))
             .cursor_text()
-            .child(input);
+            // scmInput.ts `SCMInputWidgetToolbar`, where Copilot has its own button for this.
+            .map(|field| match self.scm_message_place(provider).filter(|_| frame.show_input_button) {
+                Some(place) => {
+                    let button = self.message_button(place, "scm-generate", provider.groups.iter().any(|group| !group.resources.is_empty()), cx);
+                    // The input takes the caret at a press, the button does not.
+                    field.pr(px(1.)).child(div().flex().flex_1().min_w_0().h_full().items_start().child(input)).child(button.on_mouse_down(MouseButton::Left, stop_action_mouse_down))
+                }
+                None => field.child(input),
+            });
         let validation = provider.input.validation.clone().filter(|_| focused).map(|(message, kind)| {
             let key = ["error", "warning", "info"][kind.min(2) as usize];
             div()
@@ -1392,6 +1408,7 @@ impl Workbench {
             })
             .child(field)
             .children(validation)
+            .children(self.message_line(MessagePlace::Scm(handle), cx))
     }
 
     /// scmViewPane.ts `ActionButtonRenderer`: the button with its title (`$(icon)` labels) and, with secondary
