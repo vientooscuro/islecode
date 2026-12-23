@@ -4,8 +4,9 @@ use std::sync::{Arc, Mutex};
 use gpui::TestAppContext;
 use serde_json::json;
 
-use crate::menus::MenuAction;
-use crate::testing::{GROUP_DEBUG, GROUP_RUN, Profile};
+use super::result_state_context;
+use crate::menus::{MenuAction, MenuId};
+use crate::testing::{GROUP_DEBUG, GROUP_RUN, Profile, ResultState};
 use crate::workbench::Workbench;
 use crate::workspace_trust::{Startup, WorkspaceTrust};
 
@@ -50,6 +51,17 @@ fn a_test_rows_context_menu_shows_and_runs_the_test_item_actions(cx: &mut TestAp
     cx.run_until_parked();
     let runs: Vec<_> = host.try_iter().filter(|message| message.method == "$runControllerTests").map(|message| message.args[0][0]["testIds"].clone()).collect();
     assert_eq!(runs, [json!(["c\0t"])], "Run Test runs the row's test with the default run profile");
+}
+
+#[gpui::test]
+fn only_a_failed_test_can_go_to_an_agent(cx: &mut TestAppContext) {
+    let (workbench, cx, _host) = crate::workbench::testing_gutter::tests::workbench_with_tests("test-item-agent", &[("c\0f", "math", 0), ("c\0f\0a", "adds", 1)], cx);
+    let offered = |state: ResultState, cx: &mut gpui::VisualTestContext| workbench.update_in(cx, |workbench, window, _| {
+        let mut context = workbench.test_item_context("c\0f\0a", window);
+        context.insert("testResultState".into(), json!(result_state_context(state)));
+        crate::menus::menu_actions(&workbench.test_item_menus(), MenuId::TestItem, &context).iter().any(|action| matches!(action, MenuAction::Command { title, .. } if title == "Send to Agent"))
+    });
+    assert_eq!([ResultState::Failed, ResultState::Errored, ResultState::Passed, ResultState::Unset].map(|state| offered(state, cx)), [true, true, false, false]);
 }
 
 /// testExclusions.ts: Hide Test hides the row unless the filter has `@hidden`, its menu offers Unhide Test, runs

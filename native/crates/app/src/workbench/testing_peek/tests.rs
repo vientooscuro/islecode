@@ -60,3 +60,16 @@ fn peek_error_opens_the_failed_childs_message_at_the_test(cx: &mut TestAppContex
     cx.run_until_parked();
     assert!(workbench.read_with(cx, |workbench, _| workbench.testing_peek.is_none()));
 }
+
+/// "Send to Agent" of the peek: its message, with the output of the test.
+#[gpui::test]
+fn the_peeked_failure_goes_to_an_agent(cx: &mut TestAppContext) {
+    let (workbench, cx, _host) = workbench_with_tests("testing-peek-agent", TESTS, cx);
+    workbench.update(cx, |workbench, _| add_result(workbench));
+    assert_eq!(peek(&workbench, "c\0f\0b", cx), json!(true));
+    cx.run_until_parked();
+    crate::workbench::islands::tests::click("testing-peek-agent", cx);
+    let (items, draft) = workbench.read_with(cx, |workbench, _| workbench.handed_over());
+    assert_eq!((items.len(), items[0].0.as_str(), draft.as_str()), (1, "Failed Test: math > subtracts", "Why does this test fail? Suggest a fix."));
+    assert!(items[0].1.contains("expected 1\nbut got 2") && items[0].1.contains("log line"), "{}", items[0].1);
+}

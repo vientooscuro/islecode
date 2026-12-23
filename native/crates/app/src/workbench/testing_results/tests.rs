@@ -311,9 +311,9 @@ fn a_results_rows_menu_shows_its_actions_and_the_contributed_items(cx: &mut Test
         let result = ResultsElement::Result { result: "r0".into() };
         (workbench.results_menu_actions(&test, window), workbench.results_menu_actions(&message, window), workbench.results_menu_actions(&result, window))
     });
-    assert_eq!(titles(&test_menu), ["Go to Test", "Run Test", "Debug Test", "Ext Inline", "---", "Reveal in Test Explorer", "---", "Ext Result"]);
-    assert_eq!(titles(&message_menu), ["Go to Test", "Run Test", "Debug Test", "---", "Reveal in Test Explorer", "---", "Ext Message"]);
-    assert_eq!(titles(&result_menu), ["Show Result Output", "Rerun Test", "Ext Inline", "---", "Ext Result"]);
+    assert_eq!(titles(&test_menu), ["Go to Test", "Run Test", "Debug Test", "Send to Agent", "Ext Inline", "---", "Reveal in Test Explorer", "---", "Ext Result"]);
+    assert_eq!(titles(&message_menu), ["Go to Test", "Run Test", "Debug Test", "Send to Agent", "---", "Reveal in Test Explorer", "---", "Ext Message"]);
+    assert_eq!(titles(&result_menu), ["Show Result Output", "Rerun Test", "Ext Inline", "---", "Ext Result"], "a run without a failure has nothing to send");
 
     let received = std::rc::Rc::new(std::cell::RefCell::new(Vec::new()));
     let sink = received.clone();

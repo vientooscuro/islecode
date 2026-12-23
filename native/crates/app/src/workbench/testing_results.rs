@@ -8,6 +8,7 @@ use gpui::{ClickEvent, Context, Div, MouseButton, MouseDownEvent, Window, div, p
 use serde_json::{Value, json};
 
 use super::Workbench;
+use super::agent_handover_sources::{self as agents, TESTS_COMMAND, tests_argument};
 use super::hover::{HoverContent, HoverOptions};
 use super::markdown_view::MarkdownStyle;
 use super::testing_item_menu::result_state_context;
@@ -488,6 +489,7 @@ impl Workbench {
                     primary.push(ResultsAction::new("debug-alt-small", &crate::nls::localize_key(Some("vs/workbench/contrib/testing/browser/testResultsView/testResultsTree#testing.debugLastRun"), "Debug Last Run"), "testing.debugLastRun", vec![json!(result_id)]));
                     if failed {
                         primary.push(ResultsAction::new("debug-alt-small", &crate::nls::localize_key(Some("vs/workbench/contrib/testing/browser/testResultsView/testResultsTree#testing.debugFailedFromLastRun"), "Debug Failed Tests"), "testing.debugFailedFromLastRun", vec![json!(result_id)]));
+                        primary.push(ResultsAction::new(agents::ICON, agents::LABEL, TESTS_COMMAND, tests_argument(result_id, Some(*task), None, None)));
                     }
                 }
             }
@@ -499,6 +501,7 @@ impl Workbench {
                 primary.push(ResultsAction::new("run", &crate::nls::localize_key(Some("vs/workbench/contrib/testing/browser/testResultsView/testResultsTree#testing.reRunTest"), "Rerun Test"), "testing.reRunLastRun", vec![json!(result_id)]));
                 if result.items.values().any(|item| matches!(item.own_state, ResultState::Failed | ResultState::Errored)) {
                     primary.push(ResultsAction::new("debug-rerun", &crate::nls::localize_key(Some("vs/workbench/contrib/testing/browser/testResultsView/testResultsTree#testing.reRunFailedFromLastRun"), "Rerun Failed Tests"), "testing.reRunFailedFromLastRun", vec![json!(result_id)]));
+                    primary.push(ResultsAction::new(agents::ICON, agents::LABEL, TESTS_COMMAND, tests_argument(result_id, None, None, None)));
                 }
             }
             ResultsElement::Test { result: result_id, task, test } | ResultsElement::Message { result: result_id, task, test, .. } => {
@@ -520,6 +523,10 @@ impl Workbench {
                 }
                 if capabilities & GROUP_DEBUG != 0 {
                     primary.push(ResultsAction::new("debug-alt-small", &crate::nls::localize_key(Some("vs/workbench/contrib/testing/browser/testResultsView/testResultsTree#debug test"), "Debug Test"), "vscode.runTestsById", vec![json!(GROUP_DEBUG), json!(test)]));
+                }
+                if matches!(item.tasks[*task].state, ResultState::Failed | ResultState::Errored) {
+                    let message = if let ResultsElement::Message { message, .. } = element { Some(*message) } else { None };
+                    primary.push(ResultsAction::new(agents::ICON, agents::LABEL, TESTS_COMMAND, tests_argument(result_id, Some(*task), Some(test), message)));
                 }
             }
             ResultsElement::Older { .. } | ResultsElement::Coverage { .. } => {}
