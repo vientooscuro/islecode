@@ -734,15 +734,7 @@ impl Workbench {
             return Some(self.icon_tile(if folder { "folder" } else { "file" }, self.tint_of("folder"), size, tones.text, tones.focused).into_any_element());
         }
         if let Some(language) = &item.language_icon {
-            // An icon theme knows a language by its files, few of them by its name too.
-            let extension = self.languages.extensions(language).first().map_or("", |extension| *extension);
-            let file = std::path::PathBuf::from(format!("sample{extension}"));
-            let icons = self.file_icons.as_ref().filter(|icons| icons.tells_apart(&file, language, self.theme.kind));
-            let icon = icons.and_then(|icons| icons.file_icon(&file, language, self.theme.kind, 15., size, tones.muted));
-            return Some(match icon {
-                Some(icon) => box_of(icon.into_any_element()),
-                None => self.language_tile(language, size, tones.text, tones.focused).into_any_element(),
-            });
+            return Some(box_of(self.language_glyph(language, size, tones.text, tones.muted, tones.focused).into_any_element()));
         }
         let tile = |icon: &str, color: Option<Rgba>| match glyph::is_symbol_kind(icon) {
             true => glyph::symbol_tile(icon, size).into_any_element(),

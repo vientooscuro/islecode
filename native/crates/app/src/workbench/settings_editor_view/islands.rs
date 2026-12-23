@@ -243,6 +243,11 @@ impl Workbench {
         };
         let outline = self.theme.color("list.focusOutline").filter(|_| list_focused && editor.toc_focused == Some(index) && self.theme.kind.is_high_contrast());
         let foreground = if selected { self.foreground_or(foreground) } else { self.foreground_or("sideBar.foreground") };
+        let icon = match row.icon {
+            model::Icon::None => None,
+            model::Icon::Codicon(icon) => Some(self.tree_icon(icon, 16., foreground, selected.then(|| self.color(background)))),
+            model::Icon::Language(language) => Some(self.language_glyph(language, 16., foreground, foreground, selected.then(|| self.color(background)))),
+        };
         let (id, toggled) = (row.id.clone(), row.id.clone());
         let chevron = if expanded { "chevron-down" } else { "chevron-right" };
         let twistie = div().id(("settings-toc-twistie", index)).size(px(16.)).flex_none().mr(px(4.)).when(row.has_children, |twistie| {
@@ -273,6 +278,7 @@ impl Workbench {
             .map(|entry| if selected { entry.bg(self.color(background)) } else { entry.hover(|entry| entry.bg(self.color("list.hoverBackground"))) })
             .when_some(outline, |entry, color| entry.border_1().border_color(color))
             .child(twistie)
+            .children(icon.map(|icon| div().size(px(16.)).flex_none().mr(px(6.)).flex().items_center().justify_center().child(icon)))
             .child(div().flex_1().min_w_0().truncate().child(row.label.clone()))
             .when_some(count, |entry, count| entry.child(div().ml(px(6.)).font_weight(FontWeight::NORMAL).text_size(px(11.)).text_color(self.color("descriptionForeground")).child(count.to_string())))
             .on_click(cx.listener(move |workbench, _, window, cx| workbench.open_toc_group(&id, window, cx)));

@@ -321,6 +321,19 @@ fn islands_model() -> Model {
     Model::islands(&groups, true, |_| true, str::to_string)
 }
 
+#[test]
+fn every_islands_category_has_a_known_icon() {
+    fn check(group: &Group) {
+        match group.icon {
+            Icon::Codicon(icon) => assert!(crate::codicons::is_registered(icon), "{}: {icon}", group.id),
+            Icon::Language(language) => assert!(group.id.ends_with(language), "{}: {language}", group.id),
+            Icon::None => panic!("{} has no icon", group.id),
+        }
+        group.categories().for_each(check);
+    }
+    islands_model().root.children.iter().for_each(check);
+}
+
 /// Every setting of the classic categories has one page, apart from those of the removed features.
 #[test]
 fn the_islands_categories_hold_every_setting_once() {

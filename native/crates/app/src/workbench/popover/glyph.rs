@@ -12,13 +12,13 @@ const READABLE: f64 = 2.4;
 pub(super) fn icon_tint(icon: &str) -> Option<&'static str> {
     Some(match icon {
         "unmute" | "list-tree" | "references" | "json" | "git-branch" | "folder" | "folder-opened" | "root-folder" | "root-folder-opened" | "file" | "files" | "file-code" | "code" | "account" | "person" | "layout" | "window" | "multiple-windows" | "globe" | "question" | "info"
-        | "book" | "list-flat" | "whole-word" | "database" | "device-mobile" => "charts.blue",
-        "server-process" | "plug" | "add" | "plus" | "new-file" | "new-folder" | "terminal" | "play" | "run" | "run-all" | "beaker" | "check" | "pass" | "vm-running" | "terminal-bash" | "terminal-powershell" | "folder-library" | "arrow-right" | "git-commit" => "charts.green",
-        "dashboard" | "tag" | "warning" | "lightbulb" | "key" | "lock" | "shield" | "copy" | "star" | "star-full" | "edit" | "pencil" | "pinned" | "bell" | "zap" => "charts.yellow",
-        "git-stash" | "archive" | "package" | "debug" | "debug-alt" | "debug-start" | "debug-console" | "bug" | "discard" | "redo" | "refresh" | "notebook" | "flame" | "cloud-download" | "symbol-ruler" | "tools" => "charts.orange",
+        | "book" | "list-flat" | "whole-word" | "database" | "device-mobile" | "layout-menubar" | "browser" | "settings" => "charts.blue",
+        "server-process" | "plug" | "add" | "plus" | "new-file" | "new-folder" | "terminal" | "play" | "run" | "run-all" | "beaker" | "check" | "pass" | "vm-running" | "terminal-bash" | "terminal-powershell" | "folder-library" | "arrow-right" | "git-commit" | "list-unordered" | "screen-full" | "pulse" | "milestone" | "text-size" => "charts.green",
+        "dashboard" | "tag" | "warning" | "lightbulb" | "key" | "lock" | "shield" | "copy" | "star" | "star-full" | "edit" | "pencil" | "pinned" | "bell" | "zap" | "diff-modified" => "charts.yellow",
+        "git-stash" | "archive" | "package" | "debug" | "debug-alt" | "debug-start" | "debug-console" | "bug" | "discard" | "redo" | "refresh" | "notebook" | "flame" | "cloud-download" | "symbol-ruler" | "tools" | "symbol-structure" | "symbol-keyword" => "charts.orange",
         "file-pdf" | "trash" | "error" | "stop" | "debug-stop" | "circle-slash" | "stop-circle" => "charts.red",
         "file-media" | "keyboard" | "diff" | "circuit-board" | "cloud" | "repo" | "remote" | "git-merge" | "git-pull-request" | "source-control" | "extensions" | "search" | "history" | "clock" | "sparkle" | "symbol-color" | "symbol-snippet" | "paintcan" | "color-mode" | "tasklist" | "checklist"
-        | "output" | "markdown" | "case-sensitive" | "comment" | "comment-discussion" | "wand" => "charts.purple",
+        | "output" | "markdown" | "case-sensitive" | "comment" | "comment-discussion" | "wand" | "eye" | "replace" | "keyboard-tab" => "charts.purple",
         _ => return None,
     })
 }
@@ -377,6 +377,21 @@ impl Workbench {
         }
         let color = self.theme.color(color).filter(|color| row.is_none_or(|row| contrast_ratio(*color, row) >= READABLE)).unwrap_or(text);
         tile.bg(Rgba { a: 0.16, ..color }).text_color(color)
+    }
+
+    /// `icon` in its color and without a tile, for a dense tree: a selected row's text color where the two would not contrast.
+    pub(in crate::workbench) fn tree_icon(&self, icon: &str, size: f32, text: Rgba, row: Option<Rgba>) -> Div {
+        let color = self.tint_of(icon).filter(|color| !self.theme.kind.is_high_contrast() && row.is_none_or(|row| contrast_ratio(*color, row) >= READABLE));
+        self.icon(icon, size, size, color.unwrap_or(Rgba { a: text.a * 0.85, ..text })).flex_none()
+    }
+
+    /// The icon theme's icon of a language, or the language's mark.
+    pub(in crate::workbench) fn language_glyph(&self, language: &str, size: f32, text: Rgba, muted: Rgba, row: Option<Rgba>) -> Div {
+        // An icon theme knows a language by its files, few of them by its name too.
+        let extension = self.languages.extensions(language).first().map_or("", |extension| *extension);
+        let file = std::path::PathBuf::from(format!("sample{extension}"));
+        let icons = self.file_icons.as_ref().filter(|icons| icons.tells_apart(&file, language, self.theme.kind));
+        icons.and_then(|icons| icons.file_icon(&file, language, self.theme.kind, 15., size, muted)).unwrap_or_else(|| self.language_tile(language, size, text, row))
     }
 
     pub(super) fn tint_of(&self, icon: &str) -> Option<Rgba> {
