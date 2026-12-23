@@ -62,6 +62,13 @@ async function changes({ root, base }, { signal } = {}) {
 	for (const file of files) {
 		file.why = nameOnly(file);
 	}
+	// Git takes a path for all below it: where a folder took the place of a file, its patch would bring a private file along.
+	const above = new Set(files.filter(file => file.why).flatMap(file => [...file.path.matchAll(/\//g)].map(slash => file.path.slice(0, slash.index))));
+	for (const file of files) {
+		if (!file.why && above.has(file.path)) {
+			file.why = 'hidden or private';
+		}
+	}
 	const readable = files.filter(file => !file.why).sort((a, b) => a.added + a.removed - b.added - b.removed);
 	let patches = '';
 	const all = readable.length && readable.length <= 400 ? await diff(readable.map(file => file.path), PATCHES) : { cut: true };

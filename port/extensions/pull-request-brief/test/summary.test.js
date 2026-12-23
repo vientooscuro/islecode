@@ -15,6 +15,18 @@ function branch(t, files, message = 'Add the parser\n\nThe old one lost a line.'
 	return root;
 }
 
+test('a folder in the place of a file brings nothing private along', async t => {
+	const root = temporary(t);
+	git(root, 'init', '-q', '-b', 'main');
+	commit(root, 'Base', { config: 'old\n' });
+	git(root, 'switch', '-qc', 'feature');
+	git(root, 'rm', '-q', 'config');
+	commit(root, 'Split the config', { 'config/.env': 'KEY=folder-secret-text\n', 'config/readme.txt': 'shown\n' });
+	const found = await changes(await repository(root));
+	assert.ok(!JSON.stringify(found).includes('folder-secret-text'));
+	assert.match(found.patches, /\+shown/);
+});
+
 test('the agent gets the commits of the branch and nothing uncommitted', async t => {
 	const root = branch(t, { 'src/parser.js': 'export const parse = 1;\n' });
 	write(root, { 'a.txt': 'uncommitted\n', 'new.txt': 'untracked\n' });

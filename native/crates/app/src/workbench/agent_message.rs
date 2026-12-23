@@ -232,6 +232,22 @@ fn changed(source: &Source, at: usize) -> Result<Vec<File>, GitError> {
     Ok(files)
 }
 
+/// Git takes a path for all below it. Where a folder took the place of a file, asking for the patch of the file would
+/// bring a private file of the folder along, so the file goes by its name too.
+fn withhold_places(files: &mut [File]) {
+    let mut above = std::collections::HashSet::new();
+    for file in files.iter().filter(|file| file.name_only.is_some()) {
+        for name in [Some(&file.path), file.from.as_ref()].into_iter().flatten() {
+            above.extend(name.match_indices('/').map(|(end, _)| (file.source, name[..end].to_owned())));
+        }
+    }
+    for file in files.iter_mut().filter(|file| file.name_only.is_none()) {
+        if [Some(&file.path), file.from.as_ref()].into_iter().flatten().any(|name| above.contains(&(file.source, name.clone()))) {
+            file.name_only = Some(NameOnly::Private);
+        }
+    }
+}
+
 /// Patches without the secrets of a known form. The mask finds an assignment by the start of its line, where a patch
 /// has its sign, and a key by its first line, which a patch can lack. A key without an end ends with its file.
 fn masked(patches: &str) -> String {
@@ -446,6 +462,7 @@ impl Material {
         let Some(first) = sources.first().filter(|_| !files.is_empty()) else {
             return Err(GitError { code: None, message: "There are no changes to describe.".to_owned() });
         };
+        withhold_places(&mut files);
         let patches = patches(sources, &mut files)?;
         let (listed, unlisted) = listing(sources, &files);
         let mut log = GitCommand::query(["log", "--no-merges", "--no-show-signature", "--no-color", "--format=%s"]);

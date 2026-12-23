@@ -121,6 +121,19 @@ fn only_names_go_of_private_generated_and_binary_files() {
 }
 
 #[test]
+fn a_folder_in_the_place_of_a_file_brings_nothing_private_along() {
+    let test = TestRepository::new("message place");
+    test.commit("config", "old\n", "Add the config");
+    std::fs::remove_file(test.root.join("config")).unwrap();
+    test.write("config/.env", "KEY=folder-secret-text\n");
+    test.write("config/readme.txt", "shown\n");
+    test.git(&["add", "-A"]);
+    let material = index(&test);
+    assert!(!material.patches.contains("folder-secret-text"), "{}", material.patches);
+    assert!(material.patches.contains("+shown"));
+}
+
+#[test]
 fn a_large_commit_sends_the_smallest_patches_and_says_what_is_missing() {
     let test = TestRepository::new("message size");
     test.commit("a", "a", "First");
