@@ -19,6 +19,13 @@ fn a_replayed_chat_says_who_spoke() {
 }
 
 #[test]
+fn folders_of_one_name_get_numbers_and_a_free_name_ends_the_search() {
+    let known = ["app", "app-2", "web"];
+    let taken = |name: &str| known.contains(&name);
+    assert_eq!(["app", "web", "docs"].map(|name| free_name(name.into(), taken)), ["app-3", "web-2", "docs"]);
+}
+
+#[test]
 fn a_kept_chat_learns_what_a_guest_said_since_its_last_answer() {
     let mut session = Session::new(Provider::Codex);
     session.remote = Some("kept".into());

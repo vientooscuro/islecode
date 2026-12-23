@@ -758,6 +758,14 @@ impl AgentChat {
     }
 }
 
+/// `base`, or with the first number from 2 on that makes it a new name.
+fn free_name(base: String, taken: impl Fn(&str) -> bool) -> String {
+    if !taken(&base) {
+        return base;
+    }
+    (2..).map(|n: usize| format!("{base}-{n}")).find(|name| !taken(name)).unwrap_or(base)
+}
+
 fn note(text: String) -> agent_runtime::Step {
     agent_runtime::Step::new(agent_runtime::StepKind::Note, text)
 }
@@ -973,8 +981,7 @@ impl Workbench {
         let mut folders: Vec<agent_runtime::Folder> = Vec::new();
         for path in self.workspace_folders().into_iter().filter(|path| self.agent_root_trusted(path)) {
             let base = path.file_name().map_or_else(|| "project".into(), |name| name.to_string_lossy().into_owned());
-            let taken = |name: &str| folders.iter().any(|folder| folder.name == name);
-            let name = (2..).map(|n| format!("{base}-{n}")).find(|name| taken(&base) && !taken(name)).filter(|_| taken(&base)).unwrap_or(base);
+            let name = free_name(base, |name| folders.iter().any(|folder| folder.name == name));
             folders.push(agent_runtime::Folder { name, path });
         }
         folders
