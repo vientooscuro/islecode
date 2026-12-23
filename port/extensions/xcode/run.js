@@ -117,9 +117,12 @@ async function runConfiguration(env, folder, config, { signal, onLaunch } = {}) 
 	if (selection.destination.type === 'iOSSimulator') return launchSimulatorApp(env, { selection, environment, signal, onLaunch: start, show: true });
 	if (environment) throw new Error('This launch configuration sets launchEnvironment, which applies to an iOS simulator only. Choose an iOS simulator.');
 	if (isMac(selection.destination)) return require('./mac').run(env, { selection, signal, onLaunch: start });
-	// SweetPad does not apply scheme diagnostics or ours: refuse rather than run without them.
+	// SweetPad hands the scheme's own arguments and environment to the device, but applies neither the diagnostics nor
+	// what rscode.xcode.diagnostics adds: refuse rather than run without those.
 	const folders = (vscode.workspace.workspaceFolders ?? []).map(item => item.uri.fsPath);
-	const options = withScheme(require('./diagnostics-commands').current(), await selectedScheme(env.container, selection.scheme, folders));
+	const settings = require('./diagnostics-commands').current();
+	const { launchArguments, environment: variables } = settings;
+	const options = { ...withScheme(settings, await selectedScheme(env.container, selection.scheme, folders)), launchArguments, environment: variables };
 	if (diagnostics.isActive(options)) throw new Error(diagnostics.validate(options) ?? simulatorRequired);
 	if (!current()) return;
 	// SweetPad launches its current selection: what launch.json names must be selected, and nothing may change on the way.
