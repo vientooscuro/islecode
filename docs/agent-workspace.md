@@ -2,7 +2,7 @@
 
 This guide is for people who use IsleCode with Claude Code, Codex or the built-in Agents panel. For each tool it says what problem it solves, how to open it, one example, what leaves your computer and where it stops. How the parts are built is in `port/notes.md`.
 
-These tools arrive in IsleCode 2.0.0. With an older version, update or [build from source](../README.md#build).
+These tools need IsleCode 2.0.0 or later. With an older version, update or [build from source](../README.md#build).
 
 Names in bold, such as **Agents: Open Agents**, are commands. Run them from the Command Palette. Keys are the defaults of the IntelliJ IDEA keymap that IsleCode starts with, unless the text says otherwise.
 

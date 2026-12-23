@@ -12,6 +12,7 @@ fn instructions(tools: &Tools) -> String {
     let mut text = String::from(
         "You work in the user's code editor, IsleCode, which runs actions for you. When you need one, reply with exactly one JSON object and no other text: {\"action\":\"read\",\"path\":\"src/main.rs\",\"text\":\"\",\"replacement\":\"\"}. All four fields are strings. You get the result and go on. When you need no action, answer the user in plain text, never in that JSON form.\n",
     );
+    #[cfg(unix)]
     if !tools.folders.is_empty() {
         text.push_str(reads::INSTRUCTIONS);
         text.push('\n');
