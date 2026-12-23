@@ -129,7 +129,7 @@ fn the_question_names_its_data_untrusted_and_masks_secrets_around_the_conflict()
 #[test]
 fn a_secret_in_a_conflict_stays_here_and_its_line_comes_back_whole() {
     let git = "git".to_owned();
-    let own = only("<<<<<<< a\nlet password = \"hunter2hunter2\";\n// Token validation\n=======\n2\n>>>>>>> b\n");
+    let own = only("<<<<<<< a\nlet password = \"hunter2hunter2\";\n// Token ValidationRules\n=======\n2\n>>>>>>> b\n");
     // A piece of a key is no secret of a known form by itself.
     let key = only("-----BEGIN RSA PRIVATE KEY-----\n<<<<<<< a\nMIIEow\n=======\nMIIEox\n>>>>>>> b\n-----END RSA PRIVATE KEY-----\n");
     let prepared = Request { git, file: file("/none/a.rs".into()), conflicts: asked(vec![own.clone(), key]) }.prepare();
@@ -138,7 +138,7 @@ fn a_secret_in_a_conflict_stays_here_and_its_line_comes_back_whole() {
     assert!(!prepared.prompt.contains("hunter2") && !prepared.prompt.contains("MIIEow"));
 
     let read = |conflict: &Conflict, resolution: &str| read(&answer(resolution).to_string(), vec![conflict.clone()]).unwrap().remove(0).map(|proposal| proposal.lines);
-    assert_eq!(read(&own, "2\n  let password = ***;\n// Token ***").unwrap(), lines("2\n  let password = \"hunter2hunter2\";\n// Token validation"));
+    assert_eq!(read(&own, "2\n  let password = ***;\n// Token ***").unwrap(), lines("2\n  let password = \"hunter2hunter2\";\n// Token ValidationRules"));
     assert!(read(&own, "let secret = ***;").is_err(), "a line nobody sent");
     let both = only("<<<<<<< a\npassword = '1111'\n=======\npassword = '2222'\n>>>>>>> b\n");
     assert!(read(&both, "password = ***").is_err(), "whose password?");
