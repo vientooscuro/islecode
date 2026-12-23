@@ -24,7 +24,7 @@ use crate::notifications::{Notification, Severity};
 use crate::editor::{EditReason, Position, Selection, TextDocument, VerticalReveal};
 use crate::keybindings::{self, Item as KeybindingItem};
 use crate::keybindings_editor;
-use crate::quick_input::{Entry, Item, Kind, QuickInput, path_label};
+use crate::quick_input::{Entry, Glyph, Item, Kind, QuickInput, path_label};
 
 pub(super) mod edit_setting;
 mod unsupported_settings;
@@ -399,6 +399,12 @@ impl Workbench {
     fn pick_workspace_folder(&mut self, options: &Value, window: &mut Window, cx: &mut Context<Self>) -> Option<futures::channel::oneshot::Receiver<Result<Value, Value>>> {
         let workspace = self.settings.lock().unwrap().workspace.clone();
         let workspace = workspace.filter(|workspace| !workspace.folders.is_empty())?;
+        // Upstream asks for the only folder too.
+        if workspace.folders.len() == 1 && self.islands_layout() {
+            let (sender, receiver) = futures::channel::oneshot::channel();
+            let _ = sender.send(Ok(Value::from(0)));
+            return Some(receiver);
+        }
         let items = workspace
             .folders
             .iter()
@@ -406,7 +412,7 @@ impl Workbench {
             .map(|(handle, folder)| {
                 let parent = folder.fs_path().parent().map(|parent| path_label(parent, Some(&workspace))).unwrap_or_default();
                 let description = (parent != folder.name).then_some(parent);
-                Entry::Item(Item { handle: handle as i64, label: folder.name.clone(), description, ..Item::default() })
+                Entry::Item(Item { handle: handle as i64, label: folder.name.clone(), description, glyph: Some(Glyph::Icon("folder")), ..Item::default() })
             })
             .collect();
         let mut input = QuickInput::new(0, Kind::QuickPick);

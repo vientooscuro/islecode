@@ -6,7 +6,7 @@ use std::cell::{Cell, RefCell};
 use gpui::{AnyElement, Context, Keystroke, Role, Window, div, prelude::*, px};
 
 use super::state::{Mode, Session};
-use super::{Colors, Content, DatabaseField, Page, PageId, Workbench};
+use super::{Content, DatabaseField, Page, PageId, Workbench};
 use crate::input_box::InputBox;
 use crate::workbench::editor_options::{FONT_FAMILY, FONT_SIZE, FONT_WEIGHT};
 use crate::workbench::editor_view::font_info::resolve_family;
@@ -114,7 +114,7 @@ impl Workbench {
         (self.global_editor_option(&FONT_SIZE) * 1.55).round()
     }
 
-    pub(super) fn database_query_editor(&self, page: &Page, session: &Session, height: f32, colors: Colors, window: &mut Window, cx: &mut Context<Self>) -> AnyElement {
+    pub(super) fn database_query_editor(&self, page: &Page, session: &Session, height: f32, window: &mut Window, cx: &mut Context<Self>) -> AnyElement {
         let field = DatabaseField::Query;
         let (id, page_id) = (InputId::Database(page.id, field), page.id);
         let shown = page.input(field);
@@ -137,7 +137,7 @@ impl Workbench {
             .pb(px(7.))
             .flex()
             .border_1()
-            .border_color(if focused { colors.accent } else { gpui::Rgba::default() })
+            .border_color(self.field_border(focused, None, gpui::Rgba::default()))
             .font_family(resolve_family(&self.global_editor_option(&FONT_FAMILY), window))
             .font_weight(self.global_editor_option(&FONT_WEIGHT))
             .text_size(px(self.global_editor_option(&FONT_SIZE)))

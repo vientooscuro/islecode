@@ -1,9 +1,7 @@
 //! OzmaCRM utils_colors.ts::editorialThemes and styles/editorial_table_list.scss.
-use super::{Model, View, Workbench};
+use super::{View, Workbench};
 use crate::theme::{color_mix, contrast_ratio, make_opaque};
-use crate::workbench::editor_view::parse_css_color;
 use gpui::{Rgba, rgb};
-use serde_json::Value;
 
 const DESIGN_KEY: &str = "islecode.ozma.userViewDesign";
 
@@ -71,7 +69,7 @@ impl View {
     }
 }
 
-#[derive(Clone, Copy)]
+#[derive(Clone, Copy, Debug, PartialEq)]
 pub(super) struct Palette {
     pub page: Rgba,
     pub surface: Rgba,
@@ -81,6 +79,10 @@ pub(super) struct Palette {
     pub card_border: Rgba,
     pub focus: Rgba,
     pub input: Rgba,
+    pub input_focused: Rgba,
+    pub field_line: Rgba,
+    pub focus_line: Rgba,
+    pub error_line: Rgba,
     pub control: Rgba,
     pub text: Rgba,
     pub muted: Rgba,
@@ -88,9 +90,18 @@ pub(super) struct Palette {
     pub link: Rgba,
     pub on_accent: Rgba,
     pub selected: Rgba,
+    /// A checked box. The web client's is not its brand color.
+    pub check: Rgba,
+    pub on_check: Rgba,
 }
 
 impl Palette {
+    // A chip or an active control on the page itself. The selection color of a light theme is
+    // nearly the page's own.
+    pub(super) fn raised(&self) -> Rgba {
+        color_mix(self.text, 0.06, self.page)
+    }
+
     // FormGridBlock.vue::sectionTitleStyle colors the heading, not the controls underneath.
     pub(super) fn section_fill(&self, section: &super::form::geometry::Section, design: Design, high_contrast: bool) -> Option<Rgba> {
         let Some(color) = section.color.filter(|_| !high_contrast) else {
@@ -119,21 +130,6 @@ impl Palette {
 }
 
 impl Workbench {
-    pub(super) fn ozma_cell_colors(&self, model: &Model, row: usize, col: usize, p: &Palette) -> (Option<Rgba>, Option<Rgba>) {
-        if self.theme.kind.is_high_contrast() {
-            return (None, None);
-        }
-        let (bg, fg) = variant(model.attr(row, col, "cell_variant"));
-        let bg = bg.or_else(|| model.attr(row, col, "cell_color").as_str().and_then(parse_css_color));
-        if self.ozma.as_ref().is_some_and(|view| !view.design.native()) {
-            return (bg, fg);
-        }
-        let bg = bg.filter(|color| color.a > 0.).map(|color| p.status_fill(color));
-        let surface = bg.unwrap_or(p.surface);
-        let fg = fg.filter(|color| contrast_ratio(make_opaque(*color, surface), surface) >= 4.5);
-        (bg, fg)
-    }
-
     pub(super) fn ozma_design(&self) -> Design {
         Design::from_key(self.profile_storage.lock().unwrap().get(DESIGN_KEY))
     }
@@ -147,10 +143,11 @@ impl Workbench {
         }
     }
 
-    pub(super) fn ozma_palette(&self) -> Palette {
+    /// `ozma_palette` keeps the result of this.
+    pub(super) fn ozma_fresh_palette(&self, web: bool) -> Palette {
         let design = self.ozma.as_ref().map(|v| v.design).unwrap_or_default();
         let hc = self.theme.kind.is_high_contrast();
-        if design != Design::OzmaCrm || hc {
+        if design != Design::OzmaCrm && !web || hc {
             let surface = self.color("editor.background");
             let islands = design.native() && !hc && self.islands_design();
             let text = self.color("foreground");
@@ -160,6 +157,7 @@ impl Workbench {
                 self.theme.color("input.border").filter(|c| c.a > 0.).unwrap_or_else(|| color_mix(text, 0.21, surface))
             };
             let border = if hc { control } else { color_mix(text, 0.13, surface) };
+            let error = self.color("errorForeground");
             let header = if hc { surface } else { color_mix(text, 0.04, surface) };
             return Palette {
                 page: if islands {
@@ -175,7 +173,11 @@ impl Workbench {
                 border,
                 card_border: if islands { self.island_card_border("editor.background") } else { border },
                 focus: if hc { control } else { self.color("focusBorder") },
-                input: if islands { self.color("input.background") } else { surface },
+                input: if design.native() { self.field_fill(false) } else { surface },
+                input_focused: if design.native() { self.field_fill(true) } else { surface },
+                field_line: if design.native() { self.field_border(false, None, control) } else { control },
+                focus_line: if design.native() { self.field_border(true, None, control) } else { self.color("focusBorder") },
+                error_line: if design.native() { self.field_border(false, Some(error), control) } else { error },
                 control,
                 text,
                 muted: self.foreground_or("descriptionForeground"),
@@ -183,6 +185,9 @@ impl Workbench {
                 link: self.foreground_or("textLink.foreground"),
                 on_accent: self.foreground_or("button.foreground"),
                 selected: self.color("list.inactiveSelectionBackground"),
+                // A button of a high contrast theme has the color of the page.
+                check: if hc { control } else { self.color("button.background") },
+                on_check: if hc { surface } else { self.foreground_or("button.foreground") },
             };
         }
         let light = self.theme.kind.is_light();
@@ -193,7 +198,8 @@ impl Workbench {
             .as_ref()
             .is_some_and(|v| matches!(v.layout, super::Layout::Table | super::Layout::Menu) && v.detail.is_none());
         let accent = if table { c(0x4b58c7, 0xaebcff) } else { c(0x15635a, 0x5ee0cb) };
-        Palette {
+        let on_accent = if table { c(0xffffff, 0x151a34) } else { c(0xfdfdfb, 0x0f1012) };
+        let palette = Palette {
             page: c(0xf7f7f4, 0x0f1012),
             surface,
             header: c(0xfafaf7, 0x1a1b1f),
@@ -202,32 +208,23 @@ impl Workbench {
             card_border: c(0xe6e5df, 0x28292c),
             focus: accent,
             input: surface,
+            input_focused: surface,
+            field_line: c(0xd5d4cc, 0x353639),
+            focus_line: accent,
+            error_line: self.color("errorForeground"),
             control: c(0xd5d4cc, 0x353639),
             text: c(0x141413, 0xedeef0),
             muted: c(0x6b6b66, 0xa5a6ae),
             accent,
             link: accent,
-            on_accent: if table { c(0xffffff, 0x151a34) } else { c(0xfdfdfb, 0x0f1012) },
+            on_accent,
             selected: color_mix(accent, 0.07, surface),
-        }
-    }
-}
-
-pub(super) fn variant(value: &Value) -> (Option<Rgba>, Option<Rgba>) {
-    if let Some(name) = value.as_str() {
-        let background = match name {
-            "primary" => rgb(0x15635a),
-            "secondary" => rgb(0x6c757d),
-            "success" => rgb(0x198754),
-            "danger" | "error" => rgb(0xdc3545),
-            "warning" => rgb(0xffc107),
-            "info" => rgb(0x0dcaf0),
-            "light" => rgb(0xf8f9fa),
-            "dark" => rgb(0x212529),
-            _ => return (parse_css_color(name), None),
+            check: accent,
+            on_check: on_accent,
         };
-        (Some(background), Some(rgb(if matches!(name, "light" | "warning" | "info") { 0x141413 } else { 0xffffff })))
-    } else {
-        (value["background"].as_str().and_then(parse_css_color), value["foreground"].as_str().and_then(parse_css_color))
+        match self.ozma.as_ref().and_then(|v| v.colors.as_ref()).filter(|_| web) {
+            Some(theme) => palette.themed(theme, light),
+            None => palette,
+        }
     }
 }

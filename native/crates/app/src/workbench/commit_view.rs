@@ -25,7 +25,7 @@ use crate::git_commit::{Change, Changelists, CheckedFile, CommitRequest, CommitS
 use crate::input_box::InputBox;
 use crate::keybindings::{Item as Keybinding, parse_keybinding, primary_keys};
 use crate::notifications::{Notification, Severity};
-use crate::quick_input::{Entry, Item, Kind as InputKind, QuickInput};
+use crate::quick_input::{Entry, Glyph, Item, Kind as InputKind, QuickInput};
 
 mod diff_pane;
 mod draw;
@@ -1114,8 +1114,8 @@ impl Workbench {
         let Some(repository) = files.first().and_then(|key| self.commit.repository(key)) else { return };
         let names: Vec<String> = repository.lists.lists().iter().map(|list| list.name.clone()).collect();
         let root = repository.root.clone();
-        let mut entries: Vec<Entry> = names.iter().enumerate().map(|(index, name)| Entry::Item(Item { handle: index as i64, label: name.clone(), ..Item::default() })).collect();
-        entries.push(Entry::Item(Item { handle: names.len() as i64, label: "New Changelist...".to_owned(), always_show: true, ..Item::default() }));
+        let mut entries: Vec<Entry> = names.iter().enumerate().map(|(index, name)| Entry::Item(Item { handle: index as i64, label: name.clone(), glyph: Some(Glyph::Icon("list-tree")), ..Item::default() })).collect();
+        entries.push(Entry::Item(Item { handle: names.len() as i64, label: "New Changelist...".to_owned(), always_show: true, glyph: Some(Glyph::Icon("add")), ..Item::default() }));
         let mut input = QuickInput::new(0, InputKind::QuickPick);
         input.placeholder = Some("Move to Changelist".to_owned());
         input.set_items(entries);
@@ -1444,7 +1444,7 @@ impl Workbench {
     fn choose_commit(&mut self, commits: &[CommitSummary], placeholder: String, window: &mut Window, cx: &mut Context<Self>) -> futures::channel::oneshot::Receiver<Result<Value, Value>> {
         let now = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0, |now| now.as_millis() as i64);
         let item = |(index, commit): (usize, &CommitSummary)| {
-            Entry::Item(Item { handle: index as i64, label: commit.subject.clone(), description: Some(format!("{} {}, {}", &commit.hash[..8.min(commit.hash.len())], commit.author, crate::timeline::from_now_ago(commit.time * 1000, now))), ..Item::default() })
+            Entry::Item(Item { handle: index as i64, label: commit.subject.clone(), description: Some(format!("{} {}, {}", &commit.hash[..8.min(commit.hash.len())], commit.author, crate::timeline::from_now_ago(commit.time * 1000, now))), glyph: Some(Glyph::Icon("git-commit")), ..Item::default() })
         };
         let mut input = QuickInput::new(0, InputKind::QuickPick);
         input.placeholder = Some(placeholder);

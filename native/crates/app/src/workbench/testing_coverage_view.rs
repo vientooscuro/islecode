@@ -12,7 +12,7 @@ use super::model_events::Cursor;
 use crate::editor::Reveal;
 use crate::commands::Outcome;
 use crate::main_thread_quick_open::Owner;
-use crate::quick_input::{Entry, Item, Kind, QuickInput};
+use crate::quick_input::{Entry, Glyph, Item, Kind, QuickInput};
 use crate::testing::{RunTask, TestResult, parent_id};
 use crate::testing_coverage::{CoverageCount, CoverageDetail, CoverageNode, CoverageUri, DeclarationNode, FileCoverage, InlineCoverage, SerializedFileCoverage, TestCoverage, coverage_color, declaration_tree, detail_ranges, display_percent, displayed_stat, total_coverage_percent};
 
@@ -234,10 +234,10 @@ impl Workbench {
     fn pick_coverage_test(&mut self, tests: Vec<String>, window: &mut Window, cx: &mut Context<Self>) {
         let Some((result, _, _)) = self.selected_coverage() else { return };
         let common_prefix = common_prefix_length(&tests);
-        let mut entries = vec![Entry::Item(Item { handle: 0, label: crate::nls::localize_key(Some("vs/workbench/contrib/testing/browser/codeCoverageDisplayUtils#testing.allTests"), "Entire run").into_owned(), ..Item::default() }), Entry::Separator(None)];
+        let mut entries = vec![Entry::Item(Item { handle: 0, label: crate::nls::localize_key(Some("vs/workbench/contrib/testing/browser/codeCoverageDisplayUtils#testing.allTests"), "Entire run").into_owned(), glyph: Some(Glyph::Icon("run-all")), ..Item::default() }), Entry::Separator(None)];
         for (index, test) in tests.iter().enumerate() {
             let (label, description) = label_for_item(result, test, common_prefix);
-            entries.push(Entry::Item(Item { handle: index as i64 + 1, label, description, ..Item::default() }));
+            entries.push(Entry::Item(Item { handle: index as i64 + 1, label, description, glyph: Some(Glyph::Icon("beaker")), ..Item::default() }));
         }
         let previous = self.testing.coverage.filter_to_test.as_ref().and_then(|test| tests.iter().position(|id| id == test)).map(|index| index as i64 + 1);
         let (sender, receiver) = futures::channel::oneshot::channel();

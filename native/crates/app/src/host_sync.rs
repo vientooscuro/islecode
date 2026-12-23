@@ -65,6 +65,14 @@ pub struct FileWork {
     reply: oneshot::Sender<files::Result<FileUndo>>,
 }
 
+/// A write through an extension's file system provider, sent once the earlier ones of its resource are done.
+pub struct ProviderWrite {
+    pub resource: files::Resource,
+    pub content: Vec<u8>,
+    pub req: Option<u32>,
+    pub reply: oneshot::Sender<files::Result<FileUndo>>,
+}
+
 impl std::fmt::Debug for FileWork {
     fn fmt(&self, formatter: &mut std::fmt::Formatter) -> std::fmt::Result {
         formatter.write_str("FileWork")
@@ -72,6 +80,14 @@ impl std::fmt::Debug for FileWork {
 }
 
 impl FileWork {
+    /// The write this is when an extension's provider does it, which the session thread must not wait for.
+    pub fn provider_write(self) -> Result<ProviderWrite, Self> {
+        match self.job {
+            FileJob::Write(resource, content) if exthost::main_thread_files::is_extension_scheme(&resource.scheme) => Ok(ProviderWrite { resource, content, req: None, reply: self.reply }),
+            _ => Err(self),
+        }
+    }
+
     /// Runs the job and answers with what reverses it.
     pub fn run(self, fs: &mut impl WorkingCopyFiles) {
         let result = match self.job {

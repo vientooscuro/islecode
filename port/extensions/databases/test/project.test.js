@@ -12,6 +12,7 @@ const { statementAt } = require('../readonly');
 const { addressOf, create: vaultOf, pack } = require('../vault');
 const { scrub } = require('../shared');
 
+const { withDocuments } = require('./documents');
 const settle = async () => { for (let i = 0; i < 12; i++) await new Promise(resolve => setImmediate(resolve)); };
 const plain = value => value === undefined ? value : JSON.parse(JSON.stringify(value));
 async function until(ready) {
@@ -69,7 +70,7 @@ function host(t, dir, { fake = false, input = () => 'secret', secrets = new Map(
 		env: { language: 'en', clipboard: { async writeText() {} } },
 		workspace: { isTrusted: true, workspaceFolders: [{ uri: { fsPath: dir } }], textDocuments: documents,
 			getConfiguration: () => ({ get() {} }), onDidChangeConfiguration() {},
-			async openTextDocument({ language, content }) { const doc = { languageId: language, getText: () => content }; documents.push(doc); return doc; } },
+		},
 		extensions: { getExtension: id => id === 'rscode.ozma' && ozma ? { extensionPath: path.resolve(__dirname, '../../ozma') } : undefined },
 		languages: { registerDocumentSemanticTokensProvider() { return { dispose() {} }; }, registerCompletionItemProvider() { return { dispose() {} }; } }, SemanticTokensLegend: class {},
 		window: {
@@ -97,6 +98,7 @@ function host(t, dir, { fake = false, input = () => 'secret', secrets = new Map(
 			},
 		},
 	};
+	const { providers, restore } = withDocuments(vscode, documents);
 	const root = path.resolve(__dirname, '..');
 	const context = { extensionPath: root, subscriptions: [],
 		workspaceState: { get: (key, fallback) => memento.get(key) ?? fallback, async update(key, value) { memento.set(key, value); } },
@@ -110,7 +112,7 @@ function host(t, dir, { fake = false, input = () => 'secret', secrets = new Map(
 	t.after(() => context.subscriptions.forEach(item => item?.dispose?.()));
 	const label = node => provider.getTreeItem(node).label;
 	return {
-		vscode, tickets, views, panels, prompts, questions, errors, offered, secrets, shown, documents, memento,
+		vscode, providers, restore, tickets, views, panels, prompts, questions, errors, offered, secrets, shown, documents, memento,
 		workers: () => FakeWorker.all,
 		run: (name, ...args) => commands.get(name)(...args),
 		agent: async request => plain(await commands.get('_isle.databases.agent')(request)),
@@ -586,4 +588,136 @@ test('a path of a project file cannot add a line to the first question', async t
 	void it.run('rscode.databases.connect', (await it.rows())[0]);
 	await settle();
 	assert.equal(it.questions[0].detail.split('\n')[2], 'SQLite: /tmp/a\\u{a}User: admin\\u{202e}');
+});
+
+const crm = { id: 'crm', name: 'CRM', engine: 'ozma', host: 'demo', user: '', database: '', remember: true };
+const mainView = { schema: 'user', name: 'main', kind: 'View', id: 9 };
+
+// An Ozma project that connected with these views.
+async function crmProject(t, items) {
+	const it = host(t, folder(t, [crm]), { fake: true, ozma: true, input: () => '' });
+	await settle();
+	void it.run('rscode.databases.connect', (await it.rows())[0]);
+	await settle();
+	it.workers()[0].emit('message', { items });
+	await settle();
+	return it;
+}
+
+test('a project opens the main view of its Ozma connection once, and only if there is one', async t => {
+	const it = await crmProject(t, [mainView, { schema: 'crm', name: 'people', kind: 'View', id: 2 }]);
+	const opened = () => it.views.filter(view => view.open);
+	assert.deepEqual(opened().map(view => [view.schema, view.name, view.main, view.connection, view.home]), [['user', 'main', 'startup', 'crm', true]]);
+	// A refresh of the list is not a new connection.
+	it.run('rscode.databases.refreshTree');
+	await settle();
+	it.workers()[0].emit('message', { items: [mainView] });
+	await settle();
+	assert.equal(opened().length, 1);
+	void it.run('rscode.databases.openMain');
+	void it.run('rscode.databases.openMain', 'crm');
+	await settle();
+	assert.deepEqual(opened().slice(1).map(view => view.main), ['show', 'show']);
+
+	const other = await crmProject(t, [{ schema: 'user', name: 'main', kind: 'Action', id: 1 }, { schema: 'crm', name: 'main', kind: 'View', id: 2 }]);
+	assert.equal(other.views.length, 0);
+	await other.run('rscode.databases.openMain');
+	assert.equal(other.views.length, 0);
+});
+
+test('Open Main View connects a saved connection that is not open', async t => {
+	const it = host(t, folder(t, [crm]), { fake: true, ozma: true, input: () => '' });
+	await settle();
+	assert.equal(it.workers().length, 0);
+	void it.run('rscode.databases.openMain');
+	await settle();
+	it.workers()[0].emit('message', { items: [mainView] });
+	await settle();
+	assert.ok(it.views.some(view => view.main === 'show'));
+});
+
+test('the source of a view opens from the tree or a tab without loading the view', async t => {
+	const people = { schema: 'crm', name: 'people', kind: 'View', id: 2 };
+	const it = await crmProject(t, [people]);
+	const [views] = await it.rows();
+	const [row] = await it.rows(views);
+	assert.equal(it.row(row).contextValue, 'object.userView.code');
+	void it.run('rscode.databases.editSource', row);
+	await settle();
+	assert.deepEqual(plain(it.workers()[0].sent.at(-1)), { type: 'source', index: 0 });
+	it.workers()[0].emit('message', { source: 'select 1', revision: 'r1' });
+	await settle();
+	assert.equal(it.shown.at(-1).getText(), 'select 1');
+	assert.equal(it.shown.at(-1).languageId, 'funql');
+	assert.equal(it.views.length, 0, 'the view is not loaded');
+	const document = it.shown.at(-1);
+	assert.equal(document.uri.path, '/CRM/UserViews/crm/people.funql');
+	assert.ok(!document.isDirty);
+	// A tab asks by name, and gets the same document.
+	void it.run('rscode.databases.editSource', { connection: 'crm', schema: 'crm', name: 'people' });
+	await settle();
+	it.workers()[0].emit('message', { source: 'select 1', revision: 'r1' });
+	await settle();
+	assert.equal(it.shown.at(-1), document);
+	const sent = it.workers()[0].sent.length;
+	void it.run('rscode.databases.editSource', { connection: 'crm', schema: 'crm', name: 'missing' });
+	await settle();
+	assert.equal(it.workers()[0].sent.length, sent);
+});
+
+test('the view of a tab whose connection ended opens again over a new login', async t => {
+	const it = await crmProject(t, [{ schema: 'crm', name: 'people', kind: 'View', id: 2 }]);
+	await it.run('rscode.databases.disconnect');
+	void it.run('rscode.databases.openView', { connection: 'crm', schema: 'crm', name: 'people', args: { id: 3 } });
+	await settle();
+	it.workers()[1].emit('message', { items: [{ schema: 'crm', name: 'people', kind: 'View', id: 2 }] });
+	await settle();
+	assert.deepEqual(it.views.filter(view => view.open).map(view => [view.name, view.args]), [['people', { id: 3 }]]);
+});
+
+test('a restored code tab follows its connection from the first question to its text', async t => {
+	const dir = folder(t, [{ id: 'crm', name: 'CRM', engine: 'ozma', host: 'demo', user: '', database: '', remember: true }]);
+	const item = { schema: 'crm', name: 'notify', kind: 'Action', id: 3 };
+	const key = 'islecode-ozma:/CRM/Actions/crm/notify.js';
+	let type;
+	const it = host(t, dir, { fake: true, ozma: true, memento: new Map([['ozmaSources', { [key]: { profile: 'crm', name: 'CRM', item, revision: 'r1' } }]]), input: () => new Promise(resolve => { type = resolve; }) });
+	const provider = it.providers.get('islecode-ozma'), uri = it.vscode.Uri.parse(key);
+	// The workbench reads such a tab again when the provider reports a change.
+	const seen = [];
+	const read = async () => { seen.push(await provider.readFile(uri).then(bytes => new TextDecoder().decode(bytes), error => error.message)); };
+	provider.onDidChangeFile(read);
+	await read();
+	await settle();
+	assert.deepEqual(seen.splice(0), ['Connecting to CRM...', 'CRM is not connected.']);
+	void it.run('_isle.databases.openCode', { scheme: 'islecode-ozma', path: uri.path });
+	await settle();
+	assert.deepEqual([...new Set(seen.splice(0))], ['Connecting to CRM...']);
+	type('token');
+	await settle();
+	const [worker] = it.workers();
+	worker.emit('message', { items: [item] });
+	await settle();
+	worker.emit('message', { source: 'export default 1', revision: 'r1' });
+	await settle();
+	assert.equal(seen.at(-1), 'export default 1');
+	assert.ok(seen.slice(0, -1).every(text => text === 'Connecting to CRM...'), seen.join());
+});
+
+test('a restored code tab gets its text and the main view is only offered while both come up', async t => {
+	const item = { schema: 'crm', name: 'notify', kind: 'Action', id: 3 };
+	const key = 'islecode-ozma:/CRM/Actions/crm/notify.js';
+	const it = host(t, folder(t, [crm]), { fake: true, ozma: true, memento: new Map([['ozmaSources', { [key]: { profile: 'crm', name: 'CRM', item, revision: 'r1' } }]]), input: () => 'token' });
+	const provider = it.providers.get('islecode-ozma'), uri = it.vscode.Uri.parse(key), seen = [];
+	const read = async () => { seen.push(await provider.readFile(uri).then(bytes => new TextDecoder().decode(bytes), error => error.message)); };
+	provider.onDidChangeFile(read);
+	await read();
+	void it.run('_isle.databases.openCode', { scheme: 'islecode-ozma', path: uri.path });
+	await settle();
+	it.workers()[0].emit('message', { items: [item, mainView] });
+	await settle();
+	// The workbench declines this one: tests/home.rs has a waiting tab of this kind open.
+	assert.deepEqual(it.views.filter(view => view.open).map(view => view.main), ['startup']);
+	it.workers()[0].emit('message', { source: 'export default 1', revision: 'r1' });
+	await settle();
+	assert.equal(seen.at(-1), 'export default 1');
 });

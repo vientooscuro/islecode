@@ -250,3 +250,89 @@ fn nontext_paste_preserves_a_plain_field_selection_and_redo(cx: &mut gpui::TestA
     });
     assert!(pending.try_recv().unwrap().is_none());
 }
+
+fn field(cx: &mut VisualTestContext, col: usize) -> (Bounds<Pixels>, Bounds<Pixels>) {
+    const LABELS: [&str; 4] = ["ozma-caption-0-0", "ozma-caption-0-1", "ozma-caption-0-2", "ozma-caption-0-3"];
+    const VALUES: [&str; 4] = ["ozma-value-0-0", "ozma-value-0-1", "ozma-value-0-2", "ozma-value-0-3"];
+    (bounds(cx, LABELS[col]), bounds(cx, VALUES[col]))
+}
+
+fn people(attributes: Value) -> Value {
+    let mut page = model::records::tests::writable();
+    let string = json!({"fieldType":{"type":"string"},"access":{"insert":true,"update":true},"isNullable":true});
+    let required = page["permissions"]["crm.deals"]["columnFields"]["title"].clone();
+    let entity = page["info"]["mainEntity"]["entity"].clone();
+    page["result"]["attributes"] = attributes;
+    page["info"]["columns"] = json!([]);
+    page["result"]["columnAttributes"] = json!([]);
+    for (name, caption, block) in [("a", "Surname", 0), ("b", "Name", 0), ("c", "A long caption with several words that has to wrap", 1), ("d", "Role", 1)] {
+        let field = if name == "b" { &required } else { &string };
+        page["info"]["columns"].as_array_mut().unwrap().push(json!({"name":name,"mainField":{"name":name,"field":field}}));
+        page["result"]["columnAttributes"].as_array_mut().unwrap().push(json!({"caption":caption,"form_block":block}));
+        page["info"]["domains"]["1"][name] = json!({"ref":{"entity":entity,"name":name},"field":field,"idColumn":1});
+        page["permissions"]["crm.deals"]["columnFields"][name] = field.clone();
+    }
+    page["result"]["rows"] = json!([{"mainId":7,"domainId":1,"entityIds":{"1":{"id":7}},"values":[{"value":"Ada"},{"value":"Grace"},{},{}]}]);
+    page
+}
+
+#[gpui::test]
+fn form_blocks_fill_the_page_and_labels_change_sides_together(cx: &mut gpui::TestAppContext) {
+    let (wb, cx) = fixture(cx);
+    cx.simulate_resize(size(px(1600.), px(800.)));
+    let _idle = open(&wb, cx, people(json!({"type":"form","title":"","block_sizes":[4,3,5]})));
+    cx.run_until_parked();
+    let (page, title) = (bounds(cx, "ozma-body"), bounds(cx, "ozma-title"));
+    assert!(title.size.width > px(10.), "an empty title falls back to the name of the view");
+    let last = bounds(cx, "ozma-value-0-2");
+    assert!(page.right() - last.right() < px(32.), "the hidden third block leaves no gap: {page:?} {last:?}");
+    for col in [0, 1, 2, 3] {
+        let (label, value) = field(cx, col);
+        assert!(label.right() <= value.left() && (label.top() - value.top()).abs() < px(8.), "{label:?} {value:?}");
+    }
+    cx.simulate_resize(size(px(420.), px(800.)));
+    cx.run_until_parked();
+    for col in [0, 1] {
+        let (label, value) = field(cx, col);
+        assert!(label.bottom() <= value.top() && label.left() == value.left(), "{label:?} {value:?}");
+    }
+    assert!(bounds(cx, "ozma-caption-0-2").top() > bounds(cx, "ozma-value-0-1").bottom(), "narrow blocks stack");
+}
+
+#[gpui::test]
+fn tab_commits_a_field_and_types_into_the_next_one_without_moving_the_form(cx: &mut gpui::TestAppContext) {
+    let (wb, cx) = fixture(cx);
+    let _idle = open(&wb, cx, people(json!({"type":"form","block_sizes":[12]})));
+    let place = bounds(cx, "ozma-caption-0-3");
+    click(cx, "ozma-value-0-0");
+    assert_eq!(bounds(cx, "ozma-caption-0-3"), place);
+    cx.simulate_input("Lovelace");
+    cx.simulate_keystrokes("tab");
+    cx.simulate_input("Hopper");
+    cx.simulate_keystrokes("shift-tab");
+    cx.simulate_input("Byron");
+    cx.simulate_keystrokes("enter");
+    cx.run_until_parked();
+    wb.update_in(cx, |wb, window, _| {
+        let view = wb.ozma.as_ref().unwrap();
+        let model = view.model_at(0).unwrap();
+        assert_eq!([model.value(0, 0), model.value(0, 1)], ["Byron", "Hopper"]);
+        assert!(view.field_focus.is_focused(window), "Enter leaves the keyboard on the field");
+    });
+}
+
+#[gpui::test]
+fn a_refused_save_explains_itself_beside_the_empty_field(cx: &mut gpui::TestAppContext) {
+    let (wb, cx) = fixture(cx);
+    let mut page = people(json!({"type":"form","block_sizes":[12]}));
+    page["result"]["rows"] = json!([]);
+    let mut request = open(&wb, cx, page);
+    click(cx, "ozma-new");
+    assert!(cx.debug_bounds("ozma-hint-0-1").is_none());
+    click(cx, "ozma-save");
+    assert!(request.try_recv().unwrap().is_none());
+    assert!(bounds(cx, "ozma-hint-0-1").top() >= bounds(cx, "ozma-value-0-1").bottom());
+    assert!(cx.debug_bounds("ozma-hint-0-0").is_none());
+    type_in(cx, "ozma-value-0-1", "Grace");
+    assert!(cx.debug_bounds("ozma-hint-0-1").is_none());
+}

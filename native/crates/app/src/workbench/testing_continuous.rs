@@ -11,7 +11,7 @@ use super::Workbench;
 use crate::commands::Outcome;
 use crate::notifications::{Notification, Severity};
 use crate::menus::MenuAction;
-use crate::quick_input::{Entry, Item, Kind, QuickInput};
+use crate::quick_input::{Entry, Glyph, Item, Kind, QuickInput};
 use crate::main_thread_quick_open::Owner;
 use crate::testing::{GROUP_COVERAGE, GROUP_DEBUG, GROUP_RUN, Profile, root_id};
 
@@ -330,7 +330,7 @@ impl Workbench {
                 entries.push(Entry::Separator(group_name(item.0.group)));
             }
             let description = (!item.1.is_empty()).then(|| item.1.clone());
-            entries.push(Entry::Item(Item { handle: index as i64, label: label(item), description, picked: last_run.contains(&item.0.profile_id), ..Item::default() }));
+            entries.push(Entry::Item(Item { handle: index as i64, label: label(item), description, picked: last_run.contains(&item.0.profile_id), glyph: Some(Glyph::Icon("beaker")), ..Item::default() }));
         }
         let profiles: Vec<ProfileKey> = items.iter().map(|(profile, _)| key(profile)).collect();
         let (sender, receiver) = futures::channel::oneshot::channel();

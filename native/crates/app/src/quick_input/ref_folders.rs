@@ -107,8 +107,8 @@ impl QuickInput {
     }
 
     pub(super) fn drop_ref_folders(&mut self) {
-        while self.rows.last().is_some_and(|row| row.folder.is_some()) {
-            self.rows.pop();
+        if let Some(first) = self.rows.iter().position(|row| row.folder.is_some()) {
+            Rc::make_mut(&mut self.rows).truncate(first);
         }
         if self.focused.is_some_and(|row| row >= self.rows.len()) {
             self.focused = None;
@@ -125,8 +125,9 @@ impl QuickInput {
         // The last branch of a folder can go while it is open.
         refs.open = refs.open.take().filter(|open| self.rows.iter().any(|row| inside(row, open)));
         let mut levels: Vec<(usize, Level)> = Vec::new();
-        for &index in &self.order {
-            let row = &mut self.rows[index];
+        let rows = Rc::<Vec<Row>>::make_mut(&mut self.rows);
+        for &index in self.order.iter() {
+            let row = &mut rows[index];
             row.hidden = true;
             if refs.open.as_ref().is_some_and(|open| !inside(row, open)) {
                 continue;
@@ -159,7 +160,7 @@ impl QuickInput {
         let mut order = Vec::with_capacity(self.order.len());
         for (_, mut level) in levels {
             // They are in their folders too.
-            for name in level.first.iter().filter_map(|index| ref_name(&self.rows[*index].item.label)) {
+            for name in level.first.iter().filter_map(|index| ref_name(&rows[*index].item.label)) {
                 if let Some(slash) = name.find('/')
                     && let Some((_, count)) = level.folders.get_mut(&name[..=slash])
                 {
@@ -168,8 +169,8 @@ impl QuickInput {
             }
             order.extend(level.first);
             for (path, (first, count)) in level.folders {
-                order.push(self.rows.len());
-                let like = &self.rows[first];
+                order.push(rows.len());
+                let like = &rows[first];
                 let label = path.trim_end_matches('/').rsplit('/').next().unwrap_or_default().to_owned();
                 let folder = Row {
                     item: Item { handle: -1, icon: Some("folder".into()), aria_label: Some(format!("{label}, folder, {count}").into()), label, description: Some(count.to_string()), ..Item::default() },
@@ -185,14 +186,14 @@ impl QuickInput {
                     checked: false,
                     folder: Some(path),
                 };
-                self.rows.push(folder);
+                rows.push(folder);
             }
             order.extend(level.rest);
         }
         for &index in &order {
-            self.rows[index].hidden = false;
+            rows[index].hidden = false;
         }
-        self.order = order;
+        self.order = Rc::new(order);
     }
 }
 

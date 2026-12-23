@@ -20,7 +20,7 @@ use crate::debug::configuration::{self, Debugger, Launch};
 use crate::debug::session::{self, ReplElement, Session, Severity, StackFrame, State, Variable};
 use crate::debug::{BreakpointData, BreakpointsChange, DataBreakpoint, DebugModel};
 use crate::main_thread_quick_open::Owner;
-use crate::quick_input::{Entry, Event, Item, Kind, QuickInput};
+use crate::quick_input::{Entry, Event, Glyph, Item, Kind, QuickInput};
 
 mod symbolic;
 #[cfg(test)]
@@ -2086,7 +2086,7 @@ fn select_debugger_picks(candidates: &[(String, String, bool)], dynamic: &[(Stri
     let mut entries = Vec::new();
     let mut picks = Vec::new();
     let mut push = |entries: &mut Vec<Entry>, label: String, pick: GuessPick| {
-        entries.push(Entry::Item(Item { handle: picks.len() as i64, label, ..Item::default() }));
+        entries.push(Entry::Item(Item { handle: picks.len() as i64, label, glyph: Some(Glyph::Icon("debug-alt")), ..Item::default() }));
         picks.push(pick);
     };
     let (suggested, other): (Vec<_>, Vec<_>) = candidates.iter().partition(|(_, _, suggested)| *suggested);

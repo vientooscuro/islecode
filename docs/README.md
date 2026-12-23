@@ -29,6 +29,7 @@ Find the row of the code you are about to change and read its file before the fi
 | `app/src/scm.rs`, `app/src/scm_history.rs`: source control providers, the SCM view, quick diff | [scm.md](scm.md) |
 | `app/src/notebook.rs`, `app/src/notebook`: notebook models, kernels, cell editors, outputs | [notebooks.md](notebooks.md) |
 | `app/src/workbench/agent_*`, or a built-in extension the guide names, such as `port/extensions/databases` or `port/extensions/review-map` | `port/notes.md`, "IsleCode native agent chat" and "Built-in extensions of the port"; the guide for people is [agent-workspace.md](agent-workspace.md) |
+| `app/src/workbench/ozma`: colors, variants, chips, columns and rows of a UserView | [ozma-views.md](ozma-views.md) |
 | A file named after an OS, a `cfg(target_os)`, `app/src/win32.rs`, `app/src/x11.rs` | [platform.md](platform.md) |
 | `unsafe` code, FFI, a raw pointer, a `Send` or `Sync` impl | [memory-safety.md](memory-safety.md) |
 | A `render`, `key_context`, a list row, tokenization, startup | [performance.md](performance.md) |
@@ -105,7 +106,7 @@ A model knows the stock library. The port uses a fork, a pin or only a part of i
 
 | Library | What differs | Read |
 |---|---|---|
-| GPUI | gpui-fast, a fork with Retained Mode: a view keeps its last frame until it calls `cx.notify()`. The crates the port changes are copies in `native/vendor/gpui-fast`. The port does not use GPUI's actions and keymap. | ARCHITECTURE.md, "GPUI as the port uses it"; `native/vendor/README.md` |
+| GPUI | gpui-fast, a fork with Retained Mode: a view keeps its last frame until it calls `cx.notify()`. The crates the port changes are copies in `native/vendor/gpui-fast`. One of the changes, `Window::pressed_control`, is the control under the last mouse down, which the popovers of quick inputs hang from. The port does not use GPUI's actions and keymap. | ARCHITECTURE.md, "GPUI as the port uses it"; `native/vendor/README.md` |
 | Bun | The extension host runs on Bun 1.4.5, not Node. Each difference is a patch in `port/patches`, gated on `process.versions.bun`. `--node` is the control. | [extension-host.md](extension-host.md); `port/notes.md`, "Bun (1.4.5) as the extension host runtime" |
 | libghostty-vt | The terminal screen, from a fork of libghostty-rs pinned by commit in `native/crates/ghostty_vt/Cargo.toml`. It needs Zig 0.17 to build. Its key encoder is not used. | [terminal.md](terminal.md) |
 | Web views | No wry. Each OS has its own: WKWebView, WebKitGTK, WebView2. | [webviews.md](webviews.md) |

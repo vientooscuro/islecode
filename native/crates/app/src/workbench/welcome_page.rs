@@ -22,7 +22,7 @@ use super::opener::{OpenOptions, Target};
 use super::search_view::SideBarView;
 use crate::commands::Outcome;
 use crate::editor::TextDocument;
-use crate::quick_input::{Entry, Item, Kind, QuickInput};
+use crate::quick_input::{Entry, Glyph, Item, Kind, QuickInput};
 use crate::recently_opened;
 use crate::theme::ThemeKind;
 use crate::walkthroughs::{self, Icon, LinkedText, Media, Node, StartupEditor, ThemePaths, Walkthrough, Walkthroughs};
@@ -650,7 +650,7 @@ impl Workbench {
         let items = shown
             .iter()
             .enumerate()
-            .map(|(handle, walkthrough)| Entry::Item(Item { handle: handle as i64, label: walkthrough.title.clone(), detail: Some(walkthrough.description.clone()), description: Some(walkthrough.source.clone()), ..Item::default() }))
+            .map(|(handle, walkthrough)| Entry::Item(Item { handle: handle as i64, label: walkthrough.title.clone(), detail: Some(walkthrough.description.clone()), description: Some(walkthrough.source.clone()), glyph: Some(Glyph::Icon("book")), ..Item::default() }))
             .collect();
         let mut input = QuickInput::new(0, Kind::QuickPick);
         input.placeholder = placeholder.map(Into::into);

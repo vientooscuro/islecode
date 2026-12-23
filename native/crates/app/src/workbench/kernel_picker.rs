@@ -11,7 +11,7 @@ use crate::contextkey::Context as ContextKeys;
 use crate::extension_enablement::EnablementState;
 use crate::menus::{MenuAction, MenuId, MenuItem, menu_actions};
 use crate::notebook::kernels::{Kernel, association_args};
-use crate::quick_input::{Button, Entry, Item, Kind, QuickInput};
+use crate::quick_input::{Button, Entry, Glyph, Item, Kind, QuickInput};
 
 const KERNEL_HISTORY_KEY: &str = "notebook.kernelHistory";
 const MAX_KERNELS_IN_HISTORY: usize = 5;
@@ -95,7 +95,7 @@ impl Workbench {
             entries.push(Entry::Separator(None));
         }
         let select_another = picked.len() as i64;
-        entries.push(Entry::Item(Item { handle: select_another, label: crate::nls::localize_key(Some("vs/workbench/contrib/notebook/browser/viewParts/notebookKernelQuickPickStrategy#selectAnotherKernel.more"), "Select Another Kernel...").into_owned(), ..Default::default() }));
+        entries.push(Entry::Item(Item { handle: select_another, label: crate::nls::localize_key(Some("vs/workbench/contrib/notebook/browser/viewParts/notebookKernelQuickPickStrategy#selectAnotherKernel.more"), "Select Another Kernel...").into_owned(), glyph: Some(Glyph::Icon("search")), ..Default::default() }));
         let ids: Vec<String> = picked.iter().map(|kernel| kernel.id.clone()).collect();
         let label = self.notebook_uri_label(&uri);
         let mut input = QuickInput::new(0, Kind::QuickPick);
@@ -201,13 +201,13 @@ impl Workbench {
         let mut picks = Vec::new();
         for (extension, kernels) in groups {
             if let [kernel] = kernels[..] {
-                picks.push((Item { label: kernel.label.clone(), ..Default::default() }, SourcePick::Kernel(kernel.id.clone())));
+                picks.push((Item { label: kernel.label.clone(), glyph: Some(Glyph::Icon("notebook")), ..Default::default() }, SourcePick::Kernel(kernel.id.clone())));
                 continue;
             }
             let manifest = self.extensions.iter().find(|scanned| scanned.id.eq_ignore_ascii_case(&extension)).map(|scanned| &scanned.description);
             let source = manifest.and_then(|manifest| manifest["displayName"].as_str().or(manifest["description"].as_str())).unwrap_or(&extension).to_owned();
             let ids = kernels.iter().map(|kernel| kernel.id.clone()).collect();
-            picks.push((Item { label: source.clone(), ..Default::default() }, SourcePick::Group { source, kernels: ids }));
+            picks.push((Item { label: source.clone(), glyph: Some(Glyph::Icon("folder-library")), ..Default::default() }, SourcePick::Group { source, kernels: ids }));
         }
         for (id, title) in actions {
             picks.push((Item { label: title.clone(), ..Default::default() }, SourcePick::Action { id, title }));
@@ -257,7 +257,7 @@ impl Workbench {
             let item = Item { label: format!("$(lightbulb) {}", crate::nls::localize_key(Some("vs/workbench/contrib/notebook/browser/viewParts/notebookKernelQuickPickStrategy#installSuggestedKernel"), "Install/Enable suggested extensions")), description: Some(display_name.into()), ..Default::default() };
             picks.push((item, SourcePick::Install(extension_ids.iter().map(|id| (*id).to_owned()).collect())));
         }
-        picks.push((Item { label: crate::nls::localize_key(Some("vs/workbench/contrib/notebook/browser/viewParts/notebookKernelQuickPickStrategy#searchForKernels"), "Browse marketplace for kernel extensions").into_owned(), ..Default::default() }, SourcePick::Marketplace));
+        picks.push((Item { label: crate::nls::localize_key(Some("vs/workbench/contrib/notebook/browser/viewParts/notebookKernelQuickPickStrategy#searchForKernels"), "Browse marketplace for kernel extensions").into_owned(), glyph: Some(Glyph::Icon("extensions")), ..Default::default() }, SourcePick::Marketplace));
         picks
     }
 

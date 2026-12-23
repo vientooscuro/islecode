@@ -152,6 +152,8 @@ Ozma signs in with an access token, with a Client ID and a Client Secret, or as 
 The project is a tab like any other and shows up in the recent projects. Where the files would be, it lists the tables with their columns, the views and your saved queries. An Ozma project also lists UserViews, actions, triggers and modules. Files, in the menu of the list's title, shows the folder itself.
 
 - A click opens a table, a UserView or code in a tab of its own. A table shows up to 1,000 rows and its structure.
+- An Ozma project opens on its main UserView, `user.main`, unless something else is open. **Home** in the toolbar of every UserView and in the title of the list leads back to it, and so does **Ozma: Open Main View**.
+- **Filters** in the toolbar of a UserView sets the values it takes and, in a table, conditions on its columns. They cover all rows and not just the loaded ones. A UserView that needs a value asks for it before it opens. **Edit Source**, in the menu of the list and of a tab, opens the code without the view.
 - **New Query** makes a file in `queries`. Cmd+Enter, or Ctrl+Enter on Linux and Windows, runs the selection or the statement at the cursor and shows the rows beside it. A statement that writes asks first.
 
 ### Agents in a database project

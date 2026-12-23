@@ -12,7 +12,7 @@ use super::Workbench;
 use crate::commands::{Outcome, error_value};
 use crate::dialog;
 use crate::notifications::Severity;
-use crate::quick_input::{Entry, Item, Kind, QuickInput};
+use crate::quick_input::{Entry, Glyph, Item, Kind, QuickInput};
 use crate::trusted_domains::{self, is_url_domain_trusted, test_url_matches_glob};
 use crate::uri::{Uri, encode_uri, percent_decode};
 
@@ -415,7 +415,7 @@ async fn configure_trusted_domains(workbench: &WeakEntity<Workbench>, trusted: V
         Some("*".into()),
     ));
     choices.push((crate::nls::localize_key(Some("vs/workbench/contrib/url/browser/trustedDomains#trustedDomain.manageTrustedDomains"), "Manage Trusted Domains").into(), None));
-    let items = choices.iter().enumerate().map(|(handle, (label, _))| Entry::Item(Item { handle: handle as i64, label: label.clone(), ..Item::default() })).collect();
+    let items = choices.iter().enumerate().map(|(handle, (label, _))| Entry::Item(Item { handle: handle as i64, label: label.clone(), glyph: Some(Glyph::Icon(if handle + 1 == choices.len() { "settings-gear" } else { "shield" })), ..Item::default() })).collect();
     let mut input = QuickInput::new(0, Kind::QuickPick);
     input.set_items(items);
     input.set_active_items(&[0]);
@@ -570,17 +570,19 @@ fn choose_opener(valid: &[ValidOpener]) -> Choice<'_> {
 
 /// `showOpenerPrompt`: the openers, the default browser, and a way to configure the default.
 async fn prompt_for_opener(workbench: &WeakEntity<Workbench>, openers: &[ValidOpener], context: &OpenContext<'_>, cx: &mut AsyncWindowContext) -> bool {
-    let mut items: Vec<Entry> = openers.iter().enumerate().map(|(handle, valid)| Entry::Item(Item { handle: handle as i64, label: valid.opener.label.clone(), ..Item::default() })).collect();
+    let mut items: Vec<Entry> = openers.iter().enumerate().map(|(handle, valid)| Entry::Item(Item { handle: handle as i64, label: valid.opener.label.clone(), glyph: Some(Glyph::Icon("window")), ..Item::default() })).collect();
     let default_handle = openers.len() as i64;
     items.push(Entry::Item(Item {
         handle: default_handle,
         label: crate::nls::localize_key(Some("vs/workbench/contrib/externalUriOpener/common/externalUriOpenerService#selectOpenerDefaultLabel"), "Open in Default Browser").into(),
+        glyph: Some(Glyph::Icon("globe")),
         ..Item::default()
     }));
     items.push(Entry::Separator(None));
     items.push(Entry::Item(Item {
         handle: default_handle + 1,
         label: crate::nls::localize_key(Some("vs/workbench/contrib/externalUriOpener/common/externalUriOpenerService#selectOpenerConfigureTitle"), "Configure default opener...").into(),
+        glyph: Some(Glyph::Icon("settings-gear")),
         ..Item::default()
     }));
     let mut input = QuickInput::new(0, Kind::QuickPick);

@@ -32,7 +32,7 @@ use crate::editor::smooth_scroll::SmoothScroll;
 use crate::keybindings::Resolution;
 use crate::main_thread_quick_open::Owner;
 use crate::menus::{MenuAction, MenuId};
-use crate::quick_input::{Button, Entry, Event, Item, Kind, QuickInput, Severity};
+use crate::quick_input::{Button, Entry, Event, Glyph, Item, Kind, QuickInput, Severity};
 use crate::terminal::colors::TerminalColors;
 use crate::terminal::environment_collection::EnvironmentCollections;
 use crate::terminal::PtyReceiver;
@@ -1508,7 +1508,7 @@ impl Workbench {
             entries.push(Entry::Item(Item { handle: handle as i64, label, description: Some((*key).into()), icon_color: Some((*key).into()), ..Item::default() }));
         }
         entries.push(Entry::Separator(None));
-        entries.push(Entry::Item(Item { handle: colors.len() as i64, label: "Reset to default".into(), ..Item::default() }));
+        entries.push(Entry::Item(Item { handle: colors.len() as i64, label: "Reset to default".into(), glyph: Some(Glyph::Icon("discard")), ..Item::default() }));
         let mut input = QuickInput::new(0, Kind::QuickPick);
         input.match_on_description = true;
         input.placeholder = Some(crate::nls::localize_key(Some("vs/workbench/contrib/terminal/browser/terminalInstance#changeColor"), "Select a color for the terminal").into_owned());

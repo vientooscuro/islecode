@@ -183,12 +183,17 @@ impl Nested {
 
 impl Model {
     pub fn ui_id(&self, id: impl Into<String>) -> String {
-        let id = id.into();
-        if self.scope == 0 {
-            id
-        } else {
-            format!("ozma-child-{}-{}", self.scope, id.strip_prefix("ozma-").unwrap_or(&id))
-        }
+        scoped_id(self.scope, id)
+    }
+}
+
+/// The controls of a view that has no model yet are named the same.
+pub(super) fn scoped_id(scope: usize, id: impl Into<String>) -> String {
+    let id = id.into();
+    if scope == 0 {
+        id
+    } else {
+        format!("ozma-child-{scope}-{}", id.strip_prefix("ozma-").unwrap_or(&id))
     }
 }
 
@@ -334,6 +339,12 @@ impl View {
             self.range = None;
             grid.detail_scroll.set_offset(Default::default());
             *detail = row;
+        }
+        if scope == 0 {
+            if row.is_none() {
+                self.detail_in_page = false;
+            }
+            self.picture_page();
         }
         self.remeasure_ancestors(scope);
     }
@@ -698,6 +709,7 @@ impl View {
     }
 
     pub(super) fn require_reload(&mut self, scope: usize, message: String, cx: &mut Context<Workbench>) {
+        self.cache.clear();
         self.drop_filters();
         self.finish_page(scope, Some(PageMove::Reload));
         // A hidden overlay must not keep the old field as a copy target or

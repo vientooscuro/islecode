@@ -21,7 +21,7 @@ use crate::dialog;
 use crate::editor::{ContentChanged, EditReason, OpenEditor, Position, utf16_column};
 use crate::language_features::Candidate;
 use crate::notifications::{Action, Notification, Priority, Run, Severity};
-use crate::quick_input::{Entry, Item, Kind, QuickInput};
+use crate::quick_input::{Entry, Glyph, Item, Kind, QuickInput};
 
 const DOCUMENT: &str = "$registerDocumentFormattingSupport";
 const RANGE: &str = "$registerRangeFormattingSupport";
@@ -411,13 +411,13 @@ impl Workbench {
             .enumerate()
             .map(|(index, formatter)| {
                 let is_default = default_formatter.as_str().is_some_and(|id| formatter.extension_id.eq_ignore_ascii_case(id));
-                Entry::Item(Item { handle: index as i64, label: formatter.display_name.clone(), description: is_default.then(|| crate::nls::localize_key(Some("vs/workbench/contrib/format/browser/formatActionsMultiple#def"), "(default)").into_owned()), ..Item::default() })
+                Entry::Item(Item { handle: index as i64, label: formatter.display_name.clone(), description: is_default.then(|| crate::nls::localize_key(Some("vs/workbench/contrib/format/browser/formatActionsMultiple#def"), "(default)").into_owned()), glyph: Some(Glyph::Icon("wand")), ..Item::default() })
             })
             .collect();
         let default_index = formatters.iter().position(|formatter| default_formatter.as_str().is_some_and(|id| formatter.extension_id.eq_ignore_ascii_case(id)));
         let configure = formatters.len() as i64;
         entries.push(Entry::Separator(None));
-        entries.push(Entry::Item(Item { handle: configure, label: crate::nls::localize_key(Some("vs/workbench/contrib/format/browser/formatActionsMultiple#config"), "Configure Default Formatter...").into_owned(), ..Item::default() }));
+        entries.push(Entry::Item(Item { handle: configure, label: crate::nls::localize_key(Some("vs/workbench/contrib/format/browser/formatActionsMultiple#config"), "Configure Default Formatter...").into_owned(), glyph: Some(Glyph::Icon("settings-gear")), ..Item::default() }));
         let mut input = QuickInput::new(0, Kind::QuickPick);
         input.placeholder = Some(crate::nls::localize_key(Some("vs/workbench/contrib/format/browser/formatActionsMultiple#format.placeHolder"), "Select a formatter").into_owned());
         input.set_items(entries);
@@ -810,7 +810,7 @@ async fn pick_and_persist_default_formatter(workbench: WeakEntity<Workbench>, wi
                 .enumerate()
                 .map(|(index, formatter)| {
                     let label = if formatter.display_name.is_empty() { formatter.extension_id.clone() } else { formatter.display_name.clone() };
-                    Entry::Item(Item { handle: index as i64, label, description: Some(formatter.extension_id.clone()), ..Item::default() })
+                    Entry::Item(Item { handle: index as i64, label, description: Some(formatter.extension_id.clone()), glyph: Some(Glyph::Icon("wand")), ..Item::default() })
                 })
                 .collect();
             let mut input = QuickInput::new(0, Kind::QuickPick);

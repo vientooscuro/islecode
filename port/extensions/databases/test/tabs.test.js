@@ -7,6 +7,8 @@ const { runInNewContext } = require('node:vm');
 const path = require('node:path');
 const assert = require('node:assert/strict');
 
+const { withDocuments } = require('./documents');
+
 const settle = () => new Promise(resolve => setImmediate(resolve));
 
 // Exercise both real ends of the catalog-to-native adapter. Only the panel, worker and host are fakes.
@@ -33,12 +35,6 @@ async function catalog(t, options = {}) {
 		ViewColumn: { Active: 1 },
 		workspace: {
 			textDocuments: documents,
-			async openTextDocument({ language, content }) {
-				const doc = { languageId: language, text: content, getText() { return this.text; } };
-				documents.push(doc);
-				options.onCreate?.();
-				return doc;
-			},
 			isTrusted: true, getConfiguration: () => ({ get() {} }), onDidChangeConfiguration() {} },
 		window: {
 			async showTextDocument(document) {
@@ -61,9 +57,11 @@ async function catalog(t, options = {}) {
 			},
 		}
 	};
+	withDocuments(vscode, documents, options);
 	const dir = path.resolve(__dirname, '..');
 	let saved = options.profile ? [options.profile] : [];
-	const workspaceState = { get: () => saved, async update(_, value) { saved = value; } };
+	const memento = options.memento ?? new Map();
+	const workspaceState = { get: key => key === 'connections' ? saved : memento.get(key), async update(key, value) { key === 'connections' ? saved = value : memento.set(key, value); } };
 	const context = { extensionPath: path.join(dir, '../ozma'), subscriptions: [], workspaceState };
 	const extension = { exports: {} };
 	runInNewContext(readFileSync(path.join(dir, 'extension.js'), 'utf8'), {
@@ -313,7 +311,7 @@ test('UserView source opens in the FunQL editor and reuses an unsaved document w
 	await edit(2);
 	assert.equal(documents[0].languageId, 'funql');
 	assert.equal(documents[0].getText(), 'select 2');
-	documents[0].text = 'select 22';
+	documents[0].edit('select 22');
 	await edit(3);
 	assert.equal(documents.length, 1);
 	assert.deepEqual(shown, [documents[0], documents[0]]);
@@ -394,9 +392,14 @@ test('UserView source keeps separate editors for the server and each preview of 
 
 test('an old catalog reply cannot replace the source or revision in a reopened panel', async t => {
 	const items = [{ kind: 'View', schema: 'crm', name: 'reports', id: 4 }];
-	const { open, close, deliver, worker, registrations, messages, sent } = await catalog(t, { items });
+	const { open, close, deliver, worker, registrations, messages, sent, documents } = await catalog(t, { items });
 	await open(1);
-	await deliver({ type: 'editor', index: 0, text: 'select 1', mode: 'funql', revision: 'v1' });
+	const opened = deliver({ type: 'editor', index: 0, text: 'select 1', mode: 'funql', revision: 'v1' });
+	await settle();
+	worker.emit('message', { source: 'select 1', revision: 'v1' });
+	await opened;
+	// Edits keep the revision they started from; a clean document would follow the publish.
+	documents[0].edit('select 1');
 	for (const type of ['publish', 'source']) {
 		await deliver({ type, index: 0, text: 'select 2', revision: 'v1' });
 		assert.equal(sent.at(-1).type, type);
@@ -416,7 +419,10 @@ test('reconnecting after a failed pending request does not forward the previous 
 	const items = [{ kind: 'View', schema: 'crm', name: 'reports', id: 4 }];
 	const { open, close, deliver, worker, registrations, messages, currentWorker } = await catalog(t, { items });
 	await open(1);
-	await deliver({ type: 'editor', index: 0, text: 'select 1', mode: 'funql', revision: 'v1', argumentsText: '{"id":1}' });
+	const opened = deliver({ type: 'editor', index: 0, text: 'select 1', mode: 'funql', revision: 'v1', argumentsText: '{"id":1}' });
+	await settle();
+	worker.emit('message', { source: 'select 1', revision: 'v1' });
+	await opened;
 	await deliver({ type: 'source', index: 0 });
 	close();
 	registrations.get('rscode.ozma.fromEditor')();
@@ -449,7 +455,7 @@ test('an editor model abandoned before showing is not reused on retry', async t 
 	assert.equal(shown[0].getText(), 'select 2');
 });
 
-test('UserView source documents belong to one login even with a reused saved profile', async t => {
+test('UserView source documents outlive their login and keep the revision their edits started from', async t => {
 	const profile = { id: 'primary', name: 'Ozma', engine: 'ozma', host: 'test' };
 	const items = [{ kind: 'View', schema: 'crm', name: 'orders', id: 12 }];
 	const { deliver, currentWorker, sent, documents, messages, replies, registrations } = await catalog(t, { items, profile, disconnect: true });
@@ -470,13 +476,19 @@ test('UserView source documents belong to one login even with a reused saved pro
 	};
 	await connect();
 	await edit(1);
-	documents[0].text = 'select 11';
-	await connect();
-	const before = messages.length;
+	documents[0].edit('select 11');
+	const { length } = messages;
+	await deliver({ type: 'disconnect' });
 	registrations.get('rscode.ozma.fromEditor')();
-	assert.equal(messages.length, before);
+	assert.equal(messages.slice(length).some(message => message.draft), false, 'its connection is closed');
+	assert.match(await documents[0].save(), /^Connect Ozma to reach this code\. Your changes are kept/);
+	assert.equal(documents[0].isDirty, true);
+	await connect();
 	await edit(2);
-	assert.deepEqual(documents.map(d => d.text), ['select 11', 'select 2']);
+	assert.deepEqual(documents.map(d => d.text), ['select 11']);
+	registrations.get('rscode.ozma.fromEditor')();
+	const { draft } = messages.findLast(message => message.draft);
+	assert.deepEqual([draft.text, draft.revision], ['select 11', 'r1']);
 });
 
 test('UserView source keeps the publish baseline tied to its object, editor and connection', async () => {

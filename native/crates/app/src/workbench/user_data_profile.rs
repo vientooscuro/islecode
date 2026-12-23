@@ -16,7 +16,7 @@ use crate::command_palette::{MenuItem as PaletteItem, locale_compare};
 use crate::commands::{Outcome, Registration};
 use crate::contextkey::Expr;
 use crate::menus::{Entry, MenuId, MenuItem, Toggled};
-use crate::quick_input::{Entry as PickEntry, Item, Kind, QuickInput};
+use crate::quick_input::{Entry as PickEntry, Glyph, Item, Kind, QuickInput};
 use crate::user_data_profile::{ProfileState, UserDataProfilesService, user_files};
 use crate::{CliProfile, WindowRequest};
 
@@ -209,7 +209,7 @@ impl Workbench {
         input.placeholder = Some(crate::nls::localize_key(Some("vs/workbench/contrib/userDataProfile/browser/userDataProfile#selectProfile"), "Select Profile").into_owned());
         let items = profiles.iter().enumerate().map(|(handle, profile)| {
             let label = if profile.id == current { format!("$(check) {}", profile.name) } else { profile.name.clone() };
-            PickEntry::Item(Item { handle: handle as i64, label, ..Item::default() })
+            PickEntry::Item(Item { handle: handle as i64, label, glyph: Some(Glyph::Icon("account")), ..Item::default() })
         });
         input.set_items(items.collect());
         let picked = self.choose(input, window, cx);
@@ -236,7 +236,7 @@ impl Workbench {
         input.can_select_many = true;
         let items = profiles.iter().enumerate().map(|(handle, profile)| {
             let description = (profile.id == current).then(|| crate::nls::localize_key(Some("vs/workbench/contrib/userDataProfile/browser/userDataProfile#current"), "Current").into_owned());
-            PickEntry::Item(Item { handle: handle as i64, label: profile.name.clone(), description, ..Item::default() })
+            PickEntry::Item(Item { handle: handle as i64, label: profile.name.clone(), description, glyph: Some(Glyph::Icon("account")), ..Item::default() })
         });
         input.set_items(items.collect());
         let picked = self.choose(input, window, cx);
@@ -262,7 +262,7 @@ impl Workbench {
         let mut input = QuickInput::new(0, Kind::QuickPick);
         input.title = Some(crate::nls::localize_key(Some("vs/workbench/contrib/userDataProfile/browser/userDataProfile#new window with profile"), "New Window with Profile").into_owned());
         input.placeholder = Some(crate::nls::localize_key(Some("vs/workbench/contrib/userDataProfile/browser/userDataProfile#pick profile"), "Select Profile").into_owned());
-        let items = profiles.iter().enumerate().map(|(handle, profile)| PickEntry::Item(Item { handle: handle as i64, label: profile.name.clone(), ..Item::default() }));
+        let items = profiles.iter().enumerate().map(|(handle, profile)| PickEntry::Item(Item { handle: handle as i64, label: profile.name.clone(), glyph: Some(Glyph::Icon("account")), ..Item::default() }));
         input.set_items(items.collect());
         let picked = self.choose(input, window, cx);
         cx.spawn_in(window, async move |workbench, cx| {

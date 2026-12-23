@@ -577,7 +577,11 @@ impl Workbench {
         let foreground = self.foreground_or("icon.foreground");
         let hover = self.color("toolbar.hoverBackground");
         let navigator = self.project_navigator().filter(|_| self.project_navigator_shown());
-        let actions: &[_] = if navigator == Some(super::database_project::VIEW) {
+        let database = navigator == Some(super::database_project::VIEW);
+        // The way back to the main view of an Ozma project (port/extensions/databases/extension.js::offerMain).
+        let home = (database && self.context_keys.get("rscode.databases.mainView") == Some(&true.into()))
+            .then_some(("home", "Open Main View", "rscode.databases.openMain"));
+        let actions: &[_] = if database {
             &[
                 ("add", "New Query", "rscode.databases.newQuery"),
                 ("refresh", "Refresh Database Objects", "rscode.databases.refreshTree"),
@@ -602,7 +606,7 @@ impl Workbench {
             let action = action.child(self.action_hover(title, command, HoverOptions::instant())).on_click(cx.listener(move |workbench, _: &ClickEvent, window, cx| drop(workbench.execute_command(command, Vec::new(), window, cx))));
             self.action_bar_item(PROJECT_TITLE, command, action, cx)
         };
-        let shown: Vec<_> = actions.iter().copied().map(|(icon, title, command)| button(icon, title, command, cx)).collect();
+        let shown: Vec<_> = home.into_iter().chain(actions.iter().copied()).map(|(icon, title, command)| button(icon, title, command, cx)).collect();
         let hide = button("chrome-minimize", "Hide", super::tool_windows::HIDE_TOP_COMMAND, cx);
         let more = self.view_container_more_actions("explorer", cx);
         let more = self.action_bar_item(PROJECT_TITLE, "more", more, cx);

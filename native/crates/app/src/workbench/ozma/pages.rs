@@ -1,6 +1,6 @@
 //! UserView.vue::reload and Table.vue::TableLazyLoad. Keep the displayed query until the
 //! replacement and its labels are ready. A connection can have only one outstanding reply.
-use super::{Layout, Model, Phase, Route, View, Workbench};
+use super::{arguments::Filter, Layout, Model, Phase, Route, View, Workbench};
 use gpui::{AnyElement, Context, Task, div, prelude::*, px};
 use serde_json::{Value, json};
 use std::time::Duration;
@@ -19,6 +19,7 @@ pub(super) struct PageQuery {
     source_layout: Layout,
     pub page_size: usize,
     pub search: String,
+    pub filters: Vec<Filter>,
     pub offset: usize,
     pub loaded: usize,
     pub more: bool,
@@ -42,6 +43,7 @@ impl PageQuery {
             source_layout: Layout::Table,
             page_size,
             search: String::new(),
+            filters: Vec::new(),
             offset: 0,
             loaded: 0,
             more: false,
@@ -88,7 +90,7 @@ impl PageQuery {
     }
 
     pub fn same_page(&self, other: &Self) -> bool {
-        self.same_source(other) && self.mode == other.mode && self.offset == other.offset && self.search == other.search && self.page_size == other.page_size
+        self.same_source(other) && self.mode == other.mode && self.offset == other.offset && self.search == other.search && self.filters == other.filters && self.page_size == other.page_size
     }
 
     // A changed view definition can turn a paginated table into a board or vice versa.
@@ -264,6 +266,11 @@ impl View {
     }
 
     pub(super) fn change_arguments(&mut self, scope: usize, args: Value, movement: PageMove) {
+        let filters = self.query_at(scope).filters.clone();
+        self.change_query(scope, args, filters, movement);
+    }
+
+    pub(super) fn change_query(&mut self, scope: usize, args: Value, filters: Vec<Filter>, movement: PageMove) {
         let old = self.query_at(scope);
         // Arguments can change the server layout or lazy_load. Let the driver size its
         // first window before staging the new token. Keep an explicit page-size choice.
@@ -278,6 +285,7 @@ impl View {
         if scope != 0 || !movement.filters() {
             query.search.clone_from(&old.search);
         }
+        query.filters = filters;
         self.status.clear();
         let op = self.start_read(scope, query, movement, args, Redirects::default());
         self.send(op);
@@ -318,6 +326,9 @@ impl View {
         if !query.search.is_empty() {
             op["search"] = query.search.clone().into();
         }
+        if !query.filters.is_empty() {
+            op["filters"] = Filter::request(&query.filters);
+        }
         let previous_search = (query.mode == Mode::Initial && self.search.running == Some(scope)).then(|| self.grid_at(scope).filter.trim().to_owned());
         if scope == 0 {
             self.search.retry = None;
@@ -354,7 +365,9 @@ impl View {
     }
 
     pub(super) fn search_placeholder(&self, scope: usize) -> &'static str {
-        if !self.page_dirty(scope) {
+        if scope == 0 && self.layout == Layout::Menu {
+            "Find a Page"
+        } else if !self.page_dirty(scope) {
             "Search"
         } else if self.model_at(scope).is_some_and(|m| m.rows.len() > 500) {
             "Search After Saving"
@@ -365,6 +378,13 @@ impl View {
 
     pub(super) fn search_changed(&mut self, cx: &mut Context<Workbench>) {
         let scope = self.search.scope;
+        if scope == 0 && self.layout == Layout::Menu {
+            // The whole menu is on the page, so its search asks the server nothing.
+            if self.input.view.marked.is_none() {
+                self.find_in_menu(self.input.input.value.clone());
+            }
+            return;
+        }
         if !(self.idle() || self.search.running == Some(scope) || self.live.inflight.is_some())
             || self.model_at(scope).is_none() || self.layout_at(scope) != Layout::Table || self.detail_at(scope).is_some()
         {

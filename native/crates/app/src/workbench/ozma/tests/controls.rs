@@ -253,24 +253,28 @@ fn clearing_a_joined_reference_never_opens_its_picker_or_link(cx: &mut gpui::Tes
 }
 
 #[gpui::test]
-fn required_boolean_uses_explicit_choices_in_a_form(cx: &mut gpui::TestAppContext) {
+fn a_form_checkbox_toggles_and_clear_brings_the_empty_value_back(cx: &mut gpui::TestAppContext) {
     let (wb, cx) = fixture(cx);
-    let mut request = open(&wb, cx, form("bool", json!(true), false));
+    cx.simulate_accessibility_activation();
+    let mut request = open(&wb, cx, form("bool", Value::Null, true));
+    let value = |cx: &mut VisualTestContext| wb.read_with(cx, |wb, _| wb.ozma.as_ref().unwrap().model_at(0).unwrap().value(0, 0).clone());
     assert!(cx.debug_bounds("ozma-clear-0-0").is_none());
+    for expected in [true, false, true] {
+        click(cx, "ozma-value-0-0");
+        assert_eq!(value(cx), expected);
+        assert!(cx.debug_bounds("ozma-options").is_none());
+    }
+    assert!(cx.update(|window, _| window.debug_a11y_tree_json()).unwrap().contains("Score: Yes"));
+    click(cx, "ozma-clear-0-0");
+    assert!(value(cx).is_null());
     click(cx, "ozma-value-0-0");
-    assert!(cx.debug_bounds("ozma-options").is_some());
-    assert!(cx.debug_bounds("ozma-option-2").is_none());
-    cx.simulate_keystrokes("escape");
-    wb.update(cx, |wb, _| assert!(!wb.ozma.as_ref().unwrap().dirty()));
-    click(cx, "ozma-value-0-0");
-    click(cx, "ozma-option-1");
     click(cx, "ozma-save");
     let op = request.try_recv().unwrap().unwrap().unwrap();
-    assert_eq!(op["operations"][0]["fields"], json!({"score":false}));
+    assert_eq!(op["operations"][0]["fields"], json!({"score":true}));
 }
 
 #[gpui::test]
-fn only_a_table_cell_toggles_immediately_its_detail_uses_choices(cx: &mut gpui::TestAppContext) {
+fn a_table_cell_and_its_detail_toggle_the_same_required_boolean(cx: &mut gpui::TestAppContext) {
     let (wb, cx) = fixture(cx);
     let mut page = form("bool", json!(true), false);
     page["result"]["attributes"]["type"] = "table".into();
@@ -278,9 +282,9 @@ fn only_a_table_cell_toggles_immediately_its_detail_uses_choices(cx: &mut gpui::
     click(cx, "ozma-value-0-0");
     wb.update(cx, |wb, _| assert_eq!(wb.ozma.as_ref().unwrap().model_at(0).unwrap().value(0, 0), false));
     click(cx, "ozma-open-0");
+    assert!(cx.debug_bounds("ozma-clear-0-0").is_none());
     click(cx, "ozma-value-0-0");
-    assert!(cx.debug_bounds("ozma-options").is_some());
-    cx.simulate_keystrokes("down enter");
+    assert!(cx.debug_bounds("ozma-options").is_none());
     wb.update(cx, |wb, _| assert!(!wb.ozma.as_ref().unwrap().dirty()));
 }
 
@@ -406,21 +410,17 @@ fn typing_a_new_day_preserves_instant_precision_with_the_new_dates_offset() {
 
 #[gpui::test]
 fn arrows_from_an_empty_choice_start_on_a_real_option(cx: &mut gpui::TestAppContext) {
-    for (kind, first, last) in [("bool", json!(true), json!(false)), ("enum", json!("A"), json!("C"))] {
-        let (wb, cx) = fixture(cx);
-        let mut page = form(kind, Value::Null, true);
-        if kind == "enum" {
-            page["permissions"]["crm.deals"]["columnFields"]["score"]["fieldType"]["values"] = json!(["A","B","C"]);
-        }
-        let mut request = open(&wb, cx, page);
-        for (keys, expected) in [("down enter", first), ("up enter", last)] {
-            click(cx, "ozma-value-0-0");
-            cx.simulate_keystrokes(keys);
-            wb.update(cx, |wb, _| assert_eq!(wb.ozma.as_ref().unwrap().model_at(0).unwrap().value(0, 0), &expected, "{kind} {keys}"));
-            click(cx, "ozma-clear-0-0");
-        }
-        assert!(request.try_recv().unwrap().is_none());
+    let (wb, cx) = fixture(cx);
+    let mut page = form("enum", Value::Null, true);
+    page["permissions"]["crm.deals"]["columnFields"]["score"]["fieldType"]["values"] = json!(["A","B","C"]);
+    let mut request = open(&wb, cx, page);
+    for (keys, expected) in [("down enter", "A"), ("up enter", "C")] {
+        click(cx, "ozma-value-0-0");
+        cx.simulate_keystrokes(keys);
+        wb.update(cx, |wb, _| assert_eq!(wb.ozma.as_ref().unwrap().model_at(0).unwrap().value(0, 0), expected, "{keys}"));
+        click(cx, "ozma-clear-0-0");
     }
+    assert!(request.try_recv().unwrap().is_none());
 }
 
 #[gpui::test]
@@ -444,7 +444,9 @@ fn an_empty_pun_cannot_replace_false_with_a_placeholder(cx: &mut gpui::TestAppCo
 fn only_an_explicit_arrow_selects_a_lone_not_set_option(cx: &mut gpui::TestAppContext) {
     for keys in ["down enter", "up enter"] {
         let (wb, cx) = fixture(cx);
-        let mut save = open(&wb, cx, form("bool", json!(true), true));
+        let mut page = form("enum", json!("A"), true);
+        page["permissions"]["crm.deals"]["columnFields"]["score"]["fieldType"]["values"] = json!(["A","B"]);
+        let mut save = open(&wb, cx, page);
         click(cx, "ozma-value-0-0");
         cx.simulate_input("Not Set");
         cx.simulate_keystrokes("enter");
@@ -460,5 +462,32 @@ fn only_an_explicit_arrow_selects_a_lone_not_set_option(cx: &mut gpui::TestAppCo
         });
         click(cx, "ozma-save");
         assert_eq!(save.try_recv().unwrap().unwrap().unwrap()["operations"][0]["fields"], json!({"score":null}));
+    }
+}
+
+#[test]
+fn a_number_is_typed_the_way_it_is_shown() {
+    let mut page = form("decimal", json!(1250000.5), true);
+    page["result"]["columnAttributes"][0] = json!({"number_format":"ru","fraction_digits":2});
+    let mut model = Model::parse(&page).unwrap();
+    assert_eq!(model.rows[0][0].display, "1\u{a0}250\u{a0}000,50");
+    assert_eq!(model.input(0, 0), "1250000,5");
+    let shown = model.rows[0][0].display.clone();
+    model.edit(0, 0, Some(&shown)).unwrap();
+    assert!(!model.dirty(), "the shown text is the same number");
+    for (typed, value) in [("2 000,25", json!(2000.25)), ("2000.75", json!(2000.75)), ("-6,5", json!(-6.5)), ("12", json!(12))] {
+        model.edit(0, 0, Some(typed)).unwrap();
+        assert_eq!(model.value(0, 0), &value, "{typed}");
+    }
+    assert!(model.edit(0, 0, Some("2,5,1")).is_err());
+}
+
+#[test]
+fn a_card_writes_a_boolean_in_words_and_its_form_keeps_the_value() {
+    for (layout, text) in [("board", "Yes"), ("timeline", "Yes"), ("form", "true")] {
+        let mut page = form("bool", json!(true), false);
+        page["result"]["attributes"]["type"] = layout.into();
+        let model = Model::parse(&page).unwrap();
+        assert_eq!((model.rows[0][0].card_text(), model.rows[0][0].display.as_str()), (text, "true"), "{layout}");
     }
 }

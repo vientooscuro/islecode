@@ -10,7 +10,7 @@ use crate::commands::Outcome;
 use crate::contextkey::Expr;
 use crate::main_thread_quick_open::Owner;
 use crate::menus::{Entry, MenuId, MenuItem, Toggled, menu_group_actions};
-use crate::quick_input::{Entry as PickEntry, Item, Kind, QuickInput};
+use crate::quick_input::{Entry as PickEntry, Glyph, Item, Kind, QuickInput};
 use crate::testing::{GROUP_COVERAGE, GROUP_DEBUG, GROUP_RUN, Profile, ResultState, parent_id};
 
 /// marshallingIds.ts `MarshalledId.TestItemContext`.
@@ -225,7 +225,7 @@ impl Workbench {
             if index == 0 || profiles[index - 1].group != profile.group {
                 entries.push(PickEntry::Separator(super::testing_continuous::group_name(profile.group)));
             }
-            entries.push(PickEntry::Item(Item { handle: index as i64, label: profile.label.clone(), ..Item::default() }));
+            entries.push(PickEntry::Item(Item { handle: index as i64, label: profile.label.clone(), glyph: Some(Glyph::Icon("beaker")), ..Item::default() }));
         }
         let (sender, receiver) = futures::channel::oneshot::channel();
         let mut input = QuickInput::new(0, Kind::QuickPick);

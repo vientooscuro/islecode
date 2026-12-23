@@ -8,15 +8,16 @@ use base64::Engine;
 use base64::engine::general_purpose::STANDARD;
 use exthost::extension_management::WindowExtensions;
 use exthost::main_thread::{MainThread, Path, serialized_error};
-use exthost::main_thread_files::{Providers, resource};
+use exthost::main_thread_files::{Providers, host_error, resource};
 use exthost::rpc::{Arg, Reply};
 use exthost::session::{CallResult, ForwardedRequest, Session, url_protocol};
 use files::FileSystem;
+use files::operations::FileUndo;
 use futures::channel::mpsc::UnboundedSender;
 use futures::channel::oneshot;
 use serde_json::{Value, json};
 
-use crate::host_sync::HostMessage;
+use crate::host_sync::{HostMessage, ProviderWrite};
 use crate::uri::Uri;
 use crate::workbench::text_model_resolver::ContentProviders;
 
@@ -53,6 +54,8 @@ pub struct WorkbenchMainThread {
     /// Host calls the workbench made with `HostSync::call`, waiting for their answer, and whether a dropped receiver
     /// still has to cancel the request.
     pub waiting: Vec<PendingCall>,
+    /// The writes extensions' file system providers have not answered, oldest first.
+    pub writes: Vec<ProviderWrite>,
     pub content_providers: ContentProviders,
     pub extensions: WindowExtensions,
 }
@@ -149,7 +152,10 @@ impl MainThread for WorkbenchMainThread {
     fn flush(&mut self, session: &mut Session) {
         for message in self.messages.try_iter() {
             if let Some(work) = message.files {
-                work.run(&mut Providers { session: &mut *session });
+                match work.provider_write() {
+                    Ok(write) => self.writes.push(write),
+                    Err(work) => work.run(&mut Providers { session: &mut *session }),
+                }
                 continue;
             }
             if let Some((job, reply)) = message.extensions {
@@ -218,10 +224,40 @@ impl MainThread for WorkbenchMainThread {
             }
         }
         self.waiting = still_waiting;
+        self.advance_writes(session);
     }
 }
 
 impl WorkbenchMainThread {
+    /// Hands over the answers of the providers' writes and sends those whose turn has come.
+    fn advance_writes(&mut self, session: &mut Session) {
+        let mut index = 0;
+        while index < self.writes.len() {
+            let (earlier, write) = self.writes.split_at_mut(index);
+            let write = &mut write[0];
+            let resource = &write.resource;
+            let done = match write.req {
+                Some(req) => session.take_result(req).map(|result| result.map(drop).map_err(|error| files::write_error(resource, host_error(&error)))),
+                None if earlier.iter().any(|earlier| earlier.resource == *resource) => None,
+                None => {
+                    let content = std::mem::take(&mut write.content);
+                    match (Providers { session: &mut *session }).start_write(resource, content) {
+                        Ok(Some(req)) => {
+                            write.req = Some(req);
+                            None
+                        }
+                        Ok(None) => Some(Err(files::write_error(resource, files::provider_error(files::UNAVAILABLE, "No file system provider")))),
+                        Err(error) => Some(Err(error)),
+                    }
+                }
+            };
+            match done {
+                Some(result) => drop(self.writes.remove(index).reply.send(result.map(|()| FileUndo::default()))),
+                None => index += 1,
+            }
+        }
+    }
+
     /// Runs one request on the GPUI thread and waits for its answer.
     fn ask(&self, proxy: &'static str, method: &str, args: Vec<Value>) -> Result<Value, Value> {
         let (reply, receiver) = channel();
@@ -288,18 +324,47 @@ impl WorkbenchMainThread {
                 if error.operation == Some(files::Operation::FileIsDirectory) {
                     failure["name"] = json!(files::FILE_IS_A_DIRECTORY);
                 }
+                // What the provider itself said, for a document that waits for it.
+                if let Some((code, detail)) = files::provider_reason(&error) {
+                    if code == files::UNAVAILABLE {
+                        failure["name"] = json!(files::UNAVAILABLE);
+                    }
+                    failure["detail"] = json!(detail);
+                }
                 Err(failure)
             }
         }
     }
 
+    /// A provider's write for a host request that waits for it. The provider can ask the person, so the workbench's
+    /// answers go to the host meanwhile.
+    fn write_while_pumping(&mut self, session: &mut Session, resource: files::Resource, content: Vec<u8>) -> files::Result<()> {
+        let (reply, mut receiver) = oneshot::channel();
+        self.writes.push(ProviderWrite { resource, content, req: None, reply });
+        let canceled = || files::plain_error("Canceled");
+        session.send_answers_while_busy(true);
+        let written = loop {
+            match receiver.try_recv() {
+                Ok(Some(result)) => break result.map(drop),
+                Ok(None) => {}
+                Err(_) => break Err(canceled()),
+            }
+            self.flush(session);
+            if !matches!(session.pump(Duration::from_millis(20)), Ok(true)) {
+                break Err(canceled());
+            }
+        };
+        session.send_answers_while_busy(false);
+        written
+    }
+
     /// `$trySaveDocument` of a provider's document: the workbench gives the bytes, the provider writes it, the model is clean.
-    fn save_through_provider(&self, session: &mut Session, uri: &Value) -> Result<Value, Value> {
+    fn save_through_provider(&mut self, session: &mut Session, uri: &Value) -> Result<Value, Value> {
         let bytes = match self.ask("workbench", "providerSaveText", vec![uri.clone()])? {
             bytes @ Value::Array(_) => serde_json::from_value::<Vec<u8>>(bytes).expect("bytes from the workbench"),
             saved_or_missing => return Ok(saved_or_missing),
         };
-        if let Err(error) = files::write_file(&mut Providers { session }, &resource(uri), &bytes) {
+        if let Err(error) = self.write_while_pumping(session, resource(uri), bytes) {
             return Err(serialized_error(&format!("Unable to write file '{}' ({error})", uri_text(uri))));
         }
         self.ask("workbench", "providerSaved", vec![uri.clone()])

@@ -72,6 +72,7 @@ pub(in crate::workbench) struct Tabs {
     selected: Option<TabId>,
     // A background response or a temporarily drawn group must never change the user's selection.
     target: Option<TabId>,
+    pub(in crate::workbench) colors: super::colors::Colors,
 }
 
 impl Tabs {
@@ -226,7 +227,9 @@ impl View {
         if !self.visible() {
             return PATH.to_owned();
         }
-        let title = self.model.as_ref().and_then(|model| super::model::label(&model.attrs["title"]))
+        // A window belongs to the page behind it, which the tab still names.
+        let behind = self.cache.backdrop().map(|page| page.title.as_ref());
+        let title = behind.or_else(|| self.model.as_ref().and_then(|model| super::model::label(&model.attrs["title"])))
             .filter(|title| !title.trim().is_empty())
             .or_else(|| self.route.target.as_ref()?.get("name")?.as_str());
         let Some(title) = title else { return self.title.clone() };

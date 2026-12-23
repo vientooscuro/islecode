@@ -475,6 +475,11 @@ function createRealtime(base, ticket, invalidate, advance) {
 		if (inherited.length) emit({ pages: inherited });
 	}
 
+	// A socket keeps the user and the theme of its ticket.
+	function renew() {
+		for (const slot of sockets) if (slot.ws) slot.fail();
+	}
+
 	function close() {
 		closed = true;
 		staged.clear();
@@ -485,7 +490,7 @@ function createRealtime(base, ticket, invalidate, advance) {
 		while (sockets.length) stop(sockets.pop());
 	}
 
-	return { stage, watch, close, connected, retained: token => heavy.has(token), find: token => active.get(token) };
+	return { stage, watch, close, renew, connected, retained: token => heavy.has(token), find: token => active.get(token) };
 }
 
 module.exports = { createRealtime };

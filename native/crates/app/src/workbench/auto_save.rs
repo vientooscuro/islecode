@@ -121,6 +121,9 @@ pub fn auto_save_mode(configuration: &AutoSaveConfiguration, reason: Option<Save
     }
 }
 
+/// port/extensions/databases/sources.js: the code of an Ozma server.
+pub(super) const OZMA_CODE_SCHEME: &str = "islecode-ozma";
+
 /// A model by scheme and path.
 type Key = (String, PathBuf);
 
@@ -145,7 +148,11 @@ impl Workbench {
             Some(model) => Overrides { resource: Some(&model.document().path), override_identifier: Some(&model.document().language_id) },
             None => Overrides::default(),
         };
-        let files = self.settings.lock().unwrap().get_value(Some("files"), &overrides).unwrap_or(Value::Null);
+        let mut files = self.settings.lock().unwrap().get_value(Some("files"), &overrides).unwrap_or(Value::Null);
+        // Saving server code publishes it for everyone, which only the person does.
+        if model.is_some_and(|model| model.document().scheme == OZMA_CODE_SCHEME) {
+            files["autoSave"] = "off".into();
+        }
         let inside_workspace = || model.is_none_or(|model| self.workspace().is_some_and(|workspace| in_workspace_folder(workspace, &model.document().scheme, &model.document().path)));
         auto_save_configuration(&files, inside_workspace)
     }

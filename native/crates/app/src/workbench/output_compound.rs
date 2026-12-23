@@ -15,7 +15,7 @@ use crate::main_thread_quick_open::Owner;
 use crate::notifications::{Notification, Severity};
 use crate::output::OutputChannel;
 use crate::output::compound::Source;
-use crate::quick_input::{Entry, Item, Kind, QuickInput};
+use crate::quick_input::{Entry, Glyph, Item, Kind, QuickInput};
 use crate::uri::Uri;
 
 const IMPORTED_LOG_ID_PREFIX: &str = "importedLog.";
@@ -74,19 +74,19 @@ impl Workbench {
         }
         let mut picks = OutputPicks::default();
         for channel in &logs {
-            picks.push(Item { label: channel.label.clone(), ..Item::default() }, OutputPick::Export(channel.id.clone()));
+            picks.push(Item { label: channel.label.clone(), glyph: Some(Glyph::Icon("output")), ..Item::default() }, OutputPick::Export(channel.id.clone()));
         }
         if !extension_logs.is_empty() && !logs.is_empty() {
             picks.entries.push(Entry::Separator(Some(crate::nls::localize_key(Some("vs/workbench/contrib/output/browser/output.contribution#extensionLogs"), "Extension Logs").into_owned())));
         }
         for channel in &extension_logs {
-            picks.push(Item { label: channel.label.clone(), ..Item::default() }, OutputPick::Export(channel.id.clone()));
+            picks.push(Item { label: channel.label.clone(), glyph: Some(Glyph::Icon("output")), ..Item::default() }, OutputPick::Export(channel.id.clone()));
         }
         if !user_logs.is_empty() && (!extension_logs.is_empty() || !logs.is_empty()) {
             picks.entries.push(Entry::Separator(Some(crate::nls::localize_key(Some("vs/workbench/contrib/output/browser/output.contribution#userLogs"), "User Logs").into_owned())));
         }
         for channel in &user_logs {
-            picks.push(Item { label: channel.label.clone(), ..Item::default() }, OutputPick::Export(channel.id.clone()));
+            picks.push(Item { label: channel.label.clone(), glyph: Some(Glyph::Icon("output")), ..Item::default() }, OutputPick::Export(channel.id.clone()));
         }
         self.show_many_output_picker(picks, window, cx);
     }
@@ -166,13 +166,13 @@ impl Workbench {
         extension_logs.sort_by(|a, b| crate::command_palette::locale_compare(&a.label, &b.label));
         let mut picks = OutputPicks::default();
         for channel in &logs {
-            picks.push(Item { label: channel.label.clone(), ..Item::default() }, OutputPick::AddToCompound(channel.id.clone()));
+            picks.push(Item { label: channel.label.clone(), glyph: Some(Glyph::Icon("output")), ..Item::default() }, OutputPick::AddToCompound(channel.id.clone()));
         }
         if !extension_logs.is_empty() && !logs.is_empty() {
             picks.entries.push(Entry::Separator(Some(crate::nls::localize_key(Some("vs/workbench/contrib/output/browser/output.contribution#extensionLogs"), "Extension Logs").into_owned())));
         }
         for channel in &extension_logs {
-            picks.push(Item { label: channel.label.clone(), ..Item::default() }, OutputPick::AddToCompound(channel.id.clone()));
+            picks.push(Item { label: channel.label.clone(), glyph: Some(Glyph::Icon("output")), ..Item::default() }, OutputPick::AddToCompound(channel.id.clone()));
         }
         self.show_many_output_picker(picks, window, cx);
     }
@@ -180,7 +180,7 @@ impl Workbench {
     fn show_remove_output(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let mut picks = OutputPicks::default();
         for channel in self.output.channels.iter().filter(|channel| channel.user) {
-            picks.push(Item { label: channel.label.clone(), ..Item::default() }, OutputPick::Remove(channel.id.clone()));
+            picks.push(Item { label: channel.label.clone(), glyph: Some(Glyph::Icon("output")), ..Item::default() }, OutputPick::Remove(channel.id.clone()));
         }
         if picks.picks.is_empty() {
             self.notify(Notification::new(Severity::Info, crate::nls::localize_key(Some("vs/workbench/contrib/output/browser/output.contribution#nocustumoutput"), "No custom outputs to remove.")));

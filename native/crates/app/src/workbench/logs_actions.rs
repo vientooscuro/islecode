@@ -15,7 +15,7 @@ use crate::commands::Outcome;
 use crate::nls::{localize_args, localize_key};
 use crate::output::log_levels::{self, DefaultLogLevels};
 use crate::output::{LOG_LEVELS, OutputChannel, WINDOW_LOG_ID};
-use crate::quick_input::{Button, Entry, Item};
+use crate::quick_input::{Button, Entry, Glyph, Item};
 
 impl Workbench {
     pub(super) fn register_logs_actions(&mut self) {
@@ -181,7 +181,7 @@ impl Workbench {
             picks.entries.push(Entry::Separator(Some(separator.into_owned())));
             rows.sort_by_key(|(label, _, _)| label.to_lowercase());
             for (label, description, id) in rows {
-                picks.push(Item { label, description, ..Item::default() }, OutputPick::LogChannel(id));
+                picks.push(Item { label, description, glyph: Some(Glyph::Icon("output")), ..Item::default() }, OutputPick::LogChannel(id));
             }
         }
         self.show_output_picker(&localize_key(Some("vs/workbench/contrib/logs/common/logsActions#selectlog"), "Set Log Level"), picks, &[], window, cx);
@@ -209,13 +209,13 @@ impl Workbench {
         let (extension_logs, logs): (Vec<&OutputChannel>, Vec<&OutputChannel>) = self.output.channels.iter().filter(|channel| channel.log).partition(|channel| channel.extension_id.is_some());
         let mut picks = OutputPicks::default();
         for channel in &logs {
-            picks.push(Item { label: channel.label.clone(), ..Item::default() }, OutputPick::Show(channel.id.clone()));
+            picks.push(Item { label: channel.label.clone(), glyph: Some(Glyph::Icon("output")), ..Item::default() }, OutputPick::Show(channel.id.clone()));
         }
         if !extension_logs.is_empty() && !logs.is_empty() {
             picks.entries.push(Entry::Separator(Some(localize_key(Some("vs/workbench/contrib/output/browser/output.contribution#extensionLogs"), "Extension Logs").into_owned())));
         }
         for channel in &extension_logs {
-            picks.push(Item { label: channel.label.clone(), ..Item::default() }, OutputPick::Show(channel.id.clone()));
+            picks.push(Item { label: channel.label.clone(), glyph: Some(Glyph::Icon("output")), ..Item::default() }, OutputPick::Show(channel.id.clone()));
         }
         self.show_output_picker(&localize_key(Some("vs/workbench/contrib/output/browser/output.contribution#selectlog"), "Select Log"), picks, &[], window, cx);
     }
@@ -233,12 +233,12 @@ impl Workbench {
         logs.sort_by_key(|channel| channel.label.to_lowercase());
         let mut picks = OutputPicks::default();
         for channel in &extension_logs {
-            picks.push(Item { label: channel.label.clone(), ..Item::default() }, OutputPick::OpenFile(channel.id.clone()));
+            picks.push(Item { label: channel.label.clone(), glyph: Some(Glyph::Icon("output")), ..Item::default() }, OutputPick::OpenFile(channel.id.clone()));
         }
         if !extension_logs.is_empty() && !logs.is_empty() {
             picks.entries.push(Entry::Separator(None));
             for channel in &logs {
-                picks.push(Item { label: channel.label.clone(), ..Item::default() }, OutputPick::OpenFile(channel.id.clone()));
+                picks.push(Item { label: channel.label.clone(), glyph: Some(Glyph::Icon("output")), ..Item::default() }, OutputPick::OpenFile(channel.id.clone()));
             }
         }
         self.show_output_picker(&localize_key(Some("vs/workbench/contrib/output/browser/output.contribution#selectlogFile"), "Select Log File"), picks, &[], window, cx);

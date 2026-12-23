@@ -7,9 +7,11 @@ use std::sync::OnceLock;
 mod format;
 mod group;
 mod patch;
+mod region;
 mod values;
+pub(super) use region::Region;
 pub(super) use values::{interval_text, parse_value};
-pub(super) use format::{CalendarFormat, calendar_value, mapping, markdown, preview, table_preview};
+pub(super) use format::{CalendarFormat, calendar_value, mapping, markdown, number, preview, table_preview};
 pub(super) mod records;
 pub(super) mod references;
 
@@ -132,6 +134,7 @@ pub struct Model {
     pub(super) form_mode: Option<Box<str>>,
     pub(super) arguments: Option<Box<super::arguments::Arguments>>,
     pub(super) user_strings: Value,
+    locale: Option<Box<str>>,
     pub attrs: Value,
     pub(super) export_to_csv: bool,
     pub column_attrs: Vec<Value>,
@@ -164,6 +167,8 @@ pub struct Model {
     pub(super) panel: super::buttons::Panel,
     pub(super) row_actions: Vec<Vec<super::buttons::RowButton>>,
     pub(super) has_row_links: bool,
+    /// Some row can be opened as a record.
+    pub(super) has_open_rows: bool,
     aliases: BTreeMap<Field, Vec<(usize, usize)>>,
     changes: BTreeMap<Field, Value>,
 }
@@ -360,6 +365,11 @@ pub(super) fn table_column_visible(column: &Value, view: &Value) -> bool {
 }
 
 impl Model {
+    /// The `language` setting of the instance, which `driver.js` adds, else the region of the OS.
+    pub(super) fn locale(&self) -> &str {
+        self.locale.as_deref().unwrap_or_else(|| crate::nls::os_region())
+    }
+
     // A label embedded in cell JSON must not replace the value used for edits or navigation.
     pub(super) fn user_label<'a>(&'a self, value: &'a Value) -> Option<&'a str> {
         user_label(&self.user_strings, value)
@@ -370,7 +380,13 @@ impl Model {
         Self::parse_with_args(payload, &Value::Null)
     }
 
+    #[cfg(test)]
     pub fn parse_with_args(payload: &Value, args: &Value) -> Result<Self, String> {
+        Self::parse_page(payload, args, None)
+    }
+
+    /// `filters` are those of a root page. A related view and a picker have none.
+    pub fn parse_page(payload: &Value, args: &Value, filters: Option<&[super::arguments::Filter]>) -> Result<Self, String> {
         let info = &payload["info"];
         let result = &payload["result"];
         let source_attrs = &result["attributes"];
@@ -395,8 +411,12 @@ impl Model {
             blank: false,
             frame_markup: BTreeMap::new(),
             form_mode: mode.map(Into::into),
-            arguments: super::arguments::Arguments::parse(info, result, args),
+            arguments: match filters {
+                Some(filters) => super::arguments::Arguments::root(info, result, args, filters),
+                None => super::arguments::Arguments::parse(info, result, args),
+            },
             user_strings: payload["userStrings"].clone(),
+            locale: info["locale"].as_str().map(Into::into),
             attrs: attributes(source_attrs),
             export_to_csv: source_attrs["export_to_csv"] == true,
             column_info: columns.clone(),
@@ -437,6 +457,7 @@ impl Model {
             panel: Default::default(),
             row_actions: Vec::with_capacity(rows.len()),
             has_row_links: false,
+            has_open_rows: rows.iter().any(|row| row["attributes"]["soft_disabled"] != true),
             aliases: BTreeMap::new(),
             changes: BTreeMap::new(),
         };
@@ -599,6 +620,7 @@ impl Model {
         self.row_attrs.extend(page.row_attrs);
         self.row_actions.extend(page.row_actions);
         self.has_row_links |= page.has_row_links;
+        self.has_open_rows |= page.has_open_rows;
         self.records.extend(page.records);
         self.main_ids.extend(page.main_ids);
         self.selections.extend(page.selections);
@@ -701,6 +723,11 @@ impl Model {
             .unwrap_or(&Value::Null)
     }
 
+    pub(super) fn required_but_empty(&self, row: usize, col: usize) -> bool {
+        let cell = &self.rows[row][col];
+        cell.field.is_some() && !cell.nullable && self.value(row, col).is_null() && super::Layout::from_attrs(&self.attrs) == super::Layout::Table
+    }
+
     pub fn value(&self, row: usize, col: usize) -> &Value {
         let cell = &self.rows[row][col];
         cell.field.as_ref().and_then(|field| self.changes.get(field)).unwrap_or(&cell.initial)
@@ -711,13 +738,15 @@ impl Model {
         if value.is_null() {
             String::new()
         } else if let Some(kind @ ("date" | "datetime" | "localdatetime")) = self.rows[row][col].kind["type"].as_str() {
-            value.as_str().and_then(|raw| self.calendar_format(row, col, true).text(kind, raw)).unwrap_or_else(|| display(value))
+            value.as_str().and_then(|raw| self.calendar_format(row, col).text(kind, raw)).unwrap_or_else(|| display(value))
         } else if self.rows[row][col].kind["type"] == "interval" {
             interval_text(value)
         } else if let Some(items) = value.as_array() && self.rows[row][col].kind["subtype"]["type"] == "interval" {
             Value::Array(items.iter().map(|v| if v.is_string() { interval_text(v).into() } else { v.clone() }).collect()).to_string()
         } else if self.rows[row][col].kind["type"] == "json" {
             value.to_string()
+        } else if self.rows[row][col].kind["type"] == "decimal" {
+            self.decimal_text(row, col, value)
         } else {
             display(value)
         }
@@ -738,7 +767,11 @@ impl Model {
                     if self.input(row, col) == input {
                         return Ok(None);
                     }
-                    parse_value(&cell.kind, input).or_else(|_| self.calendar_format(row, col, true).parse(kind, input, self.value(row, col).as_str()))?
+                    parse_value(&cell.kind, input).or_else(|_| self.calendar_format(row, col).parse(kind, input, self.value(row, col).as_str()))?
+                } else if matches!(cell.kind["type"].as_str(), Some("int" | "decimal"))
+                    && let Some(number) = self.number_region(row, col).plain(input)
+                {
+                    parse_value(&cell.kind, &number)?
                 } else if self.attr(row, col, "allow_signed_grouped_number") == true
                     && matches!(cell.kind["type"].as_str(), Some("int" | "decimal"))
                     && let Some(number) = ungroup(input)

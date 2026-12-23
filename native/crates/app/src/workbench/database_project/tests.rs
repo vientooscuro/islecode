@@ -82,6 +82,13 @@ fn the_database_tree_takes_the_project_slot(cx: &mut TestAppContext) {
         assert!(workbench.explorer_panes.view.as_ref().unwrap().ids().contains(&VIEW));
     });
     assert!(shown(cx, "pane-header-rscode.databases.project").is_none(), "the title bar of the slot is its header");
+    assert!(shown(cx, "rscode.databases.openMain").is_none(), "Home is only for a connection with a main view");
+    workbench.update_in(cx, |workbench, window, cx| {
+        drop(workbench.execute_command("_setContext", vec!["rscode.databases.mainView".into(), true.into()], window, cx));
+        cx.notify();
+    });
+    cx.run_until_parked();
+    assert!(shown(cx, "rscode.databases.openMain").is_some());
     // The files are one choice away.
     run(&workbench, "workbench.explorer.fileView.focus", cx);
     assert!(workbench.read_with(cx, |workbench, _| workbench.explorer_panes.view.as_ref().unwrap().ids().contains(&crate::workbench::view_panes::FILE_VIEW)));

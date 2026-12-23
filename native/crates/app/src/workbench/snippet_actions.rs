@@ -14,7 +14,7 @@ use super::snippet_completions::snippet_language;
 use super::snippet_controller::SnippetInsert;
 use crate::commands::Outcome;
 use crate::main_thread_quick_open::Owner;
-use crate::quick_input::{Button, Entry, Event, Item, Kind, QuickInput};
+use crate::quick_input::{Button, Entry, Event, Glyph, Item, Kind, QuickInput};
 use crate::snippets::{Snippet, SnippetGetOptions, SnippetSource};
 
 /// The handles the snippet code action providers answer to (snippetCodeActionProvider.ts).
@@ -230,7 +230,7 @@ impl Workbench {
             }
             let detail = if snippet.description.is_empty() { snippet.body.clone() } else { snippet.description.clone() };
             let label = if snippet.prefix.is_empty() { &snippet.name } else { &snippet.prefix };
-            let mut item = Item { handle: handle as i64, detail: Some(detail), ..label_item(label) };
+            let mut item = Item { handle: handle as i64, detail: Some(detail), glyph: Some(Glyph::Icon("symbol-snippet")), ..label_item(label) };
             if snippet.snippet_source == SnippetSource::Extension {
                 let enabled = self.snippet_enabled(snippet);
                 let (codicon, tooltip) = if enabled { ("eye-closed", crate::nls::localize_key(Some("vs/workbench/contrib/snippets/browser/snippetPicker#disableSnippet"), "Hide from IntelliSense")) } else { ("eye", crate::nls::localize_key(Some("vs/workbench/contrib/snippets/browser/snippetPicker#enable.snippet"), "Show in IntelliSense")) };

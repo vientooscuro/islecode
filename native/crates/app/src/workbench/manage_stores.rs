@@ -13,7 +13,7 @@ use super::Workbench;
 use crate::commands::Outcome;
 use crate::main_thread_quick_open::Owner;
 use crate::notifications::Notification;
-use crate::quick_input::{Button, Entry, Event, Item, Kind, QuickInput, Severity};
+use crate::quick_input::{Button, Entry, Event, Glyph, Item, Kind, QuickInput, Severity};
 
 pub(crate) const MANAGE_STORES: &str = "workbench.extensions.action.manageStores";
 pub(super) const SEARCH_BY_STORE: &str = "extensions.actions.searchByStore.";
@@ -89,7 +89,7 @@ impl Workbench {
         input.custom_label = Some(format!("{ADD_STORE}..."));
         let items = self.stores.all().iter().enumerate().map(|(handle, store)| {
             let buttons = store_buttons(!is_listed(&product, &store.id), handle, self.stores.all().len());
-            Entry::Item(Item { buttons, description: Some(store.url.clone()), handle: handle as i64, label: store.name.clone(), pickable: true, picked: store.enabled, ..Item::default() })
+            Entry::Item(Item { buttons, description: Some(store.url.clone()), handle: handle as i64, label: store.name.clone(), pickable: true, picked: store.enabled, glyph: Some(Glyph::Icon("extensions")), ..Item::default() })
         });
         input.set_items(items.collect());
         input.select_picked_items();

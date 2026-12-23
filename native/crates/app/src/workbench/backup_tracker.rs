@@ -22,7 +22,7 @@ use super::custom_documents::CUSTOM_EDITOR_SCHEME;
 use super::lifecycle::ShutdownReason;
 use super::notebooks::NotebookInput;
 use crate::backups;
-use crate::editor::{OpenEditor, TextDocument, TextModel};
+use crate::editor::{OpenEditor, OpenError, TextDocument, TextModel};
 use crate::uri::Uri;
 
 /// `BACKUP_SCHEDULE_DELAYS[AutoSaveMode.OFF]`.
@@ -40,6 +40,9 @@ pub struct BackupTracker {
     /// The pending backup of each model and the version it is for.
     pending: HashMap<TextKey, (u32, Task<()>)>,
     writing: HashMap<TextKey, TextBackupWrite>,
+    /// The schemes extensions' file system providers registered or that have a restored backup: their models are backed
+    /// up, also while no provider is there.
+    pub(super) provider_schemes: std::collections::HashSet<String>,
     /// `suspendBackupOperations` while the shutdown handles modified working copies.
     suspensions: usize,
     custom: DocumentBackups,
@@ -234,6 +237,10 @@ impl Workbench {
             let Ok((_, model_path)) = super::host_requests::uri_parts(&backup.resource.to_json()) else { continue };
             match self.editors.model(&scheme, &model_path) {
                 Some(model) if model.is_dirty() => continue,
+                // The backup is the text a restored provider document waits for.
+                Some(model) if matches!(model.document().open_error, Some(OpenError::Waiting(_))) => {
+                    self.editors.model_mut(&scheme, &model_path).expect("matched above").document_mut().open_error = None;
+                }
                 Some(_) => {}
                 None => {
                     let document = match scheme.as_str() {
@@ -243,7 +250,11 @@ impl Workbench {
                             Err(_) => TextDocument::from_text(scheme, &model_path, "", "utf8".into(), None, &self.languages, &self.settings.lock().unwrap()),
                         },
                         "untitled" => TextDocument::untitled(&model_path, "", None, &self.languages, &self.settings.lock().unwrap()),
-                        _ => continue,
+                        // An extension's file system provider, which is not there yet: the backup alone resolves the model.
+                        _ => {
+                            self.lifecycle.backups.provider_schemes.insert(scheme.clone());
+                            TextDocument::from_text(&scheme, &model_path, "", "utf8".into(), None, &self.languages, &self.settings.lock().unwrap())
+                        }
                     };
                     self.editors.open(document, false);
                 }
@@ -279,7 +290,7 @@ impl Workbench {
             return;
         }
         let mut dirty = Vec::new();
-        for model in self.editors.all_editors().filter(|model| tracked(model) && model.is_dirty()) {
+        for model in self.editors.all_editors().filter(|model| self.tracked(model) && model.is_dirty()) {
             let document = model.document();
             dirty.push(((document.scheme.clone(), document.path.clone()), model.alternative_version_id()));
         }
@@ -392,25 +403,37 @@ impl Workbench {
         backups
     }
 
-    fn text_backup_snapshot(&self, key: &TextKey, model: &OpenEditor, home: &Path) -> TextBackup {
+    /// The text models with backups: files, untitled ones and those of extensions' file system providers, also once the
+    /// provider is gone with its extension host.
+    fn tracked(&self, model: &OpenEditor) -> bool {
+        let scheme = &model.document().scheme;
+        matches!(scheme.as_str(), "file" | "untitled") || self.lifecycle.backups.provider_schemes.contains(scheme)
+    }
+
+    pub(crate) fn track_provider_backups(&mut self, scheme: &str) {
+        self.lifecycle.backups.provider_schemes.insert(scheme.to_owned());
+    }
+
+    fn text_backup_snapshot(&self, key: &TextKey, model: &OpenEditor, home: &Path) -> Option<TextBackup> {
         let document = model.document();
-        TextBackup {
+        let resource = backup_uri(&document.scheme, &document.path)?;
+        Some(TextBackup {
             cancelled: None,
             home: home.to_owned(),
-            resource: model_uri(model),
+            resource,
             content: document.lines.join(document.eol),
             version: model.alternative_version_id(),
             orphaned: self.text_files.orphaned.contains(&document.path),
             // `lastResolvedFileStat`: capture it with the text so the writer cannot pick up a newer stat.
             resolved_stat: self.text_files.stats.get(key).copied(),
-        }
+        })
     }
 
     fn start_text_backup(&mut self, key: &TextKey) -> Option<(TextBackup, oneshot::Sender<()>)> {
         let (_, running) = self.lifecycle.backups.pending.remove(key)?;
         let home = self.lifecycle.backups.home.as_deref()?;
         let model = self.editors.model(&key.0, &key.1).filter(|model| model.is_dirty())?;
-        let mut snapshot = self.text_backup_snapshot(key, model, home);
+        let mut snapshot = self.text_backup_snapshot(key, model, home)?;
         snapshot.cancelled = Some(Arc::default());
         let (done, operation) = oneshot::channel();
         let write = TextBackupWrite { model: Rc::downgrade(&model.model), cancellation: snapshot.cancelled.clone(), operation: operation.shared() };
@@ -444,7 +467,7 @@ impl Workbench {
         if let Some(write) = tracker.writing.get_mut(key) {
             write.cancel();
         }
-        if let (Some(home), Ok(resource)) = (&tracker.home, Uri::new(&key.0, "", &key.1.to_string_lossy(), "", "")) {
+        if let (Some(home), Some(resource)) = (&tracker.home, backup_uri(&key.0, &key.1)) {
             backups::discard(home, &resource, "");
         }
     }
@@ -475,14 +498,13 @@ impl Workbench {
         self.lifecycle.backups.pending.clear();
         let Some(home) = self.lifecycle.backups.home.as_deref() else { return true };
         let mut all = true;
-        for model in self.editors.all_editors().filter(|model| tracked(model) && model.is_dirty()) {
+        let dirty: Vec<&OpenEditor> = self.editors.all_editors().filter(|model| self.tracked(model) && model.is_dirty()).collect();
+        for model in dirty {
             let key = (model.document().scheme.clone(), model.document().path.clone());
             if self.lifecycle.backups.backed_up.get(&key) != Some(&model.alternative_version_id()) {
-                let snapshot = self.text_backup_snapshot(&key, model, home);
-                if snapshot.write(&key.1) {
-                    self.lifecycle.backups.backed_up.insert(key, snapshot.version);
-                } else {
-                    all = false;
+                match self.text_backup_snapshot(&key, model, home) {
+                    Some(snapshot) if snapshot.write(&key.1) => drop(self.lifecycle.backups.backed_up.insert(key, snapshot.version)),
+                    _ => all = false,
                 }
             }
         }
@@ -492,7 +514,7 @@ impl Workbench {
     /// workingCopyBackupTracker.ts `getUnattendedRestartBlocker`: a modified working copy that a shutdown would ask
     /// about, save, or lose.
     pub(super) fn working_copy_restart_blocker(&self) -> Option<&'static str> {
-        let models: Vec<&OpenEditor> = self.editors.all_editors().filter(|model| tracked(model) && model.is_dirty()).collect();
+        let models: Vec<&OpenEditor> = self.editors.all_editors().filter(|model| self.tracked(model) && model.is_dirty()).collect();
         let custom = self.dirty_documents(DocumentKind::Custom);
         let notebooks = self.dirty_documents(DocumentKind::Notebook);
         if models.is_empty() && custom.is_empty() && notebooks.is_empty() {
@@ -562,13 +584,12 @@ fn document_key(resource: &Value, view_type: &str) -> (String, String) {
 }
 
 /// The text working copies the port backs up: text files and untitled editors.
-fn tracked(model: &OpenEditor) -> bool {
-    matches!(model.document().scheme.as_str(), "file" | "untitled")
-}
-
-fn model_uri(model: &OpenEditor) -> Uri {
-    let document = model.document();
-    Uri::new(&document.scheme, "", &document.path.to_string_lossy(), "", "").expect("file and untitled paths make URIs")
+/// The URI a backup is kept under.
+fn backup_uri(scheme: &str, path: &Path) -> Option<Uri> {
+    match scheme {
+        "file" | "untitled" => Uri::new(scheme, "", &path.to_string_lossy(), "", "").ok(),
+        _ => Uri::from_json(&crate::editor::uri_value(scheme, path)).ok(),
+    }
 }
 
 /// textFileEditorModel.ts `backup` meta: the file's `mtime`, `ctime`, `size`, `etag` and whether it is orphaned.

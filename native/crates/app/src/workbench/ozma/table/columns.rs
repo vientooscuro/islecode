@@ -1,5 +1,6 @@
 //! Table.vue's column chooser and resize handles. Keep local overrides across page changes
 //! only while the same query and projection are active. Never reveal a metadata-hidden field.
+use super::super::design::{FIELD_RADIUS, PANEL_RADIUS, SMALL, TIGHT};
 use super::super::{Design, Ticket, chrome::label};
 use super::{Grid, Model, Projection, View, Workbench, fit::MANUAL_MAX};
 use gpui::{AnyElement, ClickEvent, Context, DragMoveEvent, MouseButton, MouseDownEvent, Render, Role, Window, div, prelude::*, px};
@@ -222,12 +223,12 @@ impl Workbench {
             .flex()
             .flex_wrap()
             .items_center()
-            .gap(px(5.))
+            .gap(px(TIGHT))
             .bg(p.surface)
-            .p(px(9.))
+            .p(px(SMALL))
             .border_1()
             .border_color(p.border)
-            .rounded(px(9.));
+            .rounded(px(PANEL_RADIUS));
         for col in 0..model.columns.len() {
             if !model.column_visible(col) {
                 continue;
@@ -243,10 +244,10 @@ impl Workbench {
                 .aria_label(name.to_owned())
                 .flex()
                 .items_center()
-                .gap(px(5.))
-                .rounded(px(6.))
-                .px(px(8.))
-                .py(px(5.))
+                .gap(px(TIGHT))
+                .rounded(px(FIELD_RADIUS))
+                .px(px(SMALL))
+                .py(px(TIGHT))
                 .when(on, |d| d.bg(p.selected).text_color(p.accent))
                 .child(self.icon(
                     if locked {

@@ -921,6 +921,11 @@ impl OpenEditor {
         model.history.saved_alternative_version_id = model.history.alternative_version_id;
     }
 
+    /// The version that is clean, for `mark_saved_at` to go back to.
+    pub fn saved_alternative_version_id(&self) -> u32 {
+        self.text_model().history.saved_alternative_version_id
+    }
+
     /// The version a save marks clean once its write is done, so edits made while it writes stay dirty.
     pub fn alternative_version_id(&self) -> u32 {
         self.text_model().history.alternative_version_id

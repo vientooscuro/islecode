@@ -23,7 +23,7 @@ use crate::commands::Outcome;
 use crate::file_dialog::FileDialog;
 use exthost::main_thread::serialized_error;
 use crate::notifications::{Notification, Progress, Severity};
-use crate::quick_input::{Entry, Item, Kind, QuickInput};
+use crate::quick_input::{Entry, Glyph, Item, Kind, QuickInput};
 
 /// `SELECT_INSTALL_VSIX_EXTENSION_COMMAND_ID`.
 const SELECT_INSTALL_VSIX: &str = "workbench.extensions.action.installVSIX";
@@ -838,7 +838,7 @@ fn version_pick(versions: &[GalleryVersion], current: Option<&str>, placeholder:
         if current == Some(version.version.as_str()) {
             description.push_str(&format!(" ({})", localize_key(Some("vs/workbench/contrib/extensions/browser/extensionsActions#current"), "current")));
         }
-        items.push(Entry::Item(Item { handle: handle as i64, id: Some(version.version.clone()), label: version.version.clone(), description: Some(description), ..Item::default() }));
+        items.push(Entry::Item(Item { handle: handle as i64, id: Some(version.version.clone()), label: version.version.clone(), description: Some(description), glyph: Some(Glyph::Icon("tag")), ..Item::default() }));
     }
     let mut input = QuickInput::new(0, Kind::QuickPick);
     input.placeholder = Some(placeholder.into());

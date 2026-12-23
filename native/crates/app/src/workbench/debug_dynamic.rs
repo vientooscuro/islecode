@@ -10,7 +10,7 @@ use serde_json::{Value, json};
 use super::Workbench;
 use super::debug_service::{BUTTON_ANSWER, answer, on_workbench};
 use super::debug_task_runner::DebugTasks;
-use crate::quick_input::{Button, Entry, Item};
+use crate::quick_input::{Button, Entry, Glyph, Item};
 
 /// debugStorage.ts `DEBUG_RECENT_DYNAMIC_CONFIGURATIONS`.
 const RECENT_KEY: &str = "debug.recentdynamicconfigurations";
@@ -215,7 +215,7 @@ pub(super) async fn pick_dynamic_configuration(this: &WeakEntity<Workbench>, cx:
     for (handle, (launch, config)) in configurations.iter().enumerate() {
         let button = Button { handle: 0, codicon: Some("gear".into()), tooltip: Some(crate::nls::localize_key(Some("vs/workbench/contrib/debug/browser/debugConfigurationManager#editLaunchConfig"), "Edit Debug Configuration in launch.json").into_owned()), ..Button::default() };
         let label = config["name"].as_str().unwrap_or_default().to_owned();
-        entries.push(Entry::Item(Item { handle: handle as i64, label, description: Some(launch.name()), buttons: vec![button], ..Item::default() }));
+        entries.push(Entry::Item(Item { handle: handle as i64, label, description: Some(launch.name()), buttons: vec![button], glyph: Some(Glyph::Icon("debug-alt")), ..Item::default() }));
     }
     let picked = on_workbench(this, cx, |workbench, window, cx| workbench.debug_pick(&crate::nls::localize_key(Some("vs/workbench/contrib/debug/browser/debugConfigurationManager#selectConfiguration"), "Select Launch Configuration"), entries, window, cx))?;
     let Some(picked) = picked.await.ok().flatten() else { return Ok(None) };

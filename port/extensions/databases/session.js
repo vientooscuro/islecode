@@ -13,6 +13,9 @@ function sameItem(a, b) {
 	return a && b && a.kind === b.kind && a.id === b.id && a.name === b.name && a.schema === b.schema;
 }
 
+// The first page of the Ozma web client: src/modules.ts redirects its root to /views/user/main.
+const isMain = item => item.kind === 'View' && item.schema === 'user' && item.name === 'main';
+
 // `host` is the extension: vscode, the timers and Worker it runs with, and what a session reports back to it.
 function create(host, { profile, password, name }) {
 	const { vscode, setTimeout, clearTimeout, ozma } = host;
@@ -98,13 +101,7 @@ function create(host, { profile, password, name }) {
 		clearTimeout(timer);
 		session.pending = undefined;
 		if (data.published) {
-			const item = session.catalog[task.index];
-			for (const document of vscode.workspace.textDocuments) {
-				const link = host.documents.get(document);
-				if (link?.profile === session.profile && sameItem(link.item, item) && link.revision === task.revision && document.getText() === task.text) {
-					link.revision = data.revision;
-				}
-			}
+			host.sources?.published(session.profile, session.catalog[task.index], task.revision, data.revision, task.text);
 		}
 		if (data.items) {
 			// Without a profile to add, the catalog is set in this same turn.
@@ -138,7 +135,7 @@ function create(host, { profile, password, name }) {
 		const live = () => !session.stopped && host.allowed() && !session.asking;
 		try {
 			await require(path.join(ozma, 'native.js')).open({
-				vscode, worker, connection: session.profile.name,
+				vscode, worker, connection: session.profile.name, connectionId: session.profile.id, home: session.catalog.some(isMain),
 				canDispatch: async () => await host.canDispatch() && !session.stopped,
 				openTab: options => {
 					if (!live()) throw Error('The connection is no longer available.');
@@ -148,18 +145,9 @@ function create(host, { profile, password, name }) {
 					if (!live()) throw Error('Connection unavailable');
 					const item = session.catalog.find(entry => sameItem(entry, sourceItem));
 					if (!item || item.kind !== 'View') throw Error('Refresh the catalog');
-					const argumentsText = JSON.stringify(args, null, 2);
-					let document = vscode.workspace.textDocuments.find(doc => {
-						const link = host.documents.get(doc);
-						if (!link || link.profile !== session.profile || doc.isClosed || doc.languageId !== 'funql' || !sameItem(link.item, item)) return false;
-						return draft ? link.session === tab : !link.session;
-					});
-					if (!document) document = await vscode.workspace.openTextDocument({ language: 'funql', content: source });
+					const document = await host.sources.open(session.profile, item, { text: source, revision, argumentsText: JSON.stringify(args, null, 2), draft, tab });
 					if (!await canShow() || !live() || document.isClosed) throw Error('View changed');
 					await vscode.window.showTextDocument(document, vscode.ViewColumn.Active);
-					const link = host.documents.get(document) ?? { profile: session.profile, item, revision, session: draft ? tab : undefined };
-					link.argumentsText = argumentsText;
-					host.documents.set(document, link);
 					host.focus(session);
 				},
 				// Register before dispatch. A cached page can commit before open() resolves.
@@ -197,4 +185,4 @@ function create(host, { profile, password, name }) {
 	return session;
 }
 
-module.exports = { create, sameItem };
+module.exports = { create, isMain, sameItem };

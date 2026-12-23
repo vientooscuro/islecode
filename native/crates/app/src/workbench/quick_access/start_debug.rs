@@ -9,7 +9,7 @@ use serde_json::{Value, json};
 use super::Accept;
 use crate::debug::configuration::compare_presentation;
 use crate::filters::matches_fuzzy_separate;
-use crate::quick_input::{Button, Entry, Item};
+use crate::quick_input::{Button, Entry, Glyph, Item};
 use crate::workbench::Workbench;
 use crate::workbench::debug_task_runner::DebugTasks;
 
@@ -97,7 +97,7 @@ impl Workbench {
         for (name, debug_type) in self.recent_dynamic_configurations() {
             let Some(label_highlights) = matches_fuzzy_separate(filter, &name) else { continue };
             let button = Button { handle: 0, codicon: Some("trash".into()), tooltip: Some(crate::nls::localize_key(Some("vs/workbench/contrib/debug/browser/debugQuickAccess#removeLaunchConfig"), "Remove Launch Configuration").into_owned()), ..Button::default() };
-            entries.push(Entry::Item(Item { handle: 0, label: name.clone(), label_highlights, buttons: vec![button], ..Item::default() }));
+            entries.push(Entry::Item(Item { handle: 0, label: name.clone(), label_highlights, buttons: vec![button], glyph: Some(Glyph::Icon("debug-alt")), ..Item::default() }));
             accepts.push(Accept::Debug(DebugPick::RecentDynamic { name, debug_type }));
         }
         for (debug_type, label) in dynamic {
@@ -114,7 +114,7 @@ impl Workbench {
                 false => crate::nls::localize_key(Some("vs/workbench/contrib/debug/browser/debugQuickAccess#addConfiguration"), "Add Configuration...").into_owned(),
             };
             let label_highlights = matches_fuzzy_separate(filter, &label).unwrap_or_default();
-            entries.push(Entry::Item(Item { handle: 0, label, description: multi_root.then(|| folder_name(&folder)), label_highlights, ..Item::default() }));
+            entries.push(Entry::Item(Item { handle: 0, label, description: multi_root.then(|| folder_name(&folder)), label_highlights, glyph: Some(Glyph::Icon("add")), ..Item::default() }));
             accepts.push(Accept::Debug(DebugPick::AddConfiguration(folder)));
         }
 

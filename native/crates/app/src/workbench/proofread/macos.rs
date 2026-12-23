@@ -1,6 +1,7 @@
 //! NSSpellChecker returns UTF-16 ranges. Grammar details are relative to their sentence.
 
 use std::ops::Range;
+use std::sync::LazyLock;
 
 use objc2::rc::autoreleasepool;
 use objc2_app_kit::NSSpellChecker;
@@ -57,6 +58,50 @@ pub(super) fn check(text: &str) -> Vec<Issue> {
     })
 }
 
+/// The languages with a macOS dictionary, by script. A dictionary accepts any word of another script.
+const CYRILLIC: [&str; 3] = ["ru", "uk", "bg"];
+const LATIN: [&str; 23] = ["en", "ca", "cs", "da", "de", "es", "fi", "fr", "ga", "hu", "id", "is", "it", "lt", "nb", "nl", "nn", "pl", "pt", "ro", "sl", "sv", "tr"];
+
+/// The dictionaries of the OS's languages in one script, or `fallback` when the OS has no language in it.
+fn dictionaries(script: &[&str], fallback: &str) -> Vec<String> {
+    let available: Vec<String> = NSSpellChecker::sharedSpellChecker().availableLanguages().iter().map(|language| language.to_string().replace('_', "-")).collect();
+    let find = |language: &str| {
+        let primary = language.split('-').next()?;
+        let regional = || available.iter().find(|name| name.split('-').next() == Some(primary));
+        available.iter().find(|name| *name == language).or_else(|| available.iter().find(|name| *name == primary)).or_else(regional)
+            .filter(|_| script.contains(&primary)).map(|name| name.replace('-', "_"))
+    };
+    let own: Vec<String> = crate::nls::os_languages().iter().filter_map(|language| find(language)).collect();
+    if own.is_empty() { find(fallback).into_iter().collect() } else { own }
+}
+
+/// Whether a dictionary of the person's languages has the word. `check` lets macOS guess the language of a text,
+/// and it takes a short Russian one for Ukrainian.
+pub(super) fn known(word: &str) -> bool {
+    static DICTIONARIES: LazyLock<[Vec<String>; 2]> = LazyLock::new(|| autoreleasepool(|_| [dictionaries(&CYRILLIC, "ru"), dictionaries(&LATIN, "en")]));
+    let cyrillic = |c: char| matches!(c, '\u{400}'..='\u{4ff}');
+    let latin = |c: char| matches!(c, 'a'..='z' | 'A'..='Z' | '\u{c0}'..='\u{24f}');
+    let mut letters = word.chars().filter(|c| c.is_alphabetic());
+    let languages = match letters.clone().next() {
+        Some(first) if cyrillic(first) && letters.all(cyrillic) => &DICTIONARIES[0],
+        Some(first) if latin(first) && letters.all(latin) => &DICTIONARIES[1],
+        _ => return false,
+    };
+    autoreleasepool(|_| {
+        let checker = NSSpellChecker::sharedSpellChecker();
+        let text = NSString::from_str(word);
+        languages.iter().any(|language| {
+            // SAFETY: The immutable string outlives this synchronous check and the optional word count is null.
+            let mistake = unsafe {
+                checker.checkSpellingOfString_startingAt_language_wrap_inSpellDocumentWithTag_wordCount(
+                    &text, 0, Some(&NSString::from_str(language)), false, 0, std::ptr::null_mut(),
+                )
+            };
+            mistake.length == 0
+        })
+    })
+}
+
 fn russian_layout(word: &str) -> Option<String> {
     if word.len() < 3 {
         return None;
@@ -89,4 +134,9 @@ pub(super) fn guesses(word: &str) -> Vec<String> {
         }
         suggestions
     })
+}
+
+/// Adds the word to the person's dictionary, which every app's spelling reads.
+pub(super) fn learn(word: &str) {
+    NSSpellChecker::sharedSpellChecker().learnWord(&NSString::from_str(word));
 }

@@ -45,7 +45,6 @@ impl Workbench {
         });
         let heading = div()
             .min_h(px(40.))
-            .px(px(12.))
             .flex()
             .items_center()
             .gap(px(8.))
@@ -216,6 +215,8 @@ impl Workbench {
             .min_w_0()
             .h(px(28.))
             .px(px(self.button_padding(8., 28.)))
+            // The buttons of a row share what its texts leave.
+            .flex_auto()
             .flex()
             .items_center()
             .gap(px(8.))
@@ -226,6 +227,7 @@ impl Workbench {
                     .border_color(theme("contrastActiveBorder", theme("inputOption.activeBorder", colors.accent)))
                     .bg(theme("inputOption.activeBackground", colors.hover))
                     .text_color(theme("inputOption.activeForeground", colors.foreground)),
+                false if self.quiet_fields() => button.border_color(gpui::transparent_black()).bg(self.field_fill(false)),
                 false => button.border_color(theme("contrastBorder", theme("button.secondaryBorder", colors.line))),
             })
             .focus_visible(move |button| button.shadow(focus_ring(colors)))
@@ -242,14 +244,16 @@ impl Workbench {
 
     fn database_form(&self, page: &Page, workspace: &Workspace, colors: Colors, window: &mut Window, cx: &mut Context<Self>) -> Stateful<Div> {
         let (id, form, enabled) = (page.id, &workspace.form, !workspace.home_busy);
-        let columns = match (form.engines.len(), page.narrow()) {
-            (1, _) => 1,
-            (_, false) => 3,
+        let most = match page.narrow() {
+            false => 4,
             // As many of 136px as fit, 4px apart, between the paddings of the column and the card.
-            (_, true) => (((page.width.get() - 34. + 4.) / 140.) as u16).max(1),
+            true => (((page.width.get() - 34. + 4.) / 140.) as usize).max(1),
         };
-        let engines: Vec<_> = form.engines.iter().map(|&engine| self.database_engine(page, workspace, engine, colors, cx)).collect();
-        let engines = div().id("database-engines").role(Role::Group).aria_label("Engine").grid().grid_cols(columns).gap(px(4.)).children(engines);
+        // Rows of nearly the same count, so that the last one is not a single button.
+        let (count, lines) = (form.engines.len(), form.engines.len().div_ceil(most).max(1));
+        let mut engines = form.engines.iter().map(|&engine| self.database_engine(page, workspace, engine, colors, cx));
+        let lines: Vec<_> = (0..lines).map(|line| div().flex().gap(px(4.)).children(engines.by_ref().take(count / lines + usize::from(line < count % lines)))).collect();
+        let engines = div().id("database-engines").role(Role::Group).aria_label("Engine").flex().flex_col().gap(px(4.)).children(lines);
         // A wide field has a row of its own, the others share one: halves for Ozma, two thirds and one for a server.
         let mut rows: Vec<Vec<&FieldSpec>> = Vec::new();
         for spec in form.fields() {

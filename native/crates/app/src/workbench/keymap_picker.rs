@@ -12,7 +12,7 @@ use crate::commands::Outcome;
 use crate::contextkey::Expr;
 use crate::keybindings::{Chord, Item as Rule, KeymapPriority};
 use crate::main_thread_quick_open::Owner;
-use crate::quick_input::{Entry, Event, Item, Kind, QuickInput};
+use crate::quick_input::{Entry, Event, Glyph, Item, Kind, QuickInput};
 
 #[cfg(test)]
 mod tests;
@@ -145,7 +145,7 @@ impl Workbench {
         let mut input = QuickInput::new(0, Kind::QuickPick);
         input.placeholder = Some("Select Keymap".into());
         input.match_on_description = true;
-        input.set_items(KEYMAPS.iter().enumerate().map(|(handle, (_, label, description))| Entry::Item(Item { handle: handle as i64, label: (*label).into(), description: Some((*description).into()), ..Item::default() })).collect());
+        input.set_items(KEYMAPS.iter().enumerate().map(|(handle, (_, label, description))| Entry::Item(Item { handle: handle as i64, label: (*label).into(), description: Some((*description).into()), glyph: Some(Glyph::Icon("keyboard")), ..Item::default() })).collect());
         let active = KEYMAPS.iter().position(|(value, ..)| current == json!(value)).unwrap_or(0);
         input.set_active_items(&[active as i64]);
         let id = self.quick_inputs.add(input, Owner::Keymap);

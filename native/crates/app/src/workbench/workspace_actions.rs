@@ -18,7 +18,7 @@ use crate::commands::Outcome;
 use crate::dialog;
 use crate::file_dialog::FileDialog;
 use crate::main_thread_quick_open::Owner;
-use crate::quick_input::{Button, Entry, Event, Item, Kind, QuickInput, path_label};
+use crate::quick_input::{Button, Entry, Event, Glyph, Item, Kind, QuickInput, path_label};
 use crate::recently_opened::{self, Kind as RecentKind};
 
 /// `ThrottledDelayer<void>(800)` of `macOSRecentDocumentsUpdater`.
@@ -521,6 +521,7 @@ fn recent_pick(entry: &Value, handle: i64, current: Option<&Path>) -> Item {
         label: name,
         description: Some(parent),
         file_icon: (kind == Some(RecentKind::File)).then_some(path),
+        glyph: Some(Glyph::Icon(if kind == Some(RecentKind::Workspace) { "multiple-windows" } else { "folder" })),
         buttons: vec![button],
         ..Item::default()
     }

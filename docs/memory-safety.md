@@ -50,7 +50,7 @@ Every file of `native/crates` that has `unsafe` code, with what it calls and the
 | `app/src/keyboard_layout/macos.rs` | Text Input Sources, `UCKeyTranslate` | The input source is released once. Layout data lives while its source does. |
 | `app/src/keyboard_layout/windows.rs` | `GetKeyboardLayout`, `GetKeyboardLayoutNameW`, `MapVirtualKeyW`, `ToUnicode`, `VkKeyScanW` | Buffers of the length each call writes; the key state array lives for the call. |
 | `app/src/launch.rs` | `AllowSetForegroundWindow` | A process id, no pointers. |
-| `app/src/nls.rs` | `GetUserPreferredUILanguages` | The buffer has the length the first call asked for. |
+| `app/src/nls.rs` | `GetUserPreferredUILanguages`, `GetUserDefaultLocaleName` | The buffer has the length the first call asked for, or the documented maximum passed with it. |
 | `app/src/main.rs` | `std::env::set_var` and `remove_var` at startup | No other thread reads the environment yet: `remove_var` runs before any thread starts, and at `set_var` only the `launch` thread exists, and it reads none. See [Known weak points](#known-weak-points). |
 | `app/src/metered_connection.rs` | Network.framework path monitor; `INetworkCostManager` through COM | The monitor is never released. It copies the handler block. The cost manager and its event sink live on their own STA thread, which runs their message loop. |
 | `app/src/policy/macos.rs` | CFPreferences, FSEvents | CF objects are released once. The callback box is leaked for the life of the app. |
@@ -79,7 +79,7 @@ Every file of `native/crates` that has `unsafe` code, with what it calls and the
 | `app/src/workbench/dialogs.rs` | libc `uname` | The call writes only into the zeroed struct it is given; the strings are read from it without `unsafe`. |
 | `app/src/workbench/external_terminal/windows.rs` | `CreateProcessW`, process wait and exit query in the Windows test | The writable command line and terminated UTF-16 buffers live through creation. Each returned handle has one owner. The test holds its process handle through both calls. |
 | `app/src/workbench/menubar.rs` | `NSMenuItem` with a selector | The selectors are ones AppKit answers. Main thread. |
-| `app/src/workbench/proofread/macos.rs` | Synchronous `NSSpellChecker` and the Foundation `NSGrammarRange` and `NSGrammarCorrections` keys | The immutable string lives through the call, the range uses its UTF-16 length, optional outputs are null and the keys are process-lifetime constants. |
+| `app/src/workbench/proofread/macos.rs` | Synchronous `NSSpellChecker` and the Foundation `NSGrammarRange` and `NSGrammarCorrections` keys | The immutable string lives through the call, the range uses its UTF-16 length, optional outputs, the word count included, are null and the keys are process-lifetime constants. |
 | `app/src/workbench/process_explorer.rs` | libc `kill`, `sysconf` | The pid is a row of the process list. |
 | `app/src/workbench/terminal_quick_fix.rs` | libc `kill` | The pid is a field of digits from `lsof`, never 0 or negative (`capture_pid`). |
 | `app/src/xcode_signing/keychain.rs` | Security framework: `SecKeyGeneratePair` with `SecAccessCreate` and `SecTrustedApplicationCreateFromPath`, which security-framework has no wrapper for | Every argument is a CF object or a NUL-terminated literal that lives through its call. A call that returns 0 has set its out pointers to objects the function owns, and each goes into a wrapper that releases it once. |

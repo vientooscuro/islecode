@@ -21,7 +21,7 @@ use crate::input_box::InputBox;
 use crate::menus::MenuAction;
 use crate::notifications::{Notification, Severity};
 use crate::pull_requests::{self, Checks, Connection, Filters, Git, List, Load, ME, Problem, PullRequest, Review, ReviewFilter, Session, Sort, State, StateFilter, System};
-use crate::quick_input::{Entry, Item, Kind, QuickInput};
+use crate::quick_input::{Entry, Glyph, Item, Kind, QuickInput};
 
 #[cfg(test)]
 mod tests;
@@ -540,7 +540,7 @@ impl Workbench {
         values.extend(known);
         let item = |handle: usize, label: &str| Item { handle: handle as i64, label: label.to_owned(), ..Item::default() };
         let mut entries: Vec<Entry> = values.iter().enumerate().map(|(index, value)| Entry::Item(item(index, if value == ME { "Me" } else { value }))).collect();
-        entries.push(Entry::Item(Item { always_show: true, ..item(values.len(), &format!("Enter Another {what}...")) }));
+        entries.push(Entry::Item(Item { always_show: true, glyph: Some(Glyph::Icon("edit")), ..item(values.len(), &format!("Enter Another {what}...")) }));
         let mut input = QuickInput::new(0, Kind::QuickPick);
         input.placeholder = Some(format!("Select the {what} of the Pull Requests"));
         input.set_items(entries);

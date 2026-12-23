@@ -578,7 +578,7 @@ impl Workbench {
         });
         let refresh = section.tab.map(|tab| {
             let enabled = !tab.busy;
-            self.database_button("database-refresh", tab.refresh_label(), ButtonLook::Plain, enabled, colors)
+            self.database_icon_button("database-refresh", "refresh", tab.refresh_label(), enabled, colors)
                 .when(enabled, |button| button.on_click(cx.listener(move |workbench, _: &ClickEvent, window, cx| workbench.act_on_results(id, window, cx, |_, _| Vec::new(), ObjectTab::refresh))))
         });
         div()
@@ -593,6 +593,7 @@ impl Workbench {
             .border_b_1()
             .border_color(colors.line)
             .children(title)
+            .children(refresh)
             .children(production)
             .children(tabs)
             .child(stats)
@@ -602,7 +603,6 @@ impl Workbench {
             .children(query)
             .children(inspect)
             .children(copy)
-            .children(refresh)
             .children(filter)
     }
 

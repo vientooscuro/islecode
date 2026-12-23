@@ -261,7 +261,8 @@ fn the_branch_chip_hosts_the_quick_inputs_of_its_command(cx: &mut TestAppContext
     sender.send(Ok(Value::Null)).unwrap();
     cx.run_until_parked();
     show(3, json!({ "type": "inputBox" }), cx);
-    assert!(shown(cx, "popover").is_none(), "the command ended, so another extension's input is centered");
+    let (popover, viewport) = (shown(cx, "popover").unwrap(), cx.update(|window, _| window.viewport_size()));
+    assert!((popover.center().x - viewport.width / 2.).abs() <= px(1.), "the command ended, so another extension's input is centered");
 }
 
 #[gpui::test]

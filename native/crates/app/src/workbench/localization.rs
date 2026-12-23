@@ -15,7 +15,7 @@ use crate::dialog;
 use crate::main_thread_quick_open::Owner;
 use crate::nls::localize_key;
 use crate::notifications::{Notification, Progress, Severity};
-use crate::quick_input::{Button, Entry, Event, Item, Kind, QuickInput};
+use crate::quick_input::{Button, Entry, Event, Glyph, Item, Kind, QuickInput};
 
 /// An `ILanguagePackItem`: the locale, its label and the pack providing it.
 #[derive(Clone, Debug)]
@@ -296,7 +296,7 @@ fn language_entries(items: &[LanguageItem], first_handle: usize, separator: &str
             Some(_) => vec![Button { handle: 0, codicon: Some("info".into()), tooltip: Some(more_info.to_string()), ..Button::default() }],
             None => Vec::new(),
         };
-        entries.push(Entry::Item(Item { handle: (first_handle + index) as i64, label: item.label.clone(), description, buttons, ..Item::default() }));
+        entries.push(Entry::Item(Item { handle: (first_handle + index) as i64, label: item.label.clone(), description, buttons, glyph: Some(Glyph::Icon("globe")), ..Item::default() }));
     }
     entries
 }

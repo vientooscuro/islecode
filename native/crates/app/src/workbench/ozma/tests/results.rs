@@ -98,7 +98,7 @@ fn saved_nested_action_uses_its_home_and_translations_then_back_restores_the_par
         assert_eq!(view.route.defaults, json!({"title":"Draft"}));
         assert!(!view.dirty());
     });
-    click(cx, "ozma-back");
+    leave(cx);
     let read = sent(&mut back);
     assert_eq!(read["type"], "load");
     assert!(read["target"].is_null());
@@ -125,7 +125,7 @@ fn named_query_results_reset_page_and_restore_the_previous_search_on_back(cx: &m
     assert_eq!(next["offset"], 0);
     assert!(next["search"].is_null());
     let mut back = load(&wb, cx, project(7, "Result", Value::Null));
-    click(cx, "ozma-back");
+    leave(cx);
     let read = sent(&mut back);
     assert_eq!(read["search"], "Parent");
     assert_eq!(read["args"], json!({"state":"open"}));
@@ -432,7 +432,7 @@ fn a_failed_redirect_chain_does_not_spend_the_next_cached_visits_budget(cx: &mut
         }
         let Outcome::Pending(back) = reply(&wb, cx, json!({"session":"related","error":"offline"})) else { panic!() };
         pending = back;
-        click(cx, "ozma-back");
+        leave(cx);
         assert!(pending.try_recv().unwrap().is_none());
     }
 }
@@ -475,7 +475,7 @@ fn applying_filters_or_a_form_mode_follows_the_link_without_an_intermediate_hist
             assert!(view.filters.is_none());
         });
         if !mode {
-            click(cx, "ozma-back");
+            leave(cx);
             let previous = sent(&mut back);
             assert!(previous["target"].is_null());
             assert_eq!(previous["args"], json!({}));
