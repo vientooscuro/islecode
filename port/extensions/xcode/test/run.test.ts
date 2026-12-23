@@ -375,6 +375,25 @@ test('Run rejects physical and missing destinations and an active debugger befor
 	expect(state.executed).toEqual([]);
 });
 
+test('a device Run leaves the arguments and environment of the scheme to SweetPad and refuses only what it does not apply', async () => {
+	state.config['sweetpad.build.destination'] = { type: 'iOSDevice', id: 'A' };
+	const launch = '<EnvironmentVariable key="TEST" value="1" isEnabled="YES"/><CommandLineArgument argument="-Scheme" isEnabled="YES"/></LaunchAction>';
+	scheme('<LaunchAction>' + launch);
+	await run(env);
+	expect(state.messages).toEqual([]);
+	expect(state.executed).toEqual(['sweetpad.build.launch']);
+	scheme('<LaunchAction enableZombieObjects="YES">' + launch);
+	await run(env);
+	scheme('<LaunchAction>' + launch);
+	diagnose({ environment: { OWN: '1' } });
+	await run(env);
+	diagnose({ environment: {}, launchArguments: ['-Own'] });
+	await run(env);
+	expect(state.messages).toHaveLength(3);
+	for (const message of state.messages) expect(message).toMatch(/iOS simulator/);
+	expect(state.executed).toHaveLength(1);
+});
+
 test('Run checks the built platform before booting or installing and releases the simulator on failure', async () => {
 	diagnose({ mallocGuardEdges: true });
 	product = product.replaceAll('iphonesimulator', 'iphoneos');
