@@ -36,7 +36,7 @@ Your messages are at the right with their files and pictures above the text; the
 
 | Tool | What is sent, and to whom |
 |---|---|
-| Agents | Your messages and attachments, and the project files you let the agent read, to the provider of the chat through its own CLI. In a Local chat, to the address of the server you added. Another agent gets what you send it: an answer to review, or the chat |
+| Agents | Your messages and attachments, and the project files you let the agent read, to the provider of the chat through its own CLI. After your yes also build errors, pictures of the simulator and the variables of a paused program. In a Local chat, to the address of the server you added. Another agent gets what you send it: an answer to review, or the chat |
 | Generate Commit Message | Nothing until you press the button. Then the diff of that commit, the subjects of the last ten commits, what you typed and the part about commits of `AGENTS.md`, `CLAUDE.md` or `CONTRIBUTING.md`, to the agent of `rscode.agents.quickAgent`. See [below](#commit-messages) |
 | Write Summary with Agent in Pull Request Brief | Nothing until you press it and agree. Then the commits and the diff of the branch and the text of the brief, to the same agent |
 | Questions to databases | Also the engine, table and column names, types, keys, queries and row counts. Rows, plans and Ozma code only when you share them. See [below](#what-the-provider-sees) |
@@ -71,6 +71,18 @@ Open Agents with Cmd+8 on macOS or Alt+8 on Linux and Windows, choose Codex or C
 Example: start a worktree task with the branch button, ask for a change, and open Edited in the finished turn to read the patch.
 
 Limits: how much of its thinking a model shows is up to its provider. Codex often sends only the size. Thoughts and steps are not saved: after a restart a saved chat has its messages and answers.
+
+### Builds, the simulator and the debugger
+
+The problem: an agent says that it is done, and the build says otherwise. Or a program stops, and you copy its variables into a chat by hand.
+
+- **Build and test.** In a worktree task the agent can build and run tests in the worktree, read the errors, fix them and build again, up to 8 times in one request. It shows the exact command and asks before the first run. A yes holds for the same command until the turn ends. A turn you started with **Run Autonomously...** does not ask. In an Xcode project it uses the scheme and the destination of the toolbar, a build folder of its own and no signing, so your own build does not wait and your account is not used. In other projects it runs the default build task of tasks.json or what Build of the title bar would run. To choose the command yourself, open Manage Chat and press **Build Command for This Task...** or **Test Command for This Task...**.
+- **The simulator.** In a trusted Xcode project whose simulator runs, the agent can take a picture of its screen. It asks before the first one of a turn. **Agents: Add Simulator Screenshot to Agent Chat** puts a picture on your message, for example beside a picture of the design to compare it with.
+- **The debugger.** While a program is paused, the agent can read its call stack, the exception and variables. It asks before the first look of a turn. It never evaluates an expression and opens no value that would run code of your program. **Explain This Stop**, in the menu of a row of the Call Stack and in the Command Palette, fills a message with the stop, the code around it and the variables. You send it.
+
+Example: ask a worktree task to rename a type and to build until nothing fails. Read the command, press Allow Once, and look at the steps of the turn.
+
+Limits: a build or a test run ends after 20 minutes. Its time does not count for the agent's 10 minutes. The build runs code of the worktree with your permissions: a worktree keeps your files apart, it does not lock the build in. Tests of an Xcode project need a simulator or My Mac that nothing else uses. A project file that a tool makes and Git ignores is not in the worktree, so the task needs a command of its own. The picture shows the app as you last ran it, not the changes of the worktree, and Local models take none. Known forms of passwords and keys are taken out of what is sent, and values whose names look secret are hidden, but look before you allow it: a value can be private without looking so. macOS and Linux only, and the simulator only on macOS.
 
 ### Cursor
 

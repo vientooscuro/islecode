@@ -20,6 +20,7 @@
 		"onCommand:rscode.xcode.newProject",
 		"onCommand:rscode.xcode.monitorApp",
 		"onCommand:rscode.xcode.cleanBuildFolder",
+		"onCommand:_isle.xcode.buildFor",
 		"onDebugResolve:lldb-dap",
 		"onDebugResolve:sweetpad-lldb",
 		"onDebugResolve:rscode-xcode",

@@ -31,7 +31,7 @@ test('an empty window can create projects, choose Xcode and monitor apps', async
 	const { activate } = require('../extension');
 	await activate(context());
 	expect(contextKeys.get('rscode.xcode.active')).toBe(false);
-	expect([...registered.keys()].sort()).toEqual(['rscode.xcode.cleanBuildFolder', 'rscode.xcode.monitorApp', 'rscode.xcode.newProject', 'rscode.xcode.selectVersion', 'rscode.xcode.stopMonitoring']);
+	expect([...registered.keys()].sort()).toEqual(['_isle.xcode.buildFor', 'rscode.xcode.cleanBuildFolder', 'rscode.xcode.monitorApp', 'rscode.xcode.newProject', 'rscode.xcode.selectVersion', 'rscode.xcode.stopMonitoring']);
 });
 
 test('an early status subscription follows the first project and registers commands only once', async () => {
@@ -92,8 +92,8 @@ test('active with a project: key true, commands and a dynamic debug provider', a
 	const manifest = require('../package.json');
 	const declared = manifest.contributes.commands.map((c: any) => c.command).sort();
 	// The workbench's own command calls it, so no menu names it.
-	// The workbench's Stop calls cancel: not declared, so no palette shows it.
-	expect([...registered.keys()].sort()).toEqual([...declared, 'rscode.xcode.cancel', 'rscode.xcode.cleanBuildFolder'].sort());
+	// The workbench's Stop calls cancel and its chats build: not declared, so no palette shows them.
+	expect([...registered.keys()].sort()).toEqual([...declared, 'rscode.xcode.cancel', 'rscode.xcode.cleanBuildFolder', '_isle.xcode.buildFor'].sort());
 	expect(debugProviders).toEqual([{ type: 'rscode-xcode', provider: expect.anything(), kind: 2 }]);
 });
 

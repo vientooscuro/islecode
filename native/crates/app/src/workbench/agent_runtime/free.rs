@@ -86,7 +86,7 @@ fn execute(action: &Action, launch: &Launch<'_>, cancel: &AtomicBool, emit: &mut
     let tools = &launch.request.tools;
     #[cfg(unix)]
     if !tools.folders.is_empty() && reads::handles(&action.action) {
-        return reads::execute(action, tools, launch.started, cancel, emit);
+        return reads::execute(action, tools, launch.started.get(), cancel, emit);
     }
     if let Some(tool) = HostTool::of(&action.action).filter(|tool| tools.host.contains(tool)) {
         return host::execute(tool, action, launch, cancel, emit);

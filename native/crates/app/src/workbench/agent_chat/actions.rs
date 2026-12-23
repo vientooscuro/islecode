@@ -15,6 +15,8 @@ pub(crate) const COMMANDS: &[(&str, &str)] = &[
     ("islecode.agents.board", "Open Board..."),
     ("islecode.agents.selection", "Add Selection to Chat"),
     ("islecode.agents.terminal", "Add Terminal Selection to Chat"),
+    ("islecode.agents.screenshot", "Add Simulator Screenshot to Agent Chat"),
+    ("islecode.agents.explainStop", "Explain This Stop"),
     ("islecode.agents.model", "Select Model..."),
     ("islecode.agents.effort", "Select Reasoning Effort..."),
     ("islecode.agents.status", "Show Provider Status"),
@@ -60,6 +62,8 @@ pub(super) enum Manage {
     Remove,
     Build,
     Test,
+    /// What the agent's build or test action runs.
+    Command(bool),
     Result,
 }
 
@@ -105,8 +109,8 @@ impl Manage {
             Self::TaskInfo => "info",
             Self::ForgetTask => "link",
             Self::Remove => "trash",
-            Self::Build => "tools",
-            Self::Test => "beaker",
+            Self::Build | Self::Command(false) => "tools",
+            Self::Test | Self::Command(true) => "beaker",
             Self::Result => "output",
         }
     }
@@ -115,7 +119,7 @@ impl Manage {
         match self {
             Self::Team(..) | Self::Rounds => "Send",
             Self::Rename | Self::Clear | Self::Forget | Self::History | Self::Transfer | Self::Continue | Self::RestorePrompt | Self::AskReads => "Chat",
-            Self::TaskInfo | Self::ForgetTask | Self::Remove | Self::Build | Self::Test | Self::Result => "Worktree",
+            Self::TaskInfo | Self::ForgetTask | Self::Remove | Self::Build | Self::Test | Self::Command(_) | Self::Result => "Worktree",
             Self::Sync | Self::Shared(_) | Self::Reset | Self::CopyId | Self::CopyResume | Self::Status | Self::SwitchCli => "Provider",
             Self::Extension(_) | Self::Find(_) | Self::File(..) => "Extension",
         }
@@ -156,10 +160,17 @@ impl Workbench {
         self.register_agent_project();
         // The panel registry provides the focus command.
         for &(id, _) in &COMMANDS[1..] {
-            self.commands.register(id, move |wb, _, window, cx| {
+            self.commands.register(id, move |wb, args, window, cx| {
                 if id == "islecode.agents.stop" {
                     wb.stop_active_agent(cx);
                     return Outcome::done();
+                }
+                // They open the panel once there is something to show.
+                if id == "islecode.agents.explainStop" {
+                    return wb.explain_stop(&args, window, cx);
+                }
+                if id == "islecode.agents.screenshot" {
+                    return wb.attach_simulator_screenshot(window, cx);
                 }
                 // It leads to an editor tab, not to the panel.
                 if id == "islecode.agents.board" {
@@ -577,6 +588,10 @@ impl Workbench {
                 add("Worktree Details", "Show path and base commit", Manage::TaskInfo);
                 add("Run Build...", "Inside this worktree", Manage::Build);
                 add("Run Tests...", "Inside this worktree", Manage::Test);
+                if cfg!(unix) {
+                    add("Build Command for This Task...", "What the agent's build action runs", Manage::Command(false));
+                    add("Test Command for This Task...", "What the agent's test action runs", Manage::Command(true));
+                }
                 if session.report.is_some() {
                     add("Last Check Output", "", Manage::Result);
                 }
@@ -935,6 +950,7 @@ impl Workbench {
             Manage::ForgetTask => self.forget_agent_task(window, cx),
             Manage::Build => self.choose_agent_check(false, window, cx),
             Manage::Test => self.choose_agent_check(true, window, cx),
+            Manage::Command(test) => self.choose_agent_command(test, window, cx),
             Manage::Result => self.show_agent_report(),
         }
     }

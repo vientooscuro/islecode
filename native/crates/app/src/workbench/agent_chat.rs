@@ -574,6 +574,7 @@ pub(super) struct AgentChat {
     imports: import::Imports,
     detail_page: Option<(String, u64)>,
     models: [Option<(Cli, Vec<agent_runtime::Model>)>; 4],
+    host: host::Known,
     codes: answer::Codes,
     folds: std::collections::HashMap<(u64, feed::Fold), bool>,
     /// The copy button that shows its check.
@@ -622,6 +623,7 @@ impl AgentChat {
             imports: Default::default(),
             detail_page: None,
             models: Default::default(),
+            host: Default::default(),
             codes: Default::default(),
             folds: Default::default(),
             copied: None,
@@ -1296,6 +1298,7 @@ impl Workbench {
                 session.finish(result);
                 session.unread = !visible;
                 self.watch_shared_chat(cx);
+                self.refresh_agent_host(cx);
                 self.store_agent_turns(key);
                 self.store_agent_sessions();
                 self.advance_agent_rounds(key, cx);
@@ -1369,8 +1372,8 @@ impl Workbench {
                         read_only,
                         reply,
                     } => {
-                        // Without a worktree only a look at the project is offered.
-                        if !permitted || !(session.root.is_some() || (job.reads && read_only)) {
+                        // Without a worktree only a look at the project is offered, and what the window does itself.
+                        if !permitted || !(session.root.is_some() || (job.reads && read_only) || host::asks(&step)) {
                             let _ = reply.send(false);
                             return;
                         }
@@ -1414,7 +1417,7 @@ impl Workbench {
         let valid = self
             .agent_chat
             .find(key)
-            .is_some_and(|s| self.agent_can_run(s) && (s.root.is_some() || s.job.as_ref().is_some_and(|job| job.reads)) && !s.stopped());
+            .is_some_and(|s| self.agent_can_run(s) && (s.root.is_some() || s.job.as_ref().is_some_and(|job| job.reads || job.permission.as_ref().is_some_and(|p| p.step.as_ref().is_some_and(host::asks)))) && !s.stopped());
         let Some(session) = self.agent_chat.find_mut(key) else {
             return;
         };

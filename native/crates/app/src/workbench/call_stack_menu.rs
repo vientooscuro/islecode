@@ -188,8 +188,8 @@ mod tests {
             workbench.debug.focus = super::super::debug_service::DebugFocus { session: Some("s".into()), thread: Some(1), frame: Some(10) };
         });
         assert_eq!(titles(CallStackItem::Session("s".into()), cx), ["Restart", "Disconnect", "Disconnect and Suspend", "Stop"]);
-        assert_eq!(titles(CallStackItem::Thread("s".into(), 2), cx), ["Continue", "Step Over", "Step Into", "Step Out", "-", "Terminate Thread (disabled)"]);
-        assert_eq!(titles(CallStackItem::Frame("s".into(), 2, 0), cx), ["Restart Frame", "-", "Copy Call Stack", "-", "Open Disassembly View"]);
+        assert_eq!(titles(CallStackItem::Thread("s".into(), 2), cx), ["Continue", "Step Over", "Step Into", "Step Out", "-", "Explain This Stop", "-", "Terminate Thread (disabled)"]);
+        assert_eq!(titles(CallStackItem::Frame("s".into(), 2, 0), cx), ["Restart Frame", "-", "Copy Call Stack", "Explain This Stop", "-", "Open Disassembly View"]);
 
         let run = |command: &str, item: CallStackItem, cx: &mut gpui::VisualTestContext| {
             workbench.update_in(cx, |workbench, window, cx| {

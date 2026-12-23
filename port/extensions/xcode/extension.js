@@ -118,6 +118,9 @@ exports.activate = async context => {
 	context.subscriptions.push(vscode.commands.registerCommand('rscode.xcode.selectVersion', () => require('./lib/xcode-version').selectVersion(vscode)));
 	// The workbench finds projects by itself, also one this extension leaves out.
 	context.subscriptions.push(vscode.commands.registerCommand('rscode.xcode.cleanBuildFolder', paths => require('./commands').cleanBuildFolder(env, paths)));
+	// Builds and tests for the worktree of an agent's task. The workbench alone calls it.
+	let agents;
+	context.subscriptions.push(vscode.commands.registerCommand('_isle.xcode.buildFor', request => (agents ??= require('./agent-build').createHandler(env))(request)));
 	// A crash report opens in its editor in any folder, with or without an Xcode project.
 	context.subscriptions.push(...require('./crash-editor').register(context));
 	// SweetPad and the debugger can activate us before the first project exists.

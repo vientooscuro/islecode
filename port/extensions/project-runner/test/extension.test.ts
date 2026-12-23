@@ -15,7 +15,7 @@ mock.module('vscode', () => ({
 
 test('activation only registers, on request', () => {
 	require('../extension').activate(host.context);
-	expect(registered).toEqual(['rscode.projects.build', 'rscode.projects.stop', 'rscode-project', 'rscode-project']);
-	expect(manifest.activationEvents).toEqual(['onCommand:rscode.projects.build', 'onCommand:rscode.projects.stop', 'onDebugResolve:rscode-project']);
+	expect(registered).toEqual(['rscode.projects.build', 'rscode.projects.stop', '_isle.projects.buildCommand', 'rscode-project', 'rscode-project']);
+	expect(manifest.activationEvents).toEqual(['onCommand:rscode.projects.build', 'onCommand:rscode.projects.stop', 'onCommand:_isle.projects.buildCommand', 'onDebugResolve:rscode-project']);
 	expect(manifest.contributes.menus.commandPalette.map(item => item.when)).toEqual(['false', 'false']);
 });

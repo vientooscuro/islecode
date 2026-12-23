@@ -164,6 +164,7 @@ impl Workbench {
 
     /// Asks for the first screen of an empty chat. Its rows never ask on their own.
     pub(super) fn refresh_agent_sources(&mut self, cx: &mut Context<Self>) {
+        self.refresh_agent_host(cx);
         if !self.workspace_trust.is_trusted() || !self.databases_available() || !self.agent_chat.active().turns.is_empty() {
             return;
         }
