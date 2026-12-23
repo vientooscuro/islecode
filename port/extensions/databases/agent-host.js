@@ -10,6 +10,8 @@ const { own, tooLong, dialectOf } = require('./shared');
 const timeout = 45000;
 // How many objects one request reads or changes.
 const maxObjects = 50;
+// How much code a search hands over, to be masked and searched by the workbench.
+const maxFound = 200, maxFoundText = 8 << 20;
 const codeKinds = ['View', 'Action', 'Trigger', 'Module'];
 const titleOf = ({ schema, name }) => (schema ? schema + '.' : '') + name;
 
@@ -115,7 +117,15 @@ function create({ current, canDispatch }) {
 			if (type === 'find') {
 				const { text, regex, kinds } = request;
 				if (typeof text !== 'string' || !text.trim() || text.length > 200) return { error: 'Search for 1 to 200 characters.' };
-				return dispatch(worker, { type, text, regex: regex === true, kinds: codeKinds.filter(kind => !kinds?.length || kinds.includes(kind)) });
+				const found = await dispatch(worker, { type, text, regex: regex === true, kinds: codeKinds.filter(kind => !kinds?.length || kinds.includes(kind)) });
+				if (found.error) return found;
+				const same = (a, b) => a.kind === b.kind && a.schema === b.schema && a.name === b.name;
+				const listed = found.objects.flatMap(object => session.items.find(item => same(item, object)) ?? []), some = listed.slice(0, maxFound);
+				const code = some.length ? await dispatch(worker, { type: 'code', items: some }) : { items: [] };
+				if (code.error) return code;
+				let left = maxFoundText;
+				const whole = some.flatMap(({ schema, name, kind }, i) => typeof code.items[i] === 'string' && (left -= code.items[i].length) >= 0 ? [{ schema, name, kind, text: code.items[i] }] : []);
+				return { items: whole, truncated: found.truncated || whole.length < listed.length, skipped: found.skipped };
 			}
 			const wanted = type === 'code' ? request.items : request.edits;
 			if (!Array.isArray(wanted) || !wanted.length || wanted.length > maxObjects) return { error: 'Name 1 to ' + maxObjects + ' objects.' };

@@ -746,8 +746,17 @@ test('an agent reads the code of several objects in one request beside the panel
 	assert.match(reply.items[3].error, /not on the server any more/);
 	assert.match(reply.items[4].error, /Unknown object crm\.gone/);
 
-	const [, found] = await answer({ type: 'find', text: 'total', kinds: ['Action', 'Entity'] }, { matches: [] });
-	assert.deepEqual(found, { type: 'find', text: 'total', regex: false, kinds: ['Action'] });
+	const [, search] = await answer({ type: 'find', text: 'total', kinds: ['Action', 'Entity'] }, { error: 'x' });
+	assert.deepEqual(search, { type: 'find', text: 'total', regex: false, kinds: ['Action'] });
+	// The whole code of what was found goes to the workbench, which masks it before it cuts lines out of it.
+	const finding = it.agent({ source, type: 'find', text: 'total' });
+	await settle();
+	worker.emit('message', { agentId: worker.sent.at(-1).agentId, objects: [{ kind: 'Module', schema: 'crm', name: 'lib/money.mjs' }, { kind: 'View', schema: 'crm', name: 'new' }, { kind: 'View', schema: 'crm', name: 'sync' }], truncated: false, skipped: ['Trigger'] });
+	await settle();
+	const asked = plain(worker.sent.at(-1));
+	assert.deepEqual([asked.request.type, asked.request.items.map(({ id }) => id)], ['code', [7, 6]]);
+	worker.emit('message', { agentId: asked.agentId, items: ['export const total = 1', undefined] });
+	assert.deepEqual(await finding, { items: [{ schema: 'crm', name: 'lib/money.mjs', kind: 'Module', text: 'export const total = 1' }], truncated: true, skipped: ['Trigger'] });
 	const [, reviewed] = await answer({ type: 'review', edits: [{ item: items[2], text: 'let' }] }, { items: [{}] });
 	assert.deepEqual([reviewed.edits[0].item.id, reviewed.edits[0].text], [5, 'let']);
 	const [, view] = await answer({ type: 'explain', item: { schema: 'crm', name: 'people' }, tables: true }, { plan: {} });

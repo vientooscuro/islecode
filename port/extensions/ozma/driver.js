@@ -18,7 +18,6 @@ const metadata = new Map([
 // What OzmaDB's Introspection.fs::searchKinds calls the objects that have code.
 const searchKinds = new Map([['View', 'user_views'], ['Action', 'actions'], ['Trigger', 'triggers'], ['Module', 'modules']]);
 const foundKinds = { user_view: 'View', action: 'Action', trigger: 'Trigger', module: 'Module' };
-const maxExcerpt = 240;
 
 function endpoint(input) {
 	let url;
@@ -500,19 +499,6 @@ class AccessDenied extends Error {}
 // reach `checked`, which would drop the revisions of all open documents.
 const forbidden = error => error instanceof AccessDenied && error.status === 403;
 
-// The lines of a source that hold `text`, whatever its case, as the server's own search gives them.
-function linesWith(source, text) {
-	const matches = [], wanted = text.toLowerCase(), searched = source.toLowerCase();
-	let line = 1, start = 0;
-	for (let at = searched.indexOf(wanted); at >= 0; at = searched.indexOf(wanted, at + wanted.length)) {
-		for (let end; (end = source.indexOf('\n', start)) >= 0 && end < at; line++) start = end + 1;
-		const end = source.indexOf('\n', start), whole = source.slice(start, end < 0 ? undefined : end).trimEnd();
-		const from = Math.max(0, Math.min(at - start - maxExcerpt / 4, whole.length - maxExcerpt));
-		matches.push({ line, excerpt: whole.slice(from, from + maxExcerpt) });
-	}
-	return matches;
-}
-
 // The tables a PostgreSQL plan reads.
 function relations(plan, found = new Set()) {
 	if (!plan || typeof plan !== 'object') return found;
@@ -858,36 +844,38 @@ async function connect({ host, user, database, username }, password = '') {
 			.map(row => ({ schema: row[schema], name: row[table], bytes: Number(row[bytes]), indexBytes: Number(row[indexBytes]) })) };
 	}
 
-	// Lines of code by a text, or by a regular expression where the login is root.
-	async function find({ text, regex = false, kinds = [...searchKinds.keys()] }, limit = 200) {
+	// The objects whose code holds a text, or matches a regular expression where the login is root. Only their names: the
+	// server cuts its excerpts from the raw code, and a cropped secret no longer looks like one.
+	async function find({ text, regex = false, kinds = [...searchKinds.keys()] }, limit = 2000) {
+		const named = objects => [...new Map(objects.map(object => [JSON.stringify(object), object])).values()];
 		try {
 			const query = new URLSearchParams({ q: text, regex, kinds: kinds.map(kind => searchKinds.get(kind)).join(), limit });
 			const { errors = [], matches = [], truncated } = await request('/introspection/search?' + query, undefined, 'GET');
 			if (errors.length && !matches.length) throw own(Error(errors[0].message));
 			// The catalog lists a trigger under the full name of its table.
-			return { truncated: truncated === true || errors.length > 0, matches: matches.map(({ kind, schema, name, entity, line, excerpt }) =>
-				({ kind: foundKinds[kind], schema, name: kind === 'trigger' ? [schema, entity, name].join('.') : name, line, excerpt })) };
+			return { truncated: truncated === true || errors.length > 0, objects: named(matches.map(({ kind, schema, name, entity }) =>
+				({ kind: foundKinds[kind], schema, name: kind === 'trigger' ? [schema, entity, name].join('.') : name }))) };
 		} catch (error) {
 			// An older server has no such route.
 			if (!forbidden(error) && error.status !== 404) throw error;
 		}
 		if (regex) throw own(Error('This Ozma login can search for plain text only. Repeat it without the regular expression.'));
-		const matches = [], skipped = [];
+		const objects = [], skipped = [];
+		let truncated = false;
 		for (const kind of kinds) {
 			const [table, identity, field] = metadata.get(kind);
 			try {
-				const { rows } = await entries({ args: { text: '%' + text.replaceAll(/[\\%_]/g, '\\$&') + '%' }, limit,
-					query: `{ $text string }: select schema_id=>name as schema_name, "${identity}", "${field}" from public.${table} where "${field}" ilike $text order by id` });
-				for (const [schema, name, source] of rows) {
-					for (const match of linesWith(String(source), text)) matches.push({ kind, schema, name, ...match });
-				}
+				const { rows } = await entries({ args: { text: '%' + text.replaceAll(/[\\%_]/g, '\\$&') + '%' }, limit: 500,
+					query: `{ $text string }: select schema_id=>name as schema_name, "${identity}" from public.${table} where "${field}" ilike $text order by id` });
+				for (const [schema, name] of rows) objects.push({ kind, schema, name });
+				truncated ||= rows.length === 500;
 			} catch (error) {
 				if (!/^Ozma HTTP (400|403|404)\./.test(error.message)) throw error;
 				skipped.push(kind);
 			}
 		}
 		if (skipped.length === kinds.length) throw own(Error('This Ozma login may not read the code.'));
-		return { truncated: matches.length > limit, matches: matches.slice(0, limit), skipped };
+		return { truncated, objects, skipped };
 	}
 
 	// A FunQL SELECT for an agent: column names rather than captions, and the value types.

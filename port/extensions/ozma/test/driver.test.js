@@ -1393,16 +1393,16 @@ test('the code of several objects comes in one query for each kind, without thos
 	});
 });
 
-test('a search goes to the server, and its triggers get the names of the catalog', async () => {
-	const found = [{ kind: 'user_view', schema: 'crm', name: 'orders', entity: null, line: 3, column: 5, excerpt: 'status' },
+test('a search names the objects and passes on nothing of their code', async () => {
+	const token = 'token = "0123456789';
+	const found = [{ kind: 'user_view', schema: 'crm', name: 'orders', entity: null, line: 3, column: 5, excerpt: token }, { kind: 'user_view', schema: 'crm', name: 'orders', entity: null, line: 9, column: 5, excerpt: token },
 		{ kind: 'trigger', schema: 'crm', name: 'on_save', entity: 'sales.orders', line: 1, column: 1, excerpt: 'status()' }];
 	let reply = { ok: true, errors: [], truncated: false, matches: found };
 	await served([], { handler: route => route === '/introspection/search' && Response.json(reply) }, async (db, calls, revoked) => {
-		assert.deepEqual(await db.find({ text: 'a&b +c', regex: true, kinds: ['View', 'Trigger'] }), { truncated: false, matches: [
-			{ kind: 'View', schema: 'crm', name: 'orders', line: 3, excerpt: 'status' },
-			{ kind: 'Trigger', schema: 'crm', name: 'crm.sales.orders.on_save', line: 1, excerpt: 'status()' }] });
+		assert.deepEqual(await db.find({ text: 'a&b +c', regex: true, kinds: ['View', 'Trigger'] }), { truncated: false,
+			objects: [{ kind: 'View', schema: 'crm', name: 'orders' }, { kind: 'Trigger', schema: 'crm', name: 'crm.sales.orders.on_save' }] });
 		assert.deepEqual([calls.length, calls[0][0]], [1, 'GET']);
-		assert.deepEqual(Object.fromEntries(new URL(calls[0][3]).searchParams), { q: 'a&b +c', regex: 'true', kinds: 'user_views,triggers', limit: '200' });
+		assert.deepEqual(Object.fromEntries(new URL(calls[0][3]).searchParams), { q: 'a&b +c', regex: 'true', kinds: 'user_views,triggers', limit: '2000' });
 		reply = { ok: false, errors: [{ kind: 'regex_invalid', message: 'Invalid pattern' }], truncated: false, matches: [] };
 		await assert.rejects(db.find({ text: '(' , regex: true }), error => error.safe && /Invalid pattern/.test(error.message));
 		assert.deepEqual(revoked, []);
@@ -1410,15 +1410,11 @@ test('a search goes to the server, and its triggers get the names of the catalog
 });
 
 test('a login that is not root searches the code tables, and the refusal leaves the connection alone', async () => {
-	const long = 'x'.repeat(500);
-	const stored = [{ ...code(1, 'a'), text: `select\r\n  Total_Sum,\r\n  ${long} total_sum ${long}\r\nfrom t` }, { ...code(2, 'b'), text: 'select totalXsum' }, { ...code(3, 'm', 'Module'), text: 'total_sum' }];
+	const stored = [{ ...code(1, 'a'), text: 'select Total_Sum' }, { ...code(2, 'b'), text: 'select totalXsum' }, { ...code(3, 'm', 'Module'), text: 'total_sum' }];
 	await served(stored, { forbid: ['/introspection/search', 'modules'] }, async (db, calls, revoked) => {
-		const { matches, skipped, truncated } = await db.find({ text: 'total_sum' });
-		assert.deepEqual(matches.map(({ kind, name, line }) => [kind, name, line]), [['View', 'a', 2], ['View', 'a', 3]], 'an underscore is no wildcard');
-		assert.equal(matches[0].excerpt, '  Total_Sum,');
-		assert.ok(matches[1].excerpt.length === 240 && matches[1].excerpt.includes(' total_sum '));
-		assert.deepEqual([skipped, truncated], [['Module'], false]);
+		assert.deepEqual(await db.find({ text: 'total_sum' }), { objects: [{ kind: 'View', schema: 'crm', name: 'a' }], truncated: false, skipped: ['Module'] }, 'an underscore is no wildcard');
 		assert.equal(calls[1][2].args.text, '%total\\_sum%');
+		assert.ok(!/select[^]*"query"[^]*from/.test(calls[1][2].query), 'the code itself is not asked for here');
 		await assert.rejects(db.find({ text: 'a.*b', regex: true }), /plain text only/);
 		await assert.rejects(db.find({ text: 'total', kinds: ['Module'] }), /may not read the code/);
 		assert.deepEqual(revoked, [], 'open documents keep their revisions');
