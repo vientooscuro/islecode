@@ -135,7 +135,7 @@ impl Workbench {
             );
         }
         let model = self.agent_model_label(session);
-        let effort = session.effort.as_deref().map(super::models::effort_name);
+        let effort = self.agent_effort_label(session);
         let enabled = session.available();
         let picking = self.quick_inputs.current().and_then(|input| input.popover).is_some_and(|popover| popover.anchor == Some((BAR, "agents-model")));
         // In a side bar the agents and the buttons take the first row, the model and the chat the second.

@@ -17,6 +17,25 @@ pub(in crate::workbench) struct Model {
     pub generation: Generation,
     /// The levels of reasoning it takes, from the least.
     pub efforts: Vec<String>,
+    /// Cursor has a model ID for each level: those of `efforts`, in the same order. Empty elsewhere.
+    pub variants: Vec<String>,
+}
+
+impl Model {
+    pub fn holds(&self, id: &str) -> bool {
+        self.id == id || self.variants.iter().any(|variant| variant == id)
+    }
+
+    /// The level that an ID of this model stands for.
+    pub fn level(&self, id: &str) -> Option<&str> {
+        let index = self.variants.iter().position(|variant| variant == id)?;
+        self.efforts.get(index).map(String::as_str)
+    }
+
+    pub fn variant(&self, level: &str) -> Option<&str> {
+        let index = self.efforts.iter().position(|effort| effort == level)?;
+        self.variants.get(index).map(String::as_str)
+    }
 }
 
 const CLAUDE_EFFORTS: [&str; 5] = ["low", "medium", "high", "xhigh", "max"];
@@ -65,6 +84,7 @@ fn claude() -> Vec<Model> {
         description: description.into(),
         generation: Generation::Latest,
         efforts: CLAUDE_EFFORTS.map(str::to_owned).into(),
+        variants: Vec::new(),
     })
     .into()
 }
@@ -95,6 +115,7 @@ fn codex(catalog: &Value) -> Vec<Model> {
                 description,
                 generation,
                 efforts,
+                variants: Vec::new(),
             },
         ));
     }

@@ -1,4 +1,4 @@
-use super::super::islands::tests::{Folder, click, run, shown, window};
+use super::super::islands::tests::{Folder, click, run, set, shown, window};
 use super::agent_runtime::{Finished, Generation, Model, Step, StepKind, StepOutcome, Usage};
 use super::feed::Fold;
 use super::*;
@@ -112,6 +112,7 @@ fn the_model_menu_hangs_from_its_button_and_sets_the_effort(cx: &mut TestAppCont
         description: "What it is for".into(),
         generation: Generation::Latest,
         efforts: efforts.iter().map(|effort| (*effort).to_owned()).collect(),
+        variants: Vec::new(),
     };
     wb.update(cx, |wb, cx| {
         let models = vec![model("wide", &["low", "high", "max"]), model("narrow", &["low"])];
@@ -138,6 +139,75 @@ fn the_model_menu_hangs_from_its_button_and_sets_the_effort(cx: &mut TestAppCont
         assert_eq!((session.model.as_deref(), session.effort.as_deref()), (Some("narrow"), None), "a level the model does not take is dropped");
         assert!(wb.quick_inputs.current().is_none());
     });
+}
+
+#[gpui::test]
+fn a_cursor_model_and_its_effort_choose_an_id_of_the_list(cx: &mut TestAppContext) {
+    let folder = Folder::new("agent-cursor-models");
+    let (wb, cx) = window(&folder, "islands", cx);
+    run(&wb, "islecode.agents.focus", cx);
+    set(&wb, CURSOR, serde_json::json!(true), cx);
+    click("agents-cursor", cx);
+    let model = |id: &str, name: &str, levels: &[(&str, &str)]| Model {
+        id: id.into(),
+        name: name.into(),
+        description: String::new(),
+        generation: Generation::Latest,
+        efforts: levels.iter().map(|(level, _)| (*level).to_owned()).collect(),
+        variants: levels.iter().map(|(_, id)| (*id).to_owned()).collect(),
+    };
+    wb.update(cx, |wb, cx| {
+        let models = vec![
+            model("auto", "Auto", &[]),
+            model("codex", "Codex 5.3", &[("", "codex"), ("low", "codex-low"), ("xhigh", "codex-xhigh")]),
+            model("opus-high-thinking", "Opus Thinking", &[("low", "opus-low-thinking"), ("high", "opus-high-thinking"), ("xhigh", "opus-extra-high-thinking"), ("max", "opus-max-thinking")]),
+            model("grok-medium", "Grok", &[("low", "grok-low"), ("medium", "grok-medium")]),
+        ];
+        wb.agent_chat.models[Provider::Cursor as usize] = Some((wb.agent_cli(cx), models));
+        cx.notify();
+    });
+    cx.run_until_parked();
+    let state = |cx: &mut VisualTestContext| {
+        wb.read_with(cx, |wb, _| {
+            let session = wb.agent_chat.active();
+            assert_eq!(session.effort, None, "the ID says it");
+            (session.model.clone().unwrap_or_default(), wb.agent_model_label(session), wb.agent_effort_label(session).unwrap_or_default())
+        })
+    };
+    let is = |id: &str, name: &str, level: &str| (id.to_owned(), name.to_owned(), level.to_owned());
+    click("agents-model", cx);
+    assert!(shown(cx, "agents-effort-0").is_some() && shown(cx, "agents-effort-1").is_none(), "the CLI's own choice has no levels");
+    click("agents-effort-0", cx);
+    click("popover-row-2", cx);
+    assert_eq!(state(cx), is("codex", "Codex 5.3", ""));
+    click("agents-model", cx);
+    assert!(shown(cx, "agents-effort-2").is_some() && shown(cx, "agents-effort-3").is_none(), "the levels of the list and no Auto");
+    click("agents-effort-2", cx);
+    assert_eq!(state(cx), is("codex-xhigh", "Codex 5.3", "X-High"));
+    click("popover-row-3", cx);
+    assert_eq!(state(cx), is("opus-extra-high-thinking", "Opus Thinking", "X-High"), "the level stays");
+    click("agents-model", cx);
+    click("agents-effort-3", cx);
+    assert_eq!(state(cx), is("opus-max-thinking", "Opus Thinking", "Max"));
+    click("popover-row-4", cx);
+    assert_eq!(state(cx), is("grok-medium", "Grok", "Medium"), "a level the model does not have");
+    click("agents-model", cx);
+    cx.simulate_input("opus");
+    cx.simulate_keystrokes("enter");
+    cx.run_until_parked();
+    assert_eq!(state(cx), is("opus-high-thinking", "Opus Thinking", "High"));
+    run(&wb, "islecode.agents.effort", cx);
+    wb.read_with(cx, |wb, _| {
+        let rows: Vec<_> = wb.quick_inputs.current().unwrap().rows.iter().map(|row| row.item.label.clone()).collect();
+        assert_eq!(rows, ["Low", "High", "X-High", "Max"]);
+    });
+    click("popover-row-0", cx);
+    assert_eq!(state(cx), is("opus-low-thinking", "Opus Thinking", "Low"));
+    for (id, name) in [("auto", "Auto"), ("own-high", "own-high")] {
+        wb.update(cx, |wb, _| wb.change_agent_model(Some(id.into())));
+        assert_eq!(state(cx), is(id, name, ""));
+        assert!(wb.read_with(cx, |wb, _| wb.agent_efforts().is_empty()));
+    }
 }
 
 #[gpui::test]

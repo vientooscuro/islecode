@@ -4,6 +4,10 @@
 use super::*;
 use serde_json::json;
 
+#[path = "cursor_models.rs"]
+mod cursor_models;
+use cursor_models::parse;
+
 const LIST_TIMEOUT: Duration = Duration::from_secs(20);
 /// These only look, and the configuration denies them. Any other tool, also one this list does not know, ends the request.
 const LOOKING: [&str; 6] = ["read", "ls", "glob", "grep", "semSearch", "readLints"];
@@ -78,27 +82,6 @@ pub(super) fn check_tool(event: &Value) -> Result<(), String> {
     Err(format!("Cursor used a tool of its own ({name}), which this chat does not allow. The request was stopped."))
 }
 
-/// `auto - Auto (current)` lines after a title.
-fn parse(list: &str) -> Vec<Model> {
-    let mut models: Vec<Model> = Vec::new();
-    for (id, name) in list.lines().filter_map(|line| line.trim().split_once(" - ")) {
-        let id = id.trim();
-        if !valid_model(id) || models.iter().any(|known| known.id == id) {
-            continue;
-        }
-        let name = name.trim().trim_end_matches("(current)").trim_end_matches("(default)").trim();
-        models.push(Model {
-            id: id.to_owned(),
-            name: name.chars().filter(|c| !c.is_control()).take(60).collect(),
-            description: String::new(),
-            generation: Generation::Latest,
-            // The level is a part of the model's ID.
-            efforts: Vec::new(),
-        });
-    }
-    models
-}
-
 /// The models of the account, which the CLI asks its server for.
 pub(super) fn models(cli: &Cli) -> Result<Vec<Model>, String> {
     let scratch = Scratch::new(&exthost::main_thread_storage::generate_uuid().replace('-', ""))?;
@@ -158,13 +141,6 @@ mod tests {
         assert!(cmd.get_envs().any(|(name, value)| name == "CURSOR_CONFIG_DIR" && value == Some(path.join("config").as_os_str())));
         drop(home);
         assert!(!path.exists());
-    }
-
-    #[test]
-    fn the_list_of_models_keeps_ids_and_names() {
-        let models = parse("Available models\n\nauto - Auto (current)\nsome-model-high - Some Model High\nauto - Twice\n--config - Bad\n");
-        let shown: Vec<_> = models.iter().map(|model| (model.id.as_str(), model.name.as_str())).collect();
-        assert_eq!(shown, [("auto", "Auto"), ("some-model-high", "Some Model High")]);
     }
 
     /// One request to a script in place of the CLI.
