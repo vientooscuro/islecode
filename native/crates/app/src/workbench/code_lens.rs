@@ -340,7 +340,8 @@ impl Workbench {
             }) else {
                 return;
             };
-            let (lenses, caches) = collect_code_lenses(calls).await;
+            let (mut lenses, caches) = collect_code_lenses(calls).await;
+            add_agent_lenses(&mut lenses);
             let _ = workbench.update(cx, |workbench, cx| {
                 let Some(shown) = workbench.code_lenses.of_mut(model_id) else { return };
                 shown.provide = None;
@@ -688,6 +689,20 @@ async fn collect_code_lenses(calls: Vec<(u64, oneshot::Receiver<Result<Value, Va
     let start = |lens: &Lens, key: &str| lens.symbol["range"][key].as_u64().unwrap_or(0);
     lenses.sort_by_key(|(rank, lens)| (start(lens, "startLineNumber"), *rank, start(lens, "startColumn")));
     (lenses.into_iter().map(|(_, lens)| lens).collect(), caches)
+}
+
+/// "Resolve with Agent" after the last lens of each conflict of the built-in merge-conflict extension, which is
+/// upstream's. extHostCommands.ts `toInternal` hands over a command with arguments under an id of its own, the name in
+/// `$ident`.
+fn add_agent_lenses(lenses: &mut Vec<Lens>) {
+    for index in (0..lenses.len()).rev() {
+        let symbol = &lenses[index].symbol;
+        let compares = ["id", "$ident"].iter().any(|key| symbol["command"][key].as_str().is_some_and(|id| id.split(' ').next() == Some("merge-conflict.compare")));
+        let Some(line) = symbol["range"]["startLineNumber"].as_u64().filter(|_| compares) else { continue };
+        let command = json!({ "id": super::agent_merge::RESOLVE, "title": super::agent_merge::RESOLVE_TITLE, "arguments": [line.saturating_sub(1)] });
+        let lens = Lens { handle: None, symbol: json!({ "range": symbol["range"], "command": command }) };
+        lenses.insert(index + 1, lens);
+    }
 }
 
 fn lens_editor_mut(editors: &mut crate::editor::EditorGroup, model_id: u32) -> Option<&mut OpenEditor> {

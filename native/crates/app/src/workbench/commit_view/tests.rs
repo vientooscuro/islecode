@@ -2,7 +2,7 @@ use std::sync::Mutex;
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::mpsc::Receiver;
 
-use gpui::{Entity, Modifiers, TestAppContext, VisualTestContext};
+use gpui::{Entity, Modifiers, MouseButton, TestAppContext, VisualTestContext};
 
 use super::*;
 use crate::git_command::GitCommand;
@@ -778,4 +778,46 @@ fn push_sends_only_from_the_dialogs_button(cx: &mut TestAppContext) {
     fixture.git(&["commit", "-q", "--allow-empty", "-m", "third"]);
     fixture.run(push_dialog::RUN);
     assert_eq!(pushed(&fixture), "second\nfirst");
+}
+
+/// The agent for a file of the list: the file opens in the main window and the user is asked there. A file no agent may
+/// see says why in this view, and nothing touches git.
+#[gpui::test]
+fn a_conflicted_file_opens_for_the_agent(cx: &mut TestAppContext) {
+    let names = ["a.txt", "Cargo.lock", ".env"];
+    let mut fixture = fixture(&names.map(|name| (name, Some("one\n"), Some("one\n"))), cx);
+    let root = fixture.root();
+    let write = |text: &str| names.iter().for_each(|name| std::fs::write(root.join(name), text).unwrap());
+    fixture.git(&["checkout", "-q", "-b", "side"]);
+    write("side\n");
+    fixture.git(&["commit", "-q", "-a", "-m", "side"]);
+    fixture.git(&["checkout", "-q", "main"]);
+    write("main\n");
+    fixture.git(&["commit", "-q", "-a", "-m", "main"]);
+    assert!(GitRunner::new("git", &root, Arc::default()).run(&GitCommand::new(["merge", "side"])).is_err());
+    fixture.workbench.update_in(fixture.cx, |workbench, window, _| workbench.auxiliary_windows.main_window = Some(window.window_handle()));
+    fixture.run(OPEN);
+
+    for (name, reason) in [("Cargo.lock", "lock file"), (".env", "private file")] {
+        fixture.select(name);
+        fixture.workbench.update(fixture.cx, |workbench, cx| workbench.resolve_selected_with_agent(cx));
+        fixture.settle();
+        assert!(fixture.error().is_some_and(|error| error.contains(reason)), "{name}");
+    }
+    let mut window = fixture.window(false);
+    let row = window.debug_bounds("commit-row-a.txt").expect("the row draws").center();
+    window.simulate_mouse_down(row, MouseButton::Right, Modifiers::none());
+    let menu = fixture.workbench.read_with(fixture.cx, |workbench, _| format!("{:?}", workbench.context_menu.as_ref().expect("the row's menu").levels[0].actions));
+    assert!(menu.contains("Mark as Resolved") && menu.contains("Resolve with Agent"), "{menu}");
+    fixture.workbench.update_in(fixture.cx, |workbench, window, cx| workbench.hide_context_menu(window, cx));
+
+    fixture.select("a.txt");
+    fixture.workbench.update(fixture.cx, |workbench, cx| workbench.resolve_selected_with_agent(cx));
+    fixture.settle();
+    fixture.workbench.read_with(fixture.cx, |workbench, _| {
+        assert!(workbench.dialogs.first().expect("the question").dialog.message.starts_with("Send the Conflict to "));
+        let editor = workbench.editors.active().expect("the file is open");
+        assert_eq!((editor.document().path.clone(), editor.document().lines[0].as_str()), (root.join("a.txt"), "<<<<<<< HEAD"));
+    });
+    assert!(fixture.git(&["status", "--porcelain"]).lines().all(|line| line.starts_with("UU ") || line.starts_with("??")), "still unresolved");
 }

@@ -95,6 +95,8 @@ const UNSET: &[&str] = &[
     "config.emmet.triggerExpansionOnTab", "preventDefaultContextMenuItems",
     // The settings of the built-in git and Islands extensions, registered with their manifests as emmet's is.
     "config.git.enabled", "config.rscode.design",
+    // The built-in merge-conflict extension sets it with `setContext`.
+    "mergeConflictsCount",
     // Unset reads as upstream's value here: a built product is no development build, a desktop window no iOS one,
     // upstream never sets `inSettingsJSONEditor` (preferences.ts declares it only) nor `neverMatch` (a clause that
     // must never hold).

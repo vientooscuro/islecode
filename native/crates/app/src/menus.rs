@@ -552,6 +552,7 @@ const WORKBENCH_MENUS: &[Row] = &[
     (MenuId::MenubarEditMenu, Some(MenuId::MenubarCopy), "", "Copy As", "2_ccp", 3., None, None),
     (MenuId::MenubarFileMenu, Some(MenuId::MenubarShare), "", "Share", "45_share", 1., Some("!isSessionsWindow"), None),
     (MenuId::EditorContext, None, "islecode.agents.selection", "Add Selection to Agent Chat", "1_modification", 2.2, Some("editorHasSelection"), None),
+    (MenuId::EditorContext, None, crate::workbench::agent_merge::RESOLVE, crate::workbench::agent_merge::RESOLVE_TITLE, "1_modification", 2.3, Some(crate::workbench::agent_merge::WHEN), None),
     (MenuId::EditorContext, Some(MenuId::EditorContextGit), "", "Git", "2_git", 4., Some(crate::workbench::selection_history::WHEN), None),
     (MenuId::EditorContextGit, None, crate::workbench::selection_history::COMMAND, crate::workbench::selection_history::LABEL, "history", 1., None, None),
     (MenuId::EditorContext, Some(MenuId::EditorContextCopy), "", "Copy As", "9_cutcopypaste", 3., None, None),

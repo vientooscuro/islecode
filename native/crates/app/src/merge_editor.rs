@@ -228,6 +228,11 @@ impl MergeModel {
         self.handled[index].0 && self.handled[index].1
     }
 
+    /// Whether a conflict still has base's lines in the result and nobody ignored it.
+    pub fn waits_for_choice(&self, index: usize) -> bool {
+        self.ranges[index].is_conflicting() && self.accepted[index] == State::Base && !self.is_handled(index)
+    }
+
     /// `unhandledConflictsCount`: every modified base range counts, conflicting or not.
     pub fn unhandled_count(&self) -> usize {
         (0..self.ranges.len()).filter(|&index| !self.is_handled(index)).count()
@@ -387,17 +392,34 @@ impl MergeModel {
     pub fn set_state(&mut self, index: usize, state: State) -> LineEdit {
         let base_range = self.ranges[index].base;
         let (edit, effective) = self.edit_for_base(index, state);
+        let edit = edit.unwrap_or_else(|| LineEdit { range: base_range, lines: range_lines(&self.base, base_range).to_vec() });
+        self.replace(index, edit, effective)
+    }
+
+    /// `set_state` with lines that no state of the inputs gives, such as a resolution an agent proposed: the range
+    /// counts as resolved by hand and is handled.
+    pub fn set_lines(&mut self, index: usize, lines: Vec<String>) -> LineEdit {
+        self.replace(index, LineEdit { range: self.ranges[index].base, lines }, State::Unrecognized)
+    }
+
+    fn replace(&mut self, index: usize, edit: LineEdit, state: State) -> LineEdit {
+        let base_range = self.ranges[index].base;
         let mut reverted = base_range;
         for diff in self.result_diffs.iter().filter(|diff| diff.original.intersects_or_touches(&base_range)) {
             reverted = reverted.join(&diff.original);
         }
-        let edit = edit.unwrap_or_else(|| LineEdit { range: base_range, lines: range_lines(&self.base, base_range).to_vec() });
         let mut lines = self.base[reverted.start - 1..edit.range.start - 1].to_vec();
         lines.extend(edit.lines);
         lines.extend_from_slice(&self.base[edit.range.end - 1..reverted.end - 1]);
-        self.accepted[index] = effective;
+        self.accepted[index] = state;
         self.handled[index] = (true, true);
         LineEdit { range: self.result_line_range(reverted), lines }
+    }
+
+    /// The lines of a range in base, input 1 and input 2.
+    pub fn texts(&self, index: usize) -> [&[String]; 3] {
+        let range = &self.ranges[index];
+        [range_lines(&self.base, range.base), range_lines(&self.input1, range.input1), range_lines(&self.input2, range.input2)]
     }
 
     /// `pushAttachedHistoryElement` for the `set_state` edit that left the result at `alternative_version_id`.

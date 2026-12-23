@@ -268,6 +268,27 @@ fn undoing_an_accept_restores_the_handled_state() {
     assert!(!harness.model.is_handled(0));
 }
 
+/// A resolution an agent proposed: no input has its lines, whatever the result held before.
+#[test]
+fn own_lines_replace_a_range_and_handle_it() {
+    let mut test = Harness::new("a\nb\nc\nd\ne", "a\nB1\nc\nD1\ne", "a\nB2\nc\nD2\ne", "a\nb\nc\nd\ne");
+    assert!(test.model.waits_for_choice(0) && test.model.waits_for_choice(1));
+    assert_eq!(test.model.texts(1), [&lines("d")[..], &lines("D1")[..], &lines("D2")[..]]);
+    let edit = test.model.set_lines(0, lines("B1\nB2"));
+    test.apply(&edit);
+    assert_eq!((test.result().as_str(), test.model.accepted[0], test.model.is_handled(0)), ("a\nB1\nB2\nc\nd\ne", State::Unrecognized, true));
+    assert!(!test.model.waits_for_choice(0) && test.model.waits_for_choice(1), "the other conflict still waits");
+    // Over lines typed by hand, then none at all, then back to base.
+    let edit = test.model.set_lines(1, lines("x\ny"));
+    test.apply(&edit);
+    let edit = test.model.set_lines(1, Vec::new());
+    test.apply(&edit);
+    assert_eq!(test.result(), "a\nB1\nB2\nc\ne");
+    let edit = test.model.set_state(0, State::Base);
+    test.apply(&edit);
+    assert_eq!(test.result(), "a\nb\nc\ne");
+}
+
 #[test]
 fn the_layout_reads_old_and_json_values() {
     assert_eq!(Layout::parse(None), Layout { columns: false, show_base: false, show_base_at_top: true });

@@ -38,6 +38,8 @@ type Action = (String, Option<MergeAction>);
 enum MergeAction {
     SetState(usize, State),
     Ignore(usize, Input),
+    /// "Resolve with Agent" of the range, which upstream has not (workbench/agent_merge.rs).
+    Agent(usize),
 }
 
 impl Workbench {
@@ -473,7 +475,7 @@ impl Workbench {
     }
 
     /// The active merge editor's result code editor, whichever of its code editors has the focus.
-    pub(super) fn merge_result(&self) -> Option<&OpenEditor> {
+    pub(in crate::workbench) fn merge_result(&self) -> Option<&OpenEditor> {
         let result = &self.editors.active_merge()?.result;
         self.editors.model(&result.scheme, &result.path)
     }
@@ -489,7 +491,7 @@ impl Workbench {
     /// Recomputes the active merge editor's ranges when an input changed and reads its states back from a result
     /// that changed, after following its undo history (mergeEditorModel.ts autoruns, viewModel.ts
     /// `AttachedHistory`); false without an active merge editor or one of its models.
-    fn sync_merge(&mut self) -> bool {
+    pub(in crate::workbench) fn sync_merge(&mut self) -> bool {
         let Some(id) = self.editors.active_tab().map(|tab| tab.model_id) else { return false };
         let Some(mut merge) = self.editors.merges.remove(&id) else { return false };
         let model = |side: &Side| self.editors.model(&side.scheme, &side.path);
@@ -536,6 +538,15 @@ impl Workbench {
     /// `MergeEditorViewModel.setState`: the range becomes active, the result takes the state's lines and the edit
     /// carries the range's handled states for undo.
     fn set_merge_state(&mut self, index: usize, state: State, cx: &mut Context<Self>) {
+        self.change_merge_range(index, |model| model.set_state(index, state), cx);
+    }
+
+    /// `set_merge_state` with lines that none of the inputs has.
+    pub(in crate::workbench) fn set_merge_lines(&mut self, index: usize, lines: Vec<String>, cx: &mut Context<Self>) {
+        self.change_merge_range(index, |model| model.set_lines(index, lines), cx);
+    }
+
+    fn change_merge_range(&mut self, index: usize, change: impl FnOnce(&mut MergeModel) -> LineEdit, cx: &mut Context<Self>) {
         if !self.sync_merge() {
             return;
         }
@@ -543,7 +554,7 @@ impl Workbench {
         merge.active_range = Some(index);
         let model = merge.model.as_mut().expect("synced above");
         let handled_before = model.handled[index];
-        let edit = model.set_state(index, state);
+        let edit = change(model);
         self.apply_merge_edit(edit, cx);
         let alternative = self.merge_result().expect("the merge editor's result model").alternative_version_id();
         if let Some(model) = self.active_merge_model_mut() {
@@ -551,10 +562,11 @@ impl Workbench {
         }
     }
 
-    fn run_merge_action(&mut self, action: MergeAction, cx: &mut Context<Self>) {
+    fn run_merge_action(&mut self, action: MergeAction, window: &mut Window, cx: &mut Context<Self>) {
         match action {
             MergeAction::SetState(index, state) => self.set_merge_state(index, state, cx),
             MergeAction::Ignore(index, input) => self.set_merge_input_handled(index, input, cx),
+            MergeAction::Agent(index) => self.resolve_range_with_agent(index, window, cx),
         }
     }
 
@@ -603,7 +615,7 @@ impl Workbench {
     }
 
     /// viewModel.ts `activeModifiedBaseRange`: the range at the last focused editor's cursor, else the one last acted on.
-    fn active_merge_range(&self) -> Option<usize> {
+    pub(in crate::workbench) fn active_merge_range(&self) -> Option<usize> {
         let model = self.active_merge_model()?;
         let merge = self.editors.active_merge()?;
         // The last focused editor (`active()`: the focused input's code editor, else the result), at its cursor.
@@ -1086,7 +1098,7 @@ impl Workbench {
                         .id((id.0, id.1 * 16 + position))
                         .cursor_pointer()
                         .hover(move |item| item.text_color(link))
-                        .on_click(cx.listener(move |workbench, _, _, cx| workbench.run_merge_action(action, cx)))
+                        .on_click(cx.listener(move |workbench, _, window, cx| workbench.run_merge_action(action, window, cx)))
                         .child(label),
                 ),
                 None => row.child(label),
@@ -1284,7 +1296,7 @@ fn range_in_editor(model: &MergeModel, focused_input: Option<Input>, index: usiz
 }
 
 /// `MergeEditorInputData.title`, else "Input 1" or "Input 2".
-fn input_title(merge: &MergeInput, input: Input) -> String {
+pub(in crate::workbench) fn input_title(merge: &MergeInput, input: Input) -> String {
     match input {
         Input::One => merge.input1.title.clone().unwrap_or_else(|| crate::nls::localize_key(Some("vs/workbench/contrib/mergeEditor/browser/view/editors/inputCodeEditorView#input1"), "Input 1").into_owned()),
         Input::Two => merge.input2.title.clone().unwrap_or_else(|| crate::nls::localize_key(Some("vs/workbench/contrib/mergeEditor/browser/view/editors/inputCodeEditorView#input2"), "Input 2").into_owned()),
@@ -1312,7 +1324,8 @@ fn input_actions(merge: &MergeInput, model: &MergeModel, input: Input, index: us
     actions
 }
 
-/// conflictActions.ts `resultItems`: what the range takes, Remove per included input, Reset to base.
+/// conflictActions.ts `resultItems`: what the range takes, Remove per included input, Reset to base. Then the port's own
+/// Resolve with Agent.
 fn result_actions(merge: &MergeInput, model: &MergeModel, index: usize) -> Vec<Action> {
     let state = model.accepted[index];
     let mut actions: Vec<Action> = Vec::new();
@@ -1332,6 +1345,9 @@ fn result_actions(merge: &MergeInput, model: &MergeModel, index: usize) -> Vec<A
     }
     if state == State::Unrecognized {
         actions.push((crate::nls::localize_key(Some("vs/workbench/contrib/mergeEditor/browser/view/conflictActions#resetToBase"), "Reset to base").into_owned(), Some(MergeAction::SetState(index, State::Base))));
+    }
+    if model.waits_for_choice(index) {
+        actions.push((crate::workbench::agent_merge::RESOLVE_TITLE.to_owned(), Some(MergeAction::Agent(index))));
     }
     actions
 }

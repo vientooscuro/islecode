@@ -99,6 +99,20 @@ fn lenses_get_zones_above_their_lines_and_resolve_in_view(cx: &mut TestAppContex
     workbench.read_with(cx, |workbench, _| assert_eq!(groups(workbench).iter().map(|group| group.zone_id).collect::<Vec<_>>(), zones));
 }
 
+/// The lenses of upstream's merge-conflict extension as extHostCommands.ts sends them, and the port's own after them.
+#[test]
+fn a_conflict_gets_a_lens_for_the_agent_after_its_others() {
+    let lens = |line: u64, name: &str| Lens {
+        handle: Some(3),
+        symbol: json!({ "range": { "startLineNumber": line, "startColumn": 1, "endLineNumber": line, "endColumn": 9 }, "command": { "$ident": format!("{name} /{line}"), "id": "_vscode_delegate_cmd_1", "title": name, "arguments": [name] } }),
+    };
+    let mut lenses = vec![lens(2, "merge-conflict.accept.both"), lens(2, "merge-conflict.compare"), lens(5, "references"), lens(9, "merge-conflict.compare")];
+    add_agent_lenses(&mut lenses);
+    let shown: Vec<_> = lenses.iter().map(|lens| (lens.symbol["range"]["startLineNumber"].as_u64().unwrap(), lens.symbol["command"]["title"].as_str().unwrap())).collect();
+    assert_eq!(shown, [(2, "merge-conflict.accept.both"), (2, "merge-conflict.compare"), (2, "Resolve with Agent"), (5, "references"), (9, "merge-conflict.compare"), (9, "Resolve with Agent")]);
+    assert_eq!((&lenses[2].symbol["command"]["id"], &lenses[2].symbol["command"]["arguments"], lenses[2].handle), (&json!(crate::workbench::agent_merge::RESOLVE), &json!([1]), None));
+}
+
 #[gpui::test]
 fn the_current_line_command_picks_among_its_lenses(cx: &mut TestAppContext) {
     let (workbench, cx, receiver) = open(cx);
