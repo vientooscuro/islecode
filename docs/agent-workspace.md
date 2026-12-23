@@ -193,12 +193,16 @@ The problem: a column gets a new name, and thirty UserViews, actions and trigger
 
 1. Ask for the change, as in "Rename the field total to amount everywhere in crm".
 2. The agent searches the code and reads the objects it found. It asks before each step that sends code. **Share Code** agrees.
-3. You get one card with all objects. Each has a box, its new and removed lines, and its difference under the name. Click a name to open or close it. IsleCode has checked the new code before: what the server finds wrong goes back to the agent, not to you.
+3. You get one card with all objects. Each has a box, the count of its new and removed lines, and its difference under the name. Click a name to open or close it. IsleCode has checked the new code before: what the server finds wrong goes back to the agent.
 4. Clear the boxes of the objects you do not want, then press **Publish Selected**, or Deny.
 
 The chosen objects are published together. If somebody changed one of them after the agent read it, nothing is published. Afterwards IsleCode reads every object again and says for each what became of it: Published, Changed on Server, Not Published, Not Selected or Unknown. Unknown means that the answer of the server was lost. Look at the object before you do anything: IsleCode does not try again by itself.
 
-Limits: up to 50 objects in one change and 20 in one read. The check of new code and the search by a regular expression need a root login. Without it the card says Not Checked, and the search looks for plain text in the code your login may read. An object that somebody saves in the very moment of publishing keeps their code, while the others are published. The card then says Changed on Server.
+You can choose an object only after its whole difference was on the screen. In a big change some objects say Open to Select: click the name. One that says Too Long to Show Here opens in an editor with **Open Full Difference**. In a very long line the card shows the places that change and names the size of the rest.
+
+Secrets with a known form are masked in the code before the agent sees it. It cannot change such a place, and an edit beside it that would show the secret to the next reader is refused.
+
+Limits: up to 50 objects in one change and 20 in one read. The agent has to read an object in the same turn before it can change it. The check of new code and the search by a regular expression need a root login. Without it the card says Not Checked, and the search looks for plain text in the code your login may read. An object that somebody saves in the very moment of publishing keeps their code, while the others are published. The card then says Changed on Server.
 
 ### Limits
 
