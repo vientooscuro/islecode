@@ -301,7 +301,7 @@ impl Workbench {
         let Some(target) = self.activity_target(row) else { return };
         let Some((id, start)) = target.session else { return };
         let here = self.workspace_folders().contains(&start);
-        if let Some(command) = model::resume_text(&resume_command(target.provider, &id), &start, here) {
+        if let Some(command) = resume_command(target.provider, &id).and_then(|command| model::resume_text(&command, &start, here)) {
             cx.write_to_clipboard(gpui::ClipboardItem::new_string(command));
             self.aria_status("Copied the resume command");
         }

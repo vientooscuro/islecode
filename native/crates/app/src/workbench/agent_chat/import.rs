@@ -484,6 +484,7 @@ mod tests {
                 match s.provider {
                     Provider::Codex => ("hello", "world"),
                     Provider::Claude => ("test", "ok"),
+                    Provider::Cursor | Provider::Local => unreachable!("they leave no logs"),
                 }
             );
         }
@@ -645,6 +646,7 @@ impl Shared {
         let (dir, depth) = match provider {
             Provider::Codex => (history_dir(&home, "CODEX_HOME", ".codex").join("sessions"), 3),
             Provider::Claude => (history_dir(&home, "CLAUDE_CONFIG_DIR", ".claude").join("projects"), 1),
+            Provider::Cursor | Provider::Local => return None,
         };
         let mut files = Vec::new();
         let mut budget = MAX_FILES;

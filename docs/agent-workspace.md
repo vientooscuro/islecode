@@ -35,7 +35,7 @@ Your messages are at the right with their files and pictures above the text; the
 
 | Tool | What is sent, and to whom |
 |---|---|
-| Agents | Your messages and attachments, to the provider of the chat through its own CLI |
+| Agents | Your messages and attachments, to the provider of the chat through its own CLI. In a Local chat, to the address of the server you added |
 | Questions to databases | Also the engine, table and column names, types, keys, queries and row counts. Rows only when you share them. See [below](#what-the-provider-sees) |
 | Databases panel | Your queries, to the database you connected |
 | New Dependencies | Nothing until you press Check Online and agree. Then package names and versions, to their public registries and `api.osv.dev` |
@@ -62,11 +62,42 @@ Example: start a worktree task with the branch button, ask for a change, and ope
 
 Limits: how much of its thinking a model shows is up to its provider. Codex often sends only the size. Thoughts and steps are not saved: after a restart a saved chat has its messages and answers.
 
+### Cursor
+
+Cursor is off by default. Install its CLI, run `cursor-agent login` in a terminal and turn on `rscode.agents.cursor.enabled` in Settings under Agents. Cursor then stands next to Codex and Claude Code, with the models of your Cursor account.
+
+In this chat Cursor answers from your message and the attachments alone. It runs in its read-only mode with every tool of its own denied: it answers without them, and a tool that runs all the same ends the request. A worktree task and a data source work as with the other agents: IsleCode runs each step and asks you. **Run Autonomously** in a worktree task lets IsleCode run the steps without asking. Cursor's own tools stay denied.
+
+With **Send to Both Agents** Cursor drafts a plan, Claude Code reviews it and Cursor writes the final response. Claude Code gets the current message and the plan, not the earlier turns. **Run Both Agents Autonomously** does the same in a worktree task and lets IsleCode run the steps of the final response without asking.
+
+The model menu has one row for each model, and the reasoning effort offers the levels that Cursor lists for it. There is no Auto, and a model with one level has nothing to choose.
+
+Cursor's hooks, rules, skills and MCP servers on this computer, and those of Claude Code that Cursor also reads, do not run here. What your Cursor account or team adds still loads, with its tools denied.
+
+Limits: no shared chats, and chats you had in Cursor itself do not show in the history. Images go along with the message they are attached to, so attach one again to ask more about it. The first answer takes some seconds longer while the CLI fills its cache. Checked with cursor-agent 2026.12.15 on macOS, not yet on Linux and Windows.
+
+### Models of your own
+
+The problem: the code must not leave your network, or you already pay for a computer with a good graphics card.
+
+Add your servers to `rscode.agents.localServers` in Settings under Agents, a name and an address each:
+
+```json
+"rscode.agents.localServers": {
+  "Ollama": "http://localhost:11434",
+  "Team": { "url": "https://models.example.com/v1", "apiKeyVariable": "TEAM_MODELS_KEY" }
+}
+```
+
+Local appears in Agents, and the model menu lists what every server offers. Choose a model or enter `Server Name/model-id`. **First Available** picks a server and model for a new chat and keeps that choice for subsequent messages. If you rename the server or change its address, select a model again to continue. Ollama, LM Studio, llama.cpp and vLLM work, as does any server with the chat completions API. An address without a path gets `/v1`. For a server with an API key, name the environment variable that holds it, never the key itself. **Provider Status** in the chat's menu says which servers answer.
+
+Limits: no images. Worktree tasks and data sources need a model that can answer in a given JSON form, and small ones often fail at it. Ollama gives a model a short context by default: raise it on the server when long chats lose their start. An address with `http://` sends your messages unencrypted, so use `https://` outside of your own network.
+
 ## Questions to databases
 
 The problem: an answer needs data from a database, and you do not want to paste a password or a table into a chat.
 
-1. Open Agents with Cmd+8 on macOS or Alt+8 on Linux and Windows, or run **Agents: Open Agents**. The Codex or Claude Code CLI has to be installed and signed in.
+1. Open Agents with Cmd+8 on macOS or Alt+8 on Linux and Windows, or run **Agents: Open Agents**. The Codex or Claude Code CLI has to be installed and signed in, or a server of your own added.
 2. Run **Agents: Add Data Source...** and choose a connected or saved database. A saved one asks for its password in a native field. With no connection yet, choose Connect a Database... to open the Databases panel.
 3. Ask. Each source is a chip above the message field and stays in this chat until you remove it.
 

@@ -14,7 +14,7 @@ pub(super) struct Media {
 impl Media {
     pub(super) fn prepare(provider: Provider, scratch: &Scratch, images: &[ImageAttachment]) -> Result<Self, String> {
         let mut media = Media::default();
-        if provider == Provider::Codex {
+        if matches!(provider, Provider::Codex | Provider::Cursor) {
             for (index, image) in images.iter().enumerate() {
                 let path = scratch.0.join(format!("attachment-{}.{}", index + 1, image.format.extension()));
                 let mut file = std::fs::File::create_new(&path).map_err(|_| "Could not stage the image.")?;
@@ -30,11 +30,11 @@ impl Media {
         !request.images.is_empty() && (!request.persist || !self.sent.replace(true))
     }
 
-    pub(super) fn codex_args(&self, cmd: &mut Command) {
+    /// Codex and Cursor name the flag alike. Cursor's CLI reads the files itself, so its denied tools do not matter.
+    pub(super) fn path_args(&self, cmd: &mut Command) {
         for path in &self.paths {
             cmd.arg("--image").arg(path);
         }
-        cmd.arg("--");
     }
 }
 
@@ -69,7 +69,7 @@ mod tests {
         let path = media.paths[0].clone();
         assert_eq!(std::fs::read(&path).unwrap(), images[0].bytes);
         let mut cmd = Command::new("codex");
-        media.codex_args(&mut cmd);
+        media.path_args(&mut cmd);
         assert_eq!(cmd.get_args().next().unwrap(), "--image");
         drop(media);
         assert!(!path.exists());

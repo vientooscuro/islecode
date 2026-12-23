@@ -80,6 +80,8 @@ pub(in crate::workbench) fn agent_color(provider: Provider) -> &'static str {
     match provider {
         Provider::Claude => "charts.orange",
         Provider::Codex => "charts.blue",
+        Provider::Cursor => "charts.purple",
+        Provider::Local => "charts.green",
     }
 }
 

@@ -14,6 +14,8 @@ const FIRST: i64 = 2;
 
 pub(super) fn effort_name(effort: &str) -> String {
     match effort {
+        // Cursor's ID that names no level.
+        "" => "Default".into(),
         "xhigh" => "X-High".into(),
         other => {
             let mut letters = other.chars();
@@ -23,14 +25,20 @@ pub(super) fn effort_name(effort: &str) -> String {
 }
 
 /// The rows of the menu. What a provider calls old needs no second line: its section says it.
-fn entries(models: &[Model], provider: Provider, chosen: Option<&str>) -> Vec<Entry> {
-    let mut entries = vec![Entry::Item(Item {
-        handle: DEFAULT,
-        label: "CLI Default".into(),
-        detail: Some(format!("{} chooses the model", provider_name(provider))),
-        picked: chosen.is_none(),
-        ..Default::default()
-    })];
+fn entries(models: &[Model], provider: Provider, chosen: Option<&str>, has_history: bool) -> Vec<Entry> {
+    let mut entries = Vec::new();
+    if provider != Provider::Local || !has_history {
+        entries.push(Entry::Item(Item {
+            handle: DEFAULT,
+            label: if provider == Provider::Local { "First Available" } else { "CLI Default" }.into(),
+            detail: Some(match provider {
+                Provider::Local => "Use the first available model for this chat".into(),
+                _ => format!("{} chooses the model", provider_name(provider)),
+            }),
+            picked: chosen.is_none(),
+            ..Default::default()
+        }));
+    }
     let mut generation = None;
     for (index, model) in models.iter().enumerate() {
         if generation.replace(model.generation) != Some(model.generation) {
@@ -49,20 +57,22 @@ fn entries(models: &[Model], provider: Provider, chosen: Option<&str>) -> Vec<En
             handle: FIRST + index as i64,
             label: model.name.clone(),
             detail: described.clone().filter(|_| latest),
-            tooltip: Some(match described.filter(|_| !latest) {
-                Some(text) => format!("{}\n{text}", model.id),
-                None => model.id.clone(),
+            tooltip: Some(match (provider, described.filter(|_| !latest)) {
+                (Provider::Local, _) => format!("{}/{}", model.description, model.name),
+                (_, Some(text)) => format!("{}\n{text}", model.id),
+                _ if !model.variants.is_empty() => model.variants.join("\n"),
+                _ => model.id.clone(),
             }),
-            picked: chosen == Some(model.id.as_str()),
+            picked: chosen.is_some_and(|id| model.holds(id)),
             ..Default::default()
         }));
     }
-    entries.push(Entry::Separator(Some(if models.iter().any(|model| Some(model.id.as_str()) == chosen) || chosen.is_none() { "" } else { "Entered by You" }.into())));
-    if let Some(id) = chosen.filter(|id| !models.iter().any(|model| model.id == *id)) {
+    entries.push(Entry::Separator(Some(if chosen.is_none_or(|id| models.iter().any(|model| model.holds(id))) { "" } else { "Entered by You" }.into())));
+    if let Some(id) = chosen.filter(|id| !models.iter().any(|model| model.holds(id))) {
         entries.push(Entry::Item(Item {
             handle: -1,
-            label: model_name(id),
-            detail: Some(id.to_owned()).filter(|id| *id != model_name(id)),
+            label: if provider == Provider::Local { local_model_name(id).into() } else { model_name(id) },
+            detail: Some(id.to_owned()).filter(|id| provider != Provider::Local && *id != model_name(id)),
             picked: true,
             ..Default::default()
         }));
@@ -77,21 +87,50 @@ fn entries(models: &[Model], provider: Provider, chosen: Option<&str>) -> Vec<En
     entries
 }
 
+fn local_model_name(id: &str) -> &str {
+    id.split_once('/').map_or(id, |(_, name)| name)
+}
+
 impl Workbench {
     fn agent_models(&self, provider: Provider) -> &[Model] {
         self.agent_chat.models[provider as usize].as_ref().map_or(&[], |(_, models)| models)
     }
 
+    /// The chat's model in the catalog.
+    fn agent_known_model(&self, session: &Session) -> Option<&Model> {
+        let id = session.model.as_deref()?;
+        self.agent_models(session.provider).iter().find(|model| model.holds(id))
+    }
+
+    /// The level the user chose. Cursor's follows from the model's ID.
+    fn agent_effort<'a>(&'a self, session: &'a Session) -> Option<&'a str> {
+        match session.provider {
+            Provider::Cursor => self.agent_known_model(session)?.level(session.model.as_deref()?),
+            _ => session.effort.as_deref(),
+        }
+    }
+
     /// The name of the chat's model, by the catalog where it is loaded.
     pub(super) fn agent_model_label(&self, session: &Session) -> String {
         let Some(id) = &session.model else { return "Default Model".into() };
-        let known = self.agent_models(session.provider).iter().find(|model| model.id == *id);
+        let known = self.agent_known_model(session);
+        if session.provider == Provider::Local {
+            return known.map_or_else(|| local_model_name(id).to_owned(), |model| format!("{}/{}", model.description, model.name));
+        }
         known.map_or_else(|| model_name(id), |model| model.name.clone())
+    }
+
+    /// The level to show after the name of the chat's model, where the user chose one.
+    pub(super) fn agent_effort_label(&self, session: &Session) -> Option<String> {
+        self.agent_effort(session).filter(|effort| !effort.is_empty()).map(effort_name)
     }
 
     /// The levels the chat's model takes. For a model the CLI chooses, those that all of them take.
     pub(super) fn agent_efforts(&self) -> Vec<String> {
         let session = self.agent_chat.active();
+        if !session.provider.takes_effort() {
+            return self.agent_known_model(session).map(|model| model.efforts.clone()).unwrap_or_default();
+        }
         let models = self.agent_models(session.provider);
         let common = || COMMON.map(str::to_owned).to_vec();
         match &session.model {
@@ -110,6 +149,7 @@ impl Workbench {
             return;
         }
         let provider = session.provider;
+        let has_history = provider == Provider::Local && session.turns.iter().any(|turn| turn.complete);
         let origin = session.generation.clone();
         let cli = self.agent_cli(cx);
         if !self.agent_chat.models[provider as usize].as_ref().is_some_and(|(source, _)| *source == cli) {
@@ -124,7 +164,7 @@ impl Workbench {
             look: Look::Models,
             anchor: Some((BAR, "agents-model")),
         });
-        input.set_items(entries(self.agent_models(provider), provider, self.agent_chat.active().model.as_deref()));
+        input.set_items(entries(self.agent_models(provider), provider, self.agent_chat.active().model.as_deref(), has_history));
         let picked = self.choose(input, window, cx);
         let id = self.quick_inputs.current().map(|input| input.id);
         // The menu is there at once, and the catalog fills it.
@@ -142,7 +182,7 @@ impl Workbench {
                         Err(error) => wb.agent_chat.active_mut().notice = Some(error),
                     }
                     let chosen = wb.agent_chat.active().model.clone();
-                    let items = entries(wb.agent_models(provider), provider, chosen.as_deref());
+                    let items = entries(wb.agent_models(provider), provider, chosen.as_deref(), has_history);
                     if let Some(input) = wb.quick_inputs.current_mut().filter(|input| Some(input.id) == id) {
                         // The active row stays, so Enter never takes one that just came.
                         let active = input.active_handles();
@@ -166,10 +206,18 @@ impl Workbench {
                 }
                 match handle {
                     DEFAULT => wb.change_agent_model(None),
+                    EXACT if provider == Provider::Local => wb.agent_ask("Server Name/Model ID", "", window, cx, |wb, value, _, _| {
+                        match agent_runtime::Server::entered_model(&wb.local_servers(), &value) {
+                            Some(id) => wb.change_agent_model(Some(id)),
+                            None => wb.agent_chat.active_mut().notice = Some("Enter a configured server name followed by / and the model ID.".into()),
+                        }
+                    }),
                     EXACT => wb.agent_ask("Model ID", "", window, cx, |wb, value, _, _| wb.change_agent_model(Some(value))),
                     handle => {
                         let model = usize::try_from(handle - FIRST).ok().and_then(|index| wb.agent_models(provider).get(index));
-                        if let Some(id) = model.map(|model| model.id.clone()) {
+                        if let Some(model) = model {
+                            let same_level = wb.agent_effort(wb.agent_chat.active()).and_then(|level| model.variant(level));
+                            let id = same_level.unwrap_or(&model.id).to_owned();
                             wb.change_agent_model(Some(id));
                         }
                     }
@@ -185,7 +233,7 @@ impl Workbench {
         if !session.available() {
             return;
         }
-        if model.as_ref().is_some_and(|m| !agent_runtime::valid_model(m)) {
+        if model.as_ref().is_some_and(|m| !agent_runtime::valid_model_for(session.provider, m)) {
             session.notice = Some("Invalid model ID.".into());
             return;
         }
@@ -204,6 +252,14 @@ impl Workbench {
     }
 
     fn change_agent_effort(&mut self, effort: Option<String>, cx: &mut Context<Self>) {
+        if self.agent_chat.active().provider == Provider::Cursor {
+            let known = self.agent_known_model(self.agent_chat.active());
+            if let Some(id) = known.and_then(|model| model.variant(effort.as_deref()?)).map(str::to_owned) {
+                self.change_agent_model(Some(id));
+            }
+            cx.notify();
+            return;
+        }
         let session = self.agent_chat.active_mut();
         if session.available() && session.effort != effort {
             session.effort = effort;
@@ -218,10 +274,18 @@ impl Workbench {
         if !session.available() {
             return;
         }
-        let chosen = session.effort.clone();
-        let mut rows = vec![("Default".to_owned(), "The model's own level".to_owned(), (None, chosen.is_none()))];
-        rows.extend(self.agent_efforts().into_iter().map(|effort| {
-            let picked = chosen.as_ref() == Some(&effort);
+        // Only the list tells Cursor's levels, and the menu loads it.
+        if session.provider == Provider::Cursor && session.model.is_some() && self.agent_chat.models[Provider::Cursor as usize].is_none() {
+            return self.pick_agent_model(window, cx);
+        }
+        let chosen = self.agent_effort(session);
+        let efforts = self.agent_efforts();
+        let mut rows = Vec::with_capacity(efforts.len() + 1);
+        if session.provider != Provider::Cursor || efforts.is_empty() {
+            rows.push(("Default".to_owned(), "The model's own level".to_owned(), (None, chosen.is_none())));
+        }
+        rows.extend(efforts.into_iter().map(|effort| {
+            let picked = chosen == Some(effort.as_str());
             (effort_name(&effort), String::new(), (Some(effort), picked))
         }));
         let pick = Pick {
@@ -243,10 +307,18 @@ impl Workbench {
         let muted = self.foreground_or("descriptionForeground");
         let surface = self.color("quickInput.background");
         let line = crate::theme::color_mix(foreground, 0.13, surface);
-        let levels = std::iter::once(None).chain(self.agent_efforts().into_iter().map(Some));
+        let fixed = match session.provider {
+            Provider::Cursor => Some("Set by the Model"),
+            Provider::Local => Some("Set on the Server"),
+            _ => None,
+        };
+        let chosen = self.agent_effort(session);
+        let efforts = self.agent_efforts();
+        let auto = (session.provider != Provider::Cursor || efforts.is_empty()).then_some(None);
+        let levels = auto.into_iter().chain(efforts.into_iter().map(Some));
         let segments = levels.enumerate().map(|(index, effort)| {
-            let selected = session.effort == effort;
-            let label = effort.as_deref().map_or_else(|| "Auto".into(), effort_name);
+            let selected = chosen == effort.as_deref();
+            let label = effort.as_deref().map_or_else(|| fixed.unwrap_or("Auto").into(), effort_name);
             let (on, ink) = (self.color("quickInputList.focusBackground"), self.foreground_or("quickInputList.focusForeground"));
             div()
                 .id(("agents-effort", index))
@@ -311,14 +383,22 @@ mod tests {
             description: format!("About {id}"),
             generation,
             efforts: vec!["low".into()],
+            variants: Vec::new(),
         }
+    }
+
+    #[test]
+    fn first_available_is_only_for_new_local_chats() {
+        let automatic = |history| entries(&[], Provider::Local, None, history).iter().any(|row| matches!(row, Entry::Item(item) if item.handle == DEFAULT));
+        assert!(automatic(false));
+        assert!(!automatic(true));
     }
 
     #[test]
     fn the_menu_has_a_section_for_each_generation_and_marks_the_choice() {
         let models = [model("a", Generation::Latest), model("b", Generation::Legacy)];
         let shown = |chosen| {
-            entries(&models, Provider::Codex, chosen)
+            entries(&models, Provider::Codex, chosen, false)
                 .into_iter()
                 .map(|entry| match entry {
                     Entry::Item(item) => format!("{}{}{}", if item.picked { "*" } else { "" }, item.label, item.detail.map(|text| format!(" ({text})")).unwrap_or_default()),
