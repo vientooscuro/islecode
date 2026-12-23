@@ -19,6 +19,7 @@ pub(crate) const COMMANDS: &[(&str, &str)] = &[
     ("islecode.agents.effort", "Select Reasoning Effort..."),
     ("islecode.agents.status", "Show Provider Status"),
     ("islecode.agents.transfer", "Copy Last Answer to Other Agent"),
+    ("islecode.agents.continue", "Continue With..."),
     ("islecode.agents.build", "Run Worktree Build..."),
     ("islecode.agents.test", "Run Worktree Tests..."),
     ("islecode.agents.task", "New Worktree Task..."),
@@ -49,6 +50,7 @@ pub(super) enum Manage {
     Status,
     SwitchCli,
     Transfer,
+    Continue,
     RestorePrompt,
     File(&'static str, bool),
     TaskInfo,
@@ -94,6 +96,7 @@ impl Manage {
             Self::Status => "pulse",
             Self::SwitchCli => "arrow-swap",
             Self::Transfer => "reply",
+            Self::Continue => "arrow-right",
             Self::File(_, true) => "list-selection",
             Self::File(..) => "file",
             Self::TaskInfo => "info",
@@ -108,7 +111,7 @@ impl Manage {
     fn section(&self) -> &'static str {
         match self {
             Self::Team(..) => "Send",
-            Self::Rename | Self::Clear | Self::Forget | Self::History | Self::Transfer | Self::RestorePrompt | Self::AskReads => "Chat",
+            Self::Rename | Self::Clear | Self::Forget | Self::History | Self::Transfer | Self::Continue | Self::RestorePrompt | Self::AskReads => "Chat",
             Self::TaskInfo | Self::ForgetTask | Self::Remove | Self::Build | Self::Test | Self::Result => "Worktree",
             Self::Sync | Self::Shared(_) | Self::Reset | Self::CopyId | Self::CopyResume | Self::Status | Self::SwitchCli => "Provider",
             Self::Extension(_) | Self::Find(_) | Self::File(..) => "Extension",
@@ -182,6 +185,7 @@ impl Workbench {
                     "islecode.agents.task" => wb.new_agent_task(window, cx),
                     "islecode.agents.review" => wb.review_agent_task(window, cx),
                     "islecode.agents.reviewAnswer" => wb.review_last_agent_answer(window, cx),
+                    "islecode.agents.continue" => wb.pick_agent_successor(window, cx),
                     "islecode.agents.manage" => wb.manage_agent_chat(window, cx),
                     _ => {}
                 }
@@ -550,6 +554,9 @@ impl Workbench {
                     Manage::SwitchCli,
                 );
             }
+            if provider != Provider::Local && session.turns.iter().any(|t| t.complete) {
+                add("Continue With...", "A new chat of another agent with the same messages", Manage::Continue);
+            }
             if session.turns.last().is_some_and(|t| t.complete) {
                 add(&format!("Copy Last Answer to {}", provider_name(provider.other())), "Attach to a new draft without sending", Manage::Transfer);
             }
@@ -785,6 +792,7 @@ impl Workbench {
                     );
                 }
             }
+            Manage::Continue => self.pick_agent_successor(window, cx),
             Manage::Transfer => self.transfer_agent_answer(window, cx),
             Manage::RestorePrompt => {
                 let s = self.agent_chat.active_mut();

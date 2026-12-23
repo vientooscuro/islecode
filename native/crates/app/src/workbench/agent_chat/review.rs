@@ -78,9 +78,9 @@ enum Choice {
     Whole,
 }
 
-type Row<T> = (Entry, Option<T>);
+pub(super) type Row<T> = (Entry, Option<T>);
 
-fn row<T>(label: String, detail: &str, icon: &str, choice: T) -> Row<T> {
+pub(super) fn row<T>(label: String, detail: &str, icon: &str, choice: T) -> Row<T> {
     (Entry::Item(Item { label, detail: Some(detail.into()), icon: Some(icon.into()), ..Default::default() }), Some(choice))
 }
 
