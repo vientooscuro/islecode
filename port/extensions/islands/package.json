@@ -37,6 +37,12 @@
 				"label": "IsleCode Glass Light",
 				"uiTheme": "vs",
 				"path": "./themes/islecode-glass-light-color-theme.json"
+			},
+			{
+				"id": "IsleCode Prism",
+				"label": "IsleCode Prism",
+				"uiTheme": "vs-dark",
+				"path": "./themes/islecode-prism-color-theme.json"
 			}
 		],
 		"iconThemes": [

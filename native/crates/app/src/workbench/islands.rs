@@ -1,7 +1,7 @@
 //! The islands design (`rscode.design`), RSCode's own look after PyCharm's Islands themes: rounded cards on a tinted
 //! window, a tool window stripe, and the project and branch in the title bar. Sizes are points measured on PyCharm.
 
-use gpui::{AnyElement, ClickEvent, Context, Div, MouseButton, Rgba, Stateful, Window, canvas, div, linear_color_stop, linear_gradient, point, prelude::*, px, rgb};
+use gpui::{Animation, AnimationExt, AnyElement, ClickEvent, Context, Div, MouseButton, Rgba, Stateful, Window, canvas, div, linear_color_stop, linear_gradient, point, prelude::*, px, relative, rgb};
 use serde_json::json;
 use std::path::{Path, PathBuf};
 
@@ -18,6 +18,7 @@ use crate::quick_input::{Look, Popover};
 use crate::theme::{color_mix, is_lighter, make_opaque};
 
 const DESIGN_SETTING: &str = "rscode.design";
+const PRISM: &str = "IsleCode Prism";
 pub(super) const TITLE_BAR_HEIGHT: f32 = 40.;
 pub(super) const STATUS_BAR_HEIGHT: f32 = 30.;
 pub(super) const CARD_RADIUS: f32 = 12.;
@@ -197,7 +198,7 @@ impl Workbench {
 
     /// The picker previews a theme before its settings id is written to disk.
     pub(super) fn islecode_glass_theme(&self) -> bool {
-        matches!(self.theme.settings_id.as_str(), "IsleCode Glass" | "IsleCode Glass Light") && !self.theme.kind.is_high_contrast()
+        matches!(self.theme.settings_id.as_str(), "IsleCode Glass" | "IsleCode Glass Light" | PRISM) && !self.theme.kind.is_high_contrast()
     }
 
     fn glass_highlight_top(&self, base: Rgba) -> Rgba {
@@ -212,7 +213,8 @@ impl Workbench {
     /// Fixed controls sit on the shell. Use an opaque highlight here and reserve backdrop blur for overlays.
     pub(super) fn glass_highlight(&self, base: Rgba) -> gpui::Background {
         let top = self.glass_highlight_top(base);
-        linear_gradient(180., linear_color_stop(top, 0.), linear_color_stop(base, 1.))
+        let angle = if self.theme.settings_id == PRISM { 135. } else { 180. };
+        linear_gradient(angle, linear_color_stop(top, 0.), linear_color_stop(base, 1.))
     }
 
     pub(super) fn register_islands_commands(&mut self) {
@@ -382,8 +384,22 @@ impl Workbench {
             backdrop
                 .child(div().absolute().top_0().left_0().w(px(peak)).h(px(height)).bg(linear_gradient(90., tint(edge), end(strength))))
                 .child(div().absolute().top_0().left(px(peak)).w(px(end_x - peak)).h(px(height)).bg(linear_gradient(90., tint(strength), end(0.))))
+                .when(self.theme.settings_id == PRISM, |backdrop| backdrop.children(self.prism_facets(width, height, strength)))
                 .when(stripe_left, |backdrop| backdrop.child(div().absolute().top(px(height)).left_0().w(px(ISLANDS_STRIPE_WIDTH + 1.)).h(px(GLOW_DEPTH)).bg(linear_gradient(180., tint(strength.min(0.1)), end(0.))))),
         )
+    }
+
+    /// The facets stay on the shell. Only the reflection on the project chip asks for animation frames.
+    fn prism_facets(&self, width: f32, height: f32, strength: f32) -> [Div; 4] {
+        let silver = self.color("foreground");
+        let violet = self.color("focusBorder");
+        let blue = self.color("textLink.foreground");
+        let facet = |left: f32, angle, color: Rgba, intensity| {
+            let clear = linear_color_stop(Rgba { a: 0., ..color }, 0.);
+            let light = linear_color_stop(Rgba { a: color.a * strength * intensity, ..color }, 1.);
+            div().absolute().top_0().left(px(width * left)).w(px(width * 0.1)).h(px(height)).bg(linear_gradient(angle, clear, light))
+        };
+        [facet(0.5, 105., silver, 0.4), facet(0.6, 220., violet, 0.9), facet(0.7, 130., blue, 1.), facet(0.8, 250., violet, 0.65)]
     }
 
     pub(super) fn stripe_state(&self, open: bool, window: &Window, cx: &gpui::App) -> StripeState {
@@ -805,10 +821,25 @@ impl Workbench {
         self.action_bar("islands-title", false, group.child(projects).child(add).children(branch), cx)
     }
 
+    /// Keep the glint within the straight part of the rim. GPUI clips children to a rectangle.
+    fn prism_glint(&self) -> Div {
+        let peak = self.color("foreground");
+        let edge = Rgba { a: 0., ..self.color("focusBorder") };
+        let half = |from, to| div().flex_1().h_full().bg(linear_gradient(90., linear_color_stop(from, 0.), linear_color_stop(to, 1.)));
+        let glint = div().debug_selector(|| "prism-glint".into()).absolute().top_0().w(relative(0.5)).h_full().flex().child(half(edge, peak)).child(half(peak, edge));
+        let rim = div().absolute().left(px(GLASS_CELL_RADIUS)).right(px(GLASS_CELL_RADIUS)).top_0().h(px(1.));
+        if self.is_motion_reduced() {
+            return rim.child(glint.left(relative(0.5)));
+        }
+        let sweep = Animation::new(std::time::Duration::from_millis(520)).with_easing(gpui::ease_in_out);
+        rim.child(glint.with_animation("prism-reflection", sweep, |glint, t| glint.left(relative(0.5 * t))))
+    }
+
     /// A 30px button of the title bar's left, which keeps the press from dragging the window.
     fn title_widget(&self, id: impl Into<gpui::SharedString>, label: impl Into<gpui::SharedString>, cx: &mut Context<Self>) -> Stateful<Div> {
         let id = id.into();
         let chip = self.islecode_glass_theme() && matches!(id.as_ref(), "islands-project" | "islands-branch") && self.islands_design();
+        let glint = chip && id.as_ref() == "islands-project" && self.theme.settings_id == PRISM && self.frosted_glass_enabled();
         let hover = self.color(if chip { "modernEditorTab.activeHoverBackground" } else { "toolbar.hoverBackground" });
         self.action_bar_item("islands-title", &id, div().id(id.clone()), cx)
             .debug_selector(move || id.to_string())
@@ -824,6 +855,7 @@ impl Workbench {
                 let rim = gpui::BoxShadow::new(px(0.), px(0.), self.color("surface.border").into()).spread_radius(px(1.)).inset();
                 widget.rounded(px(GLASS_CELL_RADIUS)).bg(self.glass_highlight(self.color("tab.activeBackground"))).shadow(vec![rim])
             })
+            .when(glint, |widget| widget.relative().child(self.prism_glint()))
             .cursor_pointer()
             .occlude()
             .hover(move |widget| widget.bg(hover))
