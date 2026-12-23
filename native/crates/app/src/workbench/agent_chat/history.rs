@@ -5,9 +5,10 @@ use serde::{Deserialize, Serialize};
 
 const INDEX: &str = "islecode.agents.v1";
 const PREFIX: &str = "islecode.agents.turns.";
+// The chats of providers the v1 index cannot hold (`Provider::in_v1_index`).
 // Older versions clear all keys under PREFIX on opt-out. Keep only task links outside it.
-const LOCAL_HISTORY: &str = "islecode.agents.turns.local";
-const LOCAL_TASKS: &str = "islecode.agents.localTasks.v1";
+const NEWER_HISTORY: &str = "islecode.agents.turns.newer";
+const NEWER_TASKS: &str = "islecode.agents.newerTasks.v1";
 // One full-sized successful answer and its prompt must always fit.
 const HISTORY_BYTES: usize = 512 * 1024 + LIMIT;
 const INDEX_BYTES: usize = 1024 * 1024;
@@ -59,17 +60,27 @@ struct Exchange {
     sent: Vec<message::Sent>,
 }
 
+impl Provider {
+    /// Old clients reject the whole v1 index on a provider they do not know.
+    fn in_v1_index(self) -> bool {
+        match self {
+            Self::Codex | Self::Claude => true,
+            Self::Cursor | Self::Local => false,
+        }
+    }
+}
+
 impl History {
-    /// Old clients reject the whole v1 index on an unknown provider and rewrite it on every save.
-    /// Splice Local back into the order without changing the records an old client sees.
+    /// Old clients rewrite the v1 index on every save. Splice the newer providers
+    /// back into the order without changing the records an old client sees.
     fn read(storage: &storage::Storage) -> Option<Self> {
         let get = |key: &str| storage.get(key).filter(|text| text.len() <= INDEX_BYTES);
         let mut history = get(INDEX).and_then(|text| serde_json::from_str::<Self>(text).ok()).unwrap_or_default();
-        let local = if history.save { get(LOCAL_HISTORY).or_else(|| get(LOCAL_TASKS)) } else { get(LOCAL_TASKS) };
-        if let Some(rows) = local.and_then(|text| serde_json::from_str::<Vec<(usize, Record)>>(text).ok()) {
+        let newer = if history.save { get(NEWER_HISTORY).or_else(|| get(NEWER_TASKS)) } else { get(NEWER_TASKS) };
+        if let Some(rows) = newer.and_then(|text| serde_json::from_str::<Vec<(usize, Record)>>(text).ok()) {
             history.sessions.truncate(MAX_CHATS);
             for (at, row) in rows.into_iter().take(MAX_CHATS) {
-                if row.provider == Provider::Local {
+                if !row.provider.in_v1_index() {
                     history.sessions.insert(at.min(history.sessions.len()), row);
                 }
             }
@@ -218,7 +229,7 @@ impl Workbench {
         }
         let save = self.agent_chat.save;
         let mut history = History { save, sessions: Vec::new() };
-        let mut local = Vec::new();
+        let mut newer = Vec::new();
         let mut tasks = Vec::new();
         for (position, session) in self
             .agent_chat
@@ -237,26 +248,26 @@ impl Workbench {
             })
             .enumerate()
         {
-            if session.provider != Provider::Local {
+            if session.provider.in_v1_index() {
                 history.sessions.push(session.record(save));
                 continue;
             }
             if save {
-                local.push((position, session.record(true)));
+                newer.push((position, session.record(true)));
             }
             if session.root.is_some() {
                 tasks.push((position, session.record(false)));
             }
         }
-        let encoded = (serde_json::to_string(&history), serde_json::to_string(&local), serde_json::to_string(&tasks));
+        let encoded = (serde_json::to_string(&history), serde_json::to_string(&newer), serde_json::to_string(&tasks));
         if let (Ok(index), Ok(messages), Ok(links)) = encoded
             && index.len() + messages.len() + links.len() <= INDEX_BYTES
         {
             let mut storage = self.workspace_storage.lock().unwrap();
             for (key, text, keep) in [
                 (INDEX, index, save || !history.sessions.is_empty()),
-                (LOCAL_HISTORY, messages, !local.is_empty()),
-                (LOCAL_TASKS, links, !tasks.is_empty()),
+                (NEWER_HISTORY, messages, !newer.is_empty()),
+                (NEWER_TASKS, links, !tasks.is_empty()),
             ] {
                 if keep {
                     storage.set(key, text);
@@ -347,12 +358,12 @@ fn history_includes_a_large_successful_exchange() {
 }
 
 #[gpui::test]
-fn local_chats_survive_an_older_client_rewriting_the_index(cx: &mut gpui::TestAppContext) {
+fn newer_providers_survive_an_older_client_rewriting_the_index(cx: &mut gpui::TestAppContext) {
     use super::super::part_grid::tests::{open, stores};
     let stores = stores();
     let (wb, cx) = open(None, &stores, cx);
     wb.update(cx, |wb, _| {
-        let providers = [Provider::Local, Provider::Codex, Provider::Local, Provider::Claude];
+        let providers = [Provider::Local, Provider::Codex, Provider::Cursor, Provider::Local, Provider::Claude, Provider::Cursor];
         wb.agent_chat.chats = providers.into_iter().map(Session::new).collect();
         for session in &mut wb.agent_chat.chats {
             session.title = Some("saved".into());
@@ -360,7 +371,8 @@ fn local_chats_survive_an_older_client_rewriting_the_index(cx: &mut gpui::TestAp
         let local = wb.agent_chat.active_mut();
         local.model = Some("0123456789abcdef0123456789abcdef/model".into());
         local.root = Some(PathBuf::from("task"));
-        let key = local.key.clone();
+        wb.agent_chat.chats[2].root = Some(PathBuf::from("cursor-task"));
+        let keys = [0, 2].map(|at| wb.agent_chat.chats[at].key.clone());
         wb.set_agent_history(true);
         {
             let mut db = stores.workspace.lock().unwrap();
@@ -384,9 +396,26 @@ fn local_chats_survive_an_older_client_rewriting_the_index(cx: &mut gpui::TestAp
             assert!(!db.items_with_prefix("islecode.agents.").any(|(_, value)| value.contains("saved") || value.contains("0123456789abcdef0123456789abcdef/model")));
         }
         wb.restore_agent_sessions();
-        let task = wb.agent_chat.active();
-        assert_eq!(task.key, key);
-        assert_eq!(task.root.as_deref(), Some(Path::new("task")));
-        assert!(!wb.agent_chat.save && task.title.is_none() && task.model.is_none());
+        let tasks = wb.agent_chat.chats.iter().map(|s| (s.provider, s.key.as_str(), s.root.as_deref())).collect::<Vec<_>>();
+        assert_eq!(tasks, [
+            (Provider::Local, keys[0].as_str(), Some(Path::new("task"))),
+            (Provider::Cursor, keys[1].as_str(), Some(Path::new("cursor-task"))),
+        ]);
+        assert!(!wb.agent_chat.save && wb.agent_chat.chats.iter().all(|s| s.title.is_none() && s.model.is_none()));
+
+        // A Cursor row in the v1 index is still read, and the next save moves it out.
+        let row = Session::new(Provider::Cursor).record(true);
+        let key = row.key.clone();
+        {
+            let mut db = stores.workspace.lock().unwrap();
+            db.delete(NEWER_TASKS);
+            db.set(INDEX, serde_json::to_string(&History { save: true, sessions: vec![row] }).unwrap());
+        }
+        wb.restore_agent_sessions();
+        assert_eq!((wb.agent_chat.active().provider, &wb.agent_chat.active().key), (Provider::Cursor, &key));
+        wb.store_agent_sessions();
+        assert!(!stores.workspace.lock().unwrap().get(INDEX).unwrap().contains(&key));
+        wb.restore_agent_sessions();
+        assert_eq!(wb.agent_chat.active().key, key);
     });
 }
