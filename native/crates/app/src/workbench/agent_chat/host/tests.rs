@@ -153,8 +153,8 @@ fn a_question_of_the_window_reaches_the_user_in_any_chat_and_never_allows_itself
         let (reply, answer) = channel();
         let event = Event::Approval { step: Step::new(StepKind::Host, "Variables"), title: "Share?".into(), detail: "All".into(), read_only: false, reply };
         wb.update(cx, |wb, cx| {
-            wb.allow_agent_project_reads(Provider::Codex);
-            wb.allow_agent_project_reads(Provider::Claude);
+            wb.allow_agent_project_reads(&[Provider::Codex]);
+            wb.allow_agent_project_reads(&[Provider::Claude]);
             wb.agent_message(&caller.key, &caller.worker, Message::Event(event), cx);
         });
         cx.run_until_parked();

@@ -154,7 +154,7 @@ fn each_consent_decides_what_the_agent_reads(cx: &mut TestAppContext) {
     wb.read_with(cx, |wb, _| {
         let session = wb.agent_chat.active();
         assert!(session.job.as_ref().unwrap().permission.is_none());
-        let prompt = session.data_prompt("next");
+        let prompt = session.data_prompt("next", false);
         assert!(
             prompt.contains("select name, total") && !prompt.contains("secret"),
             "a follow-up brings the queries, not the rows"
@@ -958,7 +958,7 @@ fn a_join_is_one_approval_over_all_of_its_queries(cx: &mut TestAppContext) {
     assert!(shown(cx, "agents-card-warning").is_some());
     wb.read_with(cx, |wb, _| {
         let session = wb.agent_chat.active();
-        let prompt = session.data_prompt("next");
+        let prompt = session.data_prompt("next", false);
         assert!(prompt.contains("people from db2: select id") && !prompt.contains("People"), "{prompt}");
     });
 

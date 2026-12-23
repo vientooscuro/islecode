@@ -382,6 +382,14 @@ fn one_answer_lets_all_of_them_read(cx: &mut TestAppContext) {
     let stopped = ask_for(3, "g.rs", cx);
     click("agents-answers-stop", cx);
     assert_eq!(stopped.try_recv(), Ok(false));
+    // One yes for the project counts for every agent, also for those that were not asked.
+    end(&wb, 2, Err("Stopped"), cx);
+    end(&wb, 3, Err("Stopped"), cx);
+    ask(&wb, "Once more?", cx);
+    let everyone = ask_for(4, "h.rs", cx);
+    click("agents-several-allow-everyone", cx);
+    assert_eq!(everyone.try_recv(), Ok(true));
+    wb.read_with(cx, |wb, _| assert!(AGENTS.iter().all(|agent| wb.agent_project_reads().contains(agent))));
 }
 
 #[gpui::test]
@@ -406,7 +414,7 @@ fn the_chat_goes_on_from_an_answer_of_its_own_agent(cx: &mut TestAppContext) {
         assert_eq!((turn.own().as_ref(), turn.text(), turn.sending.sent.len()), ("Now a darker one", "Petrol", 1));
         assert!(session.input.value.is_empty() && session.attachments.is_empty() && session.job.is_none(), "the draft is sent now");
         assert!(session.remote.is_none(), "its provider does not know this turn");
-        let next = session.prompt("Lighter");
+        let next = session.prompt("Lighter", false);
         assert!(next.contains("Teal") && next.contains("Petrol") && !next.contains("Navy"), "{next}");
     });
     assert!(asked(&wb, cx) == 2 && shown(cx, "agents-several").is_none());
@@ -461,7 +469,7 @@ fn the_chat_goes_on_from_the_answer_of_a_guest(cx: &mut TestAppContext) {
         assert_eq!(session.input.value, "And a lighter one", "another draft stays");
         assert_eq!(session.remote.as_deref(), Some("kept"));
         assert_eq!(session.databases().map(|databases| databases.len()), Some(1), "the next guest is asked about");
-        let next = session.prompt("Lighter");
+        let next = session.prompt("Lighter", false);
         assert!(next.starts_with(GUESTS_SAID) && next.contains("Assistant (Claude Code): Navy") && !next.contains("Teal"), "{next}");
         let stored = format!("islecode.agents.turns.{}", session.key);
         assert!(wb.workspace_storage.lock().unwrap().get(&stored).is_some_and(|text| text.contains("Navy")));
@@ -483,7 +491,7 @@ fn a_shared_chat_hears_of_the_answer_as_of_a_guest_s(cx: &mut TestAppContext) {
         wb.continue_agent_answer(id, 0, window, cx);
         let session = wb.agent_chat.active();
         assert!(session.remote.is_some() && session.turns.last().unwrap().guest.is_some_and(|guest| guest.provider == Provider::Codex));
-        assert!(session.prompt("Lighter").contains("Petrol"));
+        assert!(session.prompt("Lighter", false).contains("Petrol"));
     });
 }
 

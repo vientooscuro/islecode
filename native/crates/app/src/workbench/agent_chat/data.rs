@@ -220,7 +220,7 @@ impl Session {
 
     /// The prompt of a turn with sources. Such a turn is never resumed by the provider's CLI, whose own log would
     /// keep the shared rows, so it brings the earlier messages and queries along.
-    pub(super) fn data_prompt(&self, question: &str) -> String {
+    pub(super) fn data_prompt(&self, question: &str, share_local: bool) -> String {
         let mut recent = Vec::new();
         let mut left = RECENT;
         for (card, text) in self
@@ -240,7 +240,7 @@ impl Session {
             recent.reverse();
             prompt = format!("Queries already run in this chat, for reference:\n{}\n", recent.join("\n"));
         }
-        prompt + &self.replay(question, self.provider)
+        prompt + &self.replay(question, self.provider, share_local)
     }
 
     /// An earlier query under the aliases of now, `None` when one of its databases is no longer attached.

@@ -357,7 +357,7 @@ mod tests {
                     images: vec![],
                     autonomous: false,
                     model: None,
-                    prompt: s.prompt(question),
+                    prompt: s.prompt(question, false),
                     resume: s.remote.clone(),
                     resume_origin: None,
                     shared_root: Some(root.clone()),
@@ -498,7 +498,7 @@ mod tests {
         session.input.set_value("draft".into());
         session.turns.push(Turn::default());
         session.finish(Err("stopped".into()));
-        assert_eq!(session.prompt("next"), "next");
+        assert_eq!(session.prompt("next", false), "next");
         let link = session.shared.as_ref().unwrap();
         link.check(session.remote.as_deref()).unwrap();
         let data = fs::read_to_string(&c).unwrap();
@@ -564,7 +564,7 @@ mod tests {
             turn
         };
         session.turns.push(turn("Review it", "One bug", Some(Guest { provider: Provider::Claude, role: Role::Review })));
-        let sent = session.prompt("Fix it");
+        let sent = session.prompt("Fix it", false);
         session.turns.push(turn("Fix it", "Fixed", None));
         session.apply_log(log(&[("Write it", "Done"), (&sent, "Fixed"), ("Typed elsewhere", "Fine")]));
         let shown: Vec<_> = session.turns.iter().map(|turn| (turn.question.as_str(), turn.text())).collect();

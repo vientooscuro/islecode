@@ -178,7 +178,8 @@ impl Workbench {
 
     fn continue_agent_chat(&mut self, next: Provider, window: &mut Window, cx: &mut Context<Self>) {
         let from = self.agent_chat.active();
-        let turns: Vec<_> = from.turns.iter().filter(|turn| turn.complete && turn.goes_to(next, from.provider)).map(|turn| turn.handed_on(from.provider, next)).collect();
+        let share_local = self.agent_local_shared();
+        let turns: Vec<_> = from.turns.iter().filter(|turn| turn.complete && turn.goes_to(next, from.provider, share_local)).map(|turn| turn.handed_on(from.provider, next)).collect();
         let (title, roots, held) = (from.title.clone(), from.context_roots.clone(), from.databases().unwrap_or_default());
         // Its folder, its lock and its checkpoints have the key of the chat that made them.
         let task = from.root.is_some();
@@ -349,7 +350,7 @@ mod tests {
             cli: Cli::default(),
             images: vec![Arc::new(gpui::Image::from_bytes(gpui::ImageFormat::Png, vec![0]))],
             autonomous: true,
-            prompt: session.prompt(question),
+            prompt: session.prompt(question, false),
             model: Some("lead-model".into()),
             effort: None,
             resume: None,
@@ -477,7 +478,7 @@ mod tests {
             assert!(new.sources.is_empty() && new.root.is_none() && new.remote.is_none() && new.context_roots == old.context_roots);
             assert!(new.notice.as_deref().is_some_and(|notice| notice.contains("worktree stays")));
             assert!(old.turns.len() == 4 && old.root.is_some() && old.sources.len() == 1 && old.input.value == "My draft");
-            assert!(new.prompt("Next").contains("Assistant (Codex): Teal"));
+            assert!(new.prompt("Next", false).contains("Assistant (Codex): Teal"));
             // Another start of the app finds both.
             assert!(wb.workspace_storage.lock().unwrap().get(&format!("islecode.agents.turns.{}", new.key)).is_some_and(|text| text.contains("Teal")));
             assert!(wb.agent_chat.asked.as_ref().unwrap().is_empty(), "nothing was sent");

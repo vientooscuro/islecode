@@ -341,6 +341,7 @@ impl Workbench {
             ("agents-several-deny", "Deny", false, false, Remember::No),
             ("agents-several-allow-reads", "Allow Reads This Turn", false, true, Remember::Turn),
             ("agents-several-allow-project", "Always in This Project", false, true, Remember::Project),
+            ("agents-several-allow-everyone", "Always for All Agents", false, true, Remember::Everyone),
         ]
         .map(|(button, label, primary, allow, remember)| self.agent_answer_button(button, label, primary, cx, move |wb, _, cx| wb.answer_several_permission(id, allow, remember, cx)));
         Some(
@@ -368,7 +369,7 @@ impl Workbench {
                 )
                 .child(div().id("agents-several-detail").max_h(px(120.)).overflow_y_scroll().text_size(px(12.)).line_height(px(17.)).text_color(muted).child(permission.detail.clone()))
                 .child(div().flex().flex_wrap().items_center().gap(px(6.)).children(buttons))
-                .child(div().text_size(px(11.)).line_height(px(15.)).text_color(muted).child("The last two answers count for all agents of this tab.")),
+                .child(div().text_size(px(11.)).line_height(px(15.)).text_color(muted).child("Allow Reads This Turn and Always in This Project count for the agents of this tab.")),
         )
     }
 }

@@ -423,7 +423,8 @@ impl Workbench {
         if permission.read_only {
             buttons = buttons
                 .child(button("agents-allow-reads", "Allow Reads This Turn", false, true, Remember::Turn))
-                .child(button("agents-allow-project", "Always in This Project", false, true, Remember::Project));
+                .child(button("agents-allow-project", "Always in This Project", false, true, Remember::Project))
+                .child(button("agents-allow-everyone", "Always for All Agents", false, true, Remember::Everyone));
         }
         let changed = |line: &str| line.starts_with("- ") || line.starts_with("+ ");
         let facts = permission.detail.lines().take_while(|line| !changed(line)).collect::<Vec<_>>().join("\n");

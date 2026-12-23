@@ -43,6 +43,10 @@ pub(super) enum Manage {
     Rounds,
     /// Ask again before an agent reads the project.
     AskReads,
+    /// Let every agent read the project without asking.
+    AllReads,
+    /// Whether what `@local` was asked and said goes to the other agents.
+    ShareLocal(bool),
     Sync,
     Shared(PathBuf),
     Rename,
@@ -93,7 +97,9 @@ impl Manage {
             Self::Team(..) => "comment-discussion",
             Self::Several => "split-horizontal",
             Self::Rounds => "sync",
-            Self::AskReads => "lock",
+            Self::AskReads | Self::ShareLocal(false) => "lock",
+            Self::AllReads => "unlock",
+            Self::ShareLocal(true) => "broadcast",
             Self::Sync => "sync",
             Self::Shared(_) => "add",
             Self::Rename => "edit",
@@ -122,7 +128,7 @@ impl Manage {
     fn section(&self) -> &'static str {
         match self {
             Self::Team(..) | Self::Several | Self::Rounds => "Send",
-            Self::Rename | Self::Clear | Self::Forget | Self::History | Self::Transfer | Self::Continue | Self::RestorePrompt | Self::AskReads => "Chat",
+            Self::Rename | Self::Clear | Self::Forget | Self::History | Self::Transfer | Self::Continue | Self::RestorePrompt | Self::AskReads | Self::AllReads | Self::ShareLocal(_) => "Chat",
             Self::TaskInfo | Self::ForgetTask | Self::Remove | Self::Build | Self::Test | Self::Command(_) | Self::Result => "Worktree",
             Self::Sync | Self::Shared(_) | Self::Reset | Self::CopyId | Self::CopyResume | Self::Status | Self::SwitchCli => "Provider",
             Self::Extension(_) | Self::Find(_) | Self::File(..) => "Extension",
@@ -575,9 +581,19 @@ impl Workbench {
         }
         add("Rename Chat...", "", Manage::Rename);
         let readers = self.agent_project_reads();
+        let everyone = super::AGENTS.iter().all(|agent| readers.contains(agent));
+        if !everyone && !self.agent_folders(session).is_empty() {
+            add("Let All Agents Read the Project", "None of them asks before it looks at the files", Manage::AllReads);
+        }
         if !readers.is_empty() {
             let names: Vec<_> = readers.into_iter().map(provider_name).collect();
-            add("Ask Before Reading the Project", &format!("Without asking now: {}", super::review::listed(&names)), Manage::AskReads);
+            let names = if everyone { "all agents".into() } else { super::review::listed(&names) };
+            add("Ask Before Reading the Project", &format!("Without asking now: {names}"), Manage::AskReads);
+        }
+        if self.agent_local_shared() {
+            add("Keep @local Answers Local", "The other agents get them now", Manage::ShareLocal(false));
+        } else if self.provider_enabled(Provider::Local) || session.turns.iter().any(|turn| turn.local() || turn.quotes_local) {
+            add("Share @local Answers With All Agents...", "What you ask @local stays with it now", Manage::ShareLocal(true));
         }
         if session.available() {
             let checked = if provider == Provider::Local { "Servers and their models" } else { "CLI, sign-in and capabilities" };
@@ -716,7 +732,7 @@ impl Workbench {
             return;
         }
         let last = source.turns.last().filter(|turn| turn.complete);
-        if last.is_some_and(|turn| !turn.goes_to(target, source.provider)) {
+        if last.is_some_and(|turn| !turn.goes_to(target, source.provider, self.agent_local_shared())) {
             self.agent_chat.active_mut().notice = Some(super::review::STAYS_LOCAL.into());
             cx.notify();
             return;
@@ -879,6 +895,12 @@ impl Workbench {
                 self.execute_command("workbench.extensions.search", vec![serde_json::json!(format!("@id:{id}"))], window, cx);
             }
             Manage::AskReads => self.forget_agent_project_reads(),
+            Manage::AllReads => self.allow_agent_project_reads(&super::AGENTS),
+            Manage::ShareLocal(false) => self.set_agent_local_shared(false),
+            Manage::ShareLocal(true) => {
+                let detail = "In this project, your messages to @local and its answers go to the other agents of a chat as any other message does, with your next message. Those of before can go along too. A chat of the local model itself still goes to nobody else.";
+                self.agent_question_box("Share @local Answers With All Agents?", detail, &["Share", "Cancel"], window, cx, |wb, _, _, _| wb.set_agent_local_shared(true));
+            }
             Manage::Rename => {
                 let title = self.agent_chat.active().label();
                 self.agent_ask("Rename Chat", &title, window, cx, |wb, title, _, _| {

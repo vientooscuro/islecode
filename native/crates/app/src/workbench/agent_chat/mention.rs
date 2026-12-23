@@ -29,7 +29,7 @@ fn name(provider: Provider) -> &'static str {
 fn mentioned(text: &str) -> Option<(Provider, usize)> {
     let rest = text.trim_start().strip_prefix('@')?;
     let end = rest.find(|c: char| c.is_whitespace() || matches!(c, ',' | ':')).unwrap_or(rest.len());
-    let provider = [Provider::Codex, Provider::Claude, Provider::Cursor, Provider::Local].into_iter().find(|provider| name(*provider).eq_ignore_ascii_case(&rest[..end]))?;
+    let provider = super::AGENTS.into_iter().find(|provider| name(*provider).eq_ignore_ascii_case(&rest[..end]))?;
     let words = rest[end..].trim_start_matches([',', ':']).trim_start();
     Some((provider, text.len() - words.len()))
 }
@@ -205,7 +205,7 @@ impl Workbench {
         let label: SharedString = refused.map_or_else(|| format!("{} Answers This Message", provider_name(provider)).into(), Into::into);
         let help = match refused {
             Some(reason) => reason.to_owned(),
-            None if provider == Provider::Local => format!("The local model gets this message and the chat so far. {} stays the agent of this chat and does not get this message or its answer.", provider_name(session.provider)),
+            None if provider == Provider::Local && !self.agent_local_shared() => format!("The local model gets this message and the chat so far. {} stays the agent of this chat and does not get this message or its answer.", provider_name(session.provider)),
             None => format!("{} gets this message and the chat so far. {} stays the agent of this chat.", provider_name(provider), provider_name(session.provider)),
         };
         Some(

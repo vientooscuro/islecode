@@ -448,7 +448,8 @@ impl Workbench {
             _ => return self.set_agent_notice(&key, "The draft changed. Ask again.".into(), cx),
         };
         let (question, sending) = masked(&draft.question, &sending);
-        let prompts: Vec<_> = asked.iter().map(|asked| if share { mask(&session.replay(&question, asked.provider)).into_owned() } else { question.clone() }).collect();
+        let share_local = self.agent_local_shared();
+        let prompts: Vec<_> = asked.iter().map(|asked| if share { mask(&session.replay(&question, asked.provider, share_local)).into_owned() } else { question.clone() }).collect();
         let images: Vec<_> = session.attachments.iter().filter_map(|item| item.image.clone()).collect();
         let databases = session.databases().unwrap_or_default();
         let mut roots = if share { session.context_roots.clone() } else { Vec::new() };
@@ -708,8 +709,10 @@ impl Workbench {
             }
             let _ = reply.send(granted);
         }
-        if every && remember == Remember::Project {
-            readers.into_iter().for_each(|provider| self.allow_agent_project_reads(provider));
+        match remember {
+            Remember::Project if every => self.allow_agent_project_reads(&readers),
+            Remember::Everyone if every => self.allow_agent_project_reads(&super::AGENTS),
+            _ => {}
         }
         cx.notify();
     }

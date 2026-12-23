@@ -14,7 +14,7 @@ const REVIEW: Guest = Guest { provider: Provider::Claude, role: Role::Review };
 fn a_replayed_chat_says_who_spoke() {
     let mut session = Session::new(Provider::Codex);
     session.turns = vec![turn("Write it", "Done", None), turn("Review it", "One bug", Some(REVIEW))];
-    let prompt = session.prompt("Fix it");
+    let prompt = session.prompt("Fix it", false);
     assert!(prompt.contains("Assistant: Done") && prompt.contains("Review (Claude Code): One bug") && prompt.ends_with("User: Fix it"));
 }
 
@@ -30,9 +30,9 @@ fn a_kept_chat_learns_what_a_guest_said_since_its_last_answer() {
     let mut session = Session::new(Provider::Codex);
     session.remote = Some("kept".into());
     session.turns = vec![turn("a", "old advice", Some(REVIEW)), turn("Write it", "Done", None)];
-    assert_eq!(session.prompt("Next"), "Next", "the provider knows its own chat");
+    assert_eq!(session.prompt("Next", false), "Next", "the provider knows its own chat");
     session.turns.push(turn("Review it", "One bug", Some(REVIEW)));
-    let prompt = session.prompt("Fix it");
+    let prompt = session.prompt("Fix it", false);
     assert!(prompt.contains("One bug") && !prompt.contains("old advice") && !prompt.contains("Done") && prompt.ends_with("User: Fix it"));
 }
 
@@ -90,7 +90,68 @@ fn a_look_at_the_project_asks_until_it_is_allowed_for_good(cx: &mut gpui::TestAp
         wb.agent_chat.active_mut().provider = Provider::Codex;
         wb.forget_agent_project_reads();
     });
-    assert!(ask(true, true, cx).try_recv().is_err());
+    let answer = ask(true, true, cx);
+    assert!(answer.try_recv().is_err());
+    click("agents-allow-everyone", cx);
+    assert_eq!(answer.try_recv(), Ok(true));
+    for provider in AGENTS {
+        wb.update(cx, |wb, _| wb.agent_chat.active_mut().provider = provider);
+        assert_eq!(ask(true, true, cx).try_recv(), Ok(true), "{provider:?}");
+        assert_eq!(ask(true, false, cx).try_recv(), Ok(false), "a yes to read is none to write");
+    }
+}
+
+/// The rows of the chat's menu that are about sharing with all agents.
+fn sharing(wb: &gpui::Entity<Workbench>, cx: &mut gpui::VisualTestContext) -> Vec<String> {
+    wb.update_in(cx, |wb, window, cx| wb.manage_agent_chat(window, cx));
+    let rows = super::review::tests::rows(wb, cx);
+    rows.into_iter().filter(|row| row.contains("the Project") || row.contains("@local")).collect()
+}
+
+#[cfg(unix)]
+#[gpui::test]
+fn the_menu_lets_every_agent_read_and_takes_it_back(cx: &mut gpui::TestAppContext) {
+    use super::review::tests::{chat, choose};
+    let folder = Folder::new("agent-read-all");
+    let (wb, cx) = chat(&folder, Provider::Codex, vec![turn("Hello", "Hi", None)], cx);
+    let (all, back) = ("Let All Agents Read the Project", "Ask Before Reading the Project");
+    assert_eq!(sharing(&wb, cx), [all]);
+    wb.update(cx, |wb, _| wb.allow_agent_project_reads(&[Provider::Claude]));
+    assert_eq!(sharing(&wb, cx), [all, back], "one agent is not all");
+    choose(&wb, all, cx);
+    wb.read_with(cx, |wb, _| assert!(AGENTS.iter().all(|agent| wb.agent_project_reads().contains(agent))));
+    assert_eq!(sharing(&wb, cx), [back]);
+    choose(&wb, back, cx);
+    wb.read_with(cx, |wb, _| assert!(wb.agent_project_reads().is_empty()));
+}
+
+#[gpui::test]
+fn local_answers_go_to_the_others_once_the_user_shares_them(cx: &mut gpui::TestAppContext) {
+    use super::review::tests::{chat, choose, dialog, press};
+    let folder = Folder::new("agent-local-shared");
+    let guest = Some(Guest { provider: Provider::Local, role: Role::Answer });
+    let (wb, cx) = chat(&folder, Provider::Codex, vec![turn("My salary", "A lot", guest)], cx);
+    let copied = |cx: &mut gpui::VisualTestContext| {
+        wb.update_in(cx, |wb, window, cx| {
+            let (key, chats) = (wb.agent_chat.active().key.clone(), wb.agent_chat.chats.len());
+            wb.transfer_agent_answer(window, cx);
+            let copied = wb.agent_chat.chats.len() > chats;
+            wb.open_chat(&key, window, cx);
+            copied
+        })
+    };
+    let (share, keep) = ("Share @local Answers With All Agents...", "Keep @local Answers Local");
+    for (button, shared) in [(1, false), (0, true)] {
+        assert!(sharing(&wb, cx).contains(&share.to_owned()));
+        choose(&wb, share, cx);
+        assert!(dialog(&wb, cx).expect("a question").contains("Those of before can go along too"));
+        press(&wb, button, cx);
+        assert_eq!(wb.read_with(cx, |wb, _| wb.agent_local_shared()), shared);
+        assert_eq!(copied(cx), shared);
+    }
+    assert!(sharing(&wb, cx).contains(&keep.to_owned()));
+    choose(&wb, keep, cx);
+    assert!(!wb.read_with(cx, |wb, _| wb.agent_local_shared()) && !copied(cx));
 }
 
 #[gpui::test]
@@ -124,7 +185,7 @@ fn what_a_local_model_was_asked_stays_with_it() {
     session.turns = vec![turn("Write it", "Done", None), turn("My salary", "A lot", local(Role::Answer)), turn("Look again", "One bug", local(Role::Review)), turn("Name a color", "Teal", local(Role::Continued))];
     for remote in [None, Some("kept".to_owned())] {
         session.remote = remote;
-        for prompt in [session.prompt("Next"), session.data_prompt("Next"), session.replay("Next", Provider::Claude)] {
+        for prompt in [session.prompt("Next", false), session.data_prompt("Next", false), session.replay("Next", Provider::Claude, false)] {
             assert!(!prompt.contains("salary") && !prompt.contains("A lot") && !prompt.contains("One bug"), "{prompt}");
             assert!(prompt.contains("Teal"), "the user went on with that one");
         }
@@ -132,9 +193,15 @@ fn what_a_local_model_was_asked_stays_with_it() {
     // A fix quotes the review it is about. Its own agent has it, a third one does not get it.
     session.remote = None;
     session.turns.push(Turn { quotes_local: true, ..turn("Fix: one bug", "Fixed", None) });
-    assert!(session.prompt("Next").contains("Fix: one bug") && !session.replay("Next", Provider::Claude).contains("Fix: one bug"));
-    let again = session.replay("Next", Provider::Local);
+    assert!(session.prompt("Next", false).contains("Fix: one bug") && !session.replay("Next", Provider::Claude, false).contains("Fix: one bug"));
+    let again = session.replay("Next", Provider::Local, false);
     assert!(again.contains("salary") && again.contains("One bug"));
+    // Where the user shares them, they are messages as any other.
+    let shared = session.replay("Next", Provider::Claude, true);
+    assert!(shared.contains("salary") && shared.contains("One bug") && shared.contains("Fix: one bug"), "{shared}");
+    session.turns.truncate(2);
+    session.remote = Some("kept".into());
+    assert!(session.prompt("Next", true).contains("A lot") && session.data_prompt("Next", true).contains("A lot"));
 }
 
 #[gpui::test]

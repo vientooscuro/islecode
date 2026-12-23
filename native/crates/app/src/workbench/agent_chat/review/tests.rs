@@ -123,7 +123,7 @@ fn a_reviewer_gets_the_message_and_its_answer_and_leaves_the_draft(cx: &mut Test
         let session = wb.agent_chat.active();
         assert!(session.turns[2].complete && session.turns[2].reviews() && session.available());
         // A replay has the answer once: the request for the review quotes it.
-        let prompt = session.replay("Next", session.provider);
+        let prompt = session.replay("Next", session.provider, false);
         assert!(prompt.matches("Готово").count() == 1 && prompt.contains("Review (Claude Code): One bug"), "{prompt}");
     });
     assert!(shown(cx, "agents-review-with-2").is_none(), "a review is not reviewed");

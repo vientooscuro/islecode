@@ -51,7 +51,7 @@ fn a_named_agent_answers_with_the_chat_so_far(cx: &mut TestAppContext) {
         let turn = session.turns.last().unwrap();
         assert_eq!((turn.question.as_ref(), turn.guest), ("Is it a color?", Some(Guest { provider: Provider::Claude, role: Role::Answer })));
         assert!(session.input.value.is_empty() && session.provider == Provider::Codex);
-        assert!(session.replay("Next", Provider::Codex).contains("Assistant (Claude Code): It is"));
+        assert!(session.replay("Next", Provider::Codex, false).contains("Assistant (Claude Code): It is"));
     });
     assert!(shown(cx, "agents-answers").is_none());
     // Its own agent by name is an ordinary message without the name, an unknown name stays in it.

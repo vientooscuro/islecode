@@ -84,7 +84,7 @@ fn stopped_turn_is_not_replayed() {
     session.job = Some(Job::new(Provider::Codex, "Working"));
     session.job.as_mut().unwrap().stop();
     session.finish(Ok(None));
-    let prompt = session.prompt("next");
+    let prompt = session.prompt("next", false);
     assert!(prompt.contains("answer") && prompt.ends_with("next"));
     assert!(!prompt.contains("private") && !prompt.contains("partial"));
 }
@@ -218,7 +218,7 @@ fn provider_sessions_join_the_filtered_chat_history(cx: &mut gpui::TestAppContex
         assert_eq!(session.turns[0].finished.as_deref(), Some("purple"));
         assert_eq!(session.turns[1].question.as_str(), "sunflower");
         assert_eq!(session.turns[1].finished.as_deref(), Some("yellow"));
-        assert_eq!(session.prompt(&session.question().unwrap()), "next");
+        assert_eq!(session.prompt(&session.question().unwrap(), false), "next");
         assert_eq!(wb.agent_chat.find(&draft).unwrap().input.value, "unsent");
         assert!(!wb.agent_chat.save);
     });
@@ -406,11 +406,11 @@ fn project_history_is_opt_in_lazy_and_never_stores_drafts(cx: &mut gpui::TestApp
         assert!(wb.agent_chat.active().pending_history && wb.agent_chat.active().turns.is_empty());
         wb.load_agent_history();
         assert_eq!(wb.agent_chat.active().model.as_deref(), Some("sonnet"));
-        assert_eq!(wb.agent_chat.active().prompt("next"), "next");
+        assert_eq!(wb.agent_chat.active().prompt("next", false), "next");
         assert_eq!(wb.agent_chat.active().turns[0].finished.as_deref(), Some("response"));
         assert!(wb.agent_chat.input().value.is_empty());
         wb.set_agent_history(false);
-        assert!(wb.agent_chat.active().prompt("next").contains("response"));
+        assert!(wb.agent_chat.active().prompt("next", false).contains("response"));
         assert_eq!(storage.lock().unwrap().items_with_prefix("islecode.agents.").count(), 0);
         let session = wb.agent_chat.active_mut();
         session.root = Some(folder.0.join("OzmaBot"));
@@ -793,7 +793,7 @@ fn stop_one_request_does_not_drop_another_sessions_response(cx: &mut gpui::TestA
         let completed = wb.agent_chat.find(&first).unwrap();
         assert!(completed.unread && completed.turns[0].complete);
         assert_eq!(completed.turns[0].finished.as_deref(), Some("result for A"));
-        assert_eq!(completed.prompt("continue"), "continue");
+        assert_eq!(completed.prompt("continue", false), "continue");
     });
 }
 
