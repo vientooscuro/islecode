@@ -450,6 +450,9 @@ fn the_chat_goes_on_from_the_answer_of_a_guest(cx: &mut TestAppContext) {
     wb.update(cx, |wb, _| {
         assert_eq!(wb.agent_chat.active().turns.len(), 1);
         wb.agent_chat.active_mut().job = None;
+        // The message held an answer with rows, and the chat forgot of them with the next draft.
+        wb.agent_chat.several[0].databases = vec![review::Database::of(&source("Shop"))];
+        assert!(wb.agent_chat.active().databases().is_none());
     });
     go_on_from(cx);
     wb.read_with(cx, |wb, _| {
@@ -457,6 +460,7 @@ fn the_chat_goes_on_from_the_answer_of_a_guest(cx: &mut TestAppContext) {
         assert_eq!(session.turns.last().unwrap().guest, Some(Guest { provider: Provider::Claude, role: Role::Answer }));
         assert_eq!(session.input.value, "And a lighter one", "another draft stays");
         assert_eq!(session.remote.as_deref(), Some("kept"));
+        assert_eq!(session.databases().map(|databases| databases.len()), Some(1), "the next guest is asked about");
         let next = session.prompt("Lighter");
         assert!(next.starts_with(GUESTS_SAID) && next.contains("Assistant (Claude Code): Navy") && !next.contains("Teal"), "{next}");
         let stored = format!("islecode.agents.turns.{}", session.key);

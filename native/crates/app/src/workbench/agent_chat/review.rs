@@ -249,9 +249,14 @@ impl Session {
 
     /// Remembers the attached sources, which the turn that starts can ask.
     pub(super) fn hold_sources(&mut self) {
-        for source in &self.sources {
-            if !self.held.iter().any(|known| known.id == source.id) {
-                self.held.push(Database::of(source));
+        let attached = self.sources.iter().map(Database::of).collect();
+        self.hold_databases(attached);
+    }
+
+    pub(super) fn hold_databases(&mut self, databases: Vec<Database>) {
+        for database in databases {
+            if !self.held.iter().any(|known| known.id == database.id) {
+                self.held.push(database);
             }
         }
         let over = self.held.len().saturating_sub(MAX_HELD);

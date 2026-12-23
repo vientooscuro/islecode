@@ -84,6 +84,8 @@ pub(super) struct Comparison {
     pub(super) answers: Vec<Candidate>,
     /// The folders the messages and the answers can hold text of.
     roots: Vec<PathBuf>,
+    /// The databases whose rows the message and the answers can repeat.
+    databases: Vec<review::Database>,
     /// The user let all of them read until they are done.
     allow_reads: bool,
     /// The answer the chat went on with.
@@ -448,6 +450,7 @@ impl Workbench {
         let (question, sending) = masked(&draft.question, &sending);
         let prompt = if share { mask(&session.replay(&question)).into_owned() } else { question.clone() };
         let images: Vec<_> = session.attachments.iter().filter_map(|item| item.image.clone()).collect();
+        let databases = session.databases().unwrap_or_default();
         let mut roots = if share { session.context_roots.clone() } else { Vec::new() };
         add_roots(&mut roots, session.root.as_slice());
         add_roots(&mut roots, session.inline_roots());
@@ -518,6 +521,7 @@ impl Workbench {
             sending,
             answers,
             roots,
+            databases,
             allow_reads: false,
             continued: None,
             notice: None,
@@ -727,7 +731,7 @@ impl Workbench {
         // The provider keeps a shared chat itself and never got this message, so it learns of it as of a guest's.
         let own = provider == session.provider && session.shared.is_none();
         let turn = Turn { guest: answer.turn.guest.filter(|_| !own), ..answer.turn.copy() };
-        let (draft, roots) = (comparison.draft.clone(), comparison.roots.clone());
+        let (draft, roots, databases) = (comparison.draft.clone(), comparison.roots.clone(), comparison.databases.clone());
         let Some(session) = self.agent_chat.chats.iter_mut().find(|session| Arc::ptr_eq(&session.generation, &chat)) else { return };
         let key = session.key.clone();
         let unchanged = session.several_draft().is_ok_and(|(now, _)| now == draft);
@@ -736,6 +740,7 @@ impl Workbench {
             (session.input, session.suggested, session.retry) = (InputBox::default(), None, None);
         }
         add_roots(&mut session.context_roots, &roots);
+        session.hold_databases(databases);
         if own {
             // Its provider does not have this turn either: the next message brings the chat along.
             session.remote = None;
