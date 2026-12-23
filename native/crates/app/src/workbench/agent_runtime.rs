@@ -516,17 +516,27 @@ fn unaided(prompt: &str, request: &Request) -> String {
     format!("You have no tools here. Do not call any. Answer from this message alone.\n\n{prompt}")
 }
 
-/// The JSON object of a reply that may stand in a code fence or between words.
+/// The action of a reply that may stand in a code fence or between words. A reply with two different ones stays as it is
+/// and is refused: one of them may be a quote from a file.
 fn json_reply(reply: &str) -> &str {
-    for (start, _) in reply.match_indices('{') {
+    let mut action: Option<(&str, Value)> = None;
+    let mut at = 0;
+    while let Some(start) = reply[at..].find('{').map(|found| at + found) {
         let mut values = serde_json::Deserializer::from_str(&reply[start..]).into_iter::<Value>();
-        if let Some(Ok(value)) = values.next()
-            && value["action"].is_string()
-        {
-            return &reply[start..start + values.byte_offset()];
+        let Some(Ok(value)) = values.next() else {
+            at = start + 1;
+            continue;
+        };
+        at = start + values.byte_offset();
+        if value["action"].is_string() {
+            match &action {
+                Some((_, first)) if *first != value => return reply,
+                Some(_) => {}
+                None => action = Some((&reply[start..at], value)),
+            }
         }
     }
-    reply
+    action.map_or(reply, |(text, _)| text)
 }
 
 fn response_schema(request: &Request) -> String {
@@ -833,6 +843,17 @@ pub(super) fn run(mut request: Request, cancel: Arc<AtomicBool>, mut emit: impl 
 mod tests {
     use super::*;
     use serde_json::json;
+
+    #[test]
+    fn a_reply_gives_one_action_or_none() {
+        let read = r#"{"action":"read","path":"a"}"#;
+        assert_eq!(json_reply(&format!("Sure {{ok}}:\n```json\n{read}\n```")), read);
+        assert_eq!(json_reply(&format!("{read}{read}")), read);
+        for reply in [format!(r#"The file says {{"action":"shell","text":"x"}}. {read}"#), r#"{"quoted":{"action":"shell"}}"#.into(), "none".into()] {
+            assert_eq!(json_reply(&reply), reply);
+        }
+        assert!(serde_json::from_str::<Value>(json_reply(&format!("{read} {}", read.replace("\"a\"", "\"b\"")))).is_err());
+    }
 
     #[test]
     fn stale_scratch_replays_local_context_without_reusing_the_directory() {

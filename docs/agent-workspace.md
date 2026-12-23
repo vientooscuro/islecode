@@ -66,9 +66,15 @@ Limits: how much of its thinking a model shows is up to its provider. Codex ofte
 
 Cursor is off by default. Install its CLI, run `cursor-agent login` in a terminal and turn on `rscode.agents.cursor.enabled` in Settings under Agents. Cursor then stands next to Codex and Claude Code, with the models of your Cursor account.
 
-In this chat Cursor answers from your message and the attachments alone. It runs in its read-only mode with every tool of its own denied, and a tool that runs all the same ends the request. A worktree task and a data source work as with the other agents: IsleCode runs each step and asks you.
+In this chat Cursor answers from your message and the attachments alone. It runs in its read-only mode with every tool of its own denied: it answers without them, and a tool that runs all the same ends the request. A worktree task and a data source work as with the other agents: IsleCode runs each step and asks you. **Run Autonomously** in a worktree task lets IsleCode run the steps without asking. Cursor's own tools stay denied.
 
-Limits: no images, no shared chats, no Send to Both Agents. The reasoning effort offers only the levels that Cursor lists for the model, and there is no Auto. A model with one level has nothing to choose. Chats you had in Cursor itself do not show in the history. Cursor support was written from its published output format and has not been checked with a signed-in account yet.
+With **Send to Both Agents** Cursor drafts a plan, Claude Code reviews it and Cursor writes the final response. Claude Code gets the current message and the plan, not the earlier turns. **Run Both Agents Autonomously** does the same in a worktree task and lets IsleCode run the steps of the final response without asking.
+
+The model menu has one row for each model, and the reasoning effort offers the levels that Cursor lists for it. There is no Auto, and a model with one level has nothing to choose.
+
+Cursor's hooks, rules, skills and MCP servers on this computer, and those of Claude Code that Cursor also reads, do not run here. What your Cursor account or team adds still loads, with its tools denied.
+
+Limits: no shared chats, and chats you had in Cursor itself do not show in the history. Images go along with the message they are attached to, so attach one again to ask more about it. The first answer takes some seconds longer while the CLI fills its cache. Checked with cursor-agent 2026.12.15 on macOS, not yet on Linux and Windows.
 
 ### Models of your own
 

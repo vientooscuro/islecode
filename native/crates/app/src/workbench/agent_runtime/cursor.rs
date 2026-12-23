@@ -12,10 +12,12 @@ use cursor_models::parse;
 const LIST_TIMEOUT: Duration = Duration::from_secs(20);
 const MAX_ERROR: usize = 16 * 1024;
 /// The configuration or the print mode refuses these, and the model answers without them. Any other tool, also one that
-/// no list here knows, ends the request.
-const REFUSED: [&str; 12] = ["read", "ls", "glob", "grep", "semSearch", "readLints", "shell", "edit", "delete", "mcp", "webSearch", "webFetch"];
+/// no list here knows, ends the request. So does webFetch: Cursor's server may let it run past the configuration.
+const REFUSED: [&str; 5] = ["shell", "edit", "delete", "mcp", "webSearch"];
+/// These only look, so an error of theirs is as good as a refusal.
+const LOOKING: [&str; 6] = ["read", "ls", "glob", "grep", "semSearch", "readLints"];
 /// The results of a tool that did not run.
-const REFUSALS: [&str; 6] = ["rejected", "error", "permissionDenied", "readPermissionDenied", "writePermissionDenied", "fileNotFound"];
+const REFUSALS: [&str; 4] = ["rejected", "permissionDenied", "readPermissionDenied", "writePermissionDenied"];
 /// These touch nothing but the agent's own notes, or ask a person who is not there.
 const NOTES: [&str; 5] = ["updateTodos", "readTodos", "getMcpTools", "askQuestion", "createPlan"];
 
@@ -246,13 +248,15 @@ pub(super) fn check_tool(event: &Value) -> Result<(), String> {
     let calls = event["tool_call"].as_object();
     let call = calls.and_then(|calls| calls.iter().find_map(|(key, call)| Some((key.strip_suffix("ToolCall")?, call))));
     let (name, call) = call.unwrap_or(("unknown", &Value::Null));
+    let looks = LOOKING.contains(&name);
+    let refusal = |key: &String| REFUSALS.contains(&key.as_str()) || (looks && matches!(key.as_str(), "error" | "fileNotFound"));
     let refused = || match &call["result"] {
         Value::Null => event["subtype"] == "started",
         // A denied search does not fail: it finds nothing.
         result if matches!(name, "glob" | "grep") && found(result) == Some(false) => true,
-        result => result.as_object().is_some_and(|result| !result.is_empty() && result.keys().all(|key| REFUSALS.contains(&key.as_str()))),
+        result => result.as_object().is_some_and(|result| !result.is_empty() && result.keys().all(refusal)),
     };
-    if NOTES.contains(&name) || (REFUSED.contains(&name) && refused()) {
+    if NOTES.contains(&name) || ((looks || REFUSED.contains(&name)) && refused()) {
         return Ok(());
     }
     let name: String = name.chars().filter(char::is_ascii_alphanumeric).take(40).collect();
@@ -329,12 +333,15 @@ mod tests {
             assert!(check_tool(&call(name, json!({"result":{"failure":{"exitCode":1}}}))).is_err(), "{name}");
             assert!(check_tool(&call(name, json!({"result":{}}))).is_err(), "{name}");
         }
+        let error = json!({"result":{"error":{}}});
+        assert!(check_tool(&call("readToolCall", error.clone())).is_ok());
+        assert!(check_tool(&call("shellToolCall", error)).is_err(), "it may have run");
         assert!(check_tool(&call("updateTodosToolCall", json!({"result":{"success":{}}}))).is_ok());
         let search = |total: u64| json!({"result":{"success":{"workspaceResults":{"/work":{"content":{"matches":[],"totalLines":total}}}}}});
         assert!(check_tool(&call("grepToolCall", search(0))).is_ok());
         assert!(check_tool(&call("grepToolCall", search(2))).is_err());
         assert!(check_tool(&call("globToolCall", json!({"result":{"success":{"files":["a"]}}}))).is_err());
-        for name in ["taskToolCall", "generateImageToolCall", "switchModeToolCall", "newToolCall", "function"] {
+        for name in ["webFetchToolCall", "taskToolCall", "generateImageToolCall", "switchModeToolCall", "newToolCall", "function"] {
             assert!(check_tool(&call(name, json!({"args":{}}))).is_err(), "{name}");
         }
     }
@@ -528,5 +535,41 @@ echo '{"type":"result","subtype":"success","is_error":false,"result":"x"}'"#,
         println!("tools: {looked:?}");
         assert!(ask("Hi", Some("no-such-model"), Vec::new()).unwrap_err().contains("does not offer the model no-such-model"));
         assert!(models(&Cli::default()).unwrap().len() > 1);
+    }
+
+    #[test]
+    #[ignore = "needs a signed-in Cursor CLI"]
+    fn the_installed_cli_reads_a_worktree_through_steps() {
+        let key = || exthost::main_thread_storage::generate_uuid().replace('-', "");
+        let folder = Scratch::new(&key()).unwrap();
+        // The name `Scratch` cleans up.
+        std::fs::write(folder.0.join("response.json"), "{\"code\":\"zebra-7431\"}").unwrap();
+        let request = Request {
+            cli: Default::default(),
+            images: Vec::new(),
+            autonomous: true,
+            resume_origin: None,
+            provider: Provider::Cursor,
+            prompt: "Which code is in response.json?".into(),
+            resume: None,
+            persist: false,
+            session_key: key(),
+            model: None,
+            effort: None,
+            shared_root: None,
+            worktree: Some(folder.0.canonicalize().unwrap()),
+            replay: None,
+            sources: Vec::new(),
+            project: None,
+        };
+        let mut text = String::new();
+        run(request, Default::default(), |event| match event {
+            Event::Text(part) => text.push_str(&part),
+            Event::Step(step) => println!("step: {step:?}"),
+            Event::Approval { reply, .. } => reply.send(true).unwrap(),
+            _ => {}
+        })
+        .unwrap();
+        assert!(text.contains("zebra-7431"), "{text}");
     }
 }
