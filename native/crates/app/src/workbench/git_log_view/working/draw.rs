@@ -1,5 +1,6 @@
 //! Git log working copy list, status summary and staged commit editor.
 
+use super::super::super::agent_message::MessagePlace;
 use super::super::super::fields::Place;
 use super::*;
 use gpui::Toggled;
@@ -232,7 +233,9 @@ impl Workbench {
             .child(div().min_w_0().truncate().child(if width > 320. { "Amend Previous Commit" } else { "Amend" }))
             .when(!can_amend, |toggle| toggle.opacity(0.5))
             .when(can_amend, |toggle| toggle.cursor_pointer().on_click(cx.listener(move |workbench, _: &ClickEvent, window, cx| workbench.working_amend(&shown, window, cx))));
-        let row = div().flex().items_center().gap(px(4.)).whitespace_nowrap().child(amend_button).child(div().flex_1()).child(commit);
+        let generate = self.message_button(MessagePlace::Working, "git-working-generate", self.git.busy.is_none() && pane.has_commit(), cx);
+        let generate = self.action_bar_item(FILES_BAR, "git-working-generate", generate, cx);
+        let row = div().flex().items_center().gap(px(4.)).whitespace_nowrap().child(amend_button).child(div().flex_1()).child(generate).child(commit);
         let invalid = pane.amend.as_ref().is_some_and(|target| !target.matches(changes));
         let field = |field: GitField, placeholder: &'static str, id: &'static str, cx: &mut Context<Self>| {
             let focused = self.git.field(field).focus.is_focused(window);
@@ -250,7 +253,7 @@ impl Workbench {
         let shown = changes.clone();
         div().id("git-working-editor").flex().flex_col().flex_none().p(px(8.)).gap(px(6.)).border_t_1().border_color(self.git_line())
             .when(invalid, |editor| editor.child(div().text_color(self.color("errorForeground")).child("HEAD Changed. Select Amend Again.")))
-            .child(div().flex().flex_col().flex_none().gap(px(self.field_gap(6.))).child(summary).child(body)).child(row)
+            .child(div().flex().flex_col().flex_none().gap(px(self.field_gap(6.))).child(summary).child(body)).children(self.message_line(MessagePlace::Working, cx)).child(row)
             .on_key_down(cx.listener(move |workbench, event: &KeyDownEvent, window, cx| {
                 let modifiers = event.keystroke.modifiers;
                 if workbench.input_composing() { return; }

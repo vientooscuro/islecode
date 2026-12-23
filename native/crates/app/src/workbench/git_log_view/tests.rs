@@ -9,6 +9,7 @@ use super::super::git_branches_view::{Tree, TreeItem, tree};
 use super::*;
 use crate::git_log::tests::TestRepository;
 use crate::host_sync::HostSync;
+use crate::workbench::agent_message::tests::{Agent, agree};
 use crate::workspace_trust::{Startup, WorkspaceTrust};
 
 const TOGGLE: &str = "rscode.toolWindow.git";
@@ -453,6 +454,64 @@ fn working_copy_refuses_new_staged_files_and_keeps_the_summary(cx: &mut TestAppC
     assert_eq!(test.git(&["show", ":unseen"]), "keep");
     assert!(messages(&workbench, cx).iter().any(|message| message.contains("no longer match")));
     assert_eq!(workbench.read_with(cx, |workbench, _| workbench.git.field(GitField::Summary).input.value.clone()), "Reviewed");
+}
+
+#[gpui::test]
+fn a_message_of_the_working_copy_is_about_the_index(cx: &mut TestAppContext) {
+    cx.executor().allow_parking();
+    let test = repository("working message");
+    test.write("src/one.rs", "staged\n");
+    test.git(&["add", "-A"]);
+    test.write("src/one.rs", "on disk\n");
+    let (workbench, cx) = window(&test, cx);
+    let agent = workbench.update(cx, |workbench, _| {
+        agree(workbench);
+        Agent::install(workbench)
+    });
+    run(&workbench, TOGGLE, cx);
+    click("git-working-row", cx);
+    let field = |cx: &mut VisualTestContext, field| workbench.read_with(cx, |workbench, _| workbench.git.field(field).input.value.clone());
+    let wish = |cx: &mut VisualTestContext| act(&workbench, cx, |workbench, _, cx| {
+        workbench.edit_git_field(GitField::Summary, |input| input.insert_separate(Some(0..input.len()), "wish"), cx);
+        workbench.edit_git_field(GitField::Description, |input| input.insert_separate(Some(0..input.len()), "details"), cx);
+    });
+    wish(cx);
+    click("git-working-generate", cx);
+    let prompt = agent.prompt();
+    assert!(prompt.contains("+staged") && !prompt.contains("on disk") && prompt.contains("wish\n\ndetails") && prompt.contains("four\nthree\n"), "{prompt}");
+    assert!(!test.root.join(".git/index.lock").exists());
+    // An edit on disk is not a part of the commit, so the message still fits.
+    test.write("src/two.rs", "later\n");
+    act(&workbench, cx, |workbench, _, cx| workbench.commit_files_changed(cx));
+    assert!(agent.answer(Ok("Stage one\n\nThe reason.")));
+    settle(cx);
+    assert_eq!((field(cx, GitField::Summary), field(cx, GitField::Description)), ("Stage one".into(), "The reason.".into()));
+    act(&workbench, cx, |workbench, _, cx| {
+        workbench.edit_git_field(GitField::Summary, |input| input.undo(false), cx);
+        workbench.edit_git_field(GitField::Description, |input| input.undo(false), cx);
+    });
+    assert_eq!((field(cx, GitField::Summary), field(cx, GitField::Description)), ("wish".into(), "details".into()));
+
+    // The index changes meanwhile: the message waits.
+    click("git-working-generate", cx);
+    click("git-stage-all", cx);
+    assert!(agent.answer(Ok("About one file")));
+    settle(cx);
+    assert_eq!(field(cx, GitField::Summary), "wish");
+    click("agent-message-use", cx);
+    assert_eq!((field(cx, GitField::Summary), field(cx, GitField::Description)), ("About one file".into(), String::new()));
+
+    // The reason shows in the editor, and the pane of another repository gets nothing.
+    click("git-working-generate", cx);
+    assert!(agent.answer(Err("Codex is not signed in.")));
+    settle(cx);
+    assert!(cx.debug_bounds("agent-message-line").is_some());
+    click("agent-message-close", cx);
+    assert!(cx.debug_bounds("agent-message-line").is_none());
+    click("git-working-generate", cx);
+    act(&workbench, cx, |workbench, _, cx| workbench.switch_git_root(None, cx));
+    assert!(!agent.answer(Ok("late")));
+    assert_eq!(test.git(&["log", "-1", "--format=%s"]), "four");
 }
 
 #[gpui::test]

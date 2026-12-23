@@ -33,6 +33,7 @@ mod tests;
 mod watch;
 
 use restore::{Plan, State, Step, Target, editable, step, text_edits};
+pub(super) use store::secret;
 use store::{Keep, Reason, Skipped, Snapshot, Store, Turn, Who, changed, nonce, now};
 pub(super) use watch::{Seen, Watcher};
 

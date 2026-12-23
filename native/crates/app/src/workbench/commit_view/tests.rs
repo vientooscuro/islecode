@@ -7,6 +7,7 @@ use gpui::{Entity, Modifiers, TestAppContext, VisualTestContext};
 use super::*;
 use crate::git_command::GitCommand;
 use crate::host_sync::{HostMessage, HostSync};
+use crate::workbench::agent_message::tests::{Agent, agree};
 use crate::workbench::layout::Part;
 use crate::workspace_trust::{Startup, WorkspaceTrust};
 
@@ -778,4 +779,151 @@ fn push_sends_only_from_the_dialogs_button(cx: &mut TestAppContext) {
     fixture.git(&["commit", "-q", "--allow-empty", "-m", "third"]);
     fixture.run(push_dialog::RUN);
     assert_eq!(pushed(&fixture), "second\nfirst");
+}
+
+/// The user presses the button, the agent of the test holds the question.
+fn generate(fixture: &mut Fixture) -> Agent {
+    let agent = fixture.workbench.update(fixture.cx, |workbench, _| {
+        agree(workbench);
+        Agent::install(workbench)
+    });
+    fixture.run(OPEN);
+    agent
+}
+
+fn typed(fixture: &mut Fixture) -> String {
+    fixture.workbench.read_with(fixture.cx, |workbench, _| workbench.commit.message.value.clone())
+}
+
+fn undo(fixture: &mut Fixture) -> String {
+    fixture.workbench.update(fixture.cx, |workbench, _| workbench.commit.message.undo(false));
+    typed(fixture)
+}
+
+#[gpui::test]
+fn a_generated_message_is_about_exactly_what_is_checked(cx: &mut TestAppContext) {
+    let mut fixture = fixture(&[("a.txt", Some(TEN), Some("one\n2\n3\n4\n5\n6\n7\n8\n9\nten\n")), ("b.txt", Some("b\n"), Some("unchecked\n"))], cx);
+    let agent = generate(&mut fixture);
+    fixture.click("commit-change-1");
+    fixture.click("commit-check-2");
+    fixture.message("про числа");
+    fixture.click(GENERATE);
+    let prompt = agent.prompt();
+    assert!(prompt.contains("+one\n") && !prompt.contains("+ten\n") && !prompt.contains("unchecked"), "{prompt}");
+    assert!(prompt.contains("про числа") && prompt.contains("\nfirst\n"));
+    // Git is free while the agent works, and the button stops it.
+    assert!(!fixture.root().join(".git/index.lock").exists());
+    assert!(fixture.workbench.read_with(fixture.cx, |workbench, _| workbench.message_agent.is_writing(MessagePlace::Commit) && workbench.commit.busy.is_none()));
+    assert!(agent.answer(Ok("```\nНазвать первое число\n```")));
+    fixture.settle();
+    assert_eq!(typed(&mut fixture), "Назвать первое число");
+    assert_eq!(undo(&mut fixture), "про числа", "one undo brings the user's text back");
+    assert_eq!(fixture.git(&["log", "--format=%s"]), "first", "nothing is committed");
+    assert_eq!(fixture.git(&["diff", "--cached", "--name-only"]), "");
+}
+
+#[gpui::test]
+fn the_first_message_of_a_project_asks_where_the_diff_goes(cx: &mut TestAppContext) {
+    let mut fixture = fixture(&[("a.txt", Some("a"), Some("b"))], cx);
+    let agent = fixture.workbench.update(fixture.cx, |workbench, _| Agent::install(workbench));
+    fixture.run(OPEN);
+    fixture.click(GENERATE);
+    let title = fixture.workbench.read_with(fixture.cx, |workbench, _| workbench.dialog_texts()).unwrap().0;
+    assert!(title.starts_with("Send the Diff to "), "{title}");
+    fixture.window(false).simulate_keystrokes("escape");
+    fixture.settle();
+    assert_eq!((agent.asked(), fixture.error()), (0, None));
+    assert!(!fixture.workbench.read_with(fixture.cx, |workbench, _| workbench.message_agent.is_writing(MessagePlace::Commit)));
+
+    // Send alone is for this time.
+    for (remember, asks) in [(false, true), (true, true), (false, false)] {
+        fixture.click(GENERATE);
+        assert_eq!(fixture.workbench.read_with(fixture.cx, |workbench, _| workbench.dialog_texts().is_some()), asks);
+        if asks {
+            fixture.workbench.update(fixture.cx, |workbench, _| workbench.dialogs[0].checked = remember);
+            fixture.confirm();
+        }
+        assert!(agent.answer(Ok("Message")));
+        fixture.settle();
+    }
+}
+
+#[gpui::test]
+fn a_generated_message_never_replaces_what_the_user_did_meanwhile(cx: &mut TestAppContext) {
+    let mut fixture = fixture(&[("a.txt", Some("a"), Some("b")), ("c.txt", Some("c"), Some("d"))], cx);
+    let agent = generate(&mut fixture);
+    fixture.click(GENERATE);
+    fixture.message("my own words");
+    assert!(agent.answer(Ok("Suggested")));
+    fixture.settle();
+    assert_eq!(typed(&mut fixture), "my own words");
+    fixture.click("agent-message-use");
+    assert_eq!(typed(&mut fixture), "Suggested");
+    assert_eq!(undo(&mut fixture), "my own words");
+
+    // Another selection: the message is about files that the commit does not take any more.
+    fixture.click(GENERATE);
+    fixture.click("commit-check-2");
+    assert!(agent.answer(Ok("Both files")));
+    fixture.settle();
+    assert_eq!(typed(&mut fixture), "my own words");
+    fixture.click("agent-message-close");
+    assert!(fixture.window(false).debug_bounds("agent-message-line").is_none());
+    assert_eq!(typed(&mut fixture), "my own words");
+}
+
+#[gpui::test]
+fn a_second_press_or_a_closed_window_stops_the_agent(cx: &mut TestAppContext) {
+    let mut fixture = fixture(&[("a.txt", Some("a"), Some("b"))], cx);
+    let agent = generate(&mut fixture);
+    fixture.click(GENERATE);
+    fixture.click(GENERATE);
+    assert!(!agent.answer(Ok("late")), "nobody waits for the answer");
+    fixture.click(GENERATE);
+    fixture.run(CLOSE);
+    assert!(!agent.answer(Ok("late")));
+    fixture.settle();
+    assert_eq!(typed(&mut fixture), "");
+    fixture.run(OPEN);
+    fixture.click(GENERATE);
+    fixture.workbench.update(fixture.cx, |workbench, cx| workbench.revoke_commit_trust(cx));
+    fixture.settle();
+    assert!(!agent.answer(Ok("late")));
+}
+
+#[gpui::test]
+fn why_there_is_no_message_shows_in_the_commit_window(cx: &mut TestAppContext) {
+    let mut fixture = fixture(&[("a.txt", Some("a"), Some("b"))], cx);
+    let agent = generate(&mut fixture);
+    fixture.click(GENERATE);
+    assert!(agent.answer(Err("Codex is not installed.")));
+    fixture.settle();
+    assert_eq!(fixture.error().as_deref(), Some("Codex is not installed."));
+    // The file changes after the list was read: the diff would be another one than the list shows.
+    std::fs::write(fixture.root().join("a.txt"), "changed since").unwrap();
+    fixture.click(GENERATE);
+    assert_eq!(agent.asked(), 0);
+    assert!(fixture.error().unwrap().contains("a.txt has changed since"));
+    // Nothing is checked.
+    fixture.run(REFRESH);
+    fixture.click("commit-check-1");
+    fixture.run(GENERATE);
+    assert_eq!(agent.asked(), 0);
+}
+
+#[gpui::test]
+fn an_amended_commit_is_described_whole(cx: &mut TestAppContext) {
+    let mut fixture = fixture(&[("a.txt", Some("original\n"), Some("working\n"))], cx);
+    let agent = generate(&mut fixture);
+    fixture.click(AMEND);
+    fixture.click(GENERATE);
+    let prompt = agent.prompt();
+    // The commit adds the file, as the amended one did.
+    assert!(prompt.contains("+working\n") && !prompt.contains("-original") && prompt.contains("The message so far.") && prompt.contains("\nfirst\n"), "{prompt}");
+    assert!(!prompt.contains("The subjects of the last commits"), "the commit that goes is no example");
+    assert!(agent.answer(Ok("Add a file")));
+    fixture.settle();
+    assert_eq!(typed(&mut fixture), "Add a file");
+    fixture.run(AMEND);
+    assert_eq!(typed(&mut fixture), "");
 }

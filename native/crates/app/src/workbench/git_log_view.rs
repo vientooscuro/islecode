@@ -32,6 +32,7 @@ use crate::theme::color_mix;
 
 mod graph;
 mod working;
+pub(super) use working::WorkingScope;
 #[cfg(test)]
 pub(super) mod tests;
 
@@ -590,6 +591,7 @@ impl Workbench {
     }
 
     fn switch_git_root(&mut self, root: Option<PathBuf>, cx: &mut Context<Self>) {
+        self.forget_message(super::agent_message::MessagePlace::Working);
         let git = &mut self.git;
         git.working.switch_root(git.shown_root.as_ref(), root.as_ref(), cx);
         git.shown_root = root;

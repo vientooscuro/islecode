@@ -4,8 +4,11 @@ use std::sync::mpsc::Receiver;
 use gpui::{TestAppContext, VisualTestContext};
 use serde_json::{Value, json};
 
+use crate::git_log::tests::TestRepository;
 use crate::host_sync::{HostMessage, HostSync};
 use crate::workbench::Workbench;
+use crate::workbench::agent_message::tests::{Agent, agree};
+use crate::workbench::git_log_view::tests::{click, settle};
 
 fn workbench_in<'a>(name: &str, cx: &'a mut TestAppContext) -> (gpui::Entity<Workbench>, Receiver<HostMessage>, &'a mut VisualTestContext) {
     let app_root = Path::new(env!("VSCODE_SRC")).to_path_buf();
@@ -563,8 +566,9 @@ fn the_scm_inputs_caret_moves_by_wrapped_rows(cx: &mut TestAppContext) {
     cx.simulate_keystrokes("home home");
     cx.run_until_parked();
     let row = workbench.read_with(cx, |workbench, _| workbench.input_drawn_rows(InputId::ScmInput).2);
-    let field = cx.debug_bounds("scm-input-field-0").unwrap();
-    cx.simulate_click(gpui::point(field.right() - gpui::px(9.), row.y), gpui::Modifiers::default());
+    // The button for a generated message is at the end of the field.
+    let button = cx.debug_bounds("scm-generate-0").unwrap();
+    cx.simulate_click(gpui::point(button.left() - gpui::px(3.), row.y), gpui::Modifiers::default());
     assert_eq!(caret(cx), (at(start(1)), 0));
     let after_moves = workbench.read_with(cx, |workbench, _| (workbench.input_shape_count(InputId::ScmInput), workbench.input_wrap_shape_count(InputId::ScmInput)));
     assert_eq!(after_moves, initial_shapes, "caret moves and clicks across wrapped rows must not re-shape");
@@ -1443,4 +1447,69 @@ fn scm_tree_indentation_aligns_folder_and_file_icons_and_respects_tree_indent(cx
     let seti_child_icon = cx.debug_bounds("scm-resource-icon-0-1-1").unwrap();
     assert_eq!(seti_child_icon.origin.x - seti_sibling_icon.origin.x, gpui::px(8.));
     assert!(seti_sibling_icon.origin.x < sibling_file_icon.origin.x, "Seti aligns file icon into the twistie column");
+}
+
+/// The button stands where scmInput.ts puts the `scm/inputBox` menu.
+#[gpui::test]
+fn a_message_is_generated_in_the_input_of_its_repository(cx: &mut TestAppContext) {
+    cx.executor().allow_parking();
+    let (one, two) = (TestRepository::new("scm message one"), TestRepository::new("scm message two"));
+    for test in [&one, &two] {
+        test.commit("a.txt", "old\n", "First");
+        test.write("a.txt", "new\n");
+    }
+    let (workbench, receiver, cx) = workbench_in("scm-message", cx);
+    let agent = workbench.update_in(cx, |workbench, window, cx| {
+        for (handle, test) in [(0, &one), (1, &two)] {
+            drop(workbench.handle_scm_request("$registerSourceControl", &register(handle, test.root.to_str().unwrap()), window, cx));
+            let resource = json!([1, { "scheme": "file", "path": test.root.join("a.txt") }, [null, null], "", false, false, "", null, null, null]);
+            drop(workbench.handle_scm_request("$registerGroups", &[json!(handle), json!([[2, "workingTree", "Changes", {}, false]]), json!([[2, [[0, 0, [resource]]]]])], window, cx));
+        }
+        drop(workbench.execute_command("workbench.view.scm", Vec::new(), window, cx));
+        agree(workbench);
+        Agent::install(workbench)
+    });
+    settle(cx);
+    let value = |cx: &mut VisualTestContext, handle: u64| workbench.read_with(cx, |workbench, _| workbench.scm.model.provider(handle).unwrap().input.value.clone());
+
+    click("scm-generate-0", cx);
+    assert!(agent.prompt().contains("+new"));
+    let _ = receiver.try_iter().count();
+    assert!(agent.answer(Ok("One")));
+    settle(cx);
+    assert_eq!((value(cx, 0), value(cx, 1)), ("One".into(), String::new()));
+    assert!(receiver.try_iter().any(|message| message.method == "$onInputBoxValueChange" && message.args == [json!(0), json!("One")]), "the git extension hears of it");
+    workbench.update_in(cx, |workbench, window, cx| workbench.edit_scm_input(|input| input.undo(false), window, cx));
+    assert_eq!(value(cx, 0), "");
+
+    // The input shows another repository by now: the message waits at its own.
+    click("scm-generate-0", cx);
+    workbench.update(cx, |workbench, _| workbench.focus_scm_repository(Some(1)));
+    assert!(agent.answer(Ok("Late")));
+    settle(cx);
+    assert_eq!((value(cx, 0), value(cx, 1)), (String::new(), String::new()));
+    click("agent-message-use", cx);
+    assert_eq!((value(cx, 0), value(cx, 1)), ("Late".into(), String::new()));
+
+    // The commit empties the input and ends what was written for it.
+    click("scm-generate-0", cx);
+    workbench.update_in(cx, |workbench, window, cx| drop(workbench.handle_scm_request("$setInputBoxValue", &[json!(0), json!("")], window, cx)));
+    settle(cx);
+    assert!(!agent.answer(Ok("late")));
+    workbench.update(cx, |workbench, cx| {
+        workbench.update_user_setting("scm.showInputActionButton", json!(false));
+        cx.notify();
+    });
+    settle(cx);
+    assert!(cx.debug_bounds("scm-generate-0").is_none(), "upstream's setting hides what is in its toolbar");
+    workbench.update(cx, |workbench, cx| {
+        workbench.update_user_setting("scm.showInputActionButton", json!(true));
+        cx.notify();
+    });
+    settle(cx);
+    // The handles count from 0 again in the next host.
+    click("scm-generate-1", cx);
+    workbench.update(cx, |workbench, _| workbench.scm_extension_host_stopping());
+    settle(cx);
+    assert!(!agent.answer(Ok("late")));
 }

@@ -177,6 +177,7 @@ impl Workbench {
             .child(self.commit_tree(window, cx).min_h(px(3. * ROW_HEIGHT)))
             .child(div().flex_none().border_t_1().border_color(border).child(self.commit_amend_row(cx)))
             .child(self.commit_message_box(message_height, window, cx))
+            .children(self.message_line(MessagePlace::Commit, cx).map(|line| line.mx(px(INSET))))
             .children(self.commit.error.clone().map(|error| self.commit_error_box(error, cx)))
             .child(self.commit_buttons(cx))
     }
@@ -570,6 +571,7 @@ impl Workbench {
             .child(self.action_bar_item(AMEND_BAR, AMEND, toggle, cx))
             .child(self.action_bar_item(AMEND_BAR, "commit-amend-pick", pick, cx))
             .child(self.commit_tool(AMEND_BAR, Tool { enabled: !view.messages.is_empty(), ..Tool::new("history", MESSAGES, "Commit Message History") }, cx))
+            .child(self.action_bar_item(AMEND_BAR, GENERATE, self.message_button(MessagePlace::Commit, GENERATE, self.can_generate_message(), cx), cx))
             .child(div().flex_1())
             .child(div().flex().flex_none().gap(px(10.)).debug_selector(|| "commit-counts".into()).children(count(0, "+", Kind::Added)).children(count(1, "*", Kind::Modified)).children(count(2, "-", Kind::Deleted)))
     }
@@ -670,6 +672,7 @@ impl Workbench {
         let (commit, push) = if amends { ("Amend Commit", "Amend Commit and Push...") } else { ("Commit", "Commit and Push...") };
         // The side bar has no room for the check's Cancel beside the other buttons.
         let checking = self.commit_check_progress(Surface::Commit, cx).is_some();
+        let busy = self.commit.busy.or(self.message_agent.is_writing(MessagePlace::Commit).then_some("Writing the Message..."));
         self.action_bar(BUTTON_BAR, false, div(), cx)
             .h(px(50.))
             .flex_none()
@@ -679,7 +682,7 @@ impl Workbench {
             .px(px(INSET))
             .child(self.commit_text_button(BUTTON_BAR, COMMIT, commit, true, enabled, cx))
             .children((!checking).then(|| self.commit_text_button(BUTTON_BAR, COMMIT_AND_PUSH, push, false, enabled, cx)))
-            .child(self.busy_text(Surface::Commit, self.commit.busy, cx))
+            .child(self.busy_text(Surface::Commit, busy, cx))
             .children((!checking).then(|| self.commit_menu_tool(BUTTON_BAR, "settings-gear", COMMIT_OPTIONS, "Commit Options", Self::show_commit_options_menu, cx)))
     }
 

@@ -13,6 +13,7 @@ use gpui::{AnyWindowHandle, Bounds, Context, FocusHandle, IntoElement, Pixels, P
 use serde_json::{Value, json};
 
 use super::Workbench;
+use super::agent_message::{Material, MessagePlace, Reading, Scope, Source};
 use super::auto_save::SaveReason;
 use super::commit_check::{Stop, Surface};
 use super::input_box_view::InputView;
@@ -21,7 +22,7 @@ use crate::commands::Outcome;
 use crate::dialog::InTests;
 use crate::editor::uri_string;
 use crate::git_command::GitRunner;
-use crate::git_commit::{Change, Changelists, CheckedFile, CommitRequest, CommitSummary, Kind, RepoPath, Repository, Status, one_line};
+use crate::git_commit::{Change, Changelists, CheckedFile, CommitRequest, CommitSummary, Kind, Part, RepoPath, Repository, Status, one_line};
 use crate::input_box::InputBox;
 use crate::keybindings::{Item as Keybinding, parse_keybinding, primary_keys};
 use crate::notifications::{Notification, Severity};
@@ -73,6 +74,7 @@ const COMMIT_AND_PUSH: &str = "rscode.commit.commitAndPush";
 const COMMIT_FILE: &str = "rscode.commit.commitFile";
 const AMEND: &str = "rscode.commit.toggleAmend";
 const MESSAGES: &str = "rscode.commit.showMessageHistory";
+const GENERATE: &str = "rscode.commit.generateMessage";
 const NEXT_CHANGE: &str = "rscode.commit.nextChange";
 const PREVIOUS_CHANGE: &str = "rscode.commit.previousChange";
 const NEXT_FILE: &str = "rscode.commit.nextFile";
@@ -133,6 +135,7 @@ pub(super) fn add_palette_items(menu: &mut Vec<crate::command_palette::MenuItem>
         (NEW_LIST, "New Changelist..."),
         (AMEND, "Toggle Amend"),
         (MESSAGES, "Commit Message History..."),
+        (GENERATE, "Generate Commit Message"),
     ];
     // The menu comes again with each profile.
     menu.retain(|item| commands.iter().all(|(id, _)| item.id != *id));
@@ -176,6 +179,14 @@ impl Amend {
             Self::Last { target, .. } | Self::Fixup(_, target) => Some(target),
         }
     }
+}
+
+/// What a generated message is for.
+#[derive(Clone, PartialEq)]
+pub(super) struct CommitScope {
+    files: Vec<FileKey>,
+    parts: HashMap<FileKey, Part>,
+    amend: Amend,
 }
 
 /// How the window shows things, kept in the profile.
@@ -312,6 +323,10 @@ impl CommitView {
         files
     }
 
+    pub(super) fn message_scope(&self) -> CommitScope {
+        CommitScope { files: self.checked_files(), parts: self.checks.parts.clone(), amend: self.amend.clone() }
+    }
+
     /// The selected changelist: the row's own, or the one of the selected files.
     fn selected_list(&self) -> Option<(usize, usize)> {
         let id = self.focused.as_ref()?;
@@ -346,7 +361,7 @@ impl Render for CommitWindow {
 impl Workbench {
     pub(super) fn register_commit_commands(&mut self) {
         type Run = fn(&mut Workbench, &mut Window, &mut Context<Workbench>);
-        let commands: [(&str, Run); 37] = [
+        let commands: [(&str, Run); 38] = [
             (OPEN, |workbench, window, cx| workbench.open_commit(window, cx)),
             (COMMIT_CONTAINER, |workbench, window, cx| workbench.open_commit(window, cx)),
             (PUSH, |workbench, _, cx| workbench.open_push(cx)),
@@ -382,6 +397,7 @@ impl Workbench {
             (COMMIT_FILE, |workbench, window, cx| workbench.check_only_selected(window, cx)),
             (AMEND, |workbench, window, cx| workbench.toggle_amend(window, cx)),
             (MESSAGES, |workbench, window, cx| workbench.pick_commit_message(window, cx)),
+            (GENERATE, |workbench, window, cx| workbench.generate_commit_message(window, cx)),
             (NEXT_CHANGE, |workbench, window, cx| workbench.go_to_commit_change(true, window, cx)),
             (PREVIOUS_CHANGE, |workbench, window, cx| workbench.go_to_commit_change(false, window, cx)),
             (NEXT_FILE, |workbench, window, cx| workbench.go_to_commit_file(true, window, cx)),
@@ -498,6 +514,7 @@ impl Workbench {
             false => {
                 self.commit.window = None;
                 self.commit.bounds = Some(bounds);
+                self.forget_message(MessagePlace::Commit);
                 self.close_commit_diff(cx);
             }
         }
@@ -548,6 +565,7 @@ impl Workbench {
         self.commit.generation += 1;
         self.commit.refresh = None;
         self.commit.push.reset();
+        self.forget_messages();
         self.close_commit_diff(cx);
         self.apply_commit_status(Vec::new(), cx);
     }
@@ -853,7 +871,7 @@ impl Workbench {
         .detach();
     }
 
-    fn commit_error(&mut self, message: impl Into<String>, cx: &mut Context<Self>) {
+    pub(super) fn commit_error(&mut self, message: impl Into<String>, cx: &mut Context<Self>) {
         let message = message.into();
         self.aria_alert(&message);
         self.commit.error = Some(message);
@@ -1584,6 +1602,43 @@ impl Workbench {
         view.busy.is_none() && (matches!(view.amend, Amend::Last { .. }) || view.repositories.iter().any(|repository| repository.status.changes.iter().any(|change| !matches!(view.checks.of(repository, change), None | Some(Check::Off)))))
     }
 
+    /// Git writes the message of a fixup itself.
+    fn can_generate_message(&self) -> bool {
+        self.can_commit() && !matches!(self.commit.amend, Amend::Fixup(..))
+    }
+
+    fn generate_commit_message(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if !self.commit_shown() {
+            // The files to describe are chosen there.
+            return self.open_commit(window, cx);
+        }
+        if self.message_agent.is_writing(MessagePlace::Commit) || self.can_generate_message() {
+            self.commit.error = None;
+            self.generate_message(MessagePlace::Commit, window, cx);
+        }
+    }
+
+    /// Saves the checked files as Commit does, then reads the diff of what it would commit.
+    pub(super) fn read_commit_diff(&mut self, window: &mut Window, cx: &mut Context<Self>) -> Reading {
+        let (sender, reading) = futures::channel::oneshot::channel();
+        self.sync_commit_parts();
+        let files = self.commit.checked_files();
+        self.save_commit_files(&files, window, cx, move |workbench, window, cx| {
+            workbench.sync_commit_parts();
+            let scope = workbench.commit.message_scope();
+            let requests = workbench.commit_requests(&scope.files);
+            let amend = matches!(scope.amend, Amend::Last { .. });
+            let read = move || {
+                let sources = requests.iter().map(|(repository, request)| Ok(Source::prepared(&repository.git, repository.prepare(request)?))).collect::<Result<Vec<_>, crate::git_command::GitError>>()?;
+                Material::read(&sources, amend)
+            };
+            workbench.run_commit_work("Reading Changes...", window, cx, read, move |_, material, _, _| {
+                drop(sender.send(material.map(|material| (Scope::Commit(scope), material)).map_err(|error| error.message)));
+            });
+        });
+        reading
+    }
+
     /// Saves the checked files, then makes one commit per repository of exactly what is checked.
     fn commit_checked(&mut self, push: bool, window: &mut Window, cx: &mut Context<Self>) {
         if self.commit.busy.is_some() {
@@ -1629,22 +1684,10 @@ impl Workbench {
         self.confirm_commit_action("Replace staged changes?".to_owned(), detail, "Commit Working Files", window, cx, submit);
     }
 
-    fn commit_files(&mut self, files: Vec<FileKey>, push: bool, window: &mut Window, cx: &mut Context<Self>) {
-        // A status can have come during the saves: a commit without one of the checked files is not the one asked for.
-        if let Some(gone) = files.iter().find(|key| self.commit.change(key).is_none()) {
-            let name = gone.path.label().into_owned();
-            return self.commit_error(format!("{name} has no changes now. Check the files and commit again."), cx);
-        }
+    /// One commit per repository of `files`, as the window has them now.
+    fn commit_requests(&self, files: &[FileKey]) -> Vec<(Repository, CommitRequest)> {
         let view = &self.commit;
         let amended = view.amend.target().map(|target| target.root.clone());
-        if let Some(target) = view.amend.target() {
-            if self.amended_repository().and_then(AmendTarget::of).as_ref() != Some(target) || files.iter().any(|key| key.root != target.root) {
-                return self.commit_error("The repository, branch or last commit changed. Review the changes and choose Amend again.", cx);
-            }
-            if target.branch.as_deref().is_some_and(|branch| self.git_branch_protected(&target.root, branch)) {
-                return self.commit_error("Amend is disabled for this protected branch.", cx);
-            }
-        }
         let amends = matches!(view.amend, Amend::Last { .. });
         let mut requests = Vec::new();
         for repository in &view.repositories {
@@ -1670,6 +1713,26 @@ impl Workbench {
             };
             requests.push((repository.repository.clone(), request));
         }
+        requests
+    }
+
+    fn commit_files(&mut self, files: Vec<FileKey>, push: bool, window: &mut Window, cx: &mut Context<Self>) {
+        // A status can have come during the saves: a commit without one of the checked files is not the one asked for.
+        if let Some(gone) = files.iter().find(|key| self.commit.change(key).is_none()) {
+            let name = gone.path.label().into_owned();
+            return self.commit_error(format!("{name} has no changes now. Check the files and commit again."), cx);
+        }
+        let view = &self.commit;
+        let amended = view.amend.target().map(|target| target.root.clone());
+        if let Some(target) = view.amend.target() {
+            if self.amended_repository().and_then(AmendTarget::of).as_ref() != Some(target) || files.iter().any(|key| key.root != target.root) {
+                return self.commit_error("The repository, branch or last commit changed. Review the changes and choose Amend again.", cx);
+            }
+            if target.branch.as_deref().is_some_and(|branch| self.git_branch_protected(&target.root, branch)) {
+                return self.commit_error("Amend is disabled for this protected branch.", cx);
+            }
+        }
+        let requests = self.commit_requests(&files);
         let count = files.len();
         let submitted = view.message.value.clone();
         let amend = view.amend.clone();
@@ -1749,6 +1812,7 @@ impl Workbench {
                     workbench.commit.author = None;
                 }
                 workbench.commit.answered = false;
+                workbench.forget_message(MessagePlace::Commit);
                 let what = if count == 1 { "1 file".to_owned() } else { format!("{count} files") };
                 workbench.notify_sent(format!("Committed {what}: {subject}"), note);
                 workbench.store_commit_state();

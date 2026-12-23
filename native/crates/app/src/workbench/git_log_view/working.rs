@@ -3,6 +3,7 @@
 use super::*;
 use crate::git_commit::{self, Change, ChangeSet, WorkingChanges, one_line};
 use crate::git_commit::Kind as FileKind;
+use crate::workbench::agent_message::{Material, MessagePlace, Reading, Scope, Source};
 use crate::workbench::commit_check::Surface;
 
 mod draw;
@@ -79,6 +80,20 @@ impl Amend {
     }
 }
 
+/// What a generated message is for: later edits on disk do not touch it.
+#[derive(Clone)]
+pub(in crate::workbench) struct WorkingScope {
+    root: Option<PathBuf>,
+    changes: Arc<WorkingChanges>,
+    amend: Option<Amend>,
+}
+
+impl PartialEq for WorkingScope {
+    fn eq(&self, other: &Self) -> bool {
+        self.root == other.root && self.amend == other.amend && (Arc::ptr_eq(&self.changes, &other.changes) || self.changes.staged == other.changes.staged)
+    }
+}
+
 pub(super) struct Pane {
     changes: Option<Arc<WorkingChanges>>,
     loading: Option<Task<()>>,
@@ -149,8 +164,13 @@ impl Pane {
     }
 
     fn can_commit(&self) -> bool {
+        !self.summary.input.value.trim().is_empty() && self.has_commit()
+    }
+
+    /// Whether there is something to commit, with a message or still without one.
+    fn has_commit(&self) -> bool {
         self.changes.as_ref().is_some_and(|changes| {
-            !self.summary.input.value.trim().is_empty() && changes.operation.is_none() && changes.conflicts.is_empty()
+            changes.operation.is_none() && changes.conflicts.is_empty()
                 && self.amend.as_ref().map_or_else(|| !changes.staged.is_empty(), |amend| amend.matches(changes))
         })
     }
@@ -244,6 +264,14 @@ impl Pane {
 impl GitWindow {
     pub(super) fn working_visible(&self) -> bool {
         self.form.is_none() && self.selected.is_empty() && (self.working.pinned || self.working.error.is_some() || self.working.changes.as_ref().is_some_and(|changes| changes.count > 0 || changes.head.is_none()))
+    }
+
+    pub(in crate::workbench) fn working_message(&self) -> String {
+        self.working.message()
+    }
+
+    pub(in crate::workbench) fn working_scope(&self) -> Option<WorkingScope> {
+        Some(WorkingScope { root: self.shown_root.clone(), changes: self.working.changes.clone()?, amend: self.working.amend.clone() })
     }
 }
 
@@ -433,6 +461,22 @@ impl Workbench {
         });
     }
 
+    /// The diff of what Commit would record: the index, and not what changed on disk since.
+    pub(in crate::workbench) fn read_working_diff(&mut self, window: &mut Window, cx: &mut Context<Self>) -> Reading {
+        let (sender, reading) = futures::channel::oneshot::channel();
+        let Some(scope) = self.git.working_scope() else { return reading };
+        let (changes, amend) = (scope.changes.clone(), scope.amend.is_some());
+        let read = move |repository: &Repository| {
+            let repository = git_commit::Repository::new(repository.git.clone());
+            // Git gets no message here, it only must not be empty.
+            Ok(repository.prepare_staged(&changes, "message", amend).and_then(|prepared| Material::read(&[Source::prepared(&repository.git, prepared)], amend)))
+        };
+        self.run_git(window, cx, "Generate Commit Message", read, move |_, material, _, _| {
+            drop(sender.send(material.map(|material| (Scope::Working(scope), material)).map_err(|error| error.message)));
+        });
+        reading
+    }
+
     fn commit_working_index(&mut self, shown: &Arc<WorkingChanges>, window: &mut Window, cx: &mut Context<Self>) {
         let pane = &self.git.working;
         if !self.git.working_visible() || !pane.can_commit() || self.git.busy.is_some() {
@@ -451,6 +495,7 @@ impl Workbench {
         self.run_git_task(window, cx, "Commit", move |workbench, repository, _, cx| {
             workbench.commit_checked_tree(Surface::Log, git_commit::Repository::new(repository.git.clone()), move |repository| repository.prepare_staged(&changes, &message, amend), cx)
         }, move |workbench, (result, note), _, cx| {
+            workbench.forget_message(MessagePlace::Working);
             let pane = &mut workbench.git.working;
             if pane.message() == submitted {
                 pane.set_message("");

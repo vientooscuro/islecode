@@ -24,6 +24,7 @@ Names in bold, such as **Agents: Open Agents**, are commands. Run them from the 
 | See which agent waits for you | [Agent Activity](#agent-activity) |
 | Undo what an agent did in one turn | [Turn Checkpoints](#turn-checkpoints) |
 | Learn why a line exists | [Why This Line](#why-this-line) |
+| Let an agent write a commit message | [Commit messages](#commit-messages) |
 | Write a pull request from facts | [Pull Request Brief](#pull-request-brief) |
 | Test a change, a migration, a log or an API | [Tools in the editor](#tools-in-the-editor) |
 
@@ -36,6 +37,8 @@ Your messages are at the right with their files and pictures above the text; the
 | Tool | What is sent, and to whom |
 |---|---|
 | Agents | Your messages and attachments, and the project files you let the agent read, to the provider of the chat through its own CLI. In a Local chat, to the address of the server you added |
+| Generate Commit Message | Nothing until you press the button. Then the diff of that commit, the subjects of the last ten commits, what you typed and the part about commits of `AGENTS.md`, `CLAUDE.md` or `CONTRIBUTING.md`, to the agent of `rscode.agents.quickAgent`. See [below](#commit-messages) |
+| Write Summary with Agent in Pull Request Brief | Nothing until you press it and agree. Then the commits and the diff of the branch and the text of the brief, to the same agent |
 | Questions to databases | Also the engine, table and column names, types, keys, queries and row counts. Rows only when you share them. See [below](#what-the-provider-sees) |
 | Databases panel | Your queries, to the database you connected |
 | New Dependencies | Nothing until you press Check Online and agree. Then package names and versions, to their public registries and `api.osv.dev` |
@@ -43,7 +46,7 @@ Your messages are at the right with their files and pictures above the text; the
 | HTTP Requests | The request you send, to its address |
 | MCP Servers | Nothing until you check a server. A check starts its command or connects to its address |
 | Affected Tests, Project Setup | Nothing by themselves. The tests and the commands you run can use the network |
-| Review Map, Plans, Worktrees, Running Services, Permissions, Instructions, Agent Activity, Turn Checkpoints, Why This Line, Pull Request Brief, Migration Safety, Secret Guard, Already Exists, API Contract, Translations, Readable Logs | Nothing. Check Table Size in Migration Safety asks a database you connected |
+| Review Map, Plans, Worktrees, Running Services, Permissions, Instructions, Agent Activity, Turn Checkpoints, Why This Line, the facts of Pull Request Brief, Migration Safety, Secret Guard, Already Exists, API Contract, Translations, Readable Logs | Nothing. Check Table Size in Migration Safety asks a database you connected |
 
 A button named Copy puts text on the clipboard. It goes to an agent only when you paste and send it.
 
@@ -312,13 +315,29 @@ Example: a check for an empty list looks odd. The card shows the request "Do not
 
 Limits: Claude Code and Codex only, as long as their logs are on this computer. Edits made through shell commands are not found. The file has to be in a Git repository.
 
+## Commit messages
+
+The problem: the change is ready, and "fix" is all that comes to mind.
+
+Press the sparkle button: next to the message history in the Commit window, next to Commit in the Git window, or in the message field of Source Control. In the Commit window it is also the command **Commit: Generate Commit Message**. An agent reads the diff and writes a message in the style of your last commits. If you typed something first, it takes that as your wish. Press the button again to stop it. Nothing is committed: read the message, change it and commit yourself.
+
+- **What it reads.** Exactly what the commit would take: the checked files and changes of the Commit window, the staged changes of the Git window, and in Source Control the staged changes, or all changes when nothing is staged. With Amend it reads the whole new commit. The Commit window first saves the checked files, as Commit does.
+- **Your text is safe.** The message replaces what is in the field, and one Undo brings your text back. The Git window has two fields, so undo in each. If you typed or chose other files while the agent wrote, nothing is replaced: a line shows the suggestion with **Use Message**.
+- **Which agent.** `rscode.agents.quickAgent` in Settings names it. Auto takes the agent of your last chat.
+
+Before the first message in a project a question says which agent gets the diff. **Don't Ask Again in This Project** remembers the answer for that agent only: when another one would answer, you are asked again.
+
+Limits: about 60 KB of a diff is sent. All files are listed with their numbers, then the smallest patches go first. Hidden files, files that look private, lock files, generated files and binary files go by name only, and a line under the field says how many. Secrets of a known form are masked in added and removed lines alike, but no list of forms is complete, so do not send a diff that holds a secret. Rewording and squashing older commits have no button.
+
 ## Pull Request Brief
 
 The problem: an agent wrote a polished description, and nobody can check it.
 
 Run **Compose Pull Request Brief**, or press its button in the title of Review Map. It opens a Markdown document made of facts: what changed, what to read closely, which tests ran on exactly this code or "Not tested on this state of the code.", new packages, migrations, API changes, conflicts and finished plan steps. A pull request template of the repository is filled in. The summary is left for you.
 
-Limits: nothing is posted. Copy the text into the pull request yourself.
+**Write Summary with Agent**, above the place of the summary, asks the agent of `rscode.agents.quickAgent` for one to three sentences and a title. You are asked each time before the text goes. The summary takes the place of the placeholder, the title stands in a comment on the first line, and one Undo takes both back. The agent sees the commits of the branch, not your uncommitted work. The facts below stay as they are, so you can check the summary against them.
+
+Limits: nothing is posted. Copy the text into the pull request yourself. The bounds and the masking are those of [Commit messages](#commit-messages).
 
 ## Tools in the editor
 

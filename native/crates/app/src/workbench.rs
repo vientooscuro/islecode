@@ -37,6 +37,7 @@ mod debug_commands;
 pub(crate) mod agent_activity;
 pub(crate) mod agent_chat;
 pub(crate) mod agent_checkpoints;
+mod agent_message;
 mod agent_runtime;
 mod agent_review;
 mod agent_tree;
@@ -765,6 +766,7 @@ pub struct Workbench {
     agent_activity: Box<agent_activity::AgentActivity>,
     agent_chat: Box<agent_chat::AgentChat>,
     agent_checkpoints: agent_checkpoints::AgentCheckpoints,
+    message_agent: agent_message::MessageAgent,
     debug_console: debug_console::DebugConsole,
     problems: problems_view::ProblemsView,
     problems_quick_fixes: problems_quick_fix::ProblemsQuickFixes,
@@ -1228,6 +1230,7 @@ impl Workbench {
             agent_activity: Box::new(agent_activity::AgentActivity::new(cx)),
             agent_chat: Box::new(agent_chat::AgentChat::new(cx)),
             agent_checkpoints: Default::default(),
+            message_agent: Default::default(),
             debug_console: debug_console::DebugConsole::new(cx),
             problems: problems_view::ProblemsView::new(cx),
             problems_quick_fixes: Default::default(),
@@ -1371,6 +1374,7 @@ impl Workbench {
         workbench.register_agent_chat();
         workbench.register_agent_activity();
         workbench.register_agent_checkpoints();
+        workbench.register_message_agent();
         workbench.register_test_results_panel_view();
         workbench.register_terminal_panel_view();
         // mainThreadComments.ts registers the Comments container at order 10, after the others.
