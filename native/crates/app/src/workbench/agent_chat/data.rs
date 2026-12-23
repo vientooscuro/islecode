@@ -264,6 +264,11 @@ impl Workbench {
         self.host.call("ExtHostCommands", "$executeContributedCommand", vec![json!(COMMAND), request])
     }
 
+    /// Lets the extension refuse a query. It answers without touching the database.
+    pub(super) fn call_agent_check(&self, sources: &[Source], query: &Query) -> Reply {
+        self.call_agent_data(query_request("check", sources, query))
+    }
+
     pub(super) fn call_agent_query(&self, sources: &[Source], query: &Query, id: &str) -> Reply {
         let mut request = query_request("query", sources, query);
         request["limit"] = MAX_ROWS.into();
@@ -405,7 +410,7 @@ impl Workbench {
 
     /// Lets the extension refuse a query before the user is asked. It answers without touching the database.
     fn check_agent_query(&mut self, key: &str, worker: &Arc<AtomicBool>, pending: Pending, cx: &mut Context<Self>) {
-        let answered = self.call_agent_data(query_request("check", &pending.sources, &pending.query));
+        let answered = self.call_agent_check(&pending.sources, &pending.query);
         let limit = cx.background_executor().timer(SOURCES_TIMEOUT);
         let (key, worker) = (key.to_owned(), worker.clone());
         cx.spawn(async move |wb, cx| {

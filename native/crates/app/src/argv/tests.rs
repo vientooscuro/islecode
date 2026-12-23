@@ -30,6 +30,14 @@ fn assert_parse(args: &[&str], expected: Json, warnings: &[&str]) {
     assert_eq!((to_json(&parsed), reporter.warnings), (expected, warnings.iter().map(|warning| warning.to_string()).collect::<Vec<_>>()), "{args:?}");
 }
 
+/// The port's own subcommand (mcp/bridge.rs), which upstream does not have.
+#[test]
+fn mcp_is_a_subcommand_and_a_path_stays_one() {
+    assert_parse(&["mcp"], json!({ "_": [], "mcp": { "_": [] } }), &[]);
+    assert_parse(&["--user-data-dir", "/tmp/data", "mcp"], json!({ "_": [], "mcp": { "_": [], "user-data-dir": "/tmp/data" } }), &[]);
+    assert_parse(&["./mcp"], json!({ "_": ["./mcp"] }), &[]);
+}
+
 const UNKNOWN: &str = "is not in the list of known options, but still passed to Electron/Chromium.";
 
 // Expected values from upstream `parseArgs(args, OPTIONS)` run under bun on the same arguments.

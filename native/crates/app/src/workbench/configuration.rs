@@ -304,6 +304,9 @@ impl Workbench {
         if affects(change, super::agent_checkpoints::SETTINGS) {
             self.watch_agent_activity(cx);
         }
+        if affects(change, crate::mcp::ENABLED) {
+            self.follow_mcp_setting(cx);
+        }
         if affects(change, "tasks") {
             self.find_default_build_task(cx);
         }

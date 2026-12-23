@@ -86,6 +86,7 @@ mod main_thread_status_bar;
 mod markdown;
 mod markers;
 mod markers_filter;
+mod mcp;
 mod menus;
 mod merge_editor;
 mod multi_diff_editor;
@@ -117,8 +118,8 @@ mod scm_history;
 mod search_model;
 #[cfg(target_os = "macos")]
 mod rscode_data;
-#[cfg(target_os = "macos")]
 mod secret_text;
+#[cfg(target_os = "macos")]
 mod secure_input;
 mod semantic_tokens;
 mod default_document_colors;
@@ -971,6 +972,7 @@ fn build_workbench(prepared: PreparedWindow, window: &mut Window, cx: &mut gpui:
     workbench.watch_comment_reply_blur(window, cx);
     workbench.show_trust_modal_on_start(window, cx);
     workbench.watch_agent_activity(cx);
+    workbench.follow_mcp_setting(cx);
     workbench.restore_notebook_editors(window, cx);
     let backup_folder = empty_window.map(|folder| user_data.join("Backups").join(folder));
     workbench.start_backups(&user_data, backup_folder, window, cx);
@@ -1476,6 +1478,15 @@ fn prepare_user_data(override_dir: Option<&str>, args: &[String]) -> anyhow::Res
     };
     std::fs::create_dir_all(&dir).with_context(|| format!("creating {}", dir.display()))?;
     Ok(dir)
+}
+
+/// The folder of `prepare_user_data`, for a command that must neither make nor fill it.
+fn user_data_folder(override_dir: Option<&str>) -> anyhow::Result<PathBuf> {
+    Ok(match (override_dir, portable::data()) {
+        (Some(dir), _) => PathBuf::from(dir),
+        (None, Some(portable)) => portable.join("user-data"),
+        (None, None) => home_dir().context("HOME or USERPROFILE is not set")?.join(product::data_folder_name()),
+    })
 }
 
 #[cfg_attr(not(target_os = "macos"), allow(unused_variables, reason = "only macOS copies data on its first start"))]

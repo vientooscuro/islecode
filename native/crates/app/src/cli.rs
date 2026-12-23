@@ -45,6 +45,9 @@ pub fn main(process_args: Vec<String>, working_dir: &Path, app_root: &Path) -> i
     }
     let product = |key: &str| product::get(key).as_str();
     let executable = product("applicationName").expect("product.json has applicationName");
+    if let Some((_, options)) = parsed.subcommand.as_ref().filter(|(command, _)| command == "mcp") {
+        return mcp(options, executable, args);
+    }
     if let Some((command, _)) = &parsed.subcommand {
         eprintln!("The '{command}' subcommand is not supported by {}.", product::name_long());
         return 1;
@@ -155,6 +158,27 @@ pub fn main(process_args: Vec<String>, working_dir: &Path, app_root: &Path) -> i
         let _ = child.wait();
     }
     0
+}
+
+/// `mcp`: the agent that started it talks to the running app through it. Unlike every other command line it starts
+/// nothing and makes no folder, and the folder it works for is the process's own: an inherited `VSCODE_CWD` names the
+/// one of another project.
+fn mcp(options: &argv::ParsedArgs, executable: &str, args: &[String]) -> i32 {
+    if options.flag("help") {
+        println!("Usage: {executable} mcp [--user-data-dir <dir>]\n\nAn MCP server on the standard streams, for an agent to start: it gives the agent the state of the running {} for the project of the working directory. It needs the setting {}, and the user allows each project once.", product::name_long(), crate::mcp::ENABLED);
+        return 0;
+    }
+    let start = || {
+        let user_data = crate::user_data_folder(argv::user_data_dir(args).as_deref())?;
+        anyhow::Ok((crate::mcp::bridge_sockets(&user_data), std::env::current_dir()?))
+    };
+    match start() {
+        Ok((sockets, folder)) => crate::mcp::bridge::run(sockets, folder),
+        Err(error) => {
+            eprintln!("{error:#}");
+            1
+        }
+    }
 }
 
 fn child_env(vars: impl IntoIterator<Item = (String, String)>, cwd: &Path) -> Vec<(String, String)> {

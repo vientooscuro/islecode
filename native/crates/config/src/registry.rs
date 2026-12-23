@@ -255,6 +255,11 @@ impl Registry {
                 "default": "auto",
                 "markdownDescription": "The agent that writes commit messages, edits a selection and proposes how to resolve a conflict. It takes the model of its newest chat.",
             })),
+            ("rscode.agents.mcpServer.enabled", json!({
+                "type": "boolean",
+                "default": false,
+                "markdownDescription": "Let agents that you start in a terminal, such as Claude Code, Codex or Cursor, use this running editor as an MCP server. IsleCode asks for each project before an agent reads anything, and **Agents: Outside Access...** takes it back. Connect an agent with **MCP Servers: Connect IsleCode...**.",
+            })),
             ("rscode.agents.localServers", json!({
                 "type": "object",
                 "default": {},

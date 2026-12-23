@@ -4,7 +4,7 @@ use crate::workbench::islands::tests::{Folder, click, shown};
 use gpui::{Entity, TestAppContext, VisualTestContext};
 use std::sync::mpsc::{Receiver, channel};
 
-fn login(id: &str, production: bool) -> Value {
+pub(in crate::workbench::agent_chat) fn login(id: &str, production: bool) -> Value {
     json!({ "sources": [{ "id": id, "name": "Shop", "engine": "sqlite", "production": production, "key": "address-1", "place": "/data/shop.db" }] })
 }
 

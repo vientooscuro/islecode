@@ -1348,6 +1348,34 @@ mod tests {
         assert_eq!(value(&fixture, "configurationEditing.service.restrictedSetting"), Some(json!("folder")));
     }
 
+    /// A project cannot open the editor to agents outside of it, neither by its own files nor by its workspace file.
+    #[test]
+    fn a_project_cannot_turn_on_the_mcp_server() {
+        const KEY: &str = "rscode.agents.mcpServer.enabled";
+        let on = format!(r#"{{ "{KEY}": true, "islecode.agents.mcpRead": "all" }}"#);
+        let fixture = Fixture::with_workspace("mcp-server", |root| {
+            let file = root.join("test.code-workspace");
+            write_file(&file, &format!(r#"{{ "folders": [{{ "path": "folder" }}, {{ "path": "folder2" }}], "settings": {on} }}"#));
+            for folder in ["folder", "folder2"] {
+                std::fs::create_dir_all(root.join(folder).join(".vscode")).unwrap();
+                write_file(&root.join(folder).join(".vscode/settings.json"), &on);
+            }
+            Some(Workspace::from_file(file))
+        });
+        let load = |workspace| Settings::load(Registry::with_extensions(&[]), fixture.root.join("User"), Some(workspace));
+        for workspace in [Workspace::from_file(fixture.root.join("test.code-workspace")), Workspace::folder(fixture.root.join("folder"))] {
+            let mut settings = load(workspace);
+            let resource = fixture.root.join("folder/a.txt");
+            for overrides in [Overrides::default(), Overrides { resource: Some(&resource), override_identifier: None }] {
+                assert_eq!(settings.get_value(Some(KEY), &overrides), Some(json!(false)));
+            }
+            assert!(settings.update_value(KEY, Some(&json!(true)), Target::Workspace, None, &[]).is_err());
+            assert!(settings.update_value(KEY, Some(&json!(true)), Target::WorkspaceFolder, Some(&resource), &[]).is_err());
+        }
+        write_file(&fixture.user("settings.json"), &on);
+        assert_eq!(load(Workspace::folder(fixture.root.join("folder"))).get_value(Some(KEY), &Overrides::default()), Some(json!(true)));
+    }
+
     /// `FolderConfiguration` of a folder of another scheme: its files as the provider read them, also the workspace
     /// layer of a folder window, kept across a trust change, never read or watched on the disk at its path.
     #[test]
