@@ -10,9 +10,10 @@ impl Provider {
         }
     }
 
-    /// Codex and Claude Code review each other's plans. A question to a local model never goes on to another provider.
+    /// Codex and Claude Code review each other's plans, Claude Code also Cursor's. A question to a local model never
+    /// goes on to another provider.
     pub(super) fn has_peer(self) -> bool {
-        matches!(self, Self::Codex | Self::Claude)
+        !matches!(self, Self::Local)
     }
 }
 
@@ -23,7 +24,7 @@ impl Workbench {
             return;
         }
         if team && !session.provider.has_peer() {
-            self.agent_chat.active_mut().notice = Some("Only Codex and Claude Code review each other. Select one of them first.".into());
+            self.agent_chat.active_mut().notice = Some("A question to a local model never goes on to another provider. Select another agent first.".into());
             cx.notify();
             return;
         }
@@ -45,10 +46,15 @@ impl Workbench {
         let snapshot = images(session);
         let mut text = String::new();
         if team {
-            text.push_str("Both providers will receive the current message and attached text. The selected agent drafts a plan, the other reviews it, then the selected agent responds. Images and earlier turns go only to the selected agent. This uses three requests.\n\n");
-        }
-        if team && !session.sources.is_empty() {
-            text.push_str("Only the selected agent can use the data sources, in its final response.\n\n");
+            let (lead, peer) = (provider_name(session.provider), provider_name(session.provider.other()));
+            text.push_str(&format!("{lead} drafts a plan, {peer} reviews it, then {lead} responds. Both receive the current message and attached text. Images and earlier turns go only to {lead}. "));
+            if drafts_with_chat(session.provider, &session.sources) && session.turns.iter().any(|turn| turn.complete) {
+                text.push_str(&format!("The plan {peer} gets may repeat parts of earlier turns. "));
+            }
+            text.push_str("This uses three requests.\n\n");
+            if !session.sources.is_empty() {
+                text.push_str(&format!("Only {lead} can use the data sources, in its final response.\n\n"));
+            }
         }
         if auto {
             text.push_str("For this request the selected agent may read and edit files and run arbitrary shell commands without further approval. Commands start in the worktree, run with your user permissions and can affect files outside it. Command output is sent to the selected provider.\n\n");
@@ -95,6 +101,12 @@ pub(super) struct Team {
     cli: Cli,
 }
 
+/// A provider that keeps no chats needs the conversation in its draft too. Not with data sources: earlier answers may
+/// hold rows shared with this provider alone, and the plan goes on to the reviewer.
+fn drafts_with_chat(provider: Provider, sources: &[agent_runtime::Source]) -> bool {
+    !provider.keeps_chats() && sources.is_empty()
+}
+
 fn brief(text: &str) -> &str {
     &text[..text.floor_char_boundary(text.len().min(12 * 1024))]
 }
@@ -104,12 +116,31 @@ impl Team {
         Self { question, peer, cli }
     }
 
+    fn draft_context<'a>(&'a self, request: &'a Request) -> &'a str {
+        match drafts_with_chat(request.provider, &request.sources) {
+            true => request.replay.as_ref().unwrap_or(&request.prompt),
+            false => &self.question,
+        }
+    }
+
     pub(super) fn exchange(
         self,
         request: &mut Request,
         cancel: &Arc<AtomicBool>,
         lead: Option<&ExtensionLaunch>,
+        emit: impl FnMut(Event),
+    ) -> Result<bool, String> {
+        self.exchange_with(request, cancel, lead, emit, |request, cancel, emit| agent_runtime::run(request, cancel, emit))
+    }
+
+    /// `ask` runs one consultation, so the tests drive the exchange without a CLI.
+    fn exchange_with(
+        self,
+        request: &mut Request,
+        cancel: &Arc<AtomicBool>,
+        lead: Option<&ExtensionLaunch>,
         mut emit: impl FnMut(Event),
+        mut ask: impl FnMut(Request, Arc<AtomicBool>, &mut dyn FnMut(Event)) -> Result<Option<String>, String>,
     ) -> Result<bool, String> {
         let mut claimed = false;
         let mut plan = String::new();
@@ -130,7 +161,7 @@ impl Team {
             } else {
                 format!(
                     "Propose a concise plan for this user request. Do not execute anything. Use the user's language.\n{}",
-                    self.question
+                    self.draft_context(request)
                 )
             };
             let advisory = Request {
@@ -152,7 +183,7 @@ impl Team {
                 project: None,
             };
             let mut answer = String::new();
-            agent_runtime::run(advisory, cancel.clone(), |ev| match ev {
+            ask(advisory, cancel.clone(), &mut |ev| match ev {
                 Event::CliOrigin(agent_runtime::Origin::Extension(_)) => {
                     let candidate = if review { self.peer.as_ref() } else { lead };
                     if !candidate.is_some_and(ExtensionLaunch::claim) {
@@ -187,9 +218,178 @@ impl Team {
     }
 }
 
-#[test]
-fn peer_notes_preserve_unicode_and_bound_replay() {
-    let text = "🦀".repeat(8000);
-    assert!(brief(&text).len() <= 12 * 1024);
-    assert_eq!(Provider::Codex.other().other(), Provider::Codex);
+#[cfg(test)]
+mod tests {
+    use super::super::super::islands::tests::{Folder, run, window};
+    use super::*;
+    use crate::quick_input::Entry;
+
+    #[test]
+    fn peer_notes_preserve_unicode_and_bound_replay() {
+        let text = "🦀".repeat(8000);
+        assert!(brief(&text).len() <= 12 * 1024);
+        assert_eq!(Provider::Codex.other().other(), Provider::Codex);
+    }
+
+    #[test]
+    fn every_provider_but_a_local_model_has_a_reviewer() {
+        assert!([Provider::Codex, Provider::Claude, Provider::Cursor].into_iter().all(Provider::has_peer));
+        assert!(!Provider::Local.has_peer());
+        assert_eq!(Provider::Cursor.other(), Provider::Claude);
+    }
+
+    fn chat(provider: Provider) -> Session {
+        let mut session = Session::new(provider);
+        session.turns.push(Turn {
+            question: "Name a color".into(),
+            finished: Some("Teal".into()),
+            complete: true,
+            ..Default::default()
+        });
+        session
+    }
+
+    fn request(session: &Session, question: &str) -> Request {
+        Request {
+            provider: session.provider,
+            cli: Cli::default(),
+            images: vec![Arc::new(gpui::Image::from_bytes(gpui::ImageFormat::Png, vec![0]))],
+            autonomous: true,
+            prompt: session.prompt(question),
+            model: Some("lead-model".into()),
+            effort: None,
+            resume: None,
+            resume_origin: None,
+            persist: true,
+            shared_root: None,
+            worktree: Some("/worktree".into()),
+            session_key: new_key(),
+            replay: None,
+            sources: Vec::new(),
+            project: None,
+        }
+    }
+
+    /// The consultations of an exchange that a plan and a review answer.
+    fn consult(request: &mut Request, question: &str) -> Vec<Request> {
+        let mut asked = Vec::new();
+        let team = Team::new(question.into(), None, Cli::default());
+        let claimed = team.exchange_with(request, &Arc::default(), None, |_| {}, |request, _, emit| {
+            emit(Event::Text(if asked.is_empty() { "THE PLAN" } else { "THE REVIEW" }.into()));
+            asked.push(request);
+            Ok(None)
+        });
+        assert_eq!(claimed, Ok(false));
+        asked
+    }
+
+    #[test]
+    fn cursor_drafts_and_answers_with_the_conversation_and_claude_code_reviews() {
+        let session = chat(Provider::Cursor);
+        let mut last = request(&session, "Now a darker one");
+        let asked = consult(&mut last, "Now a darker one");
+        let [draft, review] = &asked[..] else { panic!("two consultations") };
+        assert_eq!((draft.provider, review.provider), (Provider::Cursor, Provider::Claude));
+        assert_eq!((draft.model.as_deref(), review.model.as_deref()), (Some("lead-model"), None));
+        for request in &asked {
+            assert!(request.images.is_empty() && request.worktree.is_none() && !request.autonomous && !request.persist);
+        }
+        assert!(draft.prompt.contains("Teal") && draft.prompt.ends_with("Now a darker one"));
+        assert!(review.prompt.contains("Now a darker one") && review.prompt.contains("THE PLAN"));
+        assert!(!review.prompt.contains("Teal"), "earlier turns stay with the selected agent");
+        for part in ["Teal", "Now a darker one", "THE PLAN", "THE REVIEW"] {
+            assert!(last.prompt.contains(part), "{part}");
+        }
+        assert!(last.images.len() == 1 && last.worktree.is_some() && last.autonomous && last.resume.is_none());
+    }
+
+    #[test]
+    fn a_draft_with_data_sources_leaves_the_conversation_out() {
+        let session = chat(Provider::Cursor);
+        let mut last = request(&session, "Now a darker one");
+        last.sources.push(super::super::data::tests::source());
+        let asked = consult(&mut last, "Now a darker one");
+        assert!(!asked[0].prompt.contains("Teal") && asked[0].sources.is_empty());
+        assert!(last.prompt.contains("Teal") && last.prompt.contains("THE REVIEW") && last.sources.len() == 1);
+    }
+
+    #[test]
+    fn codex_and_claude_code_draft_from_the_question_alone() {
+        for provider in [Provider::Codex, Provider::Claude] {
+            let mut last = request(&chat(provider), "Now a darker one");
+            // A chat the provider keeps: the question resumes it, the replay is for a lost one.
+            last.replay = Some(std::mem::replace(&mut last.prompt, "Now a darker one".into()));
+            last.resume = Some("kept".into());
+            let asked = consult(&mut last, "Now a darker one");
+            assert_eq!((asked[0].provider, asked[1].provider), (provider, provider.other()));
+            assert!(!asked[0].prompt.contains("Teal") && asked[0].replay.is_none() && asked[0].resume.is_none());
+            assert_eq!(last.resume.as_deref(), Some("kept"));
+            assert!([&last.prompt, last.replay.as_ref().unwrap()].iter().all(|text| text.contains("THE PLAN") && text.contains("THE REVIEW")));
+        }
+    }
+
+    #[gpui::test]
+    fn the_chat_menu_offers_both_agents_to_cursor_and_not_to_a_local_model(cx: &mut gpui::TestAppContext) {
+        const TEAM: &str = "Send to Both Agents...";
+        const AUTO: &str = "Run Autonomously...";
+        const BOTH: &str = "Run Both Agents Autonomously...";
+        let folder = Folder::new("agent-team-menu");
+        let (wb, cx) = window(&folder, "islands", cx);
+        run(&wb, "islecode.agents.focus", cx);
+        let mut rows = |provider, task: bool| -> Vec<String> {
+            wb.update_in(cx, |wb, window, cx| {
+                let mut session = Session::new(provider);
+                session.root = task.then(|| folder.0.join("OzmaBot"));
+                *wb.agent_chat.active_mut() = session;
+                wb.manage_agent_chat(window, cx);
+                let input = wb.quick_inputs.current().expect("the menu");
+                let labels = input.items().iter().filter_map(|entry| match entry {
+                    Entry::Item(item) => Some(item.label.clone()),
+                    _ => None,
+                });
+                labels.filter(|label| [TEAM, AUTO, BOTH].contains(&label.as_str())).collect()
+            })
+        };
+        let auto = cfg!(unix);
+        for provider in [Provider::Codex, Provider::Claude, Provider::Cursor] {
+            assert_eq!(rows(provider, false), [TEAM], "{provider:?}");
+            assert_eq!(rows(provider, true), if auto { vec![TEAM, AUTO, BOTH] } else { vec![TEAM] }, "{provider:?}");
+        }
+        assert!(rows(Provider::Local, false).is_empty());
+        assert_eq!(rows(Provider::Local, true), if auto { vec![AUTO] } else { vec![] });
+    }
+
+    #[gpui::test]
+    fn the_confirmation_names_the_reviewer(cx: &mut gpui::TestAppContext) {
+        let folder = Folder::new("agent-team-confirm");
+        let (wb, cx) = window(&folder, "islands", cx);
+        run(&wb, "islecode.agents.focus", cx);
+        for (provider, order, repeats) in [
+            (Provider::Codex, "Codex drafts a plan, Claude Code reviews it, then Codex responds.", false),
+            (Provider::Claude, "Claude Code drafts a plan, Codex reviews it, then Claude Code responds.", false),
+            (Provider::Cursor, "Cursor drafts a plan, Claude Code reviews it, then Cursor responds.", true),
+        ] {
+            wb.update_in(cx, |wb, window, cx| {
+                *wb.agent_chat.active_mut() = chat(provider);
+                wb.agent_chat.active_mut().input.insert(None, "question");
+                wb.confirm_agent_request(true, false, window, cx);
+            });
+            cx.run_until_parked();
+            wb.update(cx, |wb, cx| {
+                let detail = wb.dialogs.last().expect("the confirmation").dialog.detail.clone().unwrap();
+                assert!(detail.contains(order), "{detail}");
+                assert_eq!(detail.contains("may repeat parts of earlier turns"), repeats, "{detail}");
+                wb.close_custom_dialog(1, cx);
+            });
+            cx.run_until_parked();
+        }
+        wb.update_in(cx, |wb, window, cx| {
+            *wb.agent_chat.active_mut() = chat(Provider::Local);
+            wb.agent_chat.active_mut().input.insert(None, "question");
+            wb.confirm_agent_request(true, false, window, cx);
+            assert!(wb.agent_chat.active().notice.as_deref().is_some_and(|notice| notice.contains("local model")));
+        });
+        cx.run_until_parked();
+        assert!(wb.read_with(cx, |wb, _| wb.dialogs.is_empty()));
+    }
 }
