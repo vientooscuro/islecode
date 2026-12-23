@@ -538,7 +538,7 @@ impl Workbench {
 
     /// The lines of a patch, the new ones on green and the gone ones on red, wrapped. With `language` the lines are
     /// colored as its code.
-    pub(super) fn agent_patch(&self, id: &str, text: &str, language: Option<&str>, most: usize, window: &Window) -> Div {
+    pub(in crate::workbench) fn agent_patch(&self, id: &str, text: &str, language: Option<&str>, most: usize, window: &Window) -> Div {
         let muted = self.foreground_or("descriptionForeground");
         let tone = |line: &str, whole: &str, fallback: u32| self.theme.color(line).or_else(|| self.theme.color(whole)).unwrap_or(gpui::rgba(fallback));
         let added = tone("diffEditor.insertedLineBackground", "diffEditor.insertedTextBackground", 0x2ea04326);

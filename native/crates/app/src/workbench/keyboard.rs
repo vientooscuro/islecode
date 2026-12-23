@@ -910,6 +910,7 @@ impl Workbench {
             }
             self.insert_multi_diff_editor_context(&mut context, window);
             self.insert_merge_editor_context(&mut context, window);
+            self.agent_merge_context(&mut context);
             // resourceEditorInput.ts `capabilities`: a content provider's input is `Untitled` and not `Readonly`.
             let content_provided = editor.text_model().content_provided;
             context.insert("activeEditorCanRevert".into(), json!(!content_provided));

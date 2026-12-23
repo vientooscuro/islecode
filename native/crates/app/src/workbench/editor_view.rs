@@ -1827,6 +1827,7 @@ impl Workbench {
             .children(self.code_lens_widgets(editor, metrics.content_left(), metrics.char_width, cx))
             // Thread widgets are view zones: they show in an editor without the focus too (a diff's other side).
             .children(self.comment_thread_widgets(editor, metrics.content_left(), metrics.char_width, window, cx))
+            .children(self.agent_merge_cards(editor, metrics.content_left(), window, cx))
             // Overlay widgets: placed from the editor's right edge whichever side the minimap is on. Each code editor
             // keeps its own find widget open (findController.ts); the other overlays are the focused editor's.
             .children(self.find_widget(self.editors.viewport.width + metrics.content_left() + minimap_width, metrics.content_left(), minimap_width, window, cx))

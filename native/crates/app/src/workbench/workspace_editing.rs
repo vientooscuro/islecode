@@ -396,6 +396,7 @@ impl Workbench {
 
     fn do_enter_workspace(&mut self, file: PathBuf, window: &mut Window, cx: &mut Context<Self>) {
         self.close_selection_history(cx);
+        self.close_agent_merges(cx);
         let old_workspace = self.workspace().cloned();
         let workspace = Workspace::open(file.clone());
         if old_workspace.as_ref().is_some_and(|workspace| workspace.file.is_none())

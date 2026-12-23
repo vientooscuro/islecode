@@ -473,6 +473,10 @@ impl Workbench {
             let mut group = Vec::new();
             if any(Kind::Conflict) {
                 group.push(runs("Mark as Resolved", RESOLVED));
+                if files.len() == 1 {
+                    let resolve: crate::workbench::context_menu::ItemRun = Rc::new(|workbench, _, cx| workbench.resolve_selected_with_agent(cx));
+                    group.push(Some((crate::workbench::agent_merge::RESOLVE_TITLE.to_owned(), false, resolve)));
+                }
             } else {
                 group.push(runs(if files.len() == 1 { "Commit File..." } else { "Commit Files..." }, COMMIT_FILE));
             }

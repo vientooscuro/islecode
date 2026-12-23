@@ -597,11 +597,11 @@ impl Workbench {
         self.commands.register(QUICK_COMMAND, |workbench, args, window, cx| workbench.answer_extension(args.first(), window, cx));
     }
 
-    fn diff_grants(&self) -> Vec<String> {
+    pub(super) fn diff_grants(&self) -> Vec<String> {
         self.workspace_storage.lock().unwrap().get(GRANT).and_then(|granted| serde_json::from_str(granted).ok()).unwrap_or_default()
     }
 
-    fn grant_diff(&mut self, agent: &str) {
+    pub(super) fn grant_diff(&mut self, agent: &str) {
         let mut granted = self.diff_grants();
         if !granted.iter().any(|name| name == agent) {
             granted.push(agent.to_owned());

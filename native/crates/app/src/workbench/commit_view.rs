@@ -1354,6 +1354,16 @@ impl Workbench {
         });
     }
 
+    /// Resolve with Agent of one conflicted file, which opens in the main window. A file no agent may see says why here.
+    fn resolve_selected_with_agent(&mut self, cx: &mut Context<Self>) {
+        let [key] = &self.commit.selected_files()[..] else { return };
+        let path = key.path.on_disk(&key.root);
+        if let Some(reason) = self.merge_refusal(&path) {
+            return self.commit_error(reason, cx);
+        }
+        self.in_main_window(cx, move |workbench, window, cx| workbench.resolve_file_with_agent(path, window, cx));
+    }
+
     /// Stash Silently: the checked files, without a question.
     fn stash_checked(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let files = self.commit.checked_files();

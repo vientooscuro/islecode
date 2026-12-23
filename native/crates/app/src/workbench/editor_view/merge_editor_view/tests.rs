@@ -194,7 +194,7 @@ fn ignore_is_undone_and_redone_on_the_results_stack(cx: &mut TestAppContext) {
     run(&workbench, cx, "_open.mergeEditor", vec![args]);
     workbench.update(cx, |workbench, _| assert!(workbench.sync_merge()));
     let handled = |cx: &mut VisualTestContext| workbench.read_with(cx, |workbench, _| workbench.editors.active_merge().unwrap().model.as_ref().unwrap().handled[0]);
-    workbench.update(cx, |workbench, cx| workbench.run_merge_action(super::MergeAction::Ignore(0, crate::merge_editor::Input::One), cx));
+    workbench.update_in(cx, |workbench, window, cx| workbench.run_merge_action(super::MergeAction::Ignore(0, crate::merge_editor::Input::One), window, cx));
     assert_eq!(handled(cx), (true, false));
     run(&workbench, cx, "undo", Vec::new());
     assert_eq!(handled(cx), (false, false));

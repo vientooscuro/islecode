@@ -306,6 +306,7 @@ pub fn menu(extensions: &[ScannedExtension]) -> Vec<MenuItem> {
     for &(id, title) in crate::workbench::agent_chat::COMMANDS.iter().chain(crate::workbench::agent_activity::COMMANDS).chain(crate::workbench::agent_checkpoints::COMMANDS).chain(crate::workbench::outside_access::COMMANDS) {
         items.push(MenuItem { id: id.into(), title: title.into(), category: Some("Agents".into()), description: None, when: None, precondition: None, source: None });
     }
+    items.extend(crate::workbench::agent_merge::palette_items());
     for (id, title) in [(crate::workbench::pull_requests_view::SHOW_PULL_REQUESTS, "Show Pull Requests"), (crate::workbench::pull_requests_view::REFRESH, "Refresh Pull Requests"), (crate::workbench::TOGGLE_FULL_WIDTH_PANEL, "Toggle Full-Width Panel")] {
         items.push(MenuItem { id: id.into(), title: title.into(), category: Some(crate::nls::localize_key(Some("vs/platform/action/common/actionCommonCategories#view"), "View").into_owned()), description: None, when: Expr::deserialize("config.rscode.design == 'islands'"), precondition: None, source: None });
     }
