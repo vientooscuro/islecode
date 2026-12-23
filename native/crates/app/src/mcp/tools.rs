@@ -144,7 +144,7 @@ impl Tool {
             Tool::Symbols => ("Symbols", "The outline of an open file from its language server: classes, functions and so on with their lines.", json!({ "path": path() }), &["path"]),
             Tool::DebuggerState => (
                 "Debugger State",
-                "The debug sessions in IsleCode: where each thread stopped and why, its call stack, the exception, and the names and types of the variables in view. Values are never included.",
+                "The debug sessions in IsleCode: where each thread stopped and why, its call stack, the type and message of an exception, and the names and types of the variables in view. Values of variables are never included.",
                 json!({}),
                 &[],
             ),

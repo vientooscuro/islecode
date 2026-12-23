@@ -301,7 +301,7 @@ What an agent gets once you allow it:
 | `problems` | Errors and warnings of a file or of the project |
 | `test_results` | The last test run, with each failure |
 | `symbols` | The outline of an open file |
-| `debugger_state` | With the second switch of the question: the call stack, the exception, and the names and types of variables, never a value |
+| `debugger_state` | With the second switch of the question: why each thread stopped, the call stack, the type and message of an exception, and the names and types of variables. The message can hold a value of your program. Values of variables, the debugger's own texts and a printed stack stay in IsleCode |
 | `query_database` | With the same switch: one query that only reads, in a [database project](#database-projects), on databases you opened with Always in This Project. Never one marked as production |
 
 Two more tools do something, and you allow them apart, in **Agents: Outside Access...**: `open_file` shows a file at a line without taking the keyboard, and `run_tests` asks you each time with the names of the tests. No tool runs a command, edits a file or evaluates code.

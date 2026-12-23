@@ -116,6 +116,8 @@ fn allow_opens_reading_and_the_switch_the_rest(cx: &mut TestAppContext) {
 
     workbench.update(cx, |workbench, _| workbench.set_outside_grant(READ, None));
     let third = call(&root(&folder), "debugger_state", json!({}), cx);
+    let switch = workbench.read_with(cx, |workbench, _| workbench.dialogs[0].dialog.checkbox.clone().unwrap());
+    assert!(switch.contains("exception messages, which can hold values of your program"), "{switch}");
     click("dialog-checkbox", cx);
     click(ALLOW, cx);
     assert_eq!(third.try_recv().unwrap().text, "Nothing is being debugged in IsleCode.");
@@ -223,19 +225,24 @@ fn the_last_run_names_its_failures(cx: &mut TestAppContext) {
 }
 
 #[gpui::test]
-fn the_debugger_shows_names_and_no_values(cx: &mut TestAppContext) {
+fn the_debugger_shows_names_and_no_free_text_of_the_adapter(cx: &mut TestAppContext) {
     use crate::debug::session::{Session, StackFrame, Thread, Variable};
     let folder = Folder::new("outside-debugger");
     let (workbench, host, cx) = project(&folder, cx);
     grant(&workbench, READ, PROJECT_AND_DATA, cx);
     let auth = root(&folder).join("api/auth.py");
-    workbench.update(cx, |workbench, _| {
+    open(&workbench, &auth, cx);
+    let stopped = json!({ "reason": "exception", "description": "Paused on KeyError: hunter2", "text": "hunter2 text" });
+    workbench.update(cx, |workbench, cx| {
+        let info = json!({ "id": "KeyError\nhunter2 line", "description": "no such user: bob", "details": { "message": "hunter2", "stackTrace": "login(password=hunter2)" } });
+        workbench.show_exception_widget(&auth.to_string_lossy(), 3, info, cx);
         let mut session = Session::new("s".into(), 1, json!({ "name": "Bot", "type": "python" }), json!({}), None, json!({}));
         session.initialized = true;
         let frame = |id, name: &str, path: &Path| StackFrame { id, name: name.into(), line: 3, source: json!({ "path": path }), ..Default::default() };
         session.threads = vec![
             Thread { id: 2, name: "Worker".into(), ..Default::default() },
-            Thread { id: 1, name: "Main".into(), stopped: true, stopped_details: json!({ "reason": "exception" }), frames: vec![frame(1, "login", &auth), frame(2, "run", Path::new("/usr/lib/python/runpy.py"))], ..Default::default() },
+            Thread { id: 3, name: "Timer".into(), stopped: true, stopped_details: json!({ "reason": "hunter2 was read" }), ..Default::default() },
+            Thread { id: 1, name: "Main".into(), stopped: true, stopped_details: stopped.clone(), frames: vec![frame(1, "login", &auth), frame(2, "run", Path::new("/usr/lib/python/runpy.py"))], ..Default::default() },
         ];
         workbench.debug.sessions.push(session);
         workbench.debug.focus = super::super::debug_service::DebugFocus { session: Some("s".into()), thread: Some(1), frame: Some(1) };
@@ -249,7 +256,10 @@ fn the_debugger_shows_names_and_no_values(cx: &mut TestAppContext) {
     let state = data(&reply);
     assert_eq!((&state["session"], &state["state"]), (&json!("Bot"), &json!("stopped")));
     let main = &state["threads"][0];
-    assert_eq!((&main["name"], &main["state"]), (&json!("Main"), &json!("Paused on exception")));
+    assert_eq!((&main["name"], &main["reason"]), (&json!("Main"), &json!("exception")));
+    let reasons: Vec<_> = state["threads"].as_array().unwrap().iter().map(|thread| (thread["name"].as_str().unwrap(), thread["reason"].as_str())).collect();
+    assert_eq!(reasons, [("Main", Some("exception")), ("Timer", Some("other")), ("Worker", None)]);
+    assert_eq!(state["exception"], json!({ "type": "KeyError", "message": "no such user: bob" }), "the switch names the message, not the printed stack");
     assert_eq!(main["frames"], json!([{ "function": "login", "line": 3, "path": auth }, { "function": "run", "line": null, "path": null }]));
     assert_eq!(state["scopes"], json!([{ "scope": "Locals", "variables": [{ "name": "api_key", "type": "str" }] }]));
     assert_eq!(host.try_iter().count(), 0, "the adapter is asked nothing");

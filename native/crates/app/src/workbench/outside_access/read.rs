@@ -40,6 +40,8 @@ const MAX_FRAMES: usize = 50;
 const MAX_VARIABLES: usize = 200;
 /// How far above a text the start of a private key is looked for.
 const KEY_LINES: usize = 200;
+/// The reasons of a stop that the Debug Adapter Protocol names. An adapter may put any text in their place.
+const STOPS: [&str; 9] = ["step", "breakpoint", "exception", "pause", "entry", "goto", "function breakpoint", "data breakpoint", "instruction breakpoint"];
 const SYMBOLS_TIMEOUT: Duration = Duration::from_secs(15);
 const UNSUITABLE: &str = "IsleCode gives no such file: it has to be a text file of this trusted project, not a private or hidden one, and not reached through a link.";
 
@@ -164,6 +166,10 @@ fn state_name(state: ResultState) -> &'static str {
         ResultState::Skipped => "skipped",
         ResultState::Errored => "errored",
     }
+}
+
+fn stop_reason(details: &Value) -> &'static str {
+    STOPS.into_iter().find(|reason| details["reason"] == *reason).unwrap_or("other")
 }
 
 struct Failure {
@@ -413,7 +419,10 @@ impl Workbench {
         }))
     }
 
-    /// What the debugger shows already. It asks the debug adapter nothing: a request can run code of the program.
+    /// What the debugger shows already. It asks the debug adapter nothing: a request can run code of the program. The
+    /// free texts of the adapter hold values of the program, so the text of a stop and the printed stack stay here: the
+    /// reason and the frames say the same. The message of an exception goes out, because the switch that opens this
+    /// tool names it (`super::DEBUGGER`).
     pub(super) fn outside_debugger_state(&self, cx: &Context<Self>) -> Task<Answer> {
         let Some(session) = self.debug.focused_session().or(self.debug.sessions.first()) else {
             return Task::ready(Ok("Nothing is being debugged in IsleCode.".into()));
@@ -428,7 +437,7 @@ impl Workbench {
         let threads: Vec<_> = threads
             .into_iter()
             .take(MAX_THREADS)
-            .map(|thread| (copy(&thread.name, MAX_NAME), copy(&thread.state_label(), MAX_MESSAGE), thread.stopped, thread.frames.len() > MAX_FRAMES, frames(thread)))
+            .map(|thread| (copy(&thread.name, MAX_NAME), thread.stopped.then(|| stop_reason(&thread.stopped_details)), thread.stopped, thread.frames.len() > MAX_FRAMES, frames(thread)))
             .collect();
         let state = match session.state(self.debug.focus.thread) {
             State::Stopped => "stopped",
@@ -437,7 +446,10 @@ impl Workbench {
             State::Inactive => "ended",
         };
         let shown = self.debug_view.exception.as_ref().map(|widget| &widget.info);
-        let exception = shown.map(|info| [&info["id"], &info["description"], &info["details"]["stackTrace"]].map(|part| part.as_str().map(|text| copy(text, 2 * MAX_MESSAGE))));
+        let exception = shown.map(|info| {
+            let kind = info["id"].as_str().and_then(|id| id.lines().next()).map(|id| copy(id, MAX_NAME));
+            (kind, info["description"].as_str().map(|message| copy(message, MAX_MESSAGE)))
+        });
         let mut left = MAX_VARIABLES;
         let mut scopes = Vec::new();
         for scope in &self.debug.scopes {
@@ -466,16 +478,13 @@ impl Workbench {
                         list.push(entry);
                     }
                     let whole = !more && list.len() == frames.len();
-                    json!({ "name": clean(&name, MAX_NAME), "stopped": stopped, "state": clean(&reason, MAX_MESSAGE), "frames": list, "more_frames_cut": !whole })
+                    json!({ "name": clean(&name, MAX_NAME), "stopped": stopped, "reason": reason, "frames": list, "more_frames_cut": !whole })
                 })
                 .collect();
             if more {
                 threads.push(json!("More threads are cut."));
             }
-            let exception = exception.map(|parts| {
-                let [id, description, stack] = parts.map(|part| part.map(|text| clean(&text, 2 * MAX_MESSAGE)));
-                json!({ "type": id, "description": description, "stack": stack })
-            });
+            let exception = exception.map(|(kind, message)| json!({ "type": kind.map(|kind| clean(&kind, MAX_NAME)), "message": message.map(|message| clean(&message, MAX_MESSAGE)) }));
             let scopes: Vec<_> = scopes
                 .into_iter()
                 .map(|(name, variables)| {
@@ -485,7 +494,7 @@ impl Workbench {
                 .collect();
             Ok(labelled(&json!({
                 "session": clean(&name, MAX_NAME), "state": state, "threads": threads, "exception": exception, "scopes": scopes, "more_variables_cut": left == 0,
-                "note": "Values are left out. Ask the user for one.",
+                "note": "Values of variables are left out. Ask the user for one.",
             })))
         })
     }

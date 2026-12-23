@@ -30,6 +30,8 @@ pub(crate) const COMMANDS: &[(&str, &str)] = &[(SHOW, "Outside Access...")];
 const SHOW: &str = "islecode.agents.outside";
 const READ: &str = "islecode.agents.mcpRead";
 const ACTIONS: &str = "islecode.agents.mcpActions";
+/// What the debugger can give away. The question and the picker both say it, else `debugger_state` may not.
+const DEBUGGER: &str = "names of variables, and exception messages, which can hold values of your program";
 /// The values of `READ`. Anything else is no grant.
 const PROJECT: &str = "project";
 const PROJECT_AND_DATA: &str = "project+data";
@@ -96,7 +98,7 @@ fn projects(cx: &mut App) -> Vec<(WindowHandle<Workbench>, Entity<Workbench>, bo
     windows.extend(cx.windows().into_iter().filter(|window| !windows.contains(window)).collect::<Vec<_>>());
     let mut projects = Vec::new();
     for window in windows.into_iter().filter_map(|window| window.downcast::<Workbench>()) {
-        let Ok(shown) = window.root(cx) else { continue };
+        let Ok(shown) = window.update(cx, |_, _, cx| cx.entity()) else { continue };
         let parked: Vec<_> = shown.read(cx).inactive_projects().cloned().collect();
         projects.push((window, shown, true));
         projects.extend(parked.into_iter().map(|project| (window, project, false)));
@@ -262,8 +264,8 @@ impl Workbench {
             caller.client,
             caller.root.path.display(),
         );
-        let switch = "Also the debugger (names of variables, no values) and the databases I opened to agents";
-        let answer = crate::dialog::ask_unprompted(window, "Let Agents in a Terminal Use This Project?", &detail, &["Allow", "Not Now"], Some((switch, false)), cx);
+        let switch = format!("Also the debugger ({DEBUGGER}) and the databases I opened to agents");
+        let answer = crate::dialog::ask_unprompted(window, "Let Agents in a Terminal Use This Project?", &detail, &["Allow", "Not Now"], Some((&switch, false)), cx);
         let root = caller.root.path.clone();
         cx.spawn(async move |workbench, cx| {
             let answer = answer.await;
@@ -310,7 +312,7 @@ impl Workbench {
         let mut entries = vec![
             Entry::Separator(Some("This Project".into())),
             row(Switch::Read, "Read the Project", access.read, "Open files with their unsaved text, the selection, problems, test results and symbols"),
-            row(Switch::Inspect, "Debugger and Databases", access.inspect, "The stack and the names of variables, and queries that only read, of the databases you opened to agents"),
+            row(Switch::Inspect, "Debugger and Databases", access.inspect, &format!("The stack, {DEBUGGER}. Queries that only read, of the databases you opened to agents")),
             row(Switch::Act, "Open Files and Run Tests", access.act, "Shows a file at a line, and asks you before each test run"),
             Entry::Separator(Some("All Projects".into())),
             row(Switch::Server, "MCP Server", on, "The setting rscode.agents.mcpServer.enabled. Each project is asked about once"),
