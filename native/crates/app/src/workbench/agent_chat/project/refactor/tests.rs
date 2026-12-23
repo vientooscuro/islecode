@@ -54,7 +54,8 @@ fn the_user_publishes_the_chosen_objects_under_one_ticket(cx: &mut TestAppContex
     let (wb, host, cx) = project(&folder, false, cx);
     let turn = working(&wb, cx);
     let unread = rename(&wb, &turn, cx);
-    assert!(unread.try_recv().unwrap().contains("Read the source of these objects first: crm.a, crm.b, crm.save"));
+    let unread = unread.try_recv().unwrap();
+    assert!(unread.contains("Read the source of these objects first") && unread.ends_with(": crm.a, crm.b, crm.save"), "{unread}");
     assert!(asked(&host).is_none(), "a refusal would tell something about the code");
 
     read_all(&wb, &host, &turn, cx);
