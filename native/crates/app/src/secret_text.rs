@@ -30,6 +30,14 @@ static KEY_BLOCK: LazyLock<Regex> = LazyLock::new(|| {
     Regex::new(r"(?s)-----BEGIN [A-Z ]{0,40}PRIVATE KEY-----.*?(?:-----END [A-Z ]{0,40}PRIVATE KEY-----|\z)").expect("a fixed pattern")
 });
 
+/// A piece of a key whose first line, or both ends, were cut off with the rest of the file: lines of nothing but base64.
+/// The leading mark is one of a diff.
+static KEY_PIECE: LazyLock<Regex> = LazyLock::new(|| {
+    // The last line is short, so padding or a fair length tells it from a word of the text.
+    const LAST: &str = r"^[+\- ]?[ \t]*(?:[A-Za-z0-9+/]{20,76}={0,2}|[A-Za-z0-9+/]{2,76}={1,2})[ \t\r]*";
+    Regex::new(&format!(r"(?m)(?:^[+\- ]?[ \t]*[A-Za-z0-9+/]{{60,76}}[ \t\r]*(?:\n|\z)){{2,}}(?:{LAST}(?:\n|\z))?|(?:{LAST}\n)*^[+\- ]?[ \t]*-----END [A-Z ]{{0,40}}PRIVATE KEY-----")).expect("a fixed pattern")
+});
+
 /// A scheme without its header. "Basic information" is prose, so the value has to look like a credential.
 static SCHEME: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"\b((?i:basic|token|digest|negotiate)\s+)([A-Za-z0-9._~+/=-]{8,})").expect("a fixed pattern"));
 
@@ -40,6 +48,9 @@ fn credential(value: &str) -> bool {
 /// The text without the secrets that have a known form.
 pub(crate) fn mask(text: &str) -> Cow<'_, str> {
     let mut masked = KEY_BLOCK.replace_all(text, "***");
+    if let Cow::Owned(next) = KEY_PIECE.replace_all(&masked, "***\n") {
+        masked = Cow::Owned(next);
+    }
     for (pattern, to) in VALUES.iter() {
         if let Cow::Owned(next) = pattern.replace_all(&masked, *to) {
             masked = Cow::Owned(next);
@@ -86,6 +97,14 @@ mod tests {
             let masked = mask(&text);
             assert!(!masked.contains(hidden) && masked.contains("***"), "{masked}");
         }
+        let line = "MIIEpAIBAAKCAQEA0123456789abcdefghijMIIEpAIBAAKCAQEA0123456789ab";
+        assert_eq!(line.len(), 64);
+        for text in [format!("{line}\n{line}\nshort==\n-----END RSA PRIVATE KEY-----\nafter"), format!("{line}\r\n{line}\r\nafter"), format!("before\n+{line}\n+{line}\n+{line}\nafter"), "c2hvcnQ=\n-----END PRIVATE KEY-----\nafter".into()] {
+            let masked = mask(&text);
+            assert!(!masked.contains("MII") && !masked.contains("c2hv") && masked.ends_with("after"), "{masked}");
+        }
+        let digests = "3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855e  a.txt\n3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855e  b.txt\n";
+        assert_eq!(mask(digests), digests, "a list of checksums names its files");
         for code in ["let token = lexer.next();", "password = input.value", "fn mask(secret: &str) -> String", "TOKEN=$OTHER", "tokens: 12", "Basic information about the Token validation"] {
             assert!(matches!(mask(code), Cow::Borrowed(_)), "{code}");
         }

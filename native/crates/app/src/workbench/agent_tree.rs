@@ -32,7 +32,7 @@ fn canonical(path: &Path) -> Result<PathBuf, String> {
     path.canonicalize().map_err(|_| "The folder is unavailable.".into())
 }
 
-pub(super) fn runner(root: &Path) -> GitRunner {
+fn runner(root: &Path) -> GitRunner {
     #[cfg(unix)]
     let git = "/usr/bin/git";
     #[cfg(windows)]
@@ -40,10 +40,10 @@ pub(super) fn runner(root: &Path) -> GitRunner {
     GitRunner::new(git, root, Arc::default())
 }
 
-fn git(root: &Path, args: &[&str], limit: usize) -> Result<Vec<u8>, String> {
-    let mut command = GitCommand::query(
+/// A command of Git in which the configuration of the repository starts no program.
+fn guarded(args: &[&str], limit: usize) -> GitCommand {
+    let command = GitCommand::query(
         [
-            "--literal-pathspecs",
             "--no-replace-objects",
             "-c",
             "core.hooksPath=/dev/null",
@@ -59,12 +59,29 @@ fn git(root: &Path, args: &[&str], limit: usize) -> Result<Vec<u8>, String> {
     )
     .limit(limit)
     .env("GIT_NO_LAZY_FETCH", "1");
+    #[cfg(test)]
+    let command = command.env("GIT_CONFIG_GLOBAL", if cfg!(windows) { "NUL" } else { "/dev/null" }).env("GIT_CONFIG_NOSYSTEM", "1");
+    command
+}
+
+/// Which of these paths, relative to `root`, Git ignores there. None when it could not say.
+#[cfg(unix)]
+pub(super) fn ignored(root: &Path, paths: &[&str]) -> Option<Vec<String>> {
+    match runner(root).run(&guarded(&["check-ignore", "-z", "--stdin"], 1024 * 1024).input(paths.join("\0"))) {
+        Ok(output) => Some(output.split(|&byte| byte == 0).filter(|path| !path.is_empty()).map(|path| String::from_utf8_lossy(path).into_owned()).collect()),
+        // None of them is ignored.
+        Err(error) if error.code == Some(1) => Some(Vec::new()),
+        Err(_) => None,
+    }
+}
+
+fn git(root: &Path, args: &[&str], limit: usize) -> Result<Vec<u8>, String> {
+    // `check-ignore` refuses this flag.
+    let mut command = guarded(&["--literal-pathspecs"].iter().chain(args).copied().collect::<Vec<_>>(), limit);
     // Do not interrupt an in-progress administrative change and leave Git's locks behind.
     if args.first() == Some(&"worktree") && args.get(1) != Some(&"list") {
         command.timeout = None;
     }
-    #[cfg(test)]
-    let command = command.env("GIT_CONFIG_GLOBAL", if cfg!(windows) { "NUL" } else { "/dev/null" }).env("GIT_CONFIG_NOSYSTEM", "1");
     runner(root).run(&command).map_err(|_| format!("Git {} failed or exceeded the output limit. Check the local repository.", args[0]))
 }
 

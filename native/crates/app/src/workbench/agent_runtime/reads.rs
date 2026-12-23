@@ -3,7 +3,8 @@
 use super::steps::{Action, wait};
 use super::tools::{allowed, directory, open_root};
 use super::*;
-use std::{collections::HashSet, os::unix::fs::MetadataExt, path::Path};
+use crate::workbench::agent_tree;
+use std::{collections::{HashMap, HashSet}, os::unix::fs::MetadataExt, path::Path};
 
 const LIMIT: usize = 32 * 1024;
 const TRUNCATED: &str = "[truncated]";
@@ -27,36 +28,45 @@ fn locate<'a>(folders: &'a [Folder], path: &str) -> Option<(&'a Folder, String)>
     folders.iter().find(|folder| folder.name == name).map(|folder| (folder, rest.to_owned()))
 }
 
-/// Which of these paths of one folder Git ignores. None when Git could not say, and then nothing of them is read.
+/// The innermost repository below the folder that holds the path, without the folder's own.
+fn nested<'a>(folder: &Folder, path: &'a str) -> Option<&'a str> {
+    let mut parent = path;
+    while let Some((dir, _)) = parent.rsplit_once('/') {
+        if folder.path.join(dir).join(".git").symlink_metadata().is_ok() {
+            return Some(dir);
+        }
+        parent = dir;
+    }
+    None
+}
+
+/// Which of these paths Git ignores. None when Git could not say, and then nothing of them goes to the provider.
 fn ignored(folder: &Folder, paths: &[&str]) -> Option<HashSet<String>> {
-    let Some(first) = paths.first() else { return Some(HashSet::new()) };
-    let parent = first.rsplit_once('/').map_or("", |(parent, _)| parent);
-    let at = folder.path.join(parent);
-    // A nested repository knows nothing of what the one around it ignores.
-    let Some(repository) = at.ancestors().find(|dir| dir.join(".git").exists()) else { return Some(HashSet::new()) };
-    let Ok(inner) = repository.strip_prefix(&folder.path) else { return ask_git(&folder.path, paths, "") };
-    let Some(inner) = inner.to_str().filter(|inner| !inner.is_empty()) else { return ask_git(&folder.path, paths, "") };
-    if !ignored(folder, &[inner])?.is_empty() {
-        return Some(paths.iter().map(|path| (*path).to_owned()).collect());
+    let mut groups: HashMap<Option<&str>, Vec<&str>> = HashMap::new();
+    // Many matches lie in few folders.
+    let mut known: HashMap<&str, Option<&str>> = HashMap::new();
+    for path in paths {
+        let parent = path.rsplit_once('/').map_or("", |(parent, _)| parent);
+        groups.entry(*known.entry(parent).or_insert_with(|| nested(folder, path))).or_default().push(path);
     }
-    let prefix = format!("{inner}/");
-    let below: Vec<&str> = paths.iter().map(|path| path.strip_prefix(&prefix)).collect::<Option<_>>()?;
-    ask_git(repository, &below, &prefix)
+    let mut all = HashSet::new();
+    for (repository, paths) in groups {
+        match repository {
+            None if !folder.path.ancestors().any(|dir| dir.join(".git").symlink_metadata().is_ok()) => {}
+            None => all.extend(agent_tree::ignored(&folder.path, &paths)?),
+            // A nested repository knows nothing of what the one around it ignores.
+            Some(inner) if !ignored(folder, &[inner])?.is_empty() => all.extend(paths.into_iter().map(str::to_owned)),
+            Some(inner) => {
+                let below: Vec<&str> = paths.iter().map(|path| &path[inner.len() + 1..]).collect();
+                all.extend(agent_tree::ignored(&folder.path.join(inner), &below)?.into_iter().map(|path| format!("{inner}/{path}")));
+            }
+        }
+    }
+    Some(all)
 }
 
-fn ask_git(root: &Path, paths: &[&str], prefix: &str) -> Option<HashSet<String>> {
-    let command = crate::git_command::GitCommand::query(["check-ignore", "-z", "--stdin"]).input(paths.join("\0")).limit(1024 * 1024);
-    match crate::workbench::agent_tree::runner(root).run(&command) {
-        Ok(output) => Some(output.split(|&byte| byte == 0).filter(|path| !path.is_empty()).map(|path| format!("{prefix}{}", String::from_utf8_lossy(path))).collect()),
-        // None of them is ignored.
-        Err(error) if error.code == Some(1) => Some(HashSet::new()),
-        Err(_) => None,
-    }
-}
-
-fn without_ignored(folder: &Folder, directory: &str, listed: &str) -> Option<String> {
+fn without_ignored(folder: &Folder, listed: &str) -> Option<String> {
     let names: Vec<&str> = listed.lines().filter(|line| *line != TRUNCATED).map(|line| line.trim_end_matches('/')).collect();
-    debug_assert!(names.iter().all(|name| directory.is_empty() || name.starts_with(directory)));
     let ignored = ignored(folder, &names)?;
     Some(listed.lines().filter(|line| !ignored.contains(line.trim_end_matches('/'))).map(|line| format!("{line}\n")).collect())
 }
@@ -74,7 +84,7 @@ fn search(rg: &Path, folder: &Folder, path: &str, needle: &str, cancel: &AtomicB
     args.push(needle.to_owned());
     args.push(format!("./{path}"));
     let searched = plain(folder, path)?;
-    let (mut output, mut full) = (String::new(), false);
+    let (mut found, mut size, mut full) = (Vec::new(), 0, false);
     let stop = search::ripgrep::Cancellation::default();
     let finished = search::ripgrep::run(rg, &args, &folder.path, &stop, false, &mut |line| {
         // `path\0number:text`
@@ -82,9 +92,11 @@ fn search(rg: &Path, folder: &Folder, path: &str, needle: &str, cancel: &AtomicB
         let file = file.strip_prefix("./").unwrap_or(file);
         if allowed(file) {
             let (number, text) = rest.split_once(':').unwrap_or((rest, ""));
-            output.push_str(&format!("{file}:{number}: {}\n", text.chars().take(400).collect::<String>()));
+            let line = format!("{file}:{number}: {}\n", text.chars().take(400).collect::<String>());
+            size += line.len();
+            found.push((file.to_owned(), line));
         }
-        full = output.len() >= LIMIT;
+        full = size >= LIMIT;
         !full && !cancel.load(Ordering::Relaxed)
     });
     finished.ok()?;
@@ -92,6 +104,11 @@ fn search(rg: &Path, folder: &Folder, path: &str, needle: &str, cancel: &AtomicB
     if cancel.load(Ordering::Relaxed) || plain(folder, path) != Some(searched) {
         return None;
     }
+    // ripgrep reads the ignore files itself, but an .ignore of the project can take a file back in.
+    let mut files: Vec<&str> = found.iter().map(|(file, _)| file.as_str()).collect();
+    files.dedup();
+    let ignored = ignored(folder, &files)?;
+    let mut output: String = found.iter().filter(|(file, _)| !ignored.contains(file)).map(|(_, line)| line.as_str()).collect();
     if full {
         output.push_str(TRUNCATED);
     }
@@ -113,6 +130,10 @@ pub(super) fn execute(action: &Action, tools: &Tools, started: Instant, cancel: 
         return Ok("Not allowed: the path is private or hidden, or a field is wrong.".into());
     };
     if !inner.path.is_empty() {
+        // Git never starts in a folder that a link leads to.
+        if plain(folder, inner.path.rsplit_once('/').map_or("", |(parent, _)| parent)).is_none() {
+            return Ok("Failed. Check the path and the size.".into());
+        }
         match ignored(folder, &[&inner.path]) {
             Some(paths) if paths.is_empty() => {}
             Some(_) => return Ok("Not allowed: Git ignores this path.".into()),
@@ -129,7 +150,7 @@ pub(super) fn execute(action: &Action, tools: &Tools, started: Instant, cancel: 
         "search" => search(&tools.rg, folder, &inner.path, &inner.text, cancel),
         _ => open_root(&folder.path).ok().and_then(|root| inner.perform(&root, cancel)),
     };
-    let result = result.and_then(|text| if action.action == "list" { without_ignored(folder, &inner.path, &text) } else { Some(text) });
+    let result = result.and_then(|text| if action.action == "list" { without_ignored(folder, &text) } else { Some(text) });
     if cancel.load(Ordering::Acquire) {
         return Err("Stopped".into());
     }
@@ -207,12 +228,25 @@ mod tests {
             std::fs::write(folder.0.join(path).join("gone.rs"), "gone").unwrap();
         };
         init("nested/inner");
+        // A repository can name a program that Git starts, and here nothing starts it.
+        let trap = folder.0.join("ran");
+        let script = folder.0.join("trap.sh");
+        std::fs::write(&script, format!("#!/bin/sh\ntouch {}\n", trap.display())).unwrap();
+        std::fs::set_permissions(&script, std::os::unix::fs::PermissionsExt::from_mode(0o700)).unwrap();
+        for setting in ["core.fsmonitor", "core.hooksPath"] {
+            assert!(Command::new("git").args(["config", setting]).arg(&script).current_dir(folder.0.join("nested/inner")).status().unwrap().success());
+        }
+        // The project takes an ignored file back in for ripgrep, not for Git.
+        std::fs::write(folder.0.join("nested/inner/.ignore"), "!gone.rs\n").unwrap();
         init("built/clone");
         assert_eq!(run(action("read", "nested/inner/kept.rs", ""), &tools, true).0, "kept");
         assert_eq!(run(action("list", "nested/inner", ""), &tools, true).0, "nested/inner/kept.rs\n");
         for path in ["nested/inner/gone.rs", "built/clone/kept.rs"] {
             assert!(run(action("read", path, ""), &tools, true).0.contains("Git ignores"), "{path}");
         }
+        assert_eq!(run(action("search", "nested", "one"), &tools, true).0, "Nothing found.");
+        assert_eq!(run(action("search", "nested", "kept"), &tools, true).0, "nested/inner/kept.rs:1: kept\n");
+        assert!(!trap.exists());
         std::fs::write(folder.0.join(".git/HEAD"), "broken").unwrap();
         for (name, path) in [("read", "src/main.rs"), ("list", "src"), ("list", "")] {
             let text = run(action(name, path, ""), &tools, true).0;
