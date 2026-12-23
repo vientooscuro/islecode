@@ -5,7 +5,9 @@ use std::{borrow::Cow, sync::LazyLock};
 
 static VALUES: LazyLock<Vec<(Regex, &str)>> = LazyLock::new(|| {
     [
-        (r"\b(Bearer|Basic|Token)\s+[A-Za-z0-9._~+/=-]{8,}", "$1 ***"),
+        // A header in any case, with or without a scheme, also inside of an escaped JSON text.
+        (r#"(?i)(authorization\\*["']?\s{0,4}[:=]\s{0,4}[\[(]?\\*["']?(?:(?:bearer|basic|token|digest|negotiate)\s+)?)[^\s,;&"'}]{8,}"#, "$1***"),
+        (r"(?i)\b(bearer)\s+[A-Za-z0-9._~+/=-]{8,}", "$1 ***"),
         (r"\beyJ[A-Za-z0-9_-]{5,}\.[A-Za-z0-9_-]+\.[A-Za-z0-9_-]*", "***"),
         (r"\b(?:sk|pk|rk)[-_][A-Za-z0-9_-]{16,}", "***"),
         (r"\bgh[pousr]_[A-Za-z0-9]{20,}", "***"),
@@ -28,6 +30,13 @@ static KEY_BLOCK: LazyLock<Regex> = LazyLock::new(|| {
     Regex::new(r"(?s)-----BEGIN [A-Z ]{0,40}PRIVATE KEY-----.*?(?:-----END [A-Z ]{0,40}PRIVATE KEY-----|\z)").expect("a fixed pattern")
 });
 
+/// A scheme without its header. "Basic information" is prose, so the value has to look like a credential.
+static SCHEME: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"\b((?i:basic|token|digest|negotiate)\s+)([A-Za-z0-9._~+/=-]{8,})").expect("a fixed pattern"));
+
+fn credential(value: &str) -> bool {
+    value.bytes().skip(1).any(|byte| byte.is_ascii_uppercase() || byte.is_ascii_digit() || matches!(byte, b'=' | b'+' | b'/'))
+}
+
 /// The text without the secrets that have a known form.
 pub(crate) fn mask(text: &str) -> Cow<'_, str> {
     let mut masked = KEY_BLOCK.replace_all(text, "***");
@@ -35,6 +44,14 @@ pub(crate) fn mask(text: &str) -> Cow<'_, str> {
         if let Cow::Owned(next) = pattern.replace_all(&masked, *to) {
             masked = Cow::Owned(next);
         }
+    }
+    // Last, so that it never takes the name of a value for the value.
+    let schemes = SCHEME.replace_all(&masked, |found: &regex::Captures| if credential(&found[2]) { format!("{}***", &found[1]) } else { found[0].to_owned() });
+    // The closure answers for prose too, so only a change counts.
+    if let Cow::Owned(next) = schemes
+        && next != masked
+    {
+        masked = Cow::Owned(next);
     }
     masked
 }
@@ -48,6 +65,16 @@ mod tests {
         let hidden = "0123456789abcdefghij";
         for text in [
             format!("Authorization: Bearer {hidden}"),
+            format!("authorization: bearer {hidden}"),
+            format!("Authorization: Token {hidden}"),
+            format!("-H 'authorization: Basic {hidden}='"),
+            format!("\"Authorization\": \"{hidden}\""),
+            format!("sent bearer {hidden}"),
+            "got Basic 0123456789abcdefghij==".into(),
+            format!(r#"{{\"authorization\":[\"Basic {hidden}\"]}}"#),
+            format!("authorization=(Digest {hidden})"),
+            format!(r"authorization: ab\/cd)ef]{hidden}"),
+            format!("Token DB_PASSWORD=\"{hidden}\""),
             format!("url = https://user:{hidden}@host/x"),
             format!("let password = \"{hidden}\";"),
             format!("{{\"apiKey\":\"{hidden}\"}}"),
@@ -59,7 +86,7 @@ mod tests {
             let masked = mask(&text);
             assert!(!masked.contains(hidden) && masked.contains("***"), "{masked}");
         }
-        for code in ["let token = lexer.next();", "password = input.value", "fn mask(secret: &str) -> String", "TOKEN=$OTHER", "tokens: 12"] {
+        for code in ["let token = lexer.next();", "password = input.value", "fn mask(secret: &str) -> String", "TOKEN=$OTHER", "tokens: 12", "Basic information about the Token validation"] {
             assert!(matches!(mask(code), Cow::Borrowed(_)), "{code}");
         }
     }

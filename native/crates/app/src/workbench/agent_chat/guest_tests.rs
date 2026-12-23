@@ -52,9 +52,11 @@ fn a_look_at_the_project_asks_until_it_is_allowed_for_good(cx: &mut gpui::TestAp
     let ask = |reads: bool, read_only: bool, cx: &mut gpui::VisualTestContext| {
         let (reply, answer) = std::sync::mpsc::channel();
         wb.update(cx, |wb, cx| {
+            let folders = wb.workspace_folders();
             let session = wb.agent_chat.active_mut();
             let mut job = Job::new(session.provider, "Running");
             job.reads = reads;
+            job.folders = folders;
             let worker = job.cancel.clone();
             session.turns.push(Turn { question: "Look".into(), ..Default::default() });
             session.job = Some(job);
@@ -72,6 +74,7 @@ fn a_look_at_the_project_asks_until_it_is_allowed_for_good(cx: &mut gpui::TestAp
     assert!(answer.try_recv().is_err() && shown(cx, "agents-allow-project").is_some());
     click("agents-allow-project", cx);
     assert_eq!(answer.try_recv(), Ok(true));
+    wb.read_with(cx, |wb, _| assert_eq!(wb.agent_chat.active().context_roots, wb.workspace_folders(), "the chat depends on its trust now"));
     assert_eq!(ask(true, true, cx).try_recv(), Ok(true), "the project stays readable");
     wb.update(cx, |wb, _| wb.set_agent_project_reads(false));
     assert!(ask(true, true, cx).try_recv().is_err());

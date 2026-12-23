@@ -31,7 +31,7 @@ pub(super) fn allowed(path: &str) -> bool {
         && !private_path(Path::new(path))
 }
 
-fn directory(root: &File, path: &str) -> Option<File> {
+pub(super) fn directory(root: &File, path: &str) -> Option<File> {
     let mut dir = root.try_clone().ok()?;
     if !path.is_empty() {
         for part in path.split('/') {

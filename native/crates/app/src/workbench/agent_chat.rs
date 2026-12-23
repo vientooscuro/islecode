@@ -227,6 +227,8 @@ struct Job {
     provider: Provider,
     /// The agent may ask to read the project.
     reads: bool,
+    /// What it reads then. The chat depends on their trust from the first look on.
+    folders: Vec<PathBuf>,
     cancel: Arc<AtomicBool>,
     check_abort: Option<AbortHandle>,
     permission: Option<Approval>,
@@ -246,6 +248,7 @@ impl Job {
             label: label.into(),
             provider,
             reads: false,
+            folders: Vec::new(),
             cancel: Arc::default(),
             check_abort: None,
             permission: None,
@@ -347,6 +350,14 @@ struct Session {
     review: std::rc::Weak<()>,
     scratch: Option<String>,
     context_roots: Vec<PathBuf>,
+}
+
+fn add_roots(roots: &mut Vec<PathBuf>, more: &[PathBuf]) {
+    if more.iter().any(|root| !roots.contains(root)) {
+        roots.extend_from_slice(more);
+        roots.sort_unstable();
+        roots.dedup();
+    }
 }
 
 fn new_key() -> String {
@@ -1025,6 +1036,7 @@ impl Workbench {
             host: if review { Vec::new() } else { self.agent_host_tools(session) },
         };
         job.reads = session.root.is_some() || !tools.folders.is_empty();
+        job.folders = tools.folders.iter().map(|folder| folder.path.clone()).collect();
         let project = self.database_project && !sources.is_empty();
         let open = self.agent_open_object();
         let plain = sources.is_empty();
@@ -1285,6 +1297,7 @@ impl Workbench {
                             return;
                         }
                         if read_only && (job.allow_reads || granted) {
+                            add_roots(&mut session.context_roots, &job.folders);
                             turn.trail.push(step);
                             let _ = reply.send(true);
                             return;
@@ -1352,6 +1365,9 @@ impl Workbench {
         let always = granted && remember == Remember::Project;
         if granted && remember != Remember::No {
             job.allow_reads = true;
+        }
+        if granted && request.read_only {
+            add_roots(&mut session.context_roots, &job.folders);
         }
         if let (Some(turn), Some(step)) = (session.turns.last_mut(), request.step) {
             turn.trail.push(if granted { step } else { step.denied() });

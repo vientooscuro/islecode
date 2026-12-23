@@ -229,4 +229,54 @@ mod tests {
             assert!(prompts[1].contains("content of a.rs") && prompts[1].contains("What is in a.rs?") != persist);
         }
     }
+
+    /// Uses the accounts of the installed CLIs: `cargo-test -p app the_installed_agents_read --ignored`.
+    #[cfg(unix)]
+    #[test]
+    #[ignore = "needs signed-in CLIs"]
+    fn the_installed_agents_read_the_project_and_stream() {
+        let wanted = std::env::var("AGENTS").unwrap_or_else(|_| "codex claude cursor".into());
+        for (name, provider) in [("codex", Provider::Codex), ("claude", Provider::Claude), ("cursor", Provider::Cursor)] {
+            if !wanted.contains(name) {
+                continue;
+            }
+            let folder = std::env::temp_dir().canonicalize().unwrap().join(format!("islecode-free-{:x}", getrandom::u64().unwrap()));
+            std::fs::create_dir_all(folder.join("src")).unwrap();
+            std::fs::write(folder.join("src/config.rs"), "pub const CODE: &str = \"zebra-7431\";\n").unwrap();
+            let ask = |prompt: &str| {
+                let request = Request {
+                    provider,
+                    prompt: prompt.into(),
+                    session_key: exthost::main_thread_storage::generate_uuid().replace('-', ""),
+                    tools: Tools {
+                        folders: vec![Folder { name: "app".into(), path: folder.clone() }],
+                        rg: search::ripgrep::rg_path(std::path::Path::new(env!("VSCODE_SRC"))),
+                        host: Vec::new(),
+                    },
+                    ..request(false)
+                };
+                let (mut text, mut parts, mut steps) = (String::new(), 0, Vec::new());
+                let started = Instant::now();
+                let result = super::super::run(request, Default::default(), |event| match event {
+                    Event::Text(part) => {
+                        parts += 1;
+                        text.push_str(&part);
+                    }
+                    Event::Restart => text.clear(),
+                    Event::Approval { step, reply, .. } => {
+                        steps.push(step.title);
+                        reply.send(true).unwrap();
+                    }
+                    _ => {}
+                });
+                println!("{name}: {result:?} {:?} parts {parts} steps {steps:?}\n{text}\n", started.elapsed());
+                (text, steps)
+            };
+            let (text, steps) = ask("What is the value of the constant CODE in this project?");
+            assert!(text.contains("zebra-7431") && !steps.is_empty() && !text.contains("\"action\""), "{name}");
+            let (text, steps) = ask("In two sentences: what is a river?");
+            assert!(!text.is_empty() && steps.is_empty(), "{name}");
+            std::fs::remove_dir_all(&folder).unwrap();
+        }
+    }
 }

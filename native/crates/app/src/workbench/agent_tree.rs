@@ -32,7 +32,7 @@ fn canonical(path: &Path) -> Result<PathBuf, String> {
     path.canonicalize().map_err(|_| "The folder is unavailable.".into())
 }
 
-fn runner(root: &Path) -> GitRunner {
+pub(super) fn runner(root: &Path) -> GitRunner {
     #[cfg(unix)]
     let git = "/usr/bin/git";
     #[cfg(windows)]
