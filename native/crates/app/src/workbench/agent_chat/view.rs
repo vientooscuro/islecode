@@ -772,7 +772,7 @@ impl Workbench {
                                 if busy {
                                     wb.stop_active_agent(cx);
                                 } else if wb.agent_chat.active().available() {
-                                    wb.send_agent_message(cx);
+                                    wb.submit_agent_draft(window, cx);
                                     wb.focus_agent_chat(window, cx);
                                 }
                             }))
@@ -782,6 +782,8 @@ impl Workbench {
             );
         }
         let row = div().flex().flex_none().flex_wrap().items_end().gap(px(6.)).child(tools).child(message);
+        let completions = if focused { self.agent_mention_list(cx) } else { None };
+        let footer = footer.children(completions).children(self.agent_mention_label());
         div().flex().flex_col().min_h_0().min_w_0().child(footer.child(row))
     }
 

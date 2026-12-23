@@ -50,6 +50,7 @@ mod review;
 #[allow(unused_imports, reason = "the panels take it with the branches of the AI integration")]
 pub(in crate::workbench) use quick::{QuickEvent, QuickRun};
 mod media;
+mod mention;
 mod message;
 mod message_view;
 mod models;
@@ -579,6 +580,7 @@ pub(super) struct AgentChat {
     approved: std::collections::HashMap<String, serde_json::Value>,
     pub(super) start: start::Start,
     pub(super) browser: browse::Browser,
+    completion: mention::Completion,
     thumbnails: message::Thumbnails,
     /// The newest card, whose header stays in view until the user scrolls.
     reveal: std::rc::Rc<std::cell::Cell<Option<u64>>>,
@@ -618,6 +620,7 @@ impl AgentChat {
             approved: Default::default(),
             start: start::Start::new(cx),
             browser: browse::Browser::new(cx),
+            completion: Default::default(),
             thumbnails: Default::default(),
             reveal: Default::default(),
             #[cfg(test)]
@@ -652,6 +655,7 @@ impl AgentChat {
         &self.active().input
     }
     pub(super) fn edit_input(&mut self, edit: impl FnOnce(&mut InputBox)) {
+        self.completion.row = 0;
         let s = self.active_mut();
         if s.draft_roots.is_empty() {
             edit(&mut s.input);
@@ -1004,10 +1008,9 @@ impl Workbench {
         let (collaborate, autonomous) = (call.collaborate, call.autonomous);
         let provider = call.guest.map_or(session.provider, |guest| guest.provider);
         let review = call.guest.is_some_and(|guest| guest.role == Role::Review);
-        let error = if call.guest.is_some() && session.provider == Provider::Local && provider != Provider::Local {
-            Some("A chat with a local model never goes on to another provider.")
-        } else if call.guest.is_some() && !self.workspace_trust.is_trusted() {
-            Some("Trust the workspace before another agent gets this chat.")
+        let refused = call.guest.and_then(|guest| self.agent_guest_refused(session.provider, guest.provider));
+        let error = if refused.is_some() {
+            refused
         } else if session.shared.is_some() && !self.agent_sync_enabled() {
             Some("Enable Provider History Sync to continue this shared chat.")
         } else if !self.provider_enabled(provider) {

@@ -553,7 +553,7 @@ impl Workbench {
             if session.turns.last().is_some_and(|t| t.complete) {
                 add(&format!("Copy Last Answer to {}", provider_name(provider.other())), "Attach to a new draft without sending", Manage::Transfer);
             }
-            if session.turns.last().is_some_and(|t| !t.complete) && session.input.value.is_empty() && session.attachments.is_empty() {
+            if session.turns.last().is_some_and(|t| !t.complete && t.about.is_none()) && session.input.value.is_empty() && session.attachments.is_empty() {
                 add("Restore Last Prompt", "Return the interrupted request to the draft", Manage::RestorePrompt);
             }
             if session.root.is_some() {
@@ -791,13 +791,13 @@ impl Workbench {
                 if s.available()
                     && s.input.value.is_empty()
                     && s.attachments.is_empty()
-                    && let Some(turn) = s.turns.last().filter(|t| !t.complete)
+                    && let Some(turn) = s.turns.last().filter(|t| !t.complete && t.about.is_none())
                 {
                     if let Some((draft, items)) = s.retry.take() {
                         s.input.set_value(draft);
                         s.attachments = items;
                     } else {
-                        s.input.set_value(turn.question.to_string());
+                        s.input.set_value(turn.addressed());
                     }
                     s.draft_roots.insert(s.input.undo_depth(), s.context_roots.clone());
                     s.notice = None;

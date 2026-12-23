@@ -1217,6 +1217,10 @@ impl Workbench {
             cx.stop_propagation();
             return;
         }
+        if id == InputId::AgentChat && self.input_view(id).marked.is_none() && self.agent_mention_key(keystroke, window, cx) {
+            cx.stop_propagation();
+            return;
+        }
         if id == InputId::AgentChat && keystroke.key == "escape" && modifiers == Modifiers::default() && self.input_view(id).marked.is_none() && self.dismiss_agent_overlay(window, cx) {
             cx.stop_propagation();
             return;
@@ -1231,7 +1235,7 @@ impl Workbench {
         }
         if id == InputId::AgentChat && keystroke.key == "enter" && modifiers == Modifiers::default() && self.input_view(id).marked.is_none() {
             cx.stop_propagation();
-            self.send_agent_message(cx);
+            self.submit_agent_draft(window, cx);
             return;
         }
         if let InputId::Database(page, _) = id

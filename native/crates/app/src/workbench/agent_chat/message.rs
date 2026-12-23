@@ -175,10 +175,10 @@ impl Session {
 
     /// The text the provider gets, and what of it the chat shows as attachments.
     pub(super) fn compose(&self) -> Result<(String, Sending), String> {
-        if self.input.value.trim().is_empty() {
+        let own = mention::words(&self.input.value).trim_end();
+        if own.trim().is_empty() {
             return Err("Type a message before sending.".into());
         }
-        let own = self.input.value.trim_end();
         let mut text = own.to_owned();
         let mut sent = Vec::with_capacity(self.attachments.len());
         for attachment in &self.attachments {
