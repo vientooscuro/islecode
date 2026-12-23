@@ -49,6 +49,7 @@ const state = {
 	opened: [] as any[],
 	external: [] as string[],
 	problems: new Map<string, any[]>(),
+	attached: [] as { label: string; text: string; draft: string }[],
 	executed: [] as string[],
 	clipboard: '',
 	picks: [] as any[][],
@@ -89,6 +90,7 @@ mock.module('vscode', () => ({
 		getCommands: async () => ['islecode.agents.focus'],
 		executeCommand: async (id: string, ...args: any[]) => {
 			state.executed.push(id);
+			if (id === '_isle.agents.attach') state.attached.push(args[0]);
 			if (id === 'setContext') state.contextKeys.set(args[0], args[1]);
 		},
 	},
@@ -196,7 +198,10 @@ test('a GitHub folder shows its branch in the status bar and the tree, with logs
 	await state.commands.get('rscode.ciStatus.copySummary')!(rows[0]);
 	expect(state.clipboard).toContain('## CI failure: CI #57');
 	await state.commands.get('rscode.ciStatus.sendToAgents')!(rows[0]);
-	expect(state.executed).toContain('islecode.agents.focus');
+	const [attached] = state.attached;
+	expect([attached.label, attached.draft]).toEqual(['CI: CI #57 · build (macos)', 'Why did this CI run fail? Suggest a fix.']);
+	expect(attached.text).toContain('## CI failure: CI #57');
+	expect(state.infos).toEqual([]);
 	await state.commands.get('rscode.ciStatus.showFailure')!();
 	expect(state.picks.at(-1)!.map((item: any) => item.label)).toContain('Copy Failure Summary');
 

@@ -115,7 +115,7 @@
 			},
 			{
 				"command": "rscode.ciStatus.sendToAgents",
-				"title": "Send to Agents",
+				"title": "Send to Agent",
 				"category": "CI Status",
 				"icon": "$(comment-discussion)"
 			}
