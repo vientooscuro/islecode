@@ -1,7 +1,7 @@
 'use strict';
 
 const { relative } = require('node:path');
-const { cancelled, failure, until, EDIT_SCHEME } = require('./errors');
+const { cancelled, failure, until, EDIT_SCHEME, SEND_TO_AGENT } = require('./errors');
 const projects = require('./projects');
 const tools = require('./tools');
 const { runTask, TYPE } = require('./tasks');
@@ -131,7 +131,7 @@ function createRunner(vscode, context, deps = {}) {
 			await until(vscode.workspace.saveAll(false), controller.signal);
 			for (const step of steps) {
 				const code = await task(project, step, { action: 'build', signal: controller.signal });
-				if (code !== 0) throw failure(`Building ${project.name} failed${code === undefined ? '' : ` with exit code ${code}`}. See the terminal for details.`);
+				if (code !== 0) throw failure(`Building ${project.name} failed${code === undefined ? '' : ` with exit code ${code}`}. See the terminal for details.`, ...code === undefined ? [] : SEND_TO_AGENT);
 			}
 		});
 		// Only a build in progress is replaced: its controller goes on to own the program.

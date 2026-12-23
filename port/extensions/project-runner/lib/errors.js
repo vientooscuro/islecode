@@ -21,5 +21,7 @@ function until(promise, signal) {
 }
 
 const EDIT_SCHEME = ['Edit Scheme', 'rscode.schemes.edit'];
+/** The task that failed last, with its problems and the end of its terminal. */
+const SEND_TO_AGENT = ['Send to Agent', 'islecode.agents.sendTask'];
 
-module.exports = { cancelled, failure, until, EDIT_SCHEME };
+module.exports = { cancelled, failure, until, EDIT_SCHEME, SEND_TO_AGENT };

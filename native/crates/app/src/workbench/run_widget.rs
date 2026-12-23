@@ -2,9 +2,11 @@
 //! then Build, Run, Debug and Stop (project_run.rs). The Run and Debug view's selection.
 
 use gpui::{ClickEvent, Context, Div, Rgba, Stateful, Window, div, prelude::*, px};
+use serde_json::json;
 
 use super::Workbench;
-use super::hover::HoverOptions;
+use super::agent_handover_sources as agents;
+use super::hover::{HoverContent, HoverOptions};
 use super::project_run::{BUILD, DEBUG, RUN, STOP};
 use super::quick_access::start_debug::DebugPick;
 use crate::commands::Outcome;
@@ -93,6 +95,16 @@ impl Workbench {
             false => self.run_button(bar, DEBUG, ("debug-alt", "Debug", start), true, cx),
         });
         buttons.push(self.run_button(bar, STOP, ("debug-stop", "Stop", self.color("debugIcon.stopForeground")), self.can_stop_project(), cx));
+        // Until the next build.
+        if let Some(terminal) = self.tasks.last_failed(true).filter(|_| !self.is_building_project()) {
+            let send = self
+                .title_icon_button("send-build-to-agent", agents::ICON, foreground)
+                .role(gpui::Role::Button)
+                .aria_label("Send Failed Build to Agent")
+                .child(self.hover_target("send-build-to-agent-hover", HoverContent::Text(agents::LABEL.into()), HoverOptions::instant()))
+                .on_click(cx.listener(move |workbench, _: &ClickEvent, window, cx| drop(workbench.execute_command(agents::TASK_COMMAND, vec![json!(terminal)], window, cx))));
+            buttons.push(self.action_bar_item(bar, agents::TASK_COMMAND, send, cx));
+        }
         buttons
     }
 
