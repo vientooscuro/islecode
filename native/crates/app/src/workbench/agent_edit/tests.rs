@@ -203,6 +203,44 @@ fn the_old_lines_are_marked_and_the_new_ones_stand_below_them(cx: &mut TestAppCo
 }
 
 #[gpui::test]
+fn the_field_and_the_new_lines_cover_no_line_of_the_text(cx: &mut TestAppContext) {
+    let mut test = open("places", CODE, cx);
+    test.select((1, 0), (1, 5));
+    test.start();
+    // The window's y where a line of the document starts.
+    let line_top = |test: &mut Test, line: usize| {
+        test.wb.read_with(test.cx, |wb, _| wb.text_area_bounds.get().origin.y + wb.editors.active().unwrap().line_top(line, wb.editors.viewport) - wb.editors.active().unwrap().scroll.top)
+    };
+    let line_height = test.wb.read_with(test.cx, |wb, _| wb.editors.viewport.line_height);
+    let sides = |test: &mut Test, part: &str| {
+        let bounds = shown(test.cx, part).unwrap_or_else(|| panic!("{part} shows"));
+        [bounds.left(), bounds.top(), bounds.right(), bounds.bottom()].map(f32::from)
+    };
+    let field_fits = |test: &mut Test, buttons: &[&str]| {
+        let field = sides(test, "agent-edit");
+        assert!(field[1] >= line_top(test, 0) + line_height && field[3] <= line_top(test, 1), "{field:?}");
+        let mut left = sides(test, "agent-edit-input")[2];
+        for button in buttons {
+            let button = sides(test, button);
+            assert!(button[0] >= left && button[2] <= field[2] && button[1] >= field[1] && button[3] <= field[3], "{button:?} in {field:?}");
+            left = button[2];
+        }
+    };
+    field_fits(&mut test, &["agent-edit-send", "agent-edit-close"]);
+    test.ask("Rename it");
+    field_fits(&mut test, &["agent-edit-stop", "agent-edit-close"]);
+    test.agent.answer(&"Which name? ".repeat(60), test.cx);
+    field_fits(&mut test, &["agent-edit-send", "agent-edit-close"]);
+    let (field, remark) = (sides(&mut test, "agent-edit"), sides(&mut test, "agent-edit-remark"));
+    assert!(remark[1] >= field[1] + 30. && remark[3] <= field[3] && remark[3] - remark[1] >= REMARK_LINE, "{remark:?} in {field:?}");
+    click("agent-edit-send", test.cx);
+    test.agent.answer("```\n    first();\n    second();\n```", test.cx);
+    field_fits(&mut test, &["agent-edit-accept", "agent-edit-reject"]);
+    let lines = sides(&mut test, "agent-edit-lines");
+    assert_eq!((lines[1], lines[3]), (line_top(&mut test, 1) + line_height, line_top(&mut test, 2)), "between the old line and the next one");
+}
+
+#[gpui::test]
 fn reject_keeps_the_text_and_the_next_try_names_the_last_one(cx: &mut TestAppContext) {
     let mut test = open("reject", CODE, cx);
     test.select((1, 0), (1, 5));
