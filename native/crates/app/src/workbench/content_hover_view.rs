@@ -12,6 +12,7 @@ use gpui::{
 use serde_json::Value;
 
 use super::Workbench;
+use super::agent_handover_sources as agents;
 use super::content_hover::{MouseTarget, Part, PartContent, PartStop, ProviderHover, Shown};
 use super::hover::HoverOptions;
 use super::editor_message::horizontal_in_page;
@@ -577,7 +578,22 @@ impl Workbench {
                     cx.stop_propagation();
                     workbench.view_problem_from_hover(&marker, window, cx);
                 }));
-            actions = actions.child(action);
+            let sent = marker_for_fixes.clone();
+            let send = div()
+                .id("content-hover-send-problem")
+                .debug_selector(|| "content-hover-send-problem".into())
+                .relative()
+                .mr(px(16.))
+                .cursor_pointer()
+                .whitespace_nowrap()
+                .text_color(self.hover_link_color("textLink.foreground"))
+                .child(self.hover_action_label(agents::LABEL, agents::EDITOR_PROBLEM, window))
+                .when(stop == Some(PartStop::SendProblem), |action| action.child(self.focus_outline()))
+                .on_click(cx.listener(move |workbench, _: &ClickEvent, window, cx| {
+                    cx.stop_propagation();
+                    workbench.send_problem_from_hover(sent.clone(), window, cx);
+                }));
+            actions = actions.child(action).child(send);
         }
         if self.active_editor_readonly().is_none() {
             actions = match self.marker_quick_fix_status(&marker_for_fixes) {
@@ -614,6 +630,11 @@ impl Workbench {
         window.focus(&self.editor_focus, cx);
     }
 
+    pub(super) fn send_problem_from_hover(&mut self, marker: std::sync::Arc<Marker>, window: &mut Window, cx: &mut Context<Self>) {
+        self.hide_content_hover(cx);
+        drop(self.send_problems_to_agent(vec![marker], "", window, cx));
+    }
+
     /// workbench.css `[tabindex="0"]:focus`: a 1px focusBorder outline inside the focused element.
     pub(super) fn focus_outline(&self) -> Div {
         div().absolute().inset_0().border_1().border_color(self.color("focusBorder"))
@@ -624,6 +645,7 @@ impl Workbench {
         let mut actions = Vec::new();
         if matches!(marker.severity, ERROR | WARNING | INFO) {
             actions.push((crate::nls::localize_key(Some("vs/editor/contrib/hover/browser/markerHoverParticipant#view problem"), "View Problem"), "editor.action.marker.next"));
+            actions.push((agents::LABEL.into(), agents::EDITOR_PROBLEM));
         }
         if self.active_editor_readonly().is_none() && matches!(self.marker_quick_fix_status(marker), super::code_actions::QuickFixStatus::QuickFix) {
             actions.push((crate::nls::localize_key(Some("vs/editor/contrib/hover/browser/markerHoverParticipant#quick fixes"), "Quick Fix..."), "editor.action.quickFix"));

@@ -8,6 +8,7 @@ use gpui::{Bounds, Context, Div, Pixels, Point, Rgba, Size, Stateful, Window, ca
 use serde_json::{Value, json};
 
 use super::Workbench;
+use super::agent_handover_sources::PROBLEM_AT_CURSOR;
 use super::model_events::Cursor;
 use crate::editor::Reveal;
 use crate::commands::Outcome;
@@ -147,6 +148,13 @@ impl Workbench {
         self.show_context_menu(MenuId::EditorTabsBarContext, &context, point_anchor(pointer), vec![json!({ "groupId": group })], window, cx);
     }
 
+    /// The keys with one that only this menu reads, so no other caller of `key_context` pays for it.
+    fn editor_menu_context(&self, window: &Window) -> crate::contextkey::KeyContext {
+        let mut context = self.key_context(window);
+        context.insert(PROBLEM_AT_CURSOR.into(), json!(!self.markers_at_cursor().is_empty()));
+        context
+    }
+
     /// `ContextMenuController._onContextMenu`: focus the editor, put the cursor at the pointer unless a selection
     /// holds it, then show `MenuId.EditorContext` with the model's uri as argument.
     pub(super) fn show_editor_context_menu(&mut self, line: usize, visible: f32, pointer: Point<Pixels>, window: &mut Window, cx: &mut Context<Self>) {
@@ -163,7 +171,7 @@ impl Workbench {
             self.model_content_changed(None, Cursor { moved: true, source: "mouse", reveal: Reveal::All }, cx);
         }
         let uri = document_uri(self.editors.active().expect("checked above"));
-        let context = self.key_context(window);
+        let context = self.editor_menu_context(window);
         self.show_context_menu(MenuId::EditorContext, &context, point_anchor(pointer), vec![uri], window, cx);
     }
 
@@ -186,7 +194,7 @@ impl Workbench {
         }
         let Some(anchor) = self.cursor_anchor(window) else { return };
         let uri = document_uri(self.editors.active().expect("an anchor needs an editor"));
-        let context = self.key_context(window);
+        let context = self.editor_menu_context(window);
         self.show_context_menu(MenuId::EditorContext, &context, point_anchor(anchor), vec![uri], window, cx);
     }
 

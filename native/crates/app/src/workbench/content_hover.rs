@@ -78,6 +78,7 @@ pub(super) enum PartStop {
     MarkerRelated(usize),
     Copy,
     ViewProblem,
+    SendProblem,
     QuickFix,
     /// The Islands documentation card's link, Edit Source and More.
     DocumentationModule,
@@ -609,7 +610,7 @@ impl Workbench {
             // The status bar, of the first marker.
             let Some(marker) = parts.iter().find_map(|part| part_marker(&part.content)) else { return stops };
             if matches!(marker.severity, ERROR | WARNING | INFO) {
-                stops.push(PartStop::ViewProblem);
+                stops.extend([PartStop::ViewProblem, PartStop::SendProblem]);
             }
             if self.active_editor_readonly().is_none() && matches!(self.marker_quick_fix_status(marker), super::code_actions::QuickFixStatus::QuickFix) {
                 stops.push(PartStop::QuickFix);
@@ -675,6 +676,7 @@ impl Workbench {
                 self.copy_hover_part(text, cx);
             }
             (PartStop::ViewProblem, _) => self.view_problem_from_hover(&marker.expect("the status bar's marker"), window, cx),
+            (PartStop::SendProblem, _) => self.send_problem_from_hover(marker.expect("the status bar's marker"), window, cx),
             (PartStop::QuickFix, _) => self.show_marker_quick_fixes(cx),
             (stop, _) => return self.run_documentation_stop(stop, window, cx),
         }

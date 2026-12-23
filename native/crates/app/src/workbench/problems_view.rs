@@ -13,6 +13,7 @@ use gpui::{Bounds, Context, Div, FocusHandle, KeyDownEvent, Pixels, Task, Window
 use serde_json::{Value, json};
 
 use super::Workbench;
+use super::agent_handover_sources::PROBLEMS_COMMAND;
 use super::empty_state::{EmptyAction, EmptyState};
 use super::input_box_view::{InputId, InputView};
 use super::panel::PanelView;
@@ -314,6 +315,7 @@ impl Workbench {
                         actions.child(workbench.action_bar_item(MARKERS_VIEW_ID, "collapse", collapse, cx))
                     })
                     .child(workbench.action_bar_item(MARKERS_VIEW_ID, "view-as", workbench.search_action(icon, command, true, cx), cx))
+                    .child(workbench.action_bar_item(MARKERS_VIEW_ID, "agent", workbench.agent_command_button(PROBLEMS_COMMAND, cx).ml(px(4.)), cx))
                     .into_any_element()
             },
             visible: |_| true,
@@ -617,6 +619,15 @@ impl Workbench {
             return self.problems_table_items(&resources).into_iter().map(|item| item.marker).collect();
         }
         filter_resources(&resources, &self.problems_filter_options()).iter().flat_map(|resource| resource.markers.iter().map(|shown| shown.marker.clone())).collect()
+    }
+
+    /// Shows on the hovered row of `group`.
+    pub(super) fn problems_agent_button(&self, marker: &Arc<Marker>, group: gpui::SharedString, cx: &mut Context<Self>) -> gpui::Stateful<Div> {
+        let marker = marker.clone();
+        self.agent_button(format!("agent-{group}"), cx, move |workbench, window, cx| drop(workbench.send_problems_to_agent(vec![marker.clone()], "", window, cx)))
+            .flex_none()
+            .invisible()
+            .group_hover(group, |button| button.visible())
     }
 
     /// markersView.ts `openFileAtElement`, in `SIDE_GROUP` when `side`; Enter on a resource row toggles it.
@@ -1071,6 +1082,7 @@ impl Workbench {
         });
         let hovered = marker.clone();
         let selected_key = key.clone();
+        let agent = self.problems_agent_button(marker, group.clone(), cx);
         div()
             .id(group.clone())
             .debug_selector(|| format!("problems-marker-{}", shown.index))
@@ -1093,6 +1105,7 @@ impl Workbench {
                 }
             }))
             .child(div().flex_1().min_w_0().flex().flex_col().child(first).children(rest))
+            .child(agent)
             .on_click(cx.listener(move |workbench, event: &gpui::ClickEvent, window, cx| {
                 workbench.problems_row_clicked(Row::Marker(selected_key.0.clone(), selected_key.1), event, window, cx);
             }))
