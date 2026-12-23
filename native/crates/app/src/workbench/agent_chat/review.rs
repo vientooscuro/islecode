@@ -91,6 +91,11 @@ impl Database {
     fn of(source: &agent_runtime::Source) -> Self {
         Self { id: source.id.clone(), name: source.name.clone() }
     }
+
+    /// For text that can hold rows without a word of where they are from.
+    pub(super) fn unnamed() -> Self {
+        Self { id: String::new(), name: "a database".into() }
+    }
 }
 
 enum Choice {
@@ -228,7 +233,10 @@ impl Session {
                 found.push(Database::of(source));
             }
         }
-        (!found.is_empty() || self.turns.iter().any(Turn::holds_data)).then_some(found)
+        if found.is_empty() && self.turns.iter().any(Turn::holds_data) {
+            found.push(Database::unnamed());
+        }
+        (!found.is_empty()).then_some(found)
     }
 
     /// The databases of the chat beyond those the user agreed to share. None where there are no others.
@@ -273,7 +281,7 @@ impl Session {
     }
 }
 
-/// `Shop and Stock`, or a word for them where no card names one.
+/// `Shop and Stock`, each name once.
 pub(super) fn database_names(databases: &[Database]) -> String {
     let mut names: Vec<&str> = Vec::with_capacity(databases.len());
     for database in databases {
@@ -282,7 +290,7 @@ pub(super) fn database_names(databases: &[Database]) -> String {
         }
     }
     match &names[..] {
-        [] => "a database".into(),
+        [] => String::new(),
         [name] => (*name).to_owned(),
         [first @ .., last] => format!("{} and {last}", first.join(", ")),
     }

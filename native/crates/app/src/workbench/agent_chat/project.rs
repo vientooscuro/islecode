@@ -176,7 +176,7 @@ impl Workbench {
         Some(format!("{alias}:{}", one_line(&name, 200)))
     }
 
-    fn agent_grants(&self) -> Vec<String> {
+    pub(super) fn agent_grants(&self) -> Vec<String> {
         let storage = self.workspace_storage.lock().unwrap();
         storage.get(GRANTS).and_then(|text| serde_json::from_str(text).ok()).unwrap_or_default()
     }

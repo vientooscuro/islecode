@@ -567,7 +567,7 @@ impl Workbench {
             if provider != Provider::Local && session.turns.iter().any(|t| t.complete) {
                 add("Continue With...", "A new chat of another agent with the same messages", Manage::Continue);
             }
-            if session.turns.last().is_some_and(|t| t.complete) {
+            if provider != Provider::Local && session.turns.last().is_some_and(|t| t.complete) {
                 add(&format!("Copy Last Answer to {}", provider_name(provider.other())), "Attach to a new draft without sending", Manage::Transfer);
             }
             if session.turns.last().is_some_and(|t| !t.complete && t.about.is_none()) && session.input.value.is_empty() && session.attachments.is_empty() {
@@ -680,6 +680,12 @@ impl Workbench {
 
     fn transfer_agent_answer(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let source = self.agent_chat.active();
+        let target = source.provider.other();
+        if let Some(reason) = self.agent_guest_refused(source.provider, target) {
+            self.agent_chat.active_mut().notice = Some(reason.into());
+            cx.notify();
+            return;
+        }
         let Some(answer) = source.turns.last().filter(|t| t.complete).and_then(|t| t.finished.clone()) else {
             self.agent_chat.active_mut().notice = Some("Finish a reply before copying it to a new chat.".into());
             cx.notify();
@@ -690,12 +696,14 @@ impl Workbench {
             cx.notify();
             return;
         }
-        let (roots, held) = (source.context_roots.clone(), source.databases().unwrap_or_default());
+        let (roots, databases) = (source.context_roots.clone(), source.databases());
         let label = format!("Answer from {}", provider_name(source.provider));
-        let target = source.provider.other();
         if self.agent_chat.add(target) {
             let dest = self.agent_chat.active_mut();
-            dest.held = held;
+            if let Some(databases) = databases {
+                dest.notice = Some(format!("The attached answer can hold rows and names from {}. Sending it shares the text with {}.", super::review::database_names(&databases), provider_name(target)));
+                dest.held = databases;
+            }
             dest.attachments.push(ContextItem {
                 path: None,
                 label,
@@ -903,15 +911,15 @@ impl Workbench {
                             }
                             session.generation = Arc::new(());
                             session.turns.clear();
-                            // An attached answer can hold rows too.
-                            if session.attachments.is_empty() {
-                                session.held.clear();
-                            }
                             session.retry = None;
                             session.context_roots.clear();
                             if session.input.value.is_empty() {
                                 session.input = InputBox::default();
                                 session.draft_roots.clear();
+                                // Copied rows can be in a draft, in its undo history, which is gone now, or attached.
+                                if session.attachments.is_empty() {
+                                    session.held.clear();
+                                }
                             }
                             session.detail = None;
                             session.notice = None;

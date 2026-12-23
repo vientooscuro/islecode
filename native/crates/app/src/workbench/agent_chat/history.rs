@@ -8,6 +8,8 @@ const PREFIX: &str = "islecode.agents.turns.";
 // The chats of providers the v1 index cannot hold (`Provider::in_v1_index`).
 // Older versions clear all keys under PREFIX on opt-out. Keep only task links outside it.
 const NEWER_HISTORY: &str = "islecode.agents.turns.newer";
+/// The key of the Databases extension's workspace state.
+const DATABASES: &str = "rscode.databases";
 const NEWER_TASKS: &str = "islecode.agents.newerTasks.v1";
 // One full-sized successful answer and its prompt must always fit.
 const HISTORY_BYTES: usize = 512 * 1024 + LIMIT;
@@ -46,9 +48,10 @@ struct Transcript {
     // so large multi-root workspaces cannot crowd task links out of the index.
     context_roots: Vec<PathBuf>,
     turns: Vec<Exchange>,
-    /// The databases whose rows can be in the turns. Older versions read past it.
-    #[serde(default, skip_serializing_if = "Vec::is_empty")]
-    databases: Vec<review::Database>,
+    /// The databases whose rows can be in the turns, always written. Older versions read past it and write none, which
+    /// is not the same as an empty list.
+    #[serde(default)]
+    databases: Option<Vec<review::Database>>,
 }
 #[derive(Serialize, Deserialize)]
 struct Exchange {
@@ -199,11 +202,13 @@ impl Workbench {
             .get(&key)
             .filter(|text| text.len() <= TRANSCRIPT_BYTES)
             .map(str::to_owned);
+        let mut untold = false;
         if let Some(stored) = stored {
             match serde_json::from_str::<Transcript>(&stored) {
                 Ok(transcript) => {
                     session.context_roots = transcript.context_roots;
-                    session.held = transcript.databases;
+                    untold = transcript.databases.is_none() && !transcript.turns.is_empty();
+                    session.held = transcript.databases.unwrap_or_default();
                     for turn in transcript.turns.into_iter().take(MAX_TURNS) {
                         let mut row = Turn {
                             sending: message::Sending::restore(&turn.question, turn.own, turn.sent),
@@ -230,6 +235,22 @@ impl Workbench {
         let count = session.turns.len();
         self.agent_chat.list.reset(count);
         self.agent_chat.list.scroll_to_end();
+        if untold && self.project_has_data() {
+            self.agent_chat.active_mut().held = vec![review::Database::unnamed()];
+        }
+    }
+
+    /// Whether a chat of this project could have asked a database: it is a database project, or has connections or
+    /// permissions to read some.
+    fn project_has_data(&self) -> bool {
+        let chat = &self.agent_chat;
+        if self.database_project || !chat.project.is_empty() || !chat.sources.connected.is_empty() || !chat.sources.saved.is_empty() || !self.agent_grants().is_empty() {
+            return true;
+        }
+        // The workspace state of the extension. Its answer to a question would come after the chat is on screen.
+        let storage = self.workspace_storage.lock().unwrap();
+        let state = storage.get(DATABASES).and_then(|text| serde_json::from_str::<serde_json::Value>(text).ok());
+        state.is_some_and(|state| state["connections"].as_array().is_some_and(|connections| !connections.is_empty()))
     }
 
     pub(super) fn store_agent_sessions(&mut self) {
@@ -299,7 +320,7 @@ impl Workbench {
         let transcript = Transcript {
             context_roots: session.context_roots.clone(),
             turns: session.transcript(),
-            databases: session.held.clone(),
+            databases: Some(session.held.clone()),
         };
         if let Ok(text) = serde_json::to_string(&transcript)
             && text.len() <= TRANSCRIPT_BYTES

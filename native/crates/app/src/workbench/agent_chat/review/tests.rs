@@ -329,12 +329,57 @@ fn the_data_question_follows_the_text_to_a_successor(cx: &mut TestAppContext) {
     press(&wb, 1, cx);
     go_on(Provider::Codex, cx);
     assert_eq!(asked(&wb, cx), count, "nothing was sent");
-    // An answer that is copied brings its rows along too.
+    // An answer that is copied brings its rows along too. Nothing is sent, so a notice is enough.
     run(&wb, "islecode.agents.transfer", cx);
+    assert!(dialog(&wb, cx).is_none() && asked(&wb, cx) == count);
+    assert_eq!(notice(&wb, cx), "The attached answer can hold rows and names from Shop. Sending it shares the text with Claude Code.");
     wb.read_with(cx, |wb, _| {
         let session = wb.agent_chat.active();
-        assert!(session.turns.is_empty() && session.attachments.len() == 1);
+        assert!(session.provider == Provider::Claude && session.turns.is_empty() && session.attachments.len() == 1);
         assert_eq!(held(session), "Shop");
+    });
+}
+
+#[gpui::test]
+fn an_answer_of_a_local_model_is_not_copied_to_another_provider(cx: &mut TestAppContext) {
+    let folder = Folder::new("agent-copy-local");
+    let (wb, cx) = chat(&folder, Provider::Local, vec![done("Private", "Answer", None)], cx);
+    run(&wb, "islecode.agents.transfer", cx);
+    assert!(notice(&wb, cx).contains("never goes on to another provider"));
+    wb.read_with(cx, |wb, _| assert!(wb.agent_chat.active().turns.len() == 1 && wb.agent_chat.chats.iter().all(|chat| chat.attachments.is_empty())));
+}
+
+#[gpui::test]
+fn a_cleared_chat_forgets_its_databases_only_without_a_draft(cx: &mut TestAppContext) {
+    let folder = Folder::new("agent-held-clear");
+    let (wb, cx) = chat(&folder, Provider::Codex, Vec::new(), cx);
+    let clear = |cx: &mut VisualTestContext| {
+        run(&wb, "islecode.agents.manage", cx);
+        cx.simulate_input("Clear Chat");
+        cx.simulate_keystrokes("enter");
+        cx.run_until_parked();
+        choose(&wb, "Clear Chat", cx);
+        wb.read_with(cx, |wb, _| assert!(wb.agent_chat.active().turns.is_empty(), "cleared"));
+    };
+    let draft = |text: &str, cx: &mut VisualTestContext| wb.update(cx, |wb, _| wb.agent_chat.edit_input(|input| input.set_value(text.into())));
+    let now = |cx: &mut VisualTestContext| wb.read_with(cx, |wb, _| held(wb.agent_chat.active()));
+    ask_with(&wb, "Shop", cx);
+    draft("Ann has forty orders", cx);
+    clear(cx);
+    assert_eq!(now(cx), "Shop", "the draft can have copied rows");
+    ask_with(&wb, "Shop", cx);
+    wb.update(cx, |wb, _| wb.agent_chat.active_mut().attach("Answer".into(), "Ann has forty orders".into(), Vec::new()));
+    clear(cx);
+    assert_eq!(now(cx), "Shop", "so can an attachment");
+    wb.update(cx, |wb, _| wb.agent_chat.active_mut().attachments.clear());
+    ask_with(&wb, "Shop", cx);
+    draft("Ann has forty orders", cx);
+    draft("", cx);
+    clear(cx);
+    assert_eq!(now(cx), "");
+    wb.update(cx, |wb, _| {
+        wb.agent_chat.edit_input(|input| input.undo(false));
+        assert!(wb.agent_chat.input().value.is_empty(), "undo brings nothing back");
     });
 }
 
@@ -382,19 +427,40 @@ fn a_saved_chat_remembers_its_databases_after_a_restart(cx: &mut TestAppContext)
     }
     let older: Older = serde_json::from_str(&new).unwrap();
     assert!(older.context_roots.is_empty() && older.turns[0].question == "How many orders?" && older.turns[0].answer.starts_with("Forty"));
-    // And this one reads the record of an older version, which is also what a chat without data writes.
+    // This one reads the record of an older version, which does not tell. In a project without data there was none.
     let mut record: serde_json::Value = serde_json::from_str(&new).unwrap();
     assert_eq!(record["databases"][0]["name"], "Shop");
     record.as_object_mut().unwrap().remove("databases");
-    wb.update(cx, |wb, _| wb.workspace_storage.lock().unwrap().set(&key, record.to_string()));
-    restart(cx);
+    let older = record.to_string();
+    let reopen = |record: &str, cx: &mut VisualTestContext| {
+        wb.update(cx, |wb, _| wb.workspace_storage.lock().unwrap().set(&key, record.into()));
+        restart(cx);
+        wb.read_with(cx, |wb, _| {
+            assert_eq!(wb.agent_chat.active().turns.len(), 1);
+            held(wb.agent_chat.active())
+        })
+    };
+    let state = |name: &str, value: &str, cx: &mut VisualTestContext| wb.update(cx, |wb, _| wb.workspace_storage.lock().unwrap().set(name, value.into()));
+    state("rscode.databases", r#"{"connections":[],"passwordScope":"x"}"#, cx);
+    assert_eq!(reopen(&older, cx), "");
+    // From now on the record says that there is none, also where the project gets a connection later.
     wb.update(cx, |wb, _| {
-        let session = wb.agent_chat.active();
-        assert!(session.turns.len() == 1 && session.databases().is_none());
-        let key = session.key.clone();
+        let key = wb.agent_chat.active().key.clone();
         wb.store_agent_turns(&key);
     });
-    assert!(!stored(cx).contains("databases"));
+    let told = stored(cx);
+    assert!(told.contains(r#""databases":[]"#), "{told}");
+    state("rscode.databases", r#"{"connections":[{"id":"s1","name":"Shop"}]}"#, cx);
+    assert_eq!(reopen(&told, cx), "");
+    // With a connection, a permission or a database project the older record may be of a chat that had rows.
+    assert_eq!(reopen(&older, cx), "a database");
+    state("rscode.databases", "{}", cx);
+    assert_eq!(reopen(&older, cx), "");
+    state("islecode.agents.dataGrants", r#"["key"]"#, cx);
+    assert_eq!(reopen(&older, cx), "a database");
+    state("islecode.agents.dataGrants", "[]", cx);
+    wb.update(cx, |wb, _| wb.database_project = true);
+    assert_eq!(reopen(&older, cx), "a database");
 }
 
 #[gpui::test]
