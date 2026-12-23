@@ -690,11 +690,12 @@ impl Workbench {
             cx.notify();
             return;
         }
-        let roots = source.context_roots.clone();
+        let (roots, held) = (source.context_roots.clone(), source.databases().unwrap_or_default());
         let label = format!("Answer from {}", provider_name(source.provider));
         let target = source.provider.other();
         if self.agent_chat.add(target) {
             let dest = self.agent_chat.active_mut();
+            dest.held = held;
             dest.attachments.push(ContextItem {
                 path: None,
                 label,
@@ -902,6 +903,10 @@ impl Workbench {
                             }
                             session.generation = Arc::new(());
                             session.turns.clear();
+                            // An attached answer can hold rows too.
+                            if session.attachments.is_empty() {
+                                session.held.clear();
+                            }
                             session.retry = None;
                             session.context_roots.clear();
                             if session.input.value.is_empty() {

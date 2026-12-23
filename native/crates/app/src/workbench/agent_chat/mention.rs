@@ -1,10 +1,9 @@
 //! `@claude` at the start of a message: that agent answers it as a guest, with the chat so far.
-use super::super::HoverContent;
-use super::super::HoverOptions;
+use super::super::{HoverContent, HoverOptions};
 use super::answer::provider_icon;
 use super::review::database_names;
 use super::*;
-use gpui::{Div, FontWeight, Keystroke, Modifiers, MouseButton, Rgba};
+use gpui::{Div, FontWeight, Keystroke, Modifiers, MouseButton, Rgba, Stateful};
 
 #[cfg(test)]
 mod tests;
@@ -92,10 +91,10 @@ impl Workbench {
         let detail = format!("{guest} gets this message and the chat so far. The chat can hold rows and names from {}, which {own} got for it. {guest} gets no access to the data source itself.", database_names(&names));
         self.agent_question_box(&format!("Share Data Results With {guest}?"), &detail, &["Share and Send", "Cancel"], window, cx, move |wb, _, _, cx| {
             let session = wb.agent_chat.active();
-            if session.mentions() == Some(provider) && session.question().as_ref() == Ok(&question) {
+            if session.mentions() == Some(provider) && session.question().as_ref() == Ok(&question) && session.databases_beyond(Some(&names)).is_none() {
                 wb.start_agent_guest(provider, cx);
             } else {
-                wb.set_agent_notice(&key, "The draft changed. Send it again.".into(), cx);
+                wb.set_agent_notice(&key, "The draft or the data sources changed. Send it again.".into(), cx);
             }
         });
     }
@@ -144,7 +143,7 @@ impl Workbench {
     }
 
     /// The list of names over the message field.
-    pub(super) fn agent_mention_list(&self, cx: &mut Context<Self>) -> Option<Div> {
+    pub(super) fn agent_mention_list(&self, cx: &mut Context<Self>) -> Option<Stateful<Div>> {
         let found = self.agent_completions();
         if found.is_empty() {
             return None;
@@ -173,14 +172,12 @@ impl Workbench {
                 .child(div().flex_none().font_weight(FontWeight::MEDIUM).child(format!("@{}", name(provider))))
                 .child(div().min_w_0().truncate().text_color(if selected { ink } else { muted }).child(provider_name(provider)))
                 // The field keeps the focus.
-                .on_mouse_down(MouseButton::Left, |_, window, cx| {
-                    window.prevent_default();
-                    cx.stop_propagation();
-                })
+                .on_mouse_down(MouseButton::Left, |_, window, _| window.prevent_default())
                 .on_click(cx.listener(move |wb, _, window, cx| wb.complete_agent_mention(provider, window, cx)))
         });
         Some(
             div()
+                .id("agents-mentions")
                 .debug_selector(|| "agents-mentions".into())
                 .role(gpui::Role::ListBox)
                 .aria_label("Agents")

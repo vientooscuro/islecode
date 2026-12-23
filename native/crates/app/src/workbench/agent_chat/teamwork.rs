@@ -151,13 +151,20 @@ impl Workbench {
         let Some(names) = session.databases() else { return self.continue_agent_chat(next, window, cx) };
         let (own, name) = (provider_name(session.provider), provider_name(next));
         let detail = format!("With your next message there {name} gets the messages of this chat. They can hold rows and names from {}, which {own} got for it. The data source itself stays with this chat.", super::review::database_names(&names));
-        self.agent_question_box(&format!("Share Data Results With {name}?"), &detail, &["Continue", "Cancel"], window, cx, move |wb, _, window, cx| wb.continue_agent_chat(next, window, cx));
+        self.agent_question_box(&format!("Share Data Results With {name}?"), &detail, &["Continue", "Cancel"], window, cx, move |wb, _, window, cx| {
+            let session = wb.agent_chat.active();
+            if session.databases_beyond(Some(&names)).is_some() {
+                let key = session.key.clone();
+                return wb.set_agent_notice(&key, super::review::DATA_CHANGED.into(), cx);
+            }
+            wb.continue_agent_chat(next, window, cx);
+        });
     }
 
     fn continue_agent_chat(&mut self, next: Provider, window: &mut Window, cx: &mut Context<Self>) {
         let from = self.agent_chat.active();
         let turns: Vec<_> = from.turns.iter().filter(|turn| turn.complete).map(|turn| turn.handed_on(from.provider, next)).collect();
-        let (title, roots) = (from.title.clone(), from.context_roots.clone());
+        let (title, roots, held) = (from.title.clone(), from.context_roots.clone(), from.databases().unwrap_or_default());
         // Its folder, its lock and its checkpoints have the key of the chat that made them.
         let task = from.root.is_some();
         if !self.agent_chat.add(next) {
@@ -168,6 +175,8 @@ impl Workbench {
         (session.turns, session.title, session.context_roots) = (turns, title, roots);
         // A new chat of a database project has its databases already.
         session.sources.clear();
+        // The rows went along in the text, so the next agent to get it is asked about as the first one was.
+        session.held = held;
         session.notice = task.then(|| "The worktree stays with the first chat.".into());
         let key = session.key.clone();
         self.agent_chat.reset_view();

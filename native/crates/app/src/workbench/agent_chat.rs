@@ -341,6 +341,9 @@ struct Session {
     attachments: Vec<ContextItem>,
     /// Stays for the following turns and is never stored.
     sources: Vec<agent_runtime::Source>,
+    /// The databases a turn could ask. Their rows can be in the text long after the sources and the cards are gone, so
+    /// this goes where the text goes, and is stored with it.
+    held: Vec<review::Database>,
     /// The number in the alias of the last source. One is never given twice, so an earlier message stays true.
     aliases: usize,
     /// The project's databases the user removed from this chat, by their key.
@@ -388,6 +391,7 @@ impl Session {
             input: Default::default(),
             attachments: Vec::new(),
             sources: Vec::new(),
+            held: Vec::new(),
             aliases: 0,
             declined: Vec::new(),
             connecting: None,
@@ -1079,7 +1083,8 @@ impl Workbench {
         };
         job.reads = session.root.is_some() || !tools.folders.is_empty();
         let project = self.database_project && !sources.is_empty();
-        let open = self.agent_open_object();
+        // It is named by the sources of the chat on screen.
+        let open = self.agent_open_object().filter(|_| chat.active().key == key);
         let plain = sources.is_empty();
         job.sources = sources.iter().map(|source| source.id.clone()).collect();
         let request = Request {
@@ -1173,6 +1178,9 @@ impl Workbench {
         let shown = self.agent_chat.active().key == key;
         let Some(session) = self.agent_chat.find_mut(&key) else { return false };
         session.job = Some(job);
+        if own {
+            session.hold_sources();
+        }
         session.report = None;
         session.notice = None;
         if drafted {

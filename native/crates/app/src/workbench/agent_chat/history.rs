@@ -46,6 +46,9 @@ struct Transcript {
     // so large multi-root workspaces cannot crowd task links out of the index.
     context_roots: Vec<PathBuf>,
     turns: Vec<Exchange>,
+    /// The databases whose rows can be in the turns. Older versions read past it.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    databases: Vec<review::Database>,
 }
 #[derive(Serialize, Deserialize)]
 struct Exchange {
@@ -200,6 +203,7 @@ impl Workbench {
             match serde_json::from_str::<Transcript>(&stored) {
                 Ok(transcript) => {
                     session.context_roots = transcript.context_roots;
+                    session.held = transcript.databases;
                     for turn in transcript.turns.into_iter().take(MAX_TURNS) {
                         let mut row = Turn {
                             sending: message::Sending::restore(&turn.question, turn.own, turn.sent),
@@ -295,6 +299,7 @@ impl Workbench {
         let transcript = Transcript {
             context_roots: session.context_roots.clone(),
             turns: session.transcript(),
+            databases: session.held.clone(),
         };
         if let Ok(text) = serde_json::to_string(&transcript)
             && text.len() <= TRANSCRIPT_BYTES

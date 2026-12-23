@@ -267,6 +267,136 @@ fn data_results_go_to_a_reviewer_only_after_a_question(cx: &mut TestAppContext) 
     assert!(last(&wb, cx, |request| request.sources.is_empty()));
 }
 
+/// The names a chat gives its data questions.
+fn held(session: &Session) -> String {
+    session.databases().map(|databases| database_names(&databases)).unwrap_or_default()
+}
+
+/// Asks the chat's own agent something while `source` is attached, then takes the source away.
+fn ask_with(wb: &Entity<Workbench>, name: &str, cx: &mut VisualTestContext) {
+    wb.update(cx, |wb, cx| {
+        let session = wb.agent_chat.active_mut();
+        session.sources = vec![source(name)];
+        session.input.set_value("How many orders?".into());
+        assert!(wb.start_agent_call(Call::default(), cx));
+    });
+    answer(wb, says("Forty, the largest by Ann"), Ok(()), cx);
+    wb.update(cx, |wb, _| wb.remove_agent_source(&format!("id-{name}")));
+}
+
+#[gpui::test]
+fn the_data_question_follows_the_text_to_a_successor(cx: &mut TestAppContext) {
+    let folder = Folder::new("agent-held-successor");
+    let (wb, cx) = chat(&folder, Provider::Codex, Vec::new(), cx);
+    ask_with(&wb, "Shop", cx);
+    let count = asked(&wb, cx);
+    let go_on = |next: Provider, cx: &mut VisualTestContext| {
+        run(&wb, "islecode.agents.continue", cx);
+        choose(&wb, provider_name(next), cx);
+        let text = dialog(&wb, cx).unwrap_or_else(|| panic!("no question before {next:?}"));
+        assert!(text.contains("Shop"), "{text}");
+        press(&wb, 0, cx);
+        wb.read_with(cx, |wb, _| {
+            let session = wb.agent_chat.active();
+            assert!(session.provider == next && session.sources.is_empty() && session.turns.iter().all(|turn| turn.cards.is_empty()));
+            assert_eq!(held(session), "Shop");
+        });
+    };
+    go_on(Provider::Claude, cx);
+    // The new chat has neither the source nor a card, and still asks: before a review, a guest, rounds and the next one.
+    wb.update_in(cx, |wb, window, cx| {
+        let id = wb.agent_chat.active().turns[0].trail.id;
+        wb.confirm_agent_review(id, Reviewer { provider: Provider::Codex, model: None }, false, window, cx);
+    });
+    cx.run_until_parked();
+    assert!(dialog(&wb, cx).expect("a review asks").contains("Shop"));
+    press(&wb, 1, cx);
+    wb.update_in(cx, |wb, window, cx| {
+        wb.agent_chat.active_mut().input.set_value("@codex Is that much?".into());
+        wb.submit_agent_draft(window, cx);
+    });
+    cx.run_until_parked();
+    assert!(dialog(&wb, cx).expect("a guest asks").contains("Shop"));
+    press(&wb, 1, cx);
+    wb.update(cx, |wb, _| wb.agent_chat.active_mut().input.set_value(String::new()));
+    run(&wb, "islecode.agents.untilApproved", cx);
+    choose(&wb, "Codex", cx);
+    if rows(&wb, cx)[0] == "CLI Default" {
+        choose(&wb, "CLI Default", cx);
+    }
+    choose(&wb, "Up to 2 Rounds", cx);
+    assert!(dialog(&wb, cx).expect("the rounds ask").contains("rows and names from Shop"));
+    press(&wb, 1, cx);
+    go_on(Provider::Codex, cx);
+    assert_eq!(asked(&wb, cx), count, "nothing was sent");
+    // An answer that is copied brings its rows along too.
+    run(&wb, "islecode.agents.transfer", cx);
+    wb.read_with(cx, |wb, _| {
+        let session = wb.agent_chat.active();
+        assert!(session.turns.is_empty() && session.attachments.len() == 1);
+        assert_eq!(held(session), "Shop");
+    });
+}
+
+#[gpui::test]
+fn a_saved_chat_remembers_its_databases_after_a_restart(cx: &mut TestAppContext) {
+    let folder = Folder::new("agent-held-saved");
+    let (wb, cx) = chat(&folder, Provider::Codex, Vec::new(), cx);
+    wb.update(cx, |wb, _| wb.agent_chat.save = true);
+    ask_with(&wb, "Shop", cx);
+    let restart = |cx: &mut VisualTestContext| {
+        wb.update(cx, |wb, cx| {
+            wb.restore_agent_sessions();
+            wb.load_agent_history();
+            cx.notify();
+        });
+        cx.run_until_parked();
+    };
+    let key = wb.read_with(cx, |wb, _| format!("islecode.agents.turns.{}", wb.agent_chat.active().key));
+    let stored = |cx: &mut VisualTestContext| wb.read_with(cx, |wb, _| wb.workspace_storage.lock().unwrap().get(&key).unwrap().to_owned());
+    let new = stored(cx);
+    restart(cx);
+    wb.read_with(cx, |wb, _| {
+        let session = wb.agent_chat.active();
+        assert!(session.turns.len() == 1 && session.sources.is_empty() && session.turns[0].cards.is_empty());
+        assert_eq!(held(session), "Shop");
+    });
+    wb.update_in(cx, |wb, window, cx| {
+        let id = wb.agent_chat.active().turns[0].trail.id;
+        wb.confirm_agent_review(id, Reviewer { provider: Provider::Claude, model: None }, false, window, cx);
+    });
+    cx.run_until_parked();
+    assert!(dialog(&wb, cx).expect("a question").contains("Shop"));
+    press(&wb, 1, cx);
+
+    // An older version reads the record without the field.
+    #[derive(Deserialize)]
+    struct Older {
+        context_roots: Vec<PathBuf>,
+        turns: Vec<OlderTurn>,
+    }
+    #[derive(Deserialize)]
+    struct OlderTurn {
+        question: String,
+        answer: String,
+    }
+    let older: Older = serde_json::from_str(&new).unwrap();
+    assert!(older.context_roots.is_empty() && older.turns[0].question == "How many orders?" && older.turns[0].answer.starts_with("Forty"));
+    // And this one reads the record of an older version, which is also what a chat without data writes.
+    let mut record: serde_json::Value = serde_json::from_str(&new).unwrap();
+    assert_eq!(record["databases"][0]["name"], "Shop");
+    record.as_object_mut().unwrap().remove("databases");
+    wb.update(cx, |wb, _| wb.workspace_storage.lock().unwrap().set(&key, record.to_string()));
+    restart(cx);
+    wb.update(cx, |wb, _| {
+        let session = wb.agent_chat.active();
+        assert!(session.turns.len() == 1 && session.databases().is_none());
+        let key = session.key.clone();
+        wb.store_agent_turns(&key);
+    });
+    assert!(!stored(cx).contains("databases"));
+}
+
 #[gpui::test]
 fn a_local_chat_is_reviewed_by_a_local_model_only(cx: &mut TestAppContext) {
     let folder = Folder::new("agent-review-local");
@@ -319,7 +449,10 @@ fn a_prepared_review_reaches_only_the_chat_it_is_for(cx: &mut TestAppContext) {
     // Neither does an untrusted workspace send anything.
     wb.update(cx, |wb, cx| {
         wb.agent_chat.active_mut().loading = false;
+        let (storage, project) = (wb.workspace_storage.clone(), config::workspace::Workspace::folder(folder.0.join("OzmaBot")));
         wb.workspace_trust.enabled = true;
+        wb.workspace_trust.set_workspace(&project, &mut storage.lock().unwrap(), false);
+        assert!(!wb.workspace_trust.is_trusted());
         review(wb, cx);
     });
     cx.run_until_parked();

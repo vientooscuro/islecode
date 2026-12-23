@@ -101,7 +101,7 @@ fn a_chat_with_data_asks_before_a_guest_gets_it(cx: &mut TestAppContext) {
     send(cx);
     wb.update(cx, |wb, _| wb.agent_chat.edit_input(|input| input.set_value("@claude Something else".into())));
     press(&wb, 0, cx);
-    assert!(asked(&wb, cx) == 0 && notice(&wb, cx).starts_with("The draft changed"));
+    assert!(asked(&wb, cx) == 0 && notice(&wb, cx).starts_with("The draft or the data sources changed"));
     send(cx);
     press(&wb, 0, cx);
     assert!(last(&wb, cx, |request| request.provider == Provider::Claude && request.sources.is_empty()));
