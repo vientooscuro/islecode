@@ -85,7 +85,7 @@ impl Session {
 }
 
 impl Workbench {
-    pub(super) fn agent_file_root(&self, path: &Path) -> Option<PathBuf> {
+    pub(in crate::workbench) fn agent_file_root(&self, path: &Path) -> Option<PathBuf> {
         let root = self.workspace()?.folder_of(path)?.local_path()?;
         (self.agent_root_trusted(root) && !private_path(path.strip_prefix(root).ok()?)).then(|| root.to_owned())
     }

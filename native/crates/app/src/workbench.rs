@@ -63,6 +63,7 @@ mod xcode_navigation;
 mod xcode_signing;
 mod disassembly_view;
 mod ozma;
+pub(crate) mod outside_access;
 mod testing_continuous;
 mod testing_filter;
 pub(crate) mod commit_view;
@@ -767,6 +768,7 @@ pub struct Workbench {
     agent_chat: Box<agent_chat::AgentChat>,
     agent_checkpoints: agent_checkpoints::AgentCheckpoints,
     message_agent: agent_message::MessageAgent,
+    outside: outside_access::OutsideAccess,
     debug_console: debug_console::DebugConsole,
     problems: problems_view::ProblemsView,
     problems_quick_fixes: problems_quick_fix::ProblemsQuickFixes,
@@ -1231,6 +1233,7 @@ impl Workbench {
             agent_chat: Box::new(agent_chat::AgentChat::new(cx)),
             agent_checkpoints: Default::default(),
             message_agent: Default::default(),
+            outside: Default::default(),
             debug_console: debug_console::DebugConsole::new(cx),
             problems: problems_view::ProblemsView::new(cx),
             problems_quick_fixes: Default::default(),
@@ -1375,6 +1378,7 @@ impl Workbench {
         workbench.register_agent_activity();
         workbench.register_agent_checkpoints();
         workbench.register_message_agent();
+        workbench.register_outside_access();
         workbench.register_test_results_panel_view();
         workbench.register_terminal_panel_view();
         // mainThreadComments.ts registers the Comments container at order 10, after the others.

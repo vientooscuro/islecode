@@ -29,6 +29,7 @@ Find the row of the code you are about to change and read its file before the fi
 | `app/src/scm.rs`, `app/src/scm_history.rs`: source control providers, the SCM view, quick diff | [scm.md](scm.md) |
 | `app/src/notebook.rs`, `app/src/notebook`: notebook models, kernels, cell editors, outputs | [notebooks.md](notebooks.md) |
 | `app/src/workbench/agent_*`, or a built-in extension the guide names, such as `port/extensions/databases` or `port/extensions/review-map` | `port/notes.md`, "IsleCode native agent chat" and "Built-in extensions of the port"; the guide for people is [agent-workspace.md](agent-workspace.md) |
+| `app/src/mcp.rs`, `app/src/mcp`, `app/src/workbench/outside_access.rs`: the MCP server for agents outside of the app | `port/notes.md`, "IsleCode native agent chat"; the guide for people is [agent-workspace.md](agent-workspace.md) |
 | `app/src/workbench/ozma`: colors, variants, chips, columns and rows of a UserView | [ozma-views.md](ozma-views.md) |
 | A file named after an OS, a `cfg(target_os)`, `app/src/win32.rs`, `app/src/x11.rs` | [platform.md](platform.md) |
 | `unsafe` code, FFI, a raw pointer, a `Send` or `Sync` impl | [memory-safety.md](memory-safety.md) |
@@ -72,7 +73,7 @@ Before you write a helper, look for its home here. Each row is the one place the
 | Picture or initials of a commit's author | `app/src/workbench/avatars.rs::avatar_circle` |
 | Notification | `app/src/workbench/notifications_view.rs::notify`, `app/src/workbench/notifications_view.rs::notify_error`; Don't Show Again: `app/src/workbench/notifications_view.rs::NEVER_SHOW_AGAIN_COMMAND` |
 | What a view of the Islands design shows while it is empty | `app/src/workbench/empty_state.rs::empty_state` with `app/src/workbench/empty_state.rs::EmptyState` |
-| Message dialog | `app/src/dialog.rs::show_message_box` |
+| Message dialog | `app/src/dialog.rs::show_message_box`; one that comes without a press of the user, where Return must not agree, is `app/src/dialog.rs::ask_unprompted` |
 | File open or save dialog | `app/src/workbench/file_dialogs.rs::show_open_dialog`, `app/src/workbench/file_dialogs.rs::show_save_dialog` |
 | Open an editor | `app/src/workbench.rs::open_file` |
 | Whether a window is full screen, or toggle it | `app/src/full_screen.rs::is_full_screen`, `app/src/full_screen.rs::toggle_full_screen`. Use GPUI's `Window::is_fullscreen` only for native full screen, as in the unattended display check |

@@ -86,6 +86,8 @@ pub const CHAT_OPTIONS: &[Opt] = &[
 
 const SERVER_OPTIONS: &[Opt] = &[string("cli-data-dir").args(&["dir"]).desc(CLI_DATA_DIR), boolean("disable-telemetry"), string("telemetry-level")];
 
+const MCP_OPTIONS: &[Opt] = &[USER_DATA_DIR, boolean("help").alias("h").desc("Print usage.")];
+
 const TUNNEL_USER_LOGIN: &[Opt] = &[string("provider"), string("access-token")];
 const TUNNEL_USER: &[Opt] = &[opt("login", Kind::Subcommand(TUNNEL_USER_LOGIN))];
 const TUNNEL_OPTIONS: &[Opt] = &[
@@ -100,6 +102,8 @@ pub const OPTIONS: &[Opt] = &[
     subcommand("serve-web", "Run a server that displays the editor UI in browsers.", SERVER_OPTIONS),
     subcommand("agent", "Start and interact with AI agent hosts.", SERVER_OPTIONS),
     subcommand("tunnel", "Make the current machine accessible from vscode.dev or other machines through a secure tunnel.", TUNNEL_OPTIONS),
+    // The port's own (mcp/bridge.rs).
+    subcommand("mcp", "Let a coding agent in this terminal use the running editor, as an MCP server on the standard streams.", MCP_OPTIONS),
     boolean("diff").cat('o').alias("d").args(&["file", "file"]).desc("Compare two files with each other."),
     boolean("merge").cat('o').alias("m").args(&["path1", "path2", "base", "result"]).desc("Perform a three-way merge by providing paths for two modified versions of a file, the common origin of both modified versions and the output file to save merge results."),
     boolean("add").cat('o').alias("a").args(&["folder"]).desc("Add folder(s) to the last active window."),

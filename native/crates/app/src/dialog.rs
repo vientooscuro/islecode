@@ -89,6 +89,13 @@ pub fn confirm_change(window: &Window, message: &str, detail: &str, action: &str
     async move { matches!(answer.await, Ok((0, _))) }
 }
 
+/// A question that nobody at the keyboard asked for, so Return, which the user may be about to press for something
+/// else, presses the last button. Extension tests get no answer. The native boxes of Linux and Windows cannot choose
+/// that button, so the custom dialog stands in there.
+pub fn ask_unprompted(window: &Window, message: &str, detail: &str, buttons: &[&str], checkbox: Option<(&str, bool)>, cx: &App) -> oneshot::Receiver<(usize, bool)> {
+    show_message_box_inner(window, InTests::Refuse, PromptLevel::Info, message, Some(detail), buttons, checkbox, !cfg!(target_os = "macos"), true, cx)
+}
+
 fn show_message_box_inner(window: &Window, in_tests: InTests, level: PromptLevel, message: &str, detail: Option<&str>, buttons: &[&str], checkbox: Option<(&str, bool)>, force_custom: bool, cancel_first: bool, cx: &App) -> oneshot::Receiver<(usize, bool)> {
     let (sender, receiver) = oneshot::channel();
     #[cfg(target_os = "macos")]

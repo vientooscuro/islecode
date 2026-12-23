@@ -52,6 +52,7 @@ Every file of `native/crates` that has `unsafe` code, with what it calls and the
 | `app/src/launch.rs` | `AllowSetForegroundWindow` | A process id, no pointers. |
 | `app/src/nls.rs` | `GetUserPreferredUILanguages`, `GetUserDefaultLocaleName` | The buffer has the length the first call asked for, or the documented maximum passed with it. |
 | `app/src/main.rs` | `std::env::set_var` and `remove_var` at startup | No other thread reads the environment yet: `remove_var` runs before any thread starts, and at `set_var` only the `launch` thread exists, and it reads none. See [Known weak points](#known-weak-points). |
+| `app/src/mcp/peer.rs` | libc `geteuid`, `getpeereid`, `getsockopt` with `SO_PEERCRED` | The descriptor is open while the stream is borrowed. The calls fill locals of the size they are given. |
 | `app/src/metered_connection.rs` | Network.framework path monitor; `INetworkCostManager` through COM | The monitor is never released. It copies the handler block. The cost manager and its event sink live on their own STA thread, which runs their message loop. |
 | `app/src/policy/macos.rs` | CFPreferences, FSEvents | CF objects are released once. The callback box is leaked for the life of the app. |
 | `app/src/policy/windows.rs` | `RegNotifyChangeKeyValue` on the policy keys | The keys and events stay open for the watcher thread, which lives as long as the app. |
@@ -86,7 +87,7 @@ Every file of `native/crates` that has `unsafe` code, with what it calls and the
 | `exthost/src/job.rs` | Windows job creation, limits and process assignment. Tests query the console and wait for a process. | Each unnamed job has a single non-inheritable owned handle. The limit buffer and both handles stay live through their calls. |
 | `exthost/src/lib.rs` | libc `kill`: SIGTERM to a host process past its grace time | The reaper holds the child mutex from the live-status check through the signal, excluding concurrent waits and PID reuse. |
 | `exthost/src/main_thread_secret_state/windows.rs` | Credential Manager | Credentials that the system allocates are freed once with `CredFree`. |
-| `exthost/src/pipe.rs` | Named pipes with overlapped I/O | A buffer and its `OVERLAPPED` outlive the operation: the function returns only after the operation ends. |
+| `exthost/src/pipe.rs` | Named pipes with overlapped I/O, an access list and an owner for the current user, the owner of a pipe | A buffer and its `OVERLAPPED` outlive the operation: the function returns only after the operation ends. The access list is built in an aligned buffer of the size it was given and holds a copy of the user's SID. A SID is read only while the buffer with its token or descriptor lives, and both outlive each call that gets them. |
 | `exthost/src/request/macos.rs` | NSURLSession, CFNetwork proxies and PAC, GSS | Copy-rule objects are released once. The PAC callback writes into a slot that outlives its run loop. A session delegate without state refuses redirects; the session retains it until it is invalidated. |
 | `exthost/src/request/windows.rs` | WinHTTP proxy settings | Strings that WinHTTP allocates are freed once. |
 | `exthost/src/exit_tests.rs` | libc `kill`: whether a test's process is alive, and ending its own `sleep` | Signal 0 only checks that a pid exists; the test signals only the processes it started. |

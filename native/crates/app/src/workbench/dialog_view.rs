@@ -392,6 +392,7 @@ impl Workbench {
         let checkbox = dialog.checkbox.as_ref().map(|label| {
             div()
                 .id("dialog-checkbox")
+                .debug_selector(|| "dialog-checkbox".into())
                 .flex_none()
                 .pt(px(15.))
                 .flex()

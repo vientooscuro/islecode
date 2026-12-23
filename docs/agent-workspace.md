@@ -20,6 +20,7 @@ Names in bold, such as **Agents: Open Agents**, are commands. Run them from the 
 | Find what holds a port | [Running Services](#running-services) |
 | Find out why a project does not run | [Project Setup](#project-setup) |
 | Check what an agent may do, has and reads | [Permissions, MCP Servers and Instructions](#permissions-mcp-servers-and-instructions) |
+| Let an agent in a terminal see what the editor sees | [Agents Outside of IsleCode](#agents-outside-of-islecode) |
 | Check packages an agent added | [New Dependencies](#new-dependencies) |
 | See which agent waits for you | [Agent Activity](#agent-activity) |
 | Undo what an agent did in one turn | [Turn Checkpoints](#turn-checkpoints) |
@@ -45,6 +46,7 @@ Your messages are at the right with their files and pictures above the text; the
 | CI Status | Requests to GitHub, or to your GitHub Enterprise Server, through the GitHub CLI |
 | HTTP Requests | The request you send, to its address |
 | MCP Servers | Nothing until you check a server. A check starts its command or connects to its address |
+| Agents Outside of IsleCode | Nothing until you turn on the setting and allow a project. Then what an agent in that project asks for, from IsleCode to the agent on this computer, and from there to its provider |
 | Affected Tests, Project Setup | Nothing by themselves. The tests and the commands you run can use the network |
 | Review Map, Plans, Worktrees, Running Services, Permissions, Instructions, Agent Activity, Turn Checkpoints, Why This Line, the facts of Pull Request Brief, Migration Safety, Secret Guard, Already Exists, API Contract, Translations, Readable Logs | Nothing. Check Table Size in Migration Safety asks a database you connected |
 
@@ -331,6 +333,34 @@ The view appears when the branch or your uncommitted work adds packages or chang
 Example: run **Dependency Guard: Check Online** to learn whether the package exists, how old it is and whether OSV lists a vulnerability or malware. Packages from private scopes and registries are skipped, and the view says so.
 
 Limits: the first workspace folder only. Without the online check, typos are found against a bundled list of well-known names. `bun.lockb` is not read.
+
+## Agents Outside of IsleCode
+
+The problem: Claude Code, Codex or Cursor works in a terminal and knows the files on the disk, but not the text you have not saved, what you selected, the problems the language server found or where the debugger stopped.
+
+IsleCode can be an MCP server for such an agent. It is off until you turn it on.
+
+1. Run **MCP Servers: Connect IsleCode...** and choose the agent. Local and User configurations come first. A Project file can be committed and would hold a path of your computer. IsleCode shows the difference, writes only after Write, and offers to turn on the setting `rscode.agents.mcpServer.enabled`. A repository cannot turn it on.
+2. Restart the agent in the folder of a project that is open and trusted in IsleCode.
+3. The first time an agent asks for the project, IsleCode asks you: Allow or Not Now. Return means Not Now, so a question that appears while you type allows nothing. After Not Now nothing asks again until you open the window anew.
+
+What an agent gets once you allow it:
+
+| Tool | What it gives |
+|---|---|
+| `editor_state` | The project folder, the active file with the cursor and the selected text, and the open files |
+| `read_open_file` | The text of an open file with what is not saved yet |
+| `problems` | Errors and warnings of a file or of the project |
+| `test_results` | The last test run, with each failure |
+| `symbols` | The outline of an open file |
+| `debugger_state` | With the second switch of the question: why each thread stopped, the call stack, the type and message of an exception, and the names and types of variables. The message can hold a value of your program. Values of variables, the debugger's own texts and a printed stack stay in IsleCode |
+| `query_database` | With the same switch: one query that only reads, in a [database project](#database-projects), on databases you opened with Always in This Project. Never one marked as production |
+
+Two more tools do something, and you allow them apart, in **Agents: Outside Access...**: `open_file` shows a file at a line without taking the keyboard, and `run_tests` asks you each time with the names of the tests. No tool runs a command, edits a file or evaluates code.
+
+**Agents: Outside Access...** shows what the project allows, switches each part on and off, and lists the last calls with the tool, the time and the name the agent gives itself. Taking access back also stops the answer of a call that runs.
+
+Limits: the permission is for the project, not for one agent, because any program of yours can name itself Claude Code. Hidden and private files, files outside of the project and links stay out, and secrets of a known form are masked. That mask is a net and no proof, so look at what is open before you allow it. Long texts and lists are cut, and the answer says so. The project has to be open in a window, and for the two tools that do something it has to be the tab in front. An agent that does not notice new tools needs a restart. On Windows only `query_database` works, because the check of paths against links exists for macOS and Linux only.
 
 ## Agent Activity
 

@@ -9,6 +9,7 @@ const jsonc = require('./lib/jsonc');
 const git = require('../agent-workspace/lib/git');
 const model = require('./lib/model');
 const { check } = require('./lib/check');
+const { launcher } = require('./lib/launcher');
 const { writeFile } = require('./lib/write');
 const { consent, escape, fitsModal, wrapped } = require('./lib/consent');
 const { ServersProvider, checkTargets, plural } = require('./lib/view');
@@ -19,6 +20,8 @@ const CMD = name => `rscode.mcpServers.${name}`;
 const PREVIEW = 'rscode-mcp-preview';
 const { AGENTS, SCOPES } = formats;
 const KEPT_TOOLS = 500;
+/** The name of IsleCode's own server in the agents' files. */
+const BRIDGE = 'islecode';
 
 const running = new Map();
 
@@ -304,6 +307,64 @@ exports.activate = (context, user = { home: os.homedir(), env: process.env }) =>
 		return uri;
 	};
 
+	/** Writes `config` as the entry `name` of `target`, after the person saw the difference. Whether it was written. */
+	async function writeEntry(target, name, config, note = '') {
+		const existing = state.servers.flatMap(server => server.entries).find(entry => entry.source.id === target.id && entry.name === name);
+		const data = formats.toTarget(config, target);
+		const kept = Object.fromEntries(Object.entries(existing?.raw ?? {}).filter(([key]) => !formats.CONNECTION_KEYS.includes(key)));
+		const next = { ...kept, ...data };
+		// The file is read now, so that one that cannot be edited is refused before anything is asked.
+		const current = (await formats.readText(target.file, target.scope === 'project' ? target.root : undefined)) ?? '';
+		formats.edit(target, current, name, { set: next });
+		const extension = target.kind === 'toml' ? 'toml' : 'json';
+		const title = `${name} in ${target.label}`;
+		await vscode.commands.executeCommand('vscode.diff', previewUri(`before.${extension}`, formats.preview(target, name, existing?.raw)), previewUri(`after.${extension}`, formats.preview(target, name, next)), title, { preview: true });
+		const write = 'Write';
+		if ((await say.showInformationMessage(`Write ${name} to ${target.label}?${note}`, write, 'Cancel')) !== write) {
+			return false;
+		}
+		await rewrite(target, target.file, text => formats.edit(target, text, name, { set: next }));
+		return true;
+	}
+
+	/** Lets an agent in a terminal use this IsleCode: its configuration gets the bridge, and the setting goes on. */
+	async function connect() {
+		await (loading ?? reload());
+		let target;
+		try {
+			const start = launcher({ appRoot: vscode.env.appRoot, storage: context.globalStorageUri?.fsPath, home });
+			// A file of the project is the last choice: a commit would publish a path of this computer.
+			const order = ['local', 'user', 'project'];
+			const items = state.sources
+				.filter(source => source.agent !== 'vscode')
+				.sort((a, b) => order.indexOf(a.scope) - order.indexOf(b.scope))
+				.map(source => ({
+					label: AGENTS[source.agent],
+					description: `${SCOPES[source.scope]} \u00b7 ${source.label}`,
+					detail: { local: 'This project, for you alone', user: 'Every project, for you alone', project: 'Can be committed, with a path of this computer in it' }[source.scope],
+					source,
+				}));
+			target = (await vscode.window.showQuickPick(items, { placeHolder: 'Connect IsleCode to which agent?', matchOnDescription: true }))?.source;
+			if (!target || !(await writeEntry(target, BRIDGE, { transport: 'stdio', headers: {}, refs: new Set(), ...start }))) {
+				return;
+			}
+		} catch (error) {
+			await fail(target ? `Cannot connect ${AGENTS[target.agent]}` : 'Cannot connect IsleCode', error);
+			return;
+		}
+		await reload();
+		const settings = vscode.workspace.getConfiguration('rscode.agents');
+		if (settings.get('mcpServer.enabled') === true) {
+			await say.showInformationMessage(`${AGENTS[target.agent]} knows IsleCode now. Restart it if it runs already.`);
+			return;
+		}
+		const turnOn = 'Turn On';
+		const detail = 'Agents reach IsleCode only while its MCP server is on. The first time one asks for a project, you decide in the window of that project what it may read.';
+		if ((await say.showInformationMessage('Turn on the MCP server of IsleCode?', { modal: true, detail }, turnOn)) === turnOn) {
+			await settings.update('mcpServer.enabled', true, vscode.ConfigurationTarget.Global);
+		}
+	}
+
 	async function copy(node) {
 		const server = await serverOf(node);
 		if (!server) {
@@ -350,21 +411,7 @@ exports.activate = (context, user = { home: os.homedir(), env: process.env }) =>
 					variables = safe.names;
 				}
 			}
-			const data = formats.toTarget(config, target);
-			const kept = Object.fromEntries(Object.entries(existing?.raw ?? {}).filter(([key]) => !formats.CONNECTION_KEYS.includes(key)));
-			const next = { ...kept, ...data };
-			// The file is read now, so that one that cannot be edited is refused before anything is asked.
-			const current = (await formats.readText(target.file, target.scope === 'project' ? target.root : undefined)) ?? '';
-			formats.edit(target, current, name, { set: next });
-			const extension = target.kind === 'toml' ? 'toml' : 'json';
-			const title = `Copy ${name} to ${target.label}`;
-			await vscode.commands.executeCommand('vscode.diff', previewUri(`before.${extension}`, formats.preview(target, name, existing?.raw)), previewUri(`after.${extension}`, formats.preview(target, name, next)), title, { preview: true });
-			const write = 'Write';
-			const needs = variables.length ? ` Set ${variables.join(', ')} for ${AGENTS[target.agent]}.` : '';
-			if ((await say.showInformationMessage(`Write ${name} to ${target.label}?${needs}`, write, 'Cancel')) !== write) {
-				return;
-			}
-			await rewrite(target, target.file, text => formats.edit(target, text, name, { set: next }));
+			await writeEntry(target, name, config, variables.length ? ` Set ${variables.join(', ')} for ${AGENTS[target.agent]}.` : '');
 		} catch (error) {
 			await fail(`Cannot copy to ${target.label}`, error);
 		}
@@ -435,6 +482,7 @@ exports.activate = (context, user = { home: os.homedir(), env: process.env }) =>
 		}),
 		vscode.commands.registerCommand(CMD('openConfiguration'), openConfiguration),
 		vscode.commands.registerCommand(CMD('copy'), copy),
+		vscode.commands.registerCommand(CMD('connect'), connect),
 		vscode.commands.registerCommand(CMD('disable'), node => toggle(node, false)),
 		vscode.commands.registerCommand(CMD('enable'), node => toggle(node, true)),
 		vscode.commands.registerCommand(CMD('remove'), remove),

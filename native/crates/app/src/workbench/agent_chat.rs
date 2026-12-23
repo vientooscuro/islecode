@@ -54,6 +54,7 @@ mod mention;
 mod message;
 mod message_view;
 mod models;
+mod outside;
 mod project;
 mod provider_log;
 mod query_view;

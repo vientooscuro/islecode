@@ -81,6 +81,10 @@ pub(super) struct Ask {
 }
 
 impl Known {
+    pub(super) fn source(&self) -> &Source {
+        &self.source
+    }
+
     pub(super) fn holds(&self, source: &Source) -> bool {
         self.source.same(source)
     }
@@ -291,7 +295,7 @@ impl Workbench {
         });
     }
 
-    fn agent_project_sources(&mut self, reply: &Value, cx: &mut Context<Self>) {
+    pub(super) fn agent_project_sources(&mut self, reply: &Value, cx: &mut Context<Self>) {
         if !self.database_project || !self.workspace_trust.is_trusted() {
             return;
         }
@@ -692,4 +696,4 @@ impl Workbench {
 }
 
 #[cfg(test)]
-mod tests;
+pub(super) mod tests;

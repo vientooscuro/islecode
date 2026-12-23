@@ -27,12 +27,16 @@ pub fn socket_path(user_data: &Path) -> PathBuf {
     if cfg!(windows) {
         return windows_pipe_name(user_data, &crate::VERSION);
     }
-    let runtime = if cfg!(target_os = "linux") && std::env::var_os("VSCODE_PORTABLE").is_none_or(|value| value.is_empty()) {
+    unix_socket_path(user_data, &crate::VERSION, runtime_dir().as_deref())
+}
+
+/// `XDG_RUNTIME_DIR` on Linux, where `createStaticIPCHandle` puts the sockets of an app that is not portable.
+pub(crate) fn runtime_dir() -> Option<PathBuf> {
+    if cfg!(target_os = "linux") && std::env::var_os("VSCODE_PORTABLE").is_none_or(|value| value.is_empty()) {
         std::env::var_os("XDG_RUNTIME_DIR").filter(|dir| !dir.is_empty()).map(PathBuf::from)
     } else {
         None
-    };
-    unix_socket_path(user_data, &crate::VERSION, runtime.as_deref())
+    }
 }
 
 fn unix_socket_path(user_data: &Path, version: &str, runtime: Option<&Path>) -> PathBuf {
@@ -53,13 +57,13 @@ fn unix_socket_name(version: &str) -> String {
 }
 
 /// ipc.net.ts `validateIPCHandleLength`: the longest socket path `sockaddr_un` holds (103 bytes on macOS, 107 on Linux).
-fn handle_too_long(socket: &Path) -> bool {
+pub(crate) fn handle_too_long(socket: &Path) -> bool {
     let limit = if cfg!(target_os = "macos") { 103 } else { 107 };
     !cfg!(windows) && socket.as_os_str().len() > limit
 }
 
 /// The first eight hex digits of the user data path's SHA-256, as in ipc.net.ts.
-fn socket_scope(user_data: &Path) -> String {
+pub(crate) fn socket_scope(user_data: &Path) -> String {
     use sha2::Digest;
     #[cfg(unix)]
     let digest = sha2::Sha256::digest(user_data.as_os_str().as_encoded_bytes());
