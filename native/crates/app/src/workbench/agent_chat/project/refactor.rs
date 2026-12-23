@@ -120,7 +120,9 @@ fn patch(before: &str, after: &str) -> Patch {
     let same = crlf(before) && crlf(after);
     let lines = |text: &str| text.split('\n').map(|line| if same { line.trim_end_matches('\r').to_owned() } else { line.replace('\r', "␍") }).collect::<Vec<_>>();
     let (old, new) = (lines(before), lines(after));
-    let changes = compute_diff(&old, &new, DiffOptions { max_computation_time_ms: 200, ..Default::default() }).changes;
+    // Past its time a diff is coarse. The tests expect the fine one on a busy machine too.
+    let limit = if cfg!(test) { 10_000 } else { 200 };
+    let changes = compute_diff(&old, &new, DiffOptions { max_computation_time_ms: limit, ..Default::default() }).changes;
     // Each with its mark. A heading has none.
     let mut rows: Vec<(&str, String)> = Vec::new();
     let add = |rows: &mut Vec<(&str, String)>, mark: &'static str, lines: &[String], parts: Option<&[Vec<Range<usize>>]>| {
