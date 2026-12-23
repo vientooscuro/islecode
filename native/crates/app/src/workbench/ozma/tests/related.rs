@@ -829,6 +829,42 @@ fn detail_scroll_waits_for_a_growing_panel_inside_an_anonymous_form(cx: &mut gpu
     check_anonymous_child(cx, false);
 }
 
+/// `Div` adds a vertical wheel to x when it scrolls along x alone, so the columns slid while the page moved.
+#[gpui::test]
+fn a_vertical_wheel_over_a_related_table_scrolls_the_page_and_never_the_columns(cx: &mut gpui::TestAppContext) {
+    use gpui::{ScrollDelta, ScrollEvent, point, px};
+    let (wb, cx) = fixture(cx);
+    cx.simulate_resize(gpui::size(px(1000.), px(600.)));
+    let mut parent = project(7, "Parent", json!({"ref":{"name":"tasks"}}));
+    parent["result"]["columnAttributes"][2]["control_height"] = json!(1000);
+    let mut child = open(&wb, cx, parent);
+    assert_eq!(sent(&mut child)["target"]["name"], "tasks");
+    let mut related = tall_project();
+    related["result"]["attributes"] = json!({"type":"table"});
+    let _idle = load(&wb, cx, related);
+    let table = |cx: &mut VisualTestContext| {
+        wb.read_with(cx, |wb, _| {
+            let scroll = &wb.ozma.as_ref().unwrap().grid_at(1).scroll;
+            (scroll.bounds(), scroll.offset().x, scroll.max_offset().x)
+        })
+    };
+    let (start, x, max) = table(cx);
+    assert!(x == px(0.) && max > px(200.), "{x:?} {max:?}");
+    let position = start.origin + point(px(200.), px(60.));
+    let wheel = |cx: &mut VisualTestContext, dx, dy| {
+        cx.simulate_event(ScrollEvent { position, delta: ScrollDelta::Pixels(point(px(dx), px(dy))), ..Default::default() });
+        cx.run_until_parked();
+        table(cx)
+    };
+    let (bounds, x, _) = wheel(cx, 0., -40.);
+    assert_eq!((bounds.top(), x), (start.top() - px(40.), px(0.)));
+    // A finger that drifts sideways on the way is still a vertical scroll.
+    let (bounds, x, _) = wheel(cx, -6., -40.);
+    assert_eq!((bounds.top(), x), (start.top() - px(80.), px(0.)));
+    let (bounds, x, _) = wheel(cx, -120., 0.);
+    assert_eq!((bounds.top(), x), (start.top() - px(80.), px(-120.)));
+}
+
 #[gpui::test]
 fn detail_scroll_for_auto_height_respects_a_new_scroll_and_a_new_record(cx: &mut gpui::TestAppContext) {
     use gpui::{ScrollDelta, ScrollEvent, point, px};

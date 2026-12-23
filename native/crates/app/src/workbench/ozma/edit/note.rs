@@ -141,7 +141,8 @@ impl Workbench {
             .border_b_1()
             .border_color(p.border)
             .bg(p.header)
-            .overflow_x_scroll();
+            .overflow_x_scroll()
+            .restrict_scroll_to_axis();
         if markdown {
             // Existing Markdown retains its formatted preview and clickable links until editing starts.
             let previewing = !model.rows[row][col].display.is_empty();
@@ -200,6 +201,7 @@ impl Workbench {
             .border_t_1()
             .border_color(p.border)
             .overflow_x_scroll()
+            .restrict_scroll_to_axis()
             .child(div().flex_1());
         for (mode, label, visual) in [("markdown", "Markdown", false), ("visual", "WYSIWYG", true)] {
             modes = modes.child(
@@ -263,7 +265,7 @@ impl Workbench {
             .min_w_0()
             .gap(px(2.))
             .when(view.inline_note(), |d| d.flex_wrap())
-            .when(!view.inline_note(), |d| d.overflow_x_scroll());
+            .when(!view.inline_note(), |d| d.overflow_x_scroll().restrict_scroll_to_axis());
         let heading = match block.kind {
             Kind::Heading(level) => format!("Heading {level}"),
             _ => "Text".to_owned(),
@@ -385,7 +387,7 @@ impl Workbench {
                 .rounded(px(6.))
                 .min_h(px(32.))
                 .when(view.inline_note(), |d| d.flex_wrap())
-                .when(!view.inline_note(), |d| d.overflow_x_scroll());
+                .when(!view.inline_note(), |d| d.overflow_x_scroll().restrict_scroll_to_axis());
             match panel {
                 Panel::Headings => {
                     if visual {

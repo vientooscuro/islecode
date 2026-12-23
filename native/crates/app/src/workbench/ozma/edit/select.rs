@@ -464,7 +464,7 @@ impl Workbench {
         }
         panel
             .child(
-                div().id("ozma-select-columns").overflow_x_scroll().child(
+                div().id("ozma-select-columns").overflow_x_scroll().restrict_scroll_to_axis().child(
                     div()
                         .w(px(68. + cell_width * s.headers.len() as f32))
                         .child(build_line("ID".into(), &s.headers).bg(p.header).font_weight(FontWeight::SEMIBOLD))

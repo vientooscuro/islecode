@@ -116,6 +116,7 @@ impl Workbench {
             .flex_none()
             .min_w_0()
             .overflow_x_scroll()
+            .restrict_scroll_to_axis()
             // A panel has no inset of its own. The page around the root chips already has one.
             .when(scope != 0, |d| d.px(px(design::EDGE)).pt(px(design::SMALL)));
         let mut removable = 0;

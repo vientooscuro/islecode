@@ -1185,6 +1185,7 @@ impl Workbench {
             .when(!view.design.cards(), |d| d.rounded(px(2.)).border_1().border_color(p.border))
             .bg(p.surface)
             .overflow_x_scroll()
+            .restrict_scroll_to_axis()
             .track_scroll(&grid.scroll)
             .when(islands, |d| {
                 d.child(gpui::canvas(
