@@ -659,6 +659,11 @@ impl Workbench {
             let row_id = ("agent-checkpoint", index);
             row = row.child(div().id(row_id).flex().flex_wrap().gap_2().children([changes, restore].map(|button| button.border_1().border_color(border))));
         }
+        if turn.reviews() && turn.complete && super::review::verdict(answer) != Some(super::review::Verdict::Approved) {
+            let review = turn.trail.id;
+            let fix = self.chip_button("agents-fix-review", "Fix by Review", false, cx, move |wb, window, cx| wb.fix_by_agent_review(review, window, cx));
+            row = row.child(div().id(("agents-fix", index)).flex().child(fix.border_1().border_color(self.agent_line())));
+        }
         if !turn.complete && !live {
             row = row.child(
                 div()

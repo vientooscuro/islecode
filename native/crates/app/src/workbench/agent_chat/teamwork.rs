@@ -17,6 +17,9 @@ impl Provider {
     }
 }
 
+/// What an agent that runs autonomously may do. Every confirmation of it says so.
+pub(super) const AUTONOMY: &str = "may read and edit files and run arbitrary shell commands without further approval. Commands start in the worktree, run with your user permissions and can affect files outside it. Command output is sent to the selected provider.";
+
 impl Workbench {
     pub(super) fn confirm_agent_request(&mut self, team: bool, auto: bool, window: &mut Window, cx: &mut Context<Self>) {
         let session = self.agent_chat.active();
@@ -53,7 +56,7 @@ impl Workbench {
             }
         }
         if auto {
-            text.push_str("For this request the selected agent may read and edit files and run arbitrary shell commands without further approval. Commands start in the worktree, run with your user permissions and can affect files outside it. Command output is sent to the selected provider.\n\n");
+            text.push_str(&format!("For this request the selected agent {AUTONOMY}\n\n"));
         }
         text.push_str(&format!("{} · {}", provider_name(session.provider), session.label()));
         let origin = session.generation.clone();
