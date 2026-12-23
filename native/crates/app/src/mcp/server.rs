@@ -197,7 +197,13 @@ pub(super) fn read_line(mut stream: &Stream, until: Instant) -> Result<Vec<u8>> 
         if left.is_zero() {
             return Err(ErrorKind::TimedOut.into());
         }
+        #[cfg(windows)]
         stream.set_read_timeout(Some(left))?;
+        #[cfg(unix)]
+        if stream.set_read_timeout(Some(left)).is_err() {
+            // macOS refuses it once the other end has closed. What came before is still there, and nothing more will.
+            stream.set_nonblocking(true)?;
+        }
         let read = match stream.read(&mut buffer) {
             Ok(0) => return Err(ErrorKind::UnexpectedEof.into()),
             Ok(read) => &buffer[..read],

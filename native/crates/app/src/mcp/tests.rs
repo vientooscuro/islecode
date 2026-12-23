@@ -247,7 +247,8 @@ mod socket {
     }
 
     fn rest(mut stream: UnixStream) -> String {
-        stream.set_read_timeout(Some(Duration::from_secs(20))).unwrap();
+        // It fails on macOS once the other end has closed, and then nothing waits.
+        let _ = stream.set_read_timeout(Some(Duration::from_secs(20)));
         let mut text = String::new();
         let _ = stream.read_to_string(&mut text);
         text
@@ -270,6 +271,34 @@ mod socket {
         assert!(rest(stream).contains("did not understand"));
         server.stop().join().unwrap();
         assert!(!socket.exists() && bridge::ask(&socket, &request(Value::Null)).is_none());
+    }
+
+    #[test]
+    fn a_listener_of_another_user_is_sent_nothing() {
+        let (ours, theirs) = UnixStream::pair().unwrap();
+        assert_eq!(bridge::ask_on(&ours, false, &request(json!("query_database"))), None);
+        drop(ours);
+        assert_eq!(rest(theirs), "", "not a byte");
+        let (ours, theirs) = UnixStream::pair().unwrap();
+        let app = std::thread::spawn(move || {
+            let mut line = String::new();
+            BufReader::new(&theirs).read_line(&mut line).unwrap();
+            writeln!(&theirs, "{}", Reply::failed("own").to_json()).unwrap();
+            line
+        });
+        assert_eq!(bridge::ask_on(&ours, true, &request(json!("problems"))).unwrap()["text"], "own");
+        assert!(app.join().unwrap().contains("/work"));
+    }
+
+    #[test]
+    fn an_answer_that_comes_before_the_request_is_read() {
+        let (ours, theirs) = UnixStream::pair().unwrap();
+        writeln!(&theirs, "{}", Reply::failed("busy").to_json()).unwrap();
+        drop(theirs);
+        assert_eq!(bridge::ask_on(&ours, true, &request(json!("problems"))).unwrap()["text"], "busy");
+        let (ours, theirs) = UnixStream::pair().unwrap();
+        drop(theirs);
+        assert!(bridge::ask_on(&ours, true, &request(json!("problems"))).unwrap()["text"].as_str().unwrap().contains("went away"));
     }
 
     #[gpui::test]

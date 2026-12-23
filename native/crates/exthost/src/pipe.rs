@@ -12,7 +12,8 @@ use std::time::Duration;
 
 use windows_sys::Win32::Foundation::{ERROR_BROKEN_PIPE, ERROR_IO_PENDING, ERROR_NO_DATA, ERROR_PIPE_BUSY, ERROR_PIPE_CONNECTED, GENERIC_ALL, GENERIC_READ, GENERIC_WRITE, HANDLE, INVALID_HANDLE_VALUE, WAIT_TIMEOUT};
 use windows_sys::Win32::Security::{
-    ACCESS_ALLOWED_ACE, ACL, ACL_REVISION, AddAccessAllowedAce, GetLengthSid, GetTokenInformation, InitializeAcl, InitializeSecurityDescriptor, SECURITY_ATTRIBUTES, SECURITY_DESCRIPTOR, SetSecurityDescriptorDacl, TOKEN_QUERY, TOKEN_USER, TokenUser,
+    ACCESS_ALLOWED_ACE, ACL, ACL_REVISION, AddAccessAllowedAce, EqualSid, GetKernelObjectSecurity, GetLengthSid, GetSecurityDescriptorOwner, GetTokenInformation, InitializeAcl, InitializeSecurityDescriptor,
+    OWNER_SECURITY_INFORMATION, PSID, SECURITY_ATTRIBUTES, SECURITY_DESCRIPTOR, SetSecurityDescriptorDacl, SetSecurityDescriptorOwner, TOKEN_QUERY, TOKEN_USER, TokenUser,
 };
 use windows_sys::Win32::Storage::FileSystem::{CreateFileW, FILE_FLAG_FIRST_PIPE_INSTANCE, FILE_FLAG_OVERLAPPED, FILE_FLAGS_AND_ATTRIBUTES, OPEN_EXISTING, PIPE_ACCESS_DUPLEX, ReadFile, SECURITY_IDENTIFICATION, SECURITY_SQOS_PRESENT, WriteFile};
 use windows_sys::Win32::System::IO::{CancelIoEx, GetOverlappedResult, GetOverlappedResultEx, OVERLAPPED};
@@ -35,7 +36,8 @@ impl Listener {
         Self::bind_with(name, None)
     }
 
-    /// `bind` of a pipe that no other user can open. The default lets everyone read from it.
+    /// `bind` of a pipe that no other user can open and that names this one as its owner, also in an elevated process.
+    /// The default lets everyone read from it.
     pub fn bind_for_current_user(name: &Path) -> Result<Listener> {
         Self::bind_with(name, Some(OnlyUser::current()?))
     }
@@ -137,6 +139,34 @@ impl Stream {
         }
         Ok(pid)
     }
+
+    /// Whether the pipe belongs to the user this process runs as. The name of a pipe is free for whoever takes it first,
+    /// so a client asks before it sends anything. The owner tells more than the server's process id, which another
+    /// process can get later, and only an administrator can name somebody else. An error is a no.
+    pub fn is_served_by_current_user(&self) -> bool {
+        User::current().and_then(|user| self.is_owned_by(&user)).unwrap_or(false)
+    }
+
+    fn is_owned_by(&self, user: &User) -> Result<bool> {
+        let handle = self.0.as_raw_handle();
+        let mut length = 0;
+        // SAFETY: the handle is open while `self` lives; without a buffer the call only writes the length it needs into
+        // a local.
+        unsafe { GetKernelObjectSecurity(handle, OWNER_SECURITY_INFORMATION, null_mut(), 0, &mut length) };
+        let mut descriptor = words(length as usize);
+        let at = descriptor.as_mut_ptr().cast();
+        // SAFETY: `at` points to at least `length` writable bytes, aligned for a security descriptor.
+        if length == 0 || unsafe { GetKernelObjectSecurity(handle, OWNER_SECURITY_INFORMATION, at, length, &mut length) } == 0 {
+            return Err(Error::last_os_error());
+        }
+        let (mut owner, mut defaulted) = (null_mut(), 0);
+        // SAFETY: the call above filled `at` with a security descriptor; both results go into locals.
+        if unsafe { GetSecurityDescriptorOwner(at, &mut owner, &mut defaulted) } == 0 || owner.is_null() {
+            return Err(Error::new(ErrorKind::PermissionDenied, "the pipe has no owner"));
+        }
+        // SAFETY: `owner` is a SID in `descriptor` and the other one in `user`, both alive for the call.
+        Ok(unsafe { EqualSid(owner, user.sid()) } != 0)
+    }
 }
 
 /// ipc.net.ts `createRandomIPCHandle` on Windows.
@@ -190,11 +220,12 @@ fn wide(name: &Path) -> Vec<u16> {
     name.as_os_str().encode_wide().chain([0]).collect()
 }
 
-/// An access list with one entry: everything for the user this process runs as. As words, for the alignment of an `ACL`.
-struct OnlyUser(Vec<u64>);
+/// A user of this computer: a `TOKEN_USER` with its SID behind it in the same memory.
+struct User(Vec<u64>);
 
-impl OnlyUser {
-    fn current() -> Result<OnlyUser> {
+impl User {
+    /// The one this process runs as.
+    fn current() -> Result<User> {
         let mut token = null_mut();
         // SAFETY: the handle of this process is always valid; `token` is a local the call fills.
         if unsafe { OpenProcessToken(GetCurrentProcess(), TOKEN_QUERY, &mut token) } == 0 {
@@ -210,19 +241,37 @@ impl OnlyUser {
         if length == 0 || unsafe { GetTokenInformation(token.as_raw_handle(), TokenUser, user.as_mut_ptr().cast(), length, &mut length) } == 0 {
             return Err(Error::last_os_error());
         }
-        // SAFETY: the call above filled `user` with a TOKEN_USER, whose SID lies in the same buffer.
-        let sid = unsafe { (*user.as_ptr().cast::<TOKEN_USER>()).User.Sid };
-        // SAFETY: a valid SID in `user`, which lives to the end of this function.
-        let size = size_of::<ACL>() + size_of::<ACCESS_ALLOWED_ACE>() + unsafe { GetLengthSid(sid) } as usize;
+        Ok(User(user))
+    }
+
+    /// Valid while `self` lives.
+    fn sid(&self) -> PSID {
+        // SAFETY: whoever makes a `User` fills it with a TOKEN_USER. Its SID lies in the same heap memory, which stays in
+        // place when `self` moves.
+        unsafe { (*self.0.as_ptr().cast::<TOKEN_USER>()).User.Sid }
+    }
+}
+
+/// A user and an access list with one entry, everything for that user. As words, for the alignment of an `ACL`.
+struct OnlyUser {
+    user: User,
+    list: Vec<u64>,
+}
+
+impl OnlyUser {
+    fn current() -> Result<OnlyUser> {
+        let user = User::current()?;
+        // SAFETY: a valid SID while `user` lives.
+        let size = size_of::<ACL>() + size_of::<ACCESS_ALLOWED_ACE>() + unsafe { GetLengthSid(user.sid()) } as usize;
         let mut list = words(size);
         let acl = list.as_mut_ptr().cast::<ACL>();
         let bytes = (list.len() * size_of::<u64>()) as u32;
         // SAFETY: `acl` points to `bytes` writable bytes of `list`, enough for the list and one entry with this SID,
         // which the second call copies.
-        if unsafe { InitializeAcl(acl, bytes, ACL_REVISION) == 0 || AddAccessAllowedAce(acl, ACL_REVISION, GENERIC_ALL, sid) == 0 } {
+        if unsafe { InitializeAcl(acl, bytes, ACL_REVISION) == 0 || AddAccessAllowedAce(acl, ACL_REVISION, GENERIC_ALL, user.sid()) == 0 } {
             return Err(Error::last_os_error());
         }
-        Ok(OnlyUser(list))
+        Ok(OnlyUser { user, list })
     }
 }
 
@@ -238,11 +287,11 @@ fn create_instance(name: &[u16], flags: FILE_FLAGS_AND_ATTRIBUTES, access: Optio
     // SAFETY: SECURITY_DESCRIPTOR is integers and pointers, valid when zeroed.
     let mut descriptor: SECURITY_DESCRIPTOR = unsafe { std::mem::zeroed() };
     let at = (&raw mut descriptor).cast();
-    if let Some(OnlyUser(list)) = access {
+    if let Some(OnlyUser { user, list }) = access {
         // SECURITY_DESCRIPTOR_REVISION, whose windows-sys feature nothing else here needs.
         const REVISION: u32 = 1;
-        // SAFETY: `at` is a local descriptor, and `list` holds an initialized ACL that outlives it.
-        if unsafe { InitializeSecurityDescriptor(at, REVISION) == 0 || SetSecurityDescriptorDacl(at, 1, list.as_ptr().cast(), 0) == 0 } {
+        // SAFETY: `at` is a local descriptor. `list` holds an initialized ACL and `user` a SID, and both outlive it.
+        if unsafe { InitializeSecurityDescriptor(at, REVISION) == 0 || SetSecurityDescriptorOwner(at, user.sid(), 0) == 0 || SetSecurityDescriptorDacl(at, 1, list.as_ptr().cast(), 0) == 0 } {
             return Err(Error::last_os_error());
         }
     }
@@ -298,16 +347,47 @@ fn overlapped(handle: HANDLE, timeout: Option<Duration>, start: impl FnOnce(*mut
     Err(error)
 }
 
-#[test]
-fn a_pipe_for_the_current_user_lets_that_user_in() {
-    let name = random_ipc_handle();
-    let mut listener = Listener::bind_for_current_user(Path::new(&name)).unwrap();
-    for _ in 0..2 {
-        let mut client = Stream::connect(Path::new(&name)).unwrap();
-        let mut server = listener.accept(None).unwrap();
-        client.write_all(b"hi").unwrap();
-        let mut read = [0; 2];
-        server.read_exact(&mut read).unwrap();
-        assert_eq!(&read, b"hi");
+#[cfg(test)]
+mod user_tests {
+    use super::*;
+    use windows_sys::Win32::Security::{CreateWellKnownSid, WinLocalSystemSid};
+
+    /// The system account, which owns no pipe of a test.
+    fn system() -> User {
+        const LONGEST_SID: u32 = 68;
+        let mut user = words(size_of::<TOKEN_USER>() + LONGEST_SID as usize);
+        let at = user.as_mut_ptr().cast::<TOKEN_USER>();
+        let mut length = LONGEST_SID;
+        // SAFETY: the memory after the TOKEN_USER holds the longest SID there is, and `user` is zeroed, which a
+        // TOKEN_USER may be.
+        unsafe {
+            let sid = at.add(1).cast();
+            assert_ne!(CreateWellKnownSid(WinLocalSystemSid, null_mut(), sid, &mut length), 0);
+            (*at).User.Sid = sid;
+        }
+        User(user)
+    }
+
+    #[test]
+    fn a_pipe_for_the_current_user_lets_that_user_in() {
+        let name = random_ipc_handle();
+        let mut listener = Listener::bind_for_current_user(Path::new(&name)).unwrap();
+        for _ in 0..2 {
+            let mut client = Stream::connect(Path::new(&name)).unwrap();
+            let mut server = listener.accept(None).unwrap();
+            client.write_all(b"hi").unwrap();
+            let mut read = [0; 2];
+            server.read_exact(&mut read).unwrap();
+            assert_eq!(&read, b"hi");
+        }
+    }
+
+    #[test]
+    fn a_client_knows_whose_pipe_it_is() {
+        let name = random_ipc_handle();
+        let _listener = Listener::bind_for_current_user(Path::new(&name)).unwrap();
+        let client = Stream::connect(Path::new(&name)).unwrap();
+        assert!(client.is_served_by_current_user());
+        assert!(!client.is_owned_by(&system()).unwrap(), "a pipe of somebody else");
     }
 }

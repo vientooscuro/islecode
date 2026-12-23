@@ -2,7 +2,7 @@
 //! the protocol and nothing else: what the tools are and what they answer comes from the running app, one connection
 //! per request. It never starts the app, and without one it says so.
 
-use std::io::{BufRead, Result, Write};
+use std::io::{BufRead, ErrorKind, Result, Write};
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Condvar, Mutex};
 use std::time::{Duration, Instant};
@@ -60,11 +60,25 @@ pub(crate) fn connect(input: impl BufRead, output: impl Write + std::marker::Sen
 pub(super) fn ask(socket: &Path, request: &Value) -> Option<Value> {
     let stream = Stream::connect(socket).ok()?;
     #[cfg(unix)]
-    if !super::peer::same_user(&stream) {
+    let own = super::peer::same_user(&stream);
+    #[cfg(windows)]
+    let own = stream.is_served_by_current_user();
+    ask_on(&stream, own, request)
+}
+
+/// A listener of another user, or one whose user cannot be told, gets nothing and counts as none: a request names the
+/// project and holds paths and queries.
+pub(super) fn ask_on(stream: &Stream, own: bool, request: &Value) -> Option<Value> {
+    if !own {
         return None;
     }
     let _ = stream.set_write_timeout(Some(LIMITS.idle));
-    let answer = server::send(&stream, request).and_then(|()| server::read_line(&stream, Instant::now() + LIMITS.answer + LIMITS.idle));
+    let answer = match server::send(stream, request) {
+        Err(error) if matches!(error.kind(), ErrorKind::TimedOut | ErrorKind::WouldBlock) => Err(error),
+        // An app with too many clients answers and closes before it reads, so the answer can be there although the
+        // write failed.
+        _ => server::read_line(stream, Instant::now() + LIMITS.answer + LIMITS.idle),
+    };
     let answer = answer.ok().and_then(|line| serde_json::from_slice(&line).ok());
     Some(answer.unwrap_or_else(|| Reply::failed("IsleCode went away before it answered.").to_json()))
 }
@@ -109,7 +123,7 @@ fn next_line(input: &mut impl BufRead) -> Result<Line> {
     loop {
         let buffer = match input.fill_buf() {
             Ok(buffer) => buffer,
-            Err(error) if error.kind() == std::io::ErrorKind::Interrupted => continue,
+            Err(error) if error.kind() == ErrorKind::Interrupted => continue,
             Err(error) => return Err(error),
         };
         let end = buffer.iter().position(|byte| *byte == b'\n');
