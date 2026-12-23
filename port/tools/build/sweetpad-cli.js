@@ -33,15 +33,18 @@ module.exports = (configured, state = process.env.XDG_STATE_HOME || join(homedir
 	}
 	// buildServer.json keeps this path in the user's repository. A link in SweetPad's state folder, where the file's
 	// --config points too, outlives a move of the app and App Translocation, which changes its path at each start.
+	// It leads to sweetpad-launch.sh, which puts a cache in front of the build server and else runs the CLI.
 	const folder = join(state, 'sweetpad/rscode');
 	const launcher = join(folder, 'sweetpad');
-	if (readLink(launcher) === cli) {
+	const script = join(__dirname, '../cli/launch');
+	const target = isExecutable(script) ? script : cli;
+	if (readLink(launcher) === target) {
 		return launcher;
 	}
 	try {
 		mkdirSync(folder, { recursive: true });
 		const next = `${launcher}.${process.pid}`;
-		symlinkSync(cli, next);
+		symlinkSync(target, next);
 		renameSync(next, launcher);
 		return launcher;
 	} catch {

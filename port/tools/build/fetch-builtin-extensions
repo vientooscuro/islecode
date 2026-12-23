@@ -314,6 +314,10 @@ jq -r --arg target "$target" --arg platform "${target%%-*}" '(.builtInExtensions
     fi
     if [[ $name == sweetpad.sweetpad ]]; then
       install_cli_notice "$folder/$name/$into" "$tool_version" "$download_sha256"
+      # The build server runs behind a cache: sweetpad-launch.sh starts sweetpad-bsp.js in front of it.
+      cp "$tools/sweetpad-bsp.js" "$folder/$name/out/sweetpad-bsp.js"
+      cp "$tools/sweetpad-launch.sh" "$folder/$name/$into/launch"
+      chmod 755 "$folder/$name/$into/launch"
     fi
   fi
   # port/product.json may replace an extension's activation events (tombi's `workspaceContains:**/*.toml` searched every

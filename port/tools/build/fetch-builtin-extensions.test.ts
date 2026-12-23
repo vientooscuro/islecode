@@ -360,7 +360,7 @@ test('a cached SweetPad CLI gets its Rust notices offline and rejects another pi
 	const { fetch, out, remove, tmp } = checkout([{ name, version }], { 'package.json': JSON.stringify({ version }), 'out/extension.js': dsn + lookup + rest });
 	try {
 		const resource = 'port/tools/build/sweetpad-cli-NOTICE.txt';
-		cpSync(join(root, resource), join(tmp, resource));
+		for (const path of [resource, 'port/tools/build/sweetpad-bsp.js', 'port/tools/build/sweetpad-launch.sh']) cpSync(join(root, path), join(tmp, path));
 		expect(fetch('darwin-arm64').exitCode).toBe(0);
 		const extensions = join(tmp, 'port/product.json');
 		const pin = (cli: typeof download) => {
@@ -378,6 +378,7 @@ test('a cached SweetPad CLI gets its Rust notices offline and rejects another pi
 		expect(fetch('darwin-arm64').exitCode).toBe(0);
 		const text = readFileSync(join(root, resource), 'utf8');
 		expect(readFileSync(notice, 'utf8')).toBe(text);
+		expect([statSync(join(cli, 'launch')).mode & 0o777, existsSync(join(cli, '../out/sweetpad-bsp.js'))]).toEqual([0o755, true]);
 		expect(text).toStartWith(`SweetPad CLI ${download.version}\nArchive SHA-256 ${download.sha256}\n`);
 		writeFileSync(notice, 'stale');
 		expect(fetch('darwin-x64').exitCode).toBe(0);

@@ -32,6 +32,11 @@ test('the bundled CLI is named by a link in the state folder, which follows the 
 	expect(second.find(undefined, state)).toBe(launcher);
 	expect(readlinkSync(launcher)).toBe(second.cli);
 	expect(readdirSync(join(state, 'sweetpad/rscode'))).toEqual(['sweetpad']);
+
+	// An update brings the launcher: the link leads there.
+	writeFileSync(join(second.extension, 'cli/launch'), '', { mode: 0o755 });
+	expect(second.find(undefined, state)).toBe(launcher);
+	expect(readlinkSync(launcher)).toBe(join(second.extension, 'cli/launch'));
 	rmSync(tmp, { recursive: true, force: true });
 });
 
