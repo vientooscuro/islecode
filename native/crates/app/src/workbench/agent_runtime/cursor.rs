@@ -5,6 +5,10 @@
 use super::*;
 use serde_json::json;
 
+#[path = "cursor_models.rs"]
+mod cursor_models;
+use cursor_models::parse;
+
 const LIST_TIMEOUT: Duration = Duration::from_secs(20);
 const MAX_ERROR: usize = 16 * 1024;
 /// The configuration or the print mode refuses these, and the model answers without them. Any other tool, also one that
@@ -255,27 +259,6 @@ pub(super) fn check_tool(event: &Value) -> Result<(), String> {
     Err(format!("Cursor used a tool of its own ({name}), which this chat does not allow. The request was stopped."))
 }
 
-/// `auto - Auto (current)` lines after a title.
-fn parse(list: &str) -> Vec<Model> {
-    let mut models: Vec<Model> = Vec::new();
-    for (id, name) in list.lines().filter_map(|line| line.trim().split_once(" - ")) {
-        let id = id.trim();
-        if !valid_model(id) || models.iter().any(|known| known.id == id) {
-            continue;
-        }
-        let name = name.trim().trim_end_matches("(current)").trim_end_matches("(default)").trim();
-        models.push(Model {
-            id: id.to_owned(),
-            name: name.chars().filter(|c| !c.is_control()).take(60).collect(),
-            description: String::new(),
-            generation: Generation::Latest,
-            // The level is a part of the model's ID.
-            efforts: Vec::new(),
-        });
-    }
-    models
-}
-
 /// The models of the account, which the CLI asks its server for.
 pub(super) fn models(cli: &Cli) -> Result<Vec<Model>, String> {
     let scratch = Scratch::new(&exthost::main_thread_storage::generate_uuid().replace('-', ""))?;
@@ -380,13 +363,6 @@ mod tests {
         }
         // Removes the link and not what it points to.
         std::fs::remove_dir_all(scratch.0.join("user")).unwrap();
-    }
-
-    #[test]
-    fn the_list_of_models_keeps_ids_and_names() {
-        let models = parse("Available models\n\nauto - Auto (current)\nsome-model-high - Some Model High\nauto - Twice\n--config - Bad\n");
-        let shown: Vec<_> = models.iter().map(|model| (model.id.as_str(), model.name.as_str())).collect();
-        assert_eq!(shown, [("auto", "Auto"), ("some-model-high", "Some Model High")]);
     }
 
     #[cfg(unix)]

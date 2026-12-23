@@ -68,7 +68,7 @@ Cursor is off by default. Install its CLI, run `cursor-agent login` in a termina
 
 In this chat Cursor answers from your message and the attachments alone. It runs in its read-only mode with every tool of its own denied, and a tool that runs all the same ends the request. A worktree task and a data source work as with the other agents: IsleCode runs each step and asks you.
 
-Limits: no images, no shared chats, no Send to Both Agents. The reasoning effort is a part of the model's name. Chats you had in Cursor itself do not show in the history. Cursor support was written from its published output format and has not been checked with a signed-in account yet.
+Limits: no images, no shared chats, no Send to Both Agents. The reasoning effort offers only the levels that Cursor lists for the model, and there is no Auto. A model with one level has nothing to choose. Chats you had in Cursor itself do not show in the history. Cursor support was written from its published output format and has not been checked with a signed-in account yet.
 
 ### Models of your own
 

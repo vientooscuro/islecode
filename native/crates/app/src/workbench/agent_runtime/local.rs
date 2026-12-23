@@ -154,6 +154,7 @@ pub(super) fn models(servers: &[Server]) -> Result<Vec<Model>, String> {
                     description: server.name.clone(),
                     generation: Generation::Latest,
                     efforts: Vec::new(),
+                    variants: Vec::new(),
                 })
             })),
             Err(error) => drop(failed.get_or_insert(error)),
