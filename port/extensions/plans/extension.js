@@ -6,7 +6,7 @@ const { configure } = require('./lib/git');
 const { PlanProvider } = require('./lib/view');
 const { setChecked } = require('./lib/edit');
 const { occurrence, locate } = require('./lib/parse');
-const { copyText } = require('./lib/agent');
+const { nextStep, copyText } = require('./lib/agent');
 const { parser, lensProvider, toggle, nextAt, foldFinished } = require('./lib/editor');
 
 const VIEW = 'rscode.plans.view';
@@ -123,7 +123,7 @@ exports.activate = (context, vscode = require('vscode'), now = Date.now) => {
 	}
 
 	/** From a tree row, a lens or the cursor of a Markdown editor. */
-	async function copyNextStep(target) {
+	async function findNextStep(target) {
 		const editor = vscode.window.activeTextEditor;
 		const uri = target?.plan ? provider.uri(target.plan) : target?.uri ?? editor?.document.uri;
 		if (!uri) {
@@ -143,9 +143,23 @@ exports.activate = (context, vscode = require('vscode'), now = Date.now) => {
 			void vscode.window.showInformationMessage('There is no open step.');
 			return;
 		}
-		const rel = vscode.workspace.asRelativePath(uri, false);
-		await vscode.env.clipboard.writeText(copyText(rel, document.getText(), plan, task));
-		void vscode.window.setStatusBarMessage('Next step copied', 3000);
+		return [vscode.workspace.asRelativePath(uri, false), document.getText(), plan, task];
+	}
+
+	async function copyNextStep(target) {
+		const step = await findNextStep(target);
+		if (step) {
+			await vscode.env.clipboard.writeText(copyText(...step));
+			void vscode.window.setStatusBarMessage('Next step copied', 3000);
+		}
+	}
+
+	async function sendNextStep(target) {
+		const step = await findNextStep(target);
+		if (step) {
+			const { request, text } = nextStep(...step);
+			await vscode.commands.executeCommand('_isle.agents.attach', { label: `Plan: ${step[0].split('/').at(-1).slice(0, 100)}:${step[3].line + 1}`, text, draft: request });
+		}
 	}
 
 	const command = (name, run) => vscode.commands.registerCommand(`rscode.plans.${name}`, run);
@@ -162,6 +176,7 @@ exports.activate = (context, vscode = require('vscode'), now = Date.now) => {
 		}),
 		command('refresh', refresh),
 		command('copyNextStep', copyNextStep),
+		command('sendNextStep', sendNextStep),
 		command('toggleTask', () => toggle(vscode, planOf)),
 		command('foldFinished', () => foldFinished(vscode, planOf)),
 		command('revealLine', (uri, line) => vscode.commands.executeCommand('vscode.open', uri, { selection: new vscode.Range(line, 0, line, 0) })),

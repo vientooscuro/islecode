@@ -32,6 +32,12 @@
 				"icon": "$(refresh)"
 			},
 			{
+				"command": "rscode.plans.sendNextStep",
+				"title": "Send to Agent",
+				"category": "Plans",
+				"icon": "$(comment-discussion)"
+			},
+			{
 				"command": "rscode.plans.copyNextStep",
 				"title": "Copy Next Step for an Agent",
 				"category": "Plans",
@@ -70,9 +76,19 @@
 			],
 			"view/item/context": [
 				{
-					"command": "rscode.plans.copyNextStep",
+					"command": "rscode.plans.sendNextStep",
 					"when": "view == rscode.plans.view && viewItem =~ /^(plan\\.open|task)$/",
 					"group": "inline"
+				},
+				{
+					"command": "rscode.plans.sendNextStep",
+					"when": "view == rscode.plans.view && viewItem =~ /^(plan\\.open|task)$/",
+					"group": "1_agent@1"
+				},
+				{
+					"command": "rscode.plans.copyNextStep",
+					"when": "view == rscode.plans.view && viewItem =~ /^(plan\\.open|task)$/",
+					"group": "1_agent@2"
 				}
 			],
 			"editor/context": [
@@ -82,14 +98,19 @@
 					"group": "1_plans@1"
 				},
 				{
-					"command": "rscode.plans.copyNextStep",
+					"command": "rscode.plans.sendNextStep",
 					"when": "editorLangId == markdown",
 					"group": "1_plans@2"
 				},
 				{
-					"command": "rscode.plans.foldFinished",
+					"command": "rscode.plans.copyNextStep",
 					"when": "editorLangId == markdown",
 					"group": "1_plans@3"
+				},
+				{
+					"command": "rscode.plans.foldFinished",
+					"when": "editorLangId == markdown",
+					"group": "1_plans@4"
 				}
 			],
 			"commandPalette": [
@@ -103,6 +124,10 @@
 				},
 				{
 					"command": "rscode.plans.foldFinished",
+					"when": "editorLangId == markdown"
+				},
+				{
+					"command": "rscode.plans.sendNextStep",
 					"when": "editorLangId == markdown"
 				},
 				{
