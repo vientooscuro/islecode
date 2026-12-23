@@ -3,7 +3,7 @@
 
 use serde_json::{Value, json};
 
-use super::{ADVANCED_SETTING_TAG, Group, code_style, has_tag, matches_language_overridable, sort_settings, wordify_key};
+use super::{ADVANCED_SETTING_TAG, Group, Icon, code_style, has_tag, matches_language_overridable, sort_settings, wordify_key};
 use crate::default_settings::Setting;
 
 /// What a category shows besides its settings.
@@ -78,6 +78,7 @@ struct Section {
 
 struct Node {
     id: &'static str,
+    icon: &'static str,
     label: &'static str,
     page: Page,
     sections: &'static [Section],
@@ -92,8 +93,8 @@ const fn borrowed(title: &'static str, patterns: &'static [&'static str]) -> Sec
     Section { title, patterns, borrowed: true }
 }
 
-const fn leaf(id: &'static str, label: &'static str, sections: &'static [Section]) -> Node {
-    Node { id, label, page: Page::Settings, sections, children: &[] }
+const fn leaf(id: &'static str, icon: &'static str, label: &'static str, sections: &'static [Section]) -> Node {
+    Node { id, icon, label, page: Page::Settings, sections, children: &[] }
 }
 
 const SCHEME: Section = borrowed("", &["workbench.colorTheme", "workbench.preferredDarkColorTheme", "workbench.preferredLightColorTheme", "workbench.preferredHighContrastColorTheme", "workbench.preferredHighContrastLightColorTheme"]);
@@ -101,41 +102,43 @@ const SCHEME: Section = borrowed("", &["workbench.colorTheme", "workbench.prefer
 const TREE: &[Node] = &[
     Node {
         id: "appearance",
+        icon: "window",
         label: "Appearance & Behavior",
         page: Page::Settings,
         sections: &[],
         children: &[
-            leaf("appearance/appearance", "Appearance", &[
+            leaf("appearance/appearance", "paintcan", "Appearance", &[
                 section("Theme", &["workbench.colorTheme", "window.autoDetectColorScheme", "workbench.preferredDarkColorTheme", "workbench.preferredLightColorTheme", "workbench.iconTheme", "workbench.productIconTheme", "window.appIcon", "window.systemColorTheme"]),
                 section("Interface", &["rscode.design", "window.zoomLevel", "window.zoomPerWindow", "window.density.*", "workbench.fontAliasing", "workbench.reduceTransparency", "workbench.modernUIFrostedGlass*", "workbench.shadows"]),
                 borrowed("Editor Font", &["editor.fontFamily", "editor.fontSize", "editor.lineHeight", "editor.fontLigatures"]),
                 section("High Contrast", &["window.autoDetectHighContrast", "workbench.preferredHighContrast*"]),
                 section("Customization", &["workbench.appearanceCustomization.*", "workbench.sizeCustomizations"]),
             ]),
-            leaf("appearance/accessibility", "Accessibility", &[
+            leaf("appearance/accessibility", "person", "Accessibility", &[
                 section("", &["workbench.reduceMotion", "editor.accessibility*", "accessibility.*", "editor.screenReader*", "editor.renderRichScreenReaderContent"]),
                 section("Signals", &["accessibility.signal*"]),
             ]),
-            leaf("appearance/toolWindows", "Tool Windows", &[
+            leaf("appearance/toolWindows", "layout", "Tool Windows", &[
                 section("", &["rscode.toolWindows.*", "workbench.sideBar.location"]),
                 section("Activity Bar", &["workbench.activityBar.*"]),
                 section("Panel", &["workbench.panel.*"]),
                 section("Secondary Side Bar", &["workbench.secondarySideBar.*"]),
                 section("Views", &["workbench.view.*", "workbench.sash.*", "workbench.namedLayouts.*"]),
             ]),
-            leaf("appearance/toolbars", "Menus and Toolbars", &[
+            leaf("appearance/toolbars", "layout-menubar", "Menus and Toolbars", &[
                 section("Title Bar", &["window.title", "window.titleSeparator", "rscode.runWidget.enabled", "window.commandCenter", "workbench.layoutControl.*", "workbench.navigationControl.*", "workbench.accounts.*", "window.titleBarStyle", "window.customTitleBarVisibility", "window.doubleClickIconToClose"]),
                 section("Menus and Dialogs", &["window.menuStyle", "window.dialogStyle"]),
                 section("Status Bar", &["workbench.statusBar.*"]),
             ]),
-            leaf("appearance/projectView", "Project View", &[section("", &["explorer.*"]), section("Open Editors", &["explorer.openEditors.*"]), section("File Nesting", &["explorer.fileNesting.*"])]),
-            leaf("appearance/structureView", "Structure View", &[section("", &["outline.*"]), section("Shown Elements", &["outline.show*"])]),
-            leaf("appearance/lists", "Lists and Trees", &[section("Lists", &["workbench.list.*"]), section("Trees", &["workbench.tree.*"]), section("Hovers", &["workbench.hover.*"])]),
-            leaf("appearance/quickOpen", "Search Everywhere", &[section("Quick Open", &["workbench.quickOpen.*"]), section("Command Palette", &["workbench.commandPalette.*"])]),
-            leaf("appearance/notifications", "Notifications", &[section("", &["workbench.notifications.*", "workbench.tips.*", "onboarding.*"])]),
-            leaf("appearance/presentation", "Zen and Presentation Modes", &[section("Zen Mode", &["zenMode.*"]), section("Centered Layout", &["workbench.editor.centeredLayout*"]), section("Screencast Mode", &["screencastMode.*"])]),
+            leaf("appearance/projectView", "folder", "Project View", &[section("", &["explorer.*"]), section("Open Editors", &["explorer.openEditors.*"]), section("File Nesting", &["explorer.fileNesting.*"])]),
+            leaf("appearance/structureView", "symbol-structure", "Structure View", &[section("", &["outline.*"]), section("Shown Elements", &["outline.show*"])]),
+            leaf("appearance/lists", "list-unordered", "Lists and Trees", &[section("Lists", &["workbench.list.*"]), section("Trees", &["workbench.tree.*"]), section("Hovers", &["workbench.hover.*"])]),
+            leaf("appearance/quickOpen", "search", "Search Everywhere", &[section("Quick Open", &["workbench.quickOpen.*"]), section("Command Palette", &["workbench.commandPalette.*"])]),
+            leaf("appearance/notifications", "bell", "Notifications", &[section("", &["workbench.notifications.*", "workbench.tips.*", "onboarding.*"])]),
+            leaf("appearance/presentation", "screen-full", "Zen and Presentation Modes", &[section("Zen Mode", &["zenMode.*"]), section("Centered Layout", &["workbench.editor.centeredLayout*"]), section("Screencast Mode", &["screencastMode.*"])]),
             Node {
                 id: "appearance/system",
+                icon: "settings-gear",
                 label: "System Settings",
                 page: Page::Settings,
                 sections: &[
@@ -144,24 +147,26 @@ const TREE: &[Node] = &[
                     section("Other", &["window.*", "workbench.*", "application.*"]),
                 ],
                 children: &[
-                    leaf("appearance/system/updates", "Updates", &[section("", &["update.*"])]),
-                    leaf("appearance/system/proxy", "HTTP Proxy", &[section("", &["http.*", "network.*"])]),
-                    leaf("appearance/system/telemetry", "Data Sharing", &[section("", &["telemetry.*"])]),
-                    leaf("appearance/system/trust", "Trusted Locations", &[section("", &["security.*", "workbench.trustedDomains.*"])]),
-                    leaf("appearance/system/settings", "Settings Editor", &[section("", &["workbench.settings.*", "settingsSync.*"])]),
+                    leaf("appearance/system/updates", "cloud-download", "Updates", &[section("", &["update.*"])]),
+                    leaf("appearance/system/proxy", "globe", "HTTP Proxy", &[section("", &["http.*", "network.*"])]),
+                    leaf("appearance/system/telemetry", "pulse", "Data Sharing", &[section("", &["telemetry.*"])]),
+                    leaf("appearance/system/trust", "shield", "Trusted Locations", &[section("", &["security.*", "workbench.trustedDomains.*"])]),
+                    leaf("appearance/system/settings", "settings", "Settings Editor", &[section("", &["workbench.settings.*", "settingsSync.*"])]),
                 ],
             },
         ],
     },
-    Node { id: "keymap", label: "Keymap", page: Page::Keymap, sections: &[section("", &["keyboard.*"])], children: &[] },
+    Node { id: "keymap", icon: "keyboard", label: "Keymap", page: Page::Keymap, sections: &[section("", &["keyboard.*"])], children: &[] },
     Node {
         id: "editor",
+        icon: "edit",
         label: "Editor",
         page: Page::Settings,
         sections: &[],
         children: &[
             Node {
                 id: "editor/general",
+                icon: "file-code",
                 label: "General",
                 page: Page::Settings,
                 sections: &[
@@ -172,12 +177,12 @@ const TREE: &[Node] = &[
                     section("Other", &["editor.*"]),
                 ],
                 children: &[
-                    leaf("editor/general/appearance", "Appearance", &[
+                    leaf("editor/general/appearance", "eye", "Appearance", &[
                         section("", &["editor.lineNumbers", "editor.renderWhitespace", "editor.render*", "editor.guides.*", "editor.bracketPair*", "editor.matchBrackets", "editor.rulers", "editor.glyphMargin", "editor.color*", "editor.defaultColorDecorators", "editor.roundedSelection", "editor.overviewRuler*", "editor.hideCursorInOverviewRuler", "editor.padding.*", "editor.letterSpacing", "editor.showUnused", "editor.showDeprecated"]),
                         section("Caret", &["editor.cursor*", "editor.overtypeCursorStyle"]),
                         section("Minimap", &["editor.minimap.enabled", "editor.minimap.*"]),
                     ]),
-                    leaf("editor/general/tabs", "Editor Tabs", &[
+                    leaf("editor/general/tabs", "multiple-windows", "Editor Tabs", &[
                         section("Appearance", &["workbench.editor.showTabs", "workbench.editor.wrapTabs", "workbench.editor.showIcons", "workbench.editor.showTabIndex", "workbench.editor.tab*", "workbench.editor.pinned*", "workbench.editor.highlightModifiedTabs", "workbench.editor.labelFormat", "workbench.editor.title*", "workbench.editor.decorations.*", "workbench.editor.newTabButton", "workbench.editor.editorActionsLocation", "workbench.editor.alwaysShowEditorActions"]),
                         section("Preview Tabs", &["workbench.editor.enablePreview*"]),
                         section("Opening Policy", &["workbench.editor.openPositioning", "workbench.editor.openSideBySideDirection", "workbench.editor.revealIfOpen", "workbench.editor.split*", "workbench.editor.useModal"]),
@@ -185,20 +190,20 @@ const TREE: &[Node] = &[
                         section("Custom Labels", &["workbench.editor.customLabels.*"]),
                         section("Other", &["workbench.editor.*", "workbench.editorAssociations", "workbench.diffEditorAssociations", "workbench.editorLargeFileConfirmation"]),
                     ]),
-                    leaf("editor/general/completion", "Code Completion", &[
+                    leaf("editor/general/completion", "lightbulb", "Code Completion", &[
                         section("", &["editor.quickSuggestions*", "editor.acceptSuggestion*", "editor.suggestOnTriggerCharacters", "editor.suggestSelection", "editor.tabCompletion", "editor.wordBasedSuggestions", "editor.snippet*", "editor.suggest*"]),
                         section("Parameter Info", &["editor.parameterHints.*"]),
                         section("Inline Completion", &["editor.inlineSuggest.*", "editor.inlineCompletions*"]),
                         section("Suggestion List", &["editor.suggest.*"]),
                     ]),
-                    leaf("editor/general/smartKeys", "Smart Keys", &[section("", &["editor.autoClosing*", "editor.autoSurround", "editor.linkedEditing", "editor.useTabStops", "editor.stickyTabStops", "editor.tabFocusMode", "editor.comments.*", "editor.overtypeOnPaste", "editor.trimWhitespaceOnDelete", "editor.smartSelect.*", "editor.wordSe*"])]),
-                    leaf("editor/general/folding", "Code Folding", &[section("", &["editor.folding", "editor.folding*", "editor.showFoldingControls", "editor.unfoldOnClickAfterEndOfLine", "editor.defaultFoldingRangeProvider"])]),
-                    leaf("editor/general/stickyLines", "Sticky Lines", &[section("", &["editor.stickyScroll.*"])]),
-                    leaf("editor/general/breadcrumbs", "Breadcrumbs", &[section("", &["breadcrumbs.*"]), section("Shown Elements", &["breadcrumbs.show*"])]),
-                    leaf("editor/general/find", "Find and Replace", &[section("", &["editor.find.*"])]),
+                    leaf("editor/general/smartKeys", "keyboard-tab", "Smart Keys", &[section("", &["editor.autoClosing*", "editor.autoSurround", "editor.linkedEditing", "editor.useTabStops", "editor.stickyTabStops", "editor.tabFocusMode", "editor.comments.*", "editor.overtypeOnPaste", "editor.trimWhitespaceOnDelete", "editor.smartSelect.*", "editor.wordSe*"])]),
+                    leaf("editor/general/folding", "fold", "Code Folding", &[section("", &["editor.folding", "editor.folding*", "editor.showFoldingControls", "editor.unfoldOnClickAfterEndOfLine", "editor.defaultFoldingRangeProvider"])]),
+                    leaf("editor/general/stickyLines", "pinned", "Sticky Lines", &[section("", &["editor.stickyScroll.*"])]),
+                    leaf("editor/general/breadcrumbs", "milestone", "Breadcrumbs", &[section("", &["breadcrumbs.*"]), section("Shown Elements", &["breadcrumbs.show*"])]),
+                    leaf("editor/general/find", "replace", "Find and Replace", &[section("", &["editor.find.*"])]),
                 ],
             },
-            leaf("editor/codeEditing", "Code Editing", &[
+            leaf("editor/codeEditing", "code", "Code Editing", &[
                 section("Highlighting", &["editor.occurrencesHighlight*", "editor.selectionHighlight*", "editor.selectedTextMatchMode", "editor.links"]),
                 section("Quick Documentation", &["editor.hover.*"]),
                 section("Intention Actions", &["editor.lightbulb.*", "editor.codeAction*"]),
@@ -207,6 +212,7 @@ const TREE: &[Node] = &[
             ]),
             Node {
                 id: "editor/font",
+                icon: "text-size",
                 label: "Font",
                 page: Page::Font,
                 sections: &[section("", &["editor.fontFamily", "editor.fontSize", "editor.lineHeight", "editor.fontWeight", "editor.fontLigatures", "editor.font*", "editor.allowVariableFonts*", "editor.allowVariableLineHeights"])],
@@ -214,59 +220,64 @@ const TREE: &[Node] = &[
             },
             Node {
                 id: "editor/colorScheme",
+                icon: "symbol-color",
                 label: "Color Scheme",
                 page: Page::Settings,
                 sections: &[borrowed("", &["workbench.colorTheme"]), section("", &["editor.semanticHighlighting.*", "workbench.colorCustomizations", "editor.tokenColorCustomizations", "editor.semanticTokenColorCustomizations"])],
                 children: &[
-                    Node { id: "editor/colorScheme/general", label: "General", page: Page::ColorScheme(ColorArea::General), sections: &[SCHEME], children: &[] },
+                    Node { id: "editor/colorScheme/general", icon: "color-mode", label: "General", page: Page::ColorScheme(ColorArea::General), sections: &[SCHEME], children: &[] },
                     Node {
                         id: "editor/colorScheme/language",
+                        icon: "symbol-keyword",
                         label: "Language Defaults",
                         page: Page::ColorScheme(ColorArea::LanguageDefaults),
                         sections: &[SCHEME, section("", &["rscode.semanticHighlighting.*"])],
                         children: &[],
                     },
-                    Node { id: "editor/colorScheme/console", label: "Console Colors", page: Page::ColorScheme(ColorArea::Console), sections: &[SCHEME], children: &[] },
+                    Node { id: "editor/colorScheme/console", icon: "terminal", label: "Console Colors", page: Page::ColorScheme(ColorArea::Console), sections: &[SCHEME], children: &[] },
                 ],
             },
-            Node { id: "editor/codeStyle", label: "Code Style", page: Page::CodeStyle(None), sections: CODE_STYLE_SECTIONS, children: &[] },
-            leaf("editor/inspections", "Inspections", &[section("Problems", &["problems.*"]), section("Suspicious Characters", &["editor.unicodeHighlight.*", "editor.unusualLineTerminators"])]),
-            leaf("editor/inlayHints", "Inlay Hints", &[section("Inlay Hints", &["editor.inlayHints.*"]), section("Code Vision", &["editor.codeLens*"])]),
-            leaf("editor/files", "Files and Encodings", &[
+            Node { id: "editor/codeStyle", icon: "wand", label: "Code Style", page: Page::CodeStyle(None), sections: CODE_STYLE_SECTIONS, children: &[] },
+            leaf("editor/inspections", "warning", "Inspections", &[section("Problems", &["problems.*"]), section("Suspicious Characters", &["editor.unicodeHighlight.*", "editor.unusualLineTerminators"])]),
+            leaf("editor/inlayHints", "info", "Inlay Hints", &[section("Inlay Hints", &["editor.inlayHints.*"]), section("Code Vision", &["editor.codeLens*"])]),
+            leaf("editor/files", "files", "Files and Encodings", &[
                 section("Saving", &["files.autoSave", "files.autoSave*", "files.saveConflictResolution", "files.refactoring.*", "files.participants.*"]),
                 section("Encoding and Line Separators", &["files.encoding", "files.autoGuessEncoding", "files.candidateGuessEncodings", "files.eol"]),
                 section("File Types", &["files.associations", "files.defaultLanguage"]),
                 section("Excluded and Read-Only Files", &["files.exclude", "files.watcher*", "files.readonly*"]),
                 section("Other", &["files.*"]),
             ]),
-            leaf("editor/diff", "Diff and Merge", &[section("Diff", &["diffEditor.*", "multiDiffEditor.*"]), section("Merge", &["mergeEditor.*"])]),
+            leaf("editor/diff", "diff", "Diff and Merge", &[section("Diff", &["diffEditor.*", "multiDiffEditor.*"]), section("Merge", &["mergeEditor.*"])]),
         ],
     },
     Node {
         id: "versionControl",
+        icon: "source-control",
         label: "Version Control",
         page: Page::Settings,
         sections: &[],
         children: &[
-            leaf("versionControl/scm", "Changes", &[section("", &["scm.*"])]),
-            leaf("versionControl/git", "Git", &[section("", &["git.enabled", "git.path", "git.autofetch", "git.*"])]),
-            leaf("versionControl/commit", "Commit", &[section("Checks Before a Commit or Push", &["rscode.commit.*"])]),
-            leaf("versionControl/github", "GitHub", &[section("", &["github.*"])]),
-            leaf("versionControl/review", "Code Review", &[section("", &["comments.*"])]),
-            leaf("versionControl/history", "Local History", &[section("", &["workbench.localHistory.*", "timeline.*"])]),
+            leaf("versionControl/scm", "diff-modified", "Changes", &[section("", &["scm.*"])]),
+            leaf("versionControl/git", "git-branch", "Git", &[section("", &["git.enabled", "git.path", "git.autofetch", "git.*"])]),
+            leaf("versionControl/commit", "git-commit", "Commit", &[section("Checks Before a Commit or Push", &["rscode.commit.*"])]),
+            leaf("versionControl/github", "github", "GitHub", &[section("", &["github.*"])]),
+            leaf("versionControl/review", "comment-discussion", "Code Review", &[section("", &["comments.*"])]),
+            leaf("versionControl/history", "history", "Local History", &[section("", &["workbench.localHistory.*", "timeline.*"])]),
         ],
     },
     Node {
         id: "build",
+        icon: "play",
         label: "Build, Execution, Debugging",
         page: Page::Settings,
         sections: &[],
         children: &[
-            leaf("build/debugger", "Debugger", &[section("", &["debug.*", "launch"]), section("Console", &["debug.console.*"])]),
-            leaf("build/tests", "Tests", &[section("", &["testing.*"])]),
-            leaf("build/tasks", "Tasks", &[section("", &["task.*"])]),
+            leaf("build/debugger", "debug-alt", "Debugger", &[section("", &["debug.*", "launch"]), section("Console", &["debug.console.*"])]),
+            leaf("build/tests", "beaker", "Tests", &[section("", &["testing.*"])]),
+            leaf("build/tasks", "tasklist", "Tasks", &[section("", &["task.*"])]),
             Node {
                 id: "build/xcode",
+                icon: "device-mobile",
                 label: "Xcode",
                 page: Page::Settings,
                 sections: &[
@@ -280,34 +291,35 @@ const TREE: &[Node] = &[
     },
     Node {
         id: "tools",
+        icon: "tools",
         label: "Tools",
         page: Page::Settings,
         sections: &[],
         children: &[
-            leaf("tools/terminal", "Terminal", &[
+            leaf("tools/terminal", "terminal", "Terminal", &[
                 section("Font", &["terminal.integrated.fontFamily", "terminal.integrated.fontSize", "terminal.integrated.lineHeight", "terminal.integrated.letterSpacing", "terminal.integrated.font*"]),
                 section("Shell", &["terminal.integrated.defaultProfile.osx", "terminal.integrated.defaultProfile.*", "terminal.integrated.cwd", "terminal.integrated.env.*", "terminal.integrated.profiles.*", "terminal.integrated.automationProfile.*", "terminal.integrated.inheritEnv", "terminal.integrated.shellIntegration.*"]),
                 section("Appearance", &["terminal.integrated.cursor*", "terminal.integrated.minimumContrastRatio", "terminal.integrated.scrollback", "terminal.integrated.defaultLocation", "terminal.integrated.tabs.*", "terminal.integrated.stickyScroll.*"]),
                 section("Suggestions", &["terminal.integrated.suggest.*"]),
                 section("Other", &["terminal.*"]),
             ]),
-            leaf("tools/search", "Search", &[section("", &["search.*"])]),
-            leaf("tools/agents", "Agents", &[section("Agent Activity", &["rscode.agentActivity.*"]), section("Turn Checkpoints", &["rscode.agentCheckpoints.enabled", "rscode.agentCheckpoints.*"])]),
-            leaf("tools/languageServers", "Language Servers", &[section("", &["rscode.languageServers.*"])]),
-            leaf("tools/output", "Output", &[section("", &["output.*"])]),
-            leaf("tools/notebooks", "Notebooks", &[section("", &["notebook.*", "interactiveWindow.*"])]),
-            leaf("tools/browsers", "Web Browsers and Preview", &[section("", &["workbench.external*", "mediaPreview.*", "imageCarousel.*"])]),
+            leaf("tools/search", "search", "Search", &[section("", &["search.*"])]),
+            leaf("tools/agents", "sparkle", "Agents", &[section("Agents", &["rscode.agents.*"]), section("Agent Activity", &["rscode.agentActivity.*"]), section("Turn Checkpoints", &["rscode.agentCheckpoints.enabled", "rscode.agentCheckpoints.*"])]),
+            leaf("tools/languageServers", "server-process", "Language Servers", &[section("", &["rscode.languageServers.*"])]),
+            leaf("tools/output", "output", "Output", &[section("", &["output.*"])]),
+            leaf("tools/notebooks", "notebook", "Notebooks", &[section("", &["notebook.*", "interactiveWindow.*"])]),
+            leaf("tools/browsers", "browser", "Web Browsers and Preview", &[section("", &["workbench.external*", "mediaPreview.*", "imageCarousel.*"])]),
         ],
     },
     // The installed extensions follow as its categories.
-    leaf("extensions", "Extensions", &[section("", &["extensions.autoUpdate", "extensions.*"])]),
+    leaf("extensions", "extensions", "Extensions", &[section("", &["extensions.autoUpdate", "extensions.*"])]),
 ];
 
 #[cfg(target_os = "macos")]
 const XCODE_PAGES: &[Node] = &[
-    Node { id: "build/xcode/accounts", label: "Apple Accounts", page: Page::Xcode(XcodePage::Accounts), sections: &[], children: &[] },
-    Node { id: "build/xcode/locations", label: "Locations", page: Page::Xcode(XcodePage::Locations), sections: &[], children: &[] },
-    Node { id: "build/xcode/components", label: "Components", page: Page::Xcode(XcodePage::Components), sections: &[], children: &[] },
+    Node { id: "build/xcode/accounts", icon: "account", label: "Apple Accounts", page: Page::Xcode(XcodePage::Accounts), sections: &[], children: &[] },
+    Node { id: "build/xcode/locations", icon: "folder-opened", label: "Locations", page: Page::Xcode(XcodePage::Locations), sections: &[], children: &[] },
+    Node { id: "build/xcode/components", icon: "package", label: "Components", page: Page::Xcode(XcodePage::Components), sections: &[], children: &[] },
 ];
 #[cfg(not(target_os = "macos"))]
 const XCODE_PAGES: &[Node] = &[];
@@ -394,13 +406,13 @@ impl Resolver<'_> {
     }
 
     fn node(&mut self, node: &'static Node) -> Group {
-        let mut group = Group { id: node.id.into(), label: node.label.into(), page: node.page, ..Group::default() };
+        let mut group = Group { id: node.id.into(), icon: Icon::Codicon(node.icon), label: node.label.into(), page: node.page, ..Group::default() };
         self.sections(node.id, node.sections, &mut group);
         group.children.extend(node.children.iter().map(|child| self.node(child)).collect::<Vec<_>>().into_iter().filter(|child| child.is_page()));
         if node.page == Page::CodeStyle(None) {
             for language in code_style::LANGUAGES.iter().filter(|language| (self.is_language)(language.id)) {
                 let id = format!("{}/{}", node.id, language.id);
-                let mut child = Group { id: id.clone(), label: language.label.into(), page: Page::CodeStyle(Some(language.id)), ..Group::default() };
+                let mut child = Group { id: id.clone(), icon: Icon::Language(language.id), label: language.label.into(), page: Page::CodeStyle(Some(language.id)), ..Group::default() };
                 self.sections(&id, LANGUAGE_SECTIONS, &mut child);
                 for section in &mut child.children {
                     section.settings.retain(|&index| matches_language_overridable(&self.settings[index]));

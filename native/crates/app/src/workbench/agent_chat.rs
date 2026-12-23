@@ -60,6 +60,8 @@ mod tests;
 mod view;
 
 pub(super) const PANEL: &str = "islecode.panel.agents";
+const CURSOR: &str = "rscode.agents.cursor.enabled";
+const LOCAL_SERVERS: &str = "rscode.agents.localServers";
 const LIMIT: usize = 64 * 1024;
 const MAX_TURNS: usize = 64;
 const MAX_CHATS: usize = 32;
@@ -69,6 +71,8 @@ fn provider_name(provider: Provider) -> &'static str {
     match provider {
         Provider::Codex => "Codex",
         Provider::Claude => "Claude Code",
+        Provider::Cursor => "Cursor",
+        Provider::Local => "Local",
     }
 }
 
@@ -429,7 +433,7 @@ pub(super) struct AgentChat {
     storage_ready: bool,
     imports: import::Imports,
     detail_page: Option<(String, u64)>,
-    models: [Option<(Cli, Vec<agent_runtime::Model>)>; 2],
+    models: [Option<(Cli, Vec<agent_runtime::Model>)>; 4],
     codes: answer::Codes,
     folds: std::collections::HashMap<(u64, feed::Fold), bool>,
     /// The copy button that shows its check.
@@ -758,7 +762,29 @@ impl Workbench {
             profile: self.extensions_viewlet.user.as_ref().map(|user| user.extensions_file.clone()),
             extension,
             prefer_extension: session.is_some_and(|s| s.prefer_extension),
+            servers: if provider == Provider::Local { self.local_servers() } else { Vec::new() },
         }
+    }
+
+    fn local_servers(&self) -> Vec<agent_runtime::Server> {
+        agent_runtime::servers(&self.setting(LOCAL_SERVERS))
+    }
+
+    /// Whether the settings offer the provider. Codex and Claude Code are always there.
+    fn provider_enabled(&self, provider: Provider) -> bool {
+        match provider {
+            Provider::Codex | Provider::Claude => true,
+            Provider::Cursor => self.setting(CURSOR) == serde_json::json!(true),
+            Provider::Local => !self.local_servers().is_empty(),
+        }
+    }
+
+    /// The agents to choose from. A chat that is open keeps its own among them.
+    fn agent_providers(&self) -> impl Iterator<Item = Provider> {
+        let active = self.agent_chat.active().provider;
+        [Provider::Codex, Provider::Claude, Provider::Cursor, Provider::Local]
+            .into_iter()
+            .filter(move |provider| *provider == active || self.provider_enabled(*provider))
     }
 
     fn agent_can_run(&self, session: &Session) -> bool {
@@ -797,6 +823,10 @@ impl Workbench {
         }
         let error = if session.shared.is_some() && !self.agent_sync_enabled() {
             Some("Enable Provider History Sync to continue this shared chat.")
+        } else if !self.provider_enabled(session.provider) {
+            Some(if session.provider == Provider::Cursor { "Turn on Cursor in Settings under Agents to continue this chat." } else { "Add a server in Settings under Agents: Local Servers to continue this chat." })
+        } else if session.provider == Provider::Local && session.model.is_none() && session.turns.iter().any(|turn| turn.complete) {
+            Some("Select a server and model before continuing this chat.")
         } else if let Some(reason) = session.history_status() {
             Some(reason)
         } else if session.shared.is_some() && !session.sources.is_empty() {
@@ -944,7 +974,7 @@ impl Workbench {
         session.turns.push(Turn {
             question: question.into(),
             sending,
-            model: session.model.clone(),
+            model: session.model.clone().filter(|_| session.provider != Provider::Local),
             ..Default::default()
         });
         self.agent_chat.folds.retain(|(turn, _), _| !gone.contains(turn));
@@ -1023,6 +1053,7 @@ impl Workbench {
                         turn.trail.close();
                         turn.answer.push_str(&text);
                     }
+                    Event::Restart => turn.answer.clear(),
                     Event::CliOrigin(origin) => {
                         job.peer = None;
                         if matches!(origin, agent_runtime::Origin::Standalone(_)) {
@@ -1038,6 +1069,11 @@ impl Workbench {
                         if session.shared.is_none() {
                             session.remote = None;
                         }
+                    }
+                    Event::Model(id) if session.provider == Provider::Local => {
+                        // Later prompts replay this chat. Keep the first endpoint even if another server becomes available.
+                        turn.model = id.split_once('/').map(|(_, model)| model.to_owned());
+                        session.model = Some(id);
                     }
                     Event::Model(model) => turn.model = Some(model),
                     Event::Checkpoint(checkpoint) => turn.checkpoint = Some(checkpoint),

@@ -144,6 +144,10 @@ pub(super) fn thinking(provider: Provider, event: &Value) -> Option<Thinking<'_>
                 tokens: delta["estimated_tokens"].as_u64().unwrap_or_default(),
             })
         }
+        Provider::Cursor if event["type"] == "thinking" && event["subtype"] == "delta" => Some(Thinking {
+            text: event["text"].as_str()?,
+            tokens: 0,
+        }),
         _ => None,
     }
 }
@@ -151,6 +155,20 @@ pub(super) fn thinking(provider: Provider, event: &Value) -> Option<Thinking<'_>
 /// The tokens a request read, wrote and thought with. Claude Code counts what its cache gave apart from the input.
 pub(super) fn usage(provider: Provider, usage: &Value) -> Usage {
     let count = |value: &Value| value.as_u64().unwrap_or_default();
+    if provider == Provider::Local {
+        return Usage {
+            input: count(&usage["prompt_tokens"]),
+            output: count(&usage["completion_tokens"]),
+            thinking: count(&usage["completion_tokens_details"]["reasoning_tokens"]),
+        };
+    }
+    if provider == Provider::Cursor {
+        return Usage {
+            input: ["inputTokens", "cacheReadTokens", "cacheWriteTokens"].iter().fold(0, |sum: u64, key| sum.saturating_add(count(&usage[*key]))),
+            output: count(&usage["outputTokens"]),
+            thinking: count(&usage["reasoningTokens"]),
+        };
+    }
     let mut input = count(&usage["input_tokens"]);
     let thinking = match provider {
         Provider::Codex => &usage["reasoning_output_tokens"],
@@ -160,6 +178,7 @@ pub(super) fn usage(provider: Provider, usage: &Value) -> Usage {
                 .saturating_add(count(&usage["cache_read_input_tokens"]));
             &usage["output_tokens_details"]["thinking_tokens"]
         }
+        Provider::Cursor | Provider::Local => &Value::Null,
     };
     Usage {
         input,

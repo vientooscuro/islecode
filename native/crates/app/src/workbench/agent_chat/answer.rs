@@ -625,7 +625,7 @@ impl Workbench {
     pub(super) fn agent_tint(&self, provider: Provider) -> Rgba {
         let foreground = self.foreground_or("foreground");
         match provider {
-            Provider::Codex => foreground,
+            Provider::Codex | Provider::Cursor | Provider::Local => foreground,
             Provider::Claude if self.theme.kind.is_high_contrast() => foreground,
             Provider::Claude => color_mix(gpui::rgb(0xd97757), 0.9, foreground),
         }
@@ -636,6 +636,8 @@ pub(super) fn provider_icon(provider: Provider) -> &'static str {
     match provider {
         Provider::Codex => "openai",
         Provider::Claude => "claude",
+        Provider::Cursor => "cursor",
+        Provider::Local => "server",
     }
 }
 
