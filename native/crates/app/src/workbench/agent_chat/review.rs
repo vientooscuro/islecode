@@ -10,8 +10,10 @@ use crate::quick_input::{Entry, Item, Kind, Look, Popover, QuickInput};
 use serde::{Deserialize, Serialize};
 use std::borrow::Cow;
 
+mod rounds;
 #[cfg(test)]
 pub(super) mod tests;
+pub(super) use rounds::Rounds;
 
 /// The last reviewer, kept with the workspace.
 const REVIEWER: &str = "islecode.agents.reviewer";
@@ -385,13 +387,16 @@ impl Workbench {
         let session = self.agent_chat.active();
         let key = session.key.clone();
         let Some(names) = session.databases() else {
-            return self.start_agent_review(&key, turn, reviewer, whole, cx);
+            self.start_agent_review(&key, turn, reviewer, whole, None, cx);
+            return;
         };
         let (own, name) = (provider_name(session.provider), provider_name(reviewer.provider));
         let what = if whole { "the whole chat" } else { "your message, the answer and the changes of the turn" };
         let detail = format!("{name} gets {what}. The text can hold rows and names from {}, which {own} got for this chat. {name} gets no access to the data source itself.", database_names(&names));
         let title = format!("Share Data Results With {name}?");
-        self.agent_question_box(&title, &detail, &["Share and Review", "Cancel"], window, cx, move |wb, _, _, cx| wb.start_agent_review(&key, turn, reviewer, whole, cx));
+        self.agent_question_box(&title, &detail, &["Share and Review", "Cancel"], window, cx, move |wb, _, _, cx| {
+            wb.start_agent_review(&key, turn, reviewer, whole, None, cx);
+        });
     }
 
     /// A question before something goes out. `run` gets the button, and only in the chat it was asked in. The last one
@@ -420,9 +425,11 @@ impl Workbench {
         .detach();
     }
 
-    fn start_agent_review(&mut self, key: &str, turn: u64, reviewer: Reviewer, whole: bool, cx: &mut Context<Self>) {
+    /// `round` is the run of rounds it belongs to, and how the chat names it. False when it cannot start.
+    fn start_agent_review(&mut self, key: &str, turn: u64, reviewer: Reviewer, whole: bool, round: Option<(u64, String)>, cx: &mut Context<Self>) -> bool {
         let Some(material) = self.agent_chat.find(key).and_then(|session| session.material(turn, whole)) else {
-            return self.set_agent_notice(key, GONE.into(), cx);
+            self.set_agent_notice(key, GONE.into(), cx);
+            return false;
         };
         let call = Call {
             guest: Some(Guest { provider: reviewer.provider, role: Role::Review }),
@@ -432,7 +439,8 @@ impl Workbench {
             ..Default::default()
         };
         let program = self.git_program();
-        self.prepare_agent_call(key, call, move || material.letter(REVIEW.into(), &program), cx);
+        let (run, own) = round.map_or_else(|| (None, REVIEW.into()), |(run, own)| (Some(run), own));
+        self.prepare_agent_call(key, call, run, move || material.letter(own, &program), cx)
     }
 
     /// "Fix by Review": the chat's own agent gets the review as advice it may refuse.
@@ -445,31 +453,35 @@ impl Workbench {
         let reviewed = session.turn(review).and_then(|turn| session.turn(turn.about?));
         // Consent to run without questions was for that request alone, so it is asked for again.
         if !cfg!(unix) || session.root.is_none() || !reviewed.is_some_and(|turn| turn.autonomous) {
-            self.start_agent_fix(&key, review, false, cx);
+            self.start_agent_fix(&key, review, false, None, cx);
             return;
         }
         let detail = format!("The reviewed request ran autonomously. For this fix {} {AUTONOMY}", provider_name(session.provider));
         let buttons = ["Fix Autonomously", "Ask Before Each Step", "Cancel"];
-        self.agent_question_box("Allow Autonomous Execution for This Fix?", &detail, &buttons, window, cx, move |wb, button, _, cx| wb.start_agent_fix(&key, review, button == 0, cx));
+        self.agent_question_box("Allow Autonomous Execution for This Fix?", &detail, &buttons, window, cx, move |wb, button, _, cx| {
+            wb.start_agent_fix(&key, review, button == 0, None, cx);
+        });
     }
 
-    fn start_agent_fix(&mut self, key: &str, review: u64, autonomous: bool, cx: &mut Context<Self>) {
+    fn start_agent_fix(&mut self, key: &str, review: u64, autonomous: bool, run: Option<u64>, cx: &mut Context<Self>) -> bool {
         let found = self.agent_chat.find(key).and_then(|session| {
             let turn = session.turn(review).filter(|turn| turn.complete && turn.reviews())?;
             Some((turn.provider(session.provider), turn.finished.clone()?, session.root.is_some()))
         });
         let Some((reviewer, text, task)) = found else {
-            return self.set_agent_notice(key, GONE.into(), cx);
+            self.set_agent_notice(key, GONE.into(), cx);
+            return false;
         };
         let call = Call { autonomous, about: Some(review), ..Default::default() };
-        self.prepare_agent_call(key, call, move || fix_letter(reviewer, &text, task), cx);
+        self.prepare_agent_call(key, call, run, move || fix_letter(reviewer, &text, task), cx)
     }
 
     /// Makes the message off the main thread, then starts the request in the chat it is for, also when the user left it.
-    fn prepare_agent_call(&mut self, key: &str, call: Call, make: impl FnOnce() -> Prepared + Send + 'static, cx: &mut Context<Self>) {
-        let Some(session) = self.agent_chat.find_mut(key) else { return };
+    fn prepare_agent_call(&mut self, key: &str, call: Call, run: Option<u64>, make: impl FnOnce() -> Prepared + Send + 'static, cx: &mut Context<Self>) -> bool {
+        let Some(session) = self.agent_chat.find_mut(key) else { return false };
         if !session.available() {
-            return self.set_agent_notice(key, BUSY.into(), cx);
+            self.set_agent_notice(key, BUSY.into(), cx);
+            return false;
         }
         session.loading = true;
         session.notice = None;
@@ -481,12 +493,21 @@ impl Workbench {
                 // Another chat, a cleared one or another project has another generation.
                 let Some(session) = wb.agent_chat.chats.iter_mut().find(|session| Arc::ptr_eq(&session.generation, &origin)) else { return };
                 session.loading = false;
-                let key = session.key.clone();
-                wb.start_agent_call_in(&key, Call { prepared: Some(prepared), ..call }, cx);
                 cx.notify();
+                // The user stopped the rounds meanwhile.
+                if run.is_some() && session.rounds.as_ref().map(|rounds| rounds.id) != run {
+                    return;
+                }
+                let key = session.key.clone();
+                if !wb.start_agent_call_in(&key, Call { prepared: Some(prepared), ..call }, cx)
+                    && let Some(session) = wb.agent_chat.find_mut(&key)
+                {
+                    session.rounds = None;
+                }
             });
         })
         .detach();
         cx.notify();
+        true
     }
 }

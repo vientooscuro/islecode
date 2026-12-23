@@ -52,7 +52,7 @@ impl Turn {
 
 impl Session {
     /// The guest the draft names. The chat's own agent is none.
-    fn mentions(&self) -> Option<Provider> {
+    pub(super) fn mentions(&self) -> Option<Provider> {
         mentioned(&self.input.value).map(|(provider, _)| provider).filter(|provider| *provider != self.provider)
     }
 }

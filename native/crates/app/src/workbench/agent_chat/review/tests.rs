@@ -291,7 +291,7 @@ fn a_prepared_review_reaches_only_the_chat_it_is_for(cx: &mut TestAppContext) {
     let review = |wb: &mut Workbench, cx: &mut Context<Workbench>| {
         let session = wb.agent_chat.active();
         let (key, id) = (session.key.clone(), session.turns[0].trail.id);
-        wb.start_agent_review(&key, id, Reviewer { provider: Provider::Claude, model: None }, false, cx);
+        wb.start_agent_review(&key, id, Reviewer { provider: Provider::Claude, model: None }, false, None, cx);
         key
     };
     // The user goes to another chat: the review stays with its own.
@@ -343,7 +343,7 @@ fn a_review_of_a_task_has_the_changes_of_the_turn(cx: &mut TestAppContext) {
             let session = wb.agent_chat.active_mut();
             session.turns = vec![turn];
             let id = session.turns[0].trail.id;
-            wb.start_agent_review(&tree.key, id, Reviewer { provider: Provider::Claude, model: None }, false, cx);
+            wb.start_agent_review(&tree.key, id, Reviewer { provider: Provider::Claude, model: None }, false, None, cx);
         });
         cx.run_until_parked();
         let prompt = last(&wb, cx, |request| request.prompt.clone());

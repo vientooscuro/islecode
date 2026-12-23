@@ -351,6 +351,8 @@ struct Session {
     retry: Option<(String, Vec<ContextItem>)>,
     draft_roots: std::collections::BTreeMap<usize, Vec<PathBuf>>,
     job: Option<Job>,
+    /// "Review Until Approved" while it goes on.
+    rounds: Option<review::Rounds>,
     notice: Option<String>,
     unread: bool,
     report: Option<tasks::Report>,
@@ -394,6 +396,7 @@ impl Session {
             retry: None,
             draft_roots: Default::default(),
             job: None,
+            rounds: None,
             notice: None,
             unread: false,
             report: None,
@@ -848,6 +851,7 @@ impl Workbench {
             if let Some(job) = &mut session.job {
                 job.stop();
             }
+            session.rounds = None;
             session.detail = None;
             session.connecting = None;
             session.review = Default::default();
@@ -1267,6 +1271,7 @@ impl Workbench {
                 self.watch_shared_chat(cx);
                 self.store_agent_turns(key);
                 self.store_agent_sessions();
+                self.advance_agent_rounds(key, cx);
             }
             Message::Event(event) => {
                 if job.cancel.load(Ordering::Acquire) && !matches!(event, Event::SharedId(_) | Event::Checkpoint(_)) {

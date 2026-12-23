@@ -544,6 +544,7 @@ impl Workbench {
                     .child(self.agent_icon("agents-dismiss", "close", "Dismiss", cx, |wb, _, _| wb.agent_chat.active_mut().notice = None)),
             );
         }
+        footer = footer.children(self.agent_rounds_row(cx));
         let hover = self.color("toolbar.hoverBackground");
         let outline = self.color("contrastActiveBorder");
         let foreground = self.foreground_or("foreground");

@@ -25,6 +25,7 @@ pub(crate) const COMMANDS: &[(&str, &str)] = &[
     ("islecode.agents.task", "New Worktree Task..."),
     ("islecode.agents.review", "Review Worktree Changes"),
     ("islecode.agents.reviewAnswer", "Review Last Answer..."),
+    ("islecode.agents.untilApproved", "Review Until Approved..."),
     ("islecode.agents.stop", "Stop Active Request"),
     ("islecode.agents.team", "Send to Both Agents..."),
     ("islecode.agents.auto", "Run Autonomously in Worktree..."),
@@ -34,6 +35,7 @@ pub(crate) const COMMANDS: &[(&str, &str)] = &[
 
 pub(super) enum Manage {
     Team(bool, bool),
+    Rounds,
     /// Ask again before an agent reads the project.
     AskReads,
     Sync,
@@ -82,6 +84,7 @@ impl Manage {
         match self {
             Self::Team(_, true) => "rocket",
             Self::Team(..) => "comment-discussion",
+            Self::Rounds => "sync",
             Self::AskReads => "lock",
             Self::Sync => "sync",
             Self::Shared(_) => "add",
@@ -110,7 +113,7 @@ impl Manage {
 
     fn section(&self) -> &'static str {
         match self {
-            Self::Team(..) => "Send",
+            Self::Team(..) | Self::Rounds => "Send",
             Self::Rename | Self::Clear | Self::Forget | Self::History | Self::Transfer | Self::Continue | Self::RestorePrompt | Self::AskReads => "Chat",
             Self::TaskInfo | Self::ForgetTask | Self::Remove | Self::Build | Self::Test | Self::Result => "Worktree",
             Self::Sync | Self::Shared(_) | Self::Reset | Self::CopyId | Self::CopyResume | Self::Status | Self::SwitchCli => "Provider",
@@ -186,6 +189,7 @@ impl Workbench {
                     "islecode.agents.review" => wb.review_agent_task(window, cx),
                     "islecode.agents.reviewAnswer" => wb.review_last_agent_answer(window, cx),
                     "islecode.agents.continue" => wb.pick_agent_successor(window, cx),
+                    "islecode.agents.untilApproved" => wb.pick_agent_rounds(window, cx),
                     "islecode.agents.manage" => wb.manage_agent_chat(window, cx),
                     _ => {}
                 }
@@ -205,9 +209,12 @@ impl Workbench {
     }
 
     pub(super) fn stop_active_agent(&mut self, cx: &mut Context<Self>) {
-        if let Some(job) = &mut self.agent_chat.active_mut().job {
+        let session = self.agent_chat.active_mut();
+        if let Some(job) = &mut session.job {
             job.stop();
             cx.notify();
+        } else if session.rounds.is_some() {
+            self.stop_agent_rounds(cx);
         }
     }
 
@@ -529,6 +536,9 @@ impl Workbench {
             if provider.has_peer() {
                 add("Send to Both Agents...", "Draft, peer review and final response", Manage::Team(true, false));
             }
+            if !session.input.value.trim().is_empty() || session.turns.iter().any(|t| t.complete) {
+                add("Review Until Approved...", "Another agent reviews and this one fixes, 2 to 5 times", Manage::Rounds);
+            }
             if cfg!(unix) && session.root.is_some() {
                 add("Run Autonomously...", "Allow shell commands for this request", Manage::Team(false, true));
                 if provider.has_peer() {
@@ -761,6 +771,7 @@ impl Workbench {
     fn manage_agent_action(&mut self, action: Manage, window: &mut Window, cx: &mut Context<Self>) {
         match action {
             Manage::Team(team, auto) => self.confirm_agent_request(team, auto, window, cx),
+            Manage::Rounds => self.pick_agent_rounds(window, cx),
             Manage::Sync => self.toggle_agent_sync(window, cx),
             Manage::Shared(root) => {
                 let provider = self.agent_chat.active().provider;
