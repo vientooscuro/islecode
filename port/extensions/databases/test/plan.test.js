@@ -21,9 +21,23 @@ test('a PostgreSQL condition keeps its form and loses every value, also one of a
 				Filter: '((name ~~ ?::text) AND ("Mail Box" = ?::text) AND (born > ?) AND (id > (InitPlan 2).col1) AND (n = ANY (?::text[])) AND (m = $0))',
 				'Index Cond': '(note = ?::text)' }] } }]);
 	}
-	// A foreign table names its file under a key of its own.
-	assert.deepEqual(redacted({ 'Foreign File': "'/home/ann/a.csv", Filter: "(a = 1.5e-3) AND (b = 'open" }, 'postgres', query), { 'Foreign File': '?', Filter: '(a = ?) AND (b = ?' });
+	assert.deepEqual(redacted({ Filter: "(a = 1.5e-3) AND (b = 'open" }, 'postgres', query), { Filter: '(a = ?) AND (b = ?' });
 	assert.equal(redactedIndex("CREATE INDEX a1 ON public.people USING btree (mail) WHERE (mail <> 'ann@example.com'::text)"), 'CREATE INDEX a1 ON public.people USING btree (mail) WHERE (mail <> ?::text)');
+});
+
+test('a text under a key that is not known to be structure or an expression goes as a whole', () => {
+	// What foreign data wrappers add, and what a later version may.
+	const foreign = { 'Foreign File': '/home/ann/open.csv', 'Foreign Program': 'cat /home/ann/open.csv | grep brien', 'Remote SQL': 'SELECT mail FROM ann.brien WHERE id = 1987',
+		'Key of Tomorrow': ['ann', { 'Another Key': 'brien' }], 'Foreign File Size': 512 };
+	for (const engine of ['postgres', 'ozma']) {
+		assert.deepEqual(redacted([{ Plan: { 'Node Type': 'Foreign Scan', 'Relation Name': 'log', Filter: '(id > 5)', ...foreign } }], engine, query),
+			[{ Plan: { 'Node Type': 'Foreign Scan', 'Relation Name': 'log', Filter: '(id > ?)', 'Foreign File': '?', 'Foreign Program': '?', 'Remote SQL': '?', 'Key of Tomorrow': ['?', { 'Another Key': '?' }], 'Foreign File Size': 512 } }]);
+	}
+	for (const engine of ['mysql', 'mariadb']) {
+		// Even the names of the query do not pass there.
+		assert.deepEqual(redacted({ table: { table_name: 'o', rows: 3, attached_condition: '(`o`.`id` > 5)', a_file: '/home/ann/open.csv', a_program: 'cat orders', pushed_query: ['select status from orders'] } }, engine, query),
+			{ table: { table_name: 'o', rows: 3, attached_condition: '(`o`.`id` > ?)', a_file: '?', a_program: '?', pushed_query: ['?'] } });
+	}
 });
 
 test('a MySQL or MariaDB condition loses the row that the planner put into it, even where its quotes are broken', () => {
@@ -40,7 +54,7 @@ test('a MySQL or MariaDB condition loses the row that the planner put into it, e
 		"(`o`.`state` = _utf8mb4'Ann\\'s') or (0x416e6e = `o`.`id`)", "(`o`.`id` = 'АННА'ann')", '(`o`.`id` = "ann@example.com")', "`o`.`id` = 'Ann",
 	]) {
 		for (const engine of ['mysql', 'mariadb']) {
-			for (const key of ['attached_condition', 'index_condition', 'pushed_condition', 'having_condition', 'sort_key', 'operation', 'a_key_of_tomorrow']) {
+			for (const key of ['attached_condition', 'index_condition', 'pushed_condition', 'having_condition', 'sort_key', 'operation']) {
 				const reply = redacted(plan({ [key]: condition, nested: { [key]: [condition] } }), engine, query);
 				const shown = JSON.stringify(reply);
 				assert.ok(!secret.test(shown) && !/416e6e|АННА/.test(shown), engine + ' ' + key + ': ' + shown);
