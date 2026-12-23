@@ -17,6 +17,7 @@ use super::agent_handover_sources::PROBLEMS_COMMAND;
 use super::empty_state::{EmptyAction, EmptyState};
 use super::input_box_view::{InputId, InputView};
 use super::panel::PanelView;
+use super::part_view::CachedPart;
 use super::problems_table::{ProblemsTable, TableItem, table_items};
 use super::view_filter::ViewFilter;
 use crate::commands::Outcome;
@@ -70,6 +71,8 @@ pub struct ProblemsView {
     anchor: Option<Row>,
     /// The light bulb of the selected marker's row, which Cmd+. opens.
     selected_light_bulb: Rc<Cell<Bounds<Pixels>>>,
+    /// The marker whose row the pointer is over.
+    pointed: Option<Arc<Marker>>,
     /// Reads the lines around the problems that go to an agent.
     pub(super) sending: Option<Task<()>>,
 }
@@ -116,6 +119,7 @@ impl ProblemsView {
             selection: Vec::new(),
             anchor: None,
             selected_light_bulb: Rc::default(),
+            pointed: None,
             sending: None,
         }
     }
@@ -621,13 +625,24 @@ impl Workbench {
         filter_resources(&resources, &self.problems_filter_options()).iter().flat_map(|resource| resource.markers.iter().map(|shown| shown.marker.clone())).collect()
     }
 
-    /// Shows on the hovered row of `group`.
-    pub(super) fn problems_agent_button(&self, marker: &Arc<Marker>, group: gpui::SharedString, cx: &mut Context<Self>) -> gpui::Stateful<Div> {
-        let marker = marker.clone();
-        self.agent_button(format!("agent-{group}"), cx, move |workbench, window, cx| drop(workbench.send_problems_to_agent(vec![marker.clone()], "", window, cx)))
-            .flex_none()
-            .invisible()
-            .group_hover(group, |button| button.visible())
+    pub(super) fn point_at_problem(&mut self, marker: &Arc<Marker>, over: bool, cx: &mut Context<Self>) {
+        let pointed = self.problems.pointed.as_ref().is_some_and(|pointed| Arc::ptr_eq(pointed, marker));
+        if pointed == over {
+            return;
+        }
+        self.problems.pointed = over.then(|| marker.clone());
+        match self.movable_view(MARKERS_VIEW_ID).map(|view| self.container_location(self.view_container(&view))) {
+            Some(part) => self.notify_parts(&[CachedPart::Grid(part)], cx),
+            None => cx.notify(),
+        }
+    }
+
+    /// Only the row of `group` under the pointer has it: one for every row makes a scroll frame a tenth longer.
+    pub(super) fn problems_agent_button(&self, marker: &Arc<Marker>, group: gpui::SharedString, cx: &mut Context<Self>) -> Option<gpui::Stateful<Div>> {
+        let marker = self.problems.pointed.as_ref().filter(|pointed| Arc::ptr_eq(pointed, marker))?.clone();
+        let button = self.agent_button(format!("agent-{group}"), cx, move |workbench, window, cx| drop(workbench.send_problems_to_agent(vec![marker.clone()], "", window, cx)));
+        // A scrolled list has another row there until the pointer moves.
+        Some(button.absolute().right(px(6.)).top(px((ROW_HEIGHT - 22.) / 2.)).invisible().group_hover(group, |button| button.visible()))
     }
 
     /// markersView.ts `openFileAtElement`, in `SIDE_GROUP` when `side`; Enter on a resource row toggles it.
@@ -1093,19 +1108,21 @@ impl Workbench {
             .mx(px(self.pane_row_inset()))
             .rounded(px(4.))
             .pl(px(38.))
-            .pr(px(6.))
+            // Room for the button.
+            .pr(px(28.))
             .cursor_pointer()
             .whitespace_nowrap()
             .children(twistie)
             .child(div().relative().h(px(ROW_HEIGHT)).flex().items_center().child(severity).children(light_bulb))
             .on_hover(cx.listener(move |workbench, hovered_now: &bool, _, cx| {
+                workbench.point_at_problem(&hovered, *hovered_now, cx);
                 match *hovered_now {
                     true => workbench.problems_marker_hovered(&hovered, cx),
                     false => workbench.problems_marker_left(&hovered),
                 }
             }))
             .child(div().flex_1().min_w_0().flex().flex_col().child(first).children(rest))
-            .child(agent)
+            .children(agent)
             .on_click(cx.listener(move |workbench, event: &gpui::ClickEvent, window, cx| {
                 workbench.problems_row_clicked(Row::Marker(selected_key.0.clone(), selected_key.1), event, window, cx);
             }))

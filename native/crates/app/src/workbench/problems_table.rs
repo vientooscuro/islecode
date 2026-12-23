@@ -171,7 +171,8 @@ impl Workbench {
         let target = json!({ "resource": crate::debug::uri_from_string(&marker.resource), "startLineNumber": marker.start_line, "startColumn": marker.start_column });
         let group = gpui::SharedString::from(format!("problems-table-{index}"));
         // Over the last column, on the row's own background.
-        let agent = self.problems_agent_button(marker, group.clone(), cx).absolute().right(px(4.)).top(px((ROW_HEIGHT - 22.) / 2.));
+        let agent = self.problems_agent_button(marker, group.clone(), cx).map(|button| button.top(px((ROW_HEIGHT - 22.) / 2.)));
+        let pointed = marker.clone();
         div()
             .id(("problems-table-row", index))
             .group(group)
@@ -190,7 +191,8 @@ impl Workbench {
             .child(cell(columns[2]).child(highlighted(&marker.message, &item.message, highlight)))
             .child(cell(columns[3]).child(highlighted(&item.file, &item.file_matches, highlight).flex_none()).child(div().ml(px(6.)).opacity(0.7).min_w_0().truncate().child(crate::nls::localize_args("vs/workbench/contrib/markers/browser/messages#markers.panel.at.ln.col.number", "[Ln {0}, Col {1}]", &[&marker.start_line.to_string(), &marker.start_column.to_string()]))))
             .child(cell(columns[4]).child(highlighted(marker.source.as_deref().unwrap_or_default(), &item.source, highlight)))
-            .child(agent)
+            .children(agent)
+            .on_hover(cx.listener(move |workbench, over: &bool, _, cx| workbench.point_at_problem(&pointed, *over, cx)))
             .on_click(cx.listener(move |workbench, _, window, cx| workbench.open_marker_related(&target, window, cx)))
             .into_any_element()
     }
