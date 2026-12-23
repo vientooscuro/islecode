@@ -3,8 +3,11 @@
 // GitHub masks those it knows, not those a step printed in another form.
 
 const VALUES = [
+	// Before the rest, which would take the scheme for the value and leave the secret after it.
+	[/(authorization["']?\s{0,4}[:=]\s{0,4}["']?(?:(?:bearer|basic|token|digest|negotiate)\s+)?)[^\s,;&"'}]{8,}/gi, '$1***'],
+	// Only this one names a secret without a header: "Basic information" is prose.
+	[/\b(bearer)\s+[A-Za-z0-9._~+/=-]{8,}/gi, '$1 ***'],
 	[/-----BEGIN [A-Z ]{0,40}PRIVATE KEY-----(?:(?!-----BEGIN )[\s\S])*?(?:-----END [A-Z ]{0,40}PRIVATE KEY-----|$(?![\s\S]))/g, '***'],
-	[/\b(Bearer|Basic)\s+[A-Za-z0-9._~+/=-]{8,}/g, '$1 ***'],
 	[/\beyJ[A-Za-z0-9_-]{5,}\.[A-Za-z0-9_-]+\.[A-Za-z0-9_-]*/g, '***'],
 	[/\b(?:sk|pk|rk)[-_][A-Za-z0-9_-]{16,}/g, '***'],
 	[/\bgh[pousr]_[A-Za-z0-9]{20,}/g, '***'],
@@ -14,7 +17,7 @@ const VALUES = [
 	[/\bAIza[A-Za-z0-9_-]{30,}/g, '***'],
 	[/(:\/\/[^\s/:@]{0,200}):[^\s/@]+@/g, '$1:***@'],
 	// A bare `token:` is what compilers say of a syntax error, so that word needs a name around it, a quote or `=`.
-	[/((?:password|passwd|pwd|secret|[-_]token|token[-_][A-Za-z0-9]{1,20}|token["']|token(?==)|api[-_]?key|authorization|cookie|private[-_]?key|credential|signature)[A-Za-z0-9_-]{0,20}["']?\s{0,4}[:=]\s{0,4})("[^"\n]*"|'[^'\n]*'|(?!(?:Bearer|Basic) )[^\s,;&"'}]+)/gi, '$1***'],
+	[/((?:password|passwd|pwd|secret|[-_]token|token[-_][A-Za-z0-9]{1,20}|token["']|token(?==)|api[-_]?key|authorization|cookie|private[-_]?key|credential|signature)[A-Za-z0-9_-]{0,20}["']?\s{0,4}[:=]\s{0,4})("[^"\n]*"|'[^'\n]*'|(?!(?:bearer|basic|token|digest|negotiate)\s+\*\*\*)(?:(?:bearer|basic|token|digest|negotiate)\s+)?[^\s,;&"'}]+)/gi, '$1***'],
 ];
 
 const maskText = text => VALUES.reduce((result, [pattern, to]) => result.replace(pattern, to), text);

@@ -4,7 +4,10 @@
 const SECRET_KEY = /pass(?:word|wd)?$|pwd|secret|token|api[-_.]?key|authorization|cookie|private[-_.]?key|credential|signature|session[-_.]?id/i;
 
 const VALUES = [
-	[/\b(Bearer|Basic|Token)\s+[A-Za-z0-9._~+/=-]{8,}/g, '$1 ***'],
+	// Before the rest, which would take the scheme for the value and leave the secret after it.
+	[/(authorization["']?\s{0,4}[:=]\s{0,4}["']?(?:(?:bearer|basic|token|digest|negotiate)\s+)?)[^\s,;&"'}]{8,}/gi, '$1***'],
+	// Only this one names a secret without a header: "Basic information" is prose.
+	[/\b(bearer)\s+[A-Za-z0-9._~+/=-]{8,}/gi, '$1 ***'],
 	[/\beyJ[A-Za-z0-9_-]{5,}\.[A-Za-z0-9_-]+\.[A-Za-z0-9_-]*/g, '***'],
 	[/\b(?:sk|pk|rk)[-_][A-Za-z0-9_-]{16,}/g, '***'],
 	[/\bgh[pousr]_[A-Za-z0-9]{20,}/g, '***'],
@@ -14,7 +17,7 @@ const VALUES = [
 	[/\bAIza[A-Za-z0-9_-]{30,}/g, '***'],
 	[/(:\/\/[^\s/:@]*):[^\s/@]+@/g, '$1:***@'],
 	// `key=value`, `key: value` and `"key":"value"` wherever they sit in a message.
-	[/((?:password|passwd|pwd|secret|token|api[-_]?key|authorization|cookie|private[-_]?key|credential|signature)[A-Za-z0-9_-]{0,20}["']?\s{0,4}[:=]\s{0,4})("[^"]*"|'[^']*'|(?!(?:Bearer|Basic|Token) )[^\s,;&"'}]+)/gi, '$1***'],
+	[/((?:password|passwd|pwd|secret|token|api[-_]?key|authorization|cookie|private[-_]?key|credential|signature)[A-Za-z0-9_-]{0,20}["']?\s{0,4}[:=]\s{0,4})("[^"]*"|'[^']*'|(?!(?:bearer|basic|token|digest|negotiate)\s+\*\*\*)(?:(?:bearer|basic|token|digest|negotiate)\s+)?[^\s,;&"'}]+)/gi, '$1***'],
 ];
 
 const maskText = text => VALUES.reduce((result, [pattern, to]) => result.replace(pattern, to), text);

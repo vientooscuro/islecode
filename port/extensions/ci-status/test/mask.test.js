@@ -26,6 +26,24 @@ test('secrets of a known form leave a log and the errors around them stay', () =
 	}
 });
 
+test('an authorization header goes in any case and with any scheme, prose about one stays', () => {
+	for (const text of [
+		'authorization: bearer abcdefgh1234',
+		'Authorization: Token abcdefgh1234',
+		'"Authorization": "xabcdefgh1234"',
+		"{'authorization': 'Digest abcdefgh1234'}",
+		'sent bearer abcdefgh1234 to the server',
+		// No header, so only the rule for a named value sees the scheme.
+		'api_key: Basic abcdefgh1234',
+	]) {
+		const masked = maskText(text);
+		assert.ok(!masked.includes('abcdefgh1234') && masked.includes('***'), masked);
+	}
+	for (const text of ['Basic information about the project', 'Token expiration is documented elsewhere', 'the authorization was refused']) {
+		assert.equal(maskText(text), text);
+	}
+});
+
 test('a hostile log is masked in linear time', async () => {
-	await quick(['a', '-', '_token', 'token"', 'password ', '"', '-----BEGIN PRIVATE KEY-----', '://', '/', ' ', 'eyJaaaaa.'].map(part => long(part)), maskText);
+	await quick(['a', '-', '_token', 'token"', 'password ', 'authorization: ', 'authorization: bearer ', 'bearer ', '"', '-----BEGIN PRIVATE KEY-----', '://', '/', ' ', 'eyJaaaaa.'].map(part => long(part)), maskText);
 });
