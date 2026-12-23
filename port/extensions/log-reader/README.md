@@ -7,6 +7,6 @@ Shows `.log`, `.jsonl` and `.ndjson` files, pasted text and a terminal selection
 - Hover or Show Event for the whole event as JSON, Go to Original Line, links on stack frames.
 - Group Similar Messages, Show Only This Trace or Request, Hide Similar Messages.
 - Follow File adds what the file grows by and reads it again after a truncation or a rotation. Scrolling up pauses it.
-- Copy for an Agent: the events on screen with repeats counted, secrets masked and a size in approximate tokens.
+- Send to Agent: the events on screen as an attachment of a chat, with repeats counted and secrets masked. It sends nothing. Copy for an Agent puts the same on the clipboard in a size you choose.
 
 A file is read from its end, so a large one opens at once; the view holds the last 50,000 matching events and says so.
