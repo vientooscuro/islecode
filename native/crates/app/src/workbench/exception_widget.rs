@@ -6,6 +6,7 @@ use gpui::{AnyElement, ClickEvent, Context, FontWeight, div, prelude::*, px};
 use serde_json::{Value, json};
 
 use super::Workbench;
+use super::agent_handover_sources::EXCEPTION_COMMAND;
 use crate::editor::{OpenEditor, Position};
 
 #[cfg(test)]
@@ -83,6 +84,7 @@ impl Workbench {
         let copy = self.icon("copy", 22., 16., icon_color).id("exception-widget-copy").cursor_pointer().on_click(cx.listener(move |_, _: &ClickEvent, _, cx| {
             cx.write_to_clipboard(gpui::ClipboardItem::new_string(copy_text.clone()));
         }));
+        let agent = self.agent_command_button(EXCEPTION_COMMAND, cx);
         let mut body = div()
             .absolute()
             .left(px(content_left.max(10.) - 10.))
@@ -99,7 +101,7 @@ impl Workbench {
             .text_size(px(11.))
             .flex()
             .flex_col()
-            .child(div().flex().items_center().child(div().font_weight(FontWeight::BOLD).child(widget.label.clone())).child(div().ml_auto().flex().child(copy).child(close)));
+            .child(div().flex().items_center().child(div().font_weight(FontWeight::BOLD).child(widget.label.clone())).child(div().ml_auto().flex().child(agent).child(copy).child(close)));
         for text in [info["description"].as_str(), info["details"]["stackTrace"].as_str()].into_iter().flatten() {
             body = body.child(div().font_family("Menlo").whitespace_normal().child(text.to_owned()));
         }
