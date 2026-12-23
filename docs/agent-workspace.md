@@ -24,6 +24,7 @@ Names in bold, such as **Agents: Open Agents**, are commands. Run them from the 
 | See which agent waits for you | [Agent Activity](#agent-activity) |
 | Undo what an agent did in one turn | [Turn Checkpoints](#turn-checkpoints) |
 | Learn why a line exists | [Why This Line](#why-this-line) |
+| Resolve a merge conflict with an agent | [Merge Conflicts](#merge-conflicts) |
 | Write a pull request from facts | [Pull Request Brief](#pull-request-brief) |
 | Test a change, a migration, a log or an API | [Tools in the editor](#tools-in-the-editor) |
 
@@ -36,6 +37,7 @@ Your messages are at the right with their files and pictures above the text; the
 | Tool | What is sent, and to whom |
 |---|---|
 | Agents | Your messages and attachments, and the project files you let the agent read, to the provider of the chat through its own CLI. In a Local chat, to the address of the server you added |
+| Merge Conflicts | When you press Resolve with Agent: both sides of the conflict and the common version, up to 20 lines above and below, the path of the file in the project, the names of the branches and the titles of the commits behind the conflict. To the agent for quick questions |
 | Questions to databases | Also the engine, table and column names, types, keys, queries and row counts. Rows only when you share them. See [below](#what-the-provider-sees) |
 | Databases panel | Your queries, to the database you connected |
 | New Dependencies | Nothing until you press Check Online and agree. Then package names and versions, to their public registries and `api.osv.dev` |
@@ -311,6 +313,27 @@ Put the cursor on a line, or select several, and run **Why This Line?** from the
 Example: a check for an empty list looks odd. The card shows the request "Do not fail on an empty invoice", and Copy Resume Command lets you continue that conversation in a terminal.
 
 Limits: Claude Code and Codex only, as long as their logs are on this computer. Edits made through shell commands are not found. The file has to be in a Git repository.
+
+## Merge Conflicts
+
+The problem: two branches changed the same lines, and you have to find out what each of them wanted before you can join them.
+
+Press **Resolve with Agent**. It stands next to Accept Current Change above a conflict in the text editor, in the row of a conflict in the result of the merge editor, in the editor's context menu, and in the menu of a file under Merge Conflicts in the Commit window, which opens the file and asks about all of its conflicts. **Agents: Resolve All Conflicts with Agent** asks about every conflict of the open file, ten at a time, until you press Stop.
+
+Before the first request IsleCode asks "Send the Conflict to Claude Code?", or to the agent you chose in `rscode.agents.quickAgent`. Don't Ask Again in This Project keeps your answer for this project.
+
+A card under the conflict says what each side wanted, how the agent joins them and how sure it is, and shows the proposed lines compared with the first side. Nothing in the file changes before you choose:
+
+- **Accept** puts the lines in place of the conflict. Undo takes it back.
+- **Edit** does the same and puts the cursor there.
+- **Reject** removes the card.
+- **Accept All** appears once every proposal was in view. It leaves out those with low confidence.
+
+The same actions are commands for the proposal at the cursor. The file is not saved, staged or marked as resolved. Do that yourself when the result is right.
+
+Example: one branch renamed a function and the other added an argument to it. The card says so and proposes the new name with the argument.
+
+Limits: a conflict you edit loses its card, and an answer that comes later is dropped. Lock files are refused, because the package manager writes them anew, and so are private files, such as `.env` and keys. A secret of a known form in a conflict stays on your computer: the agent sees stars, and the proposal shows your line again. When both sides changed that secret, resolve the conflict by hand. A conflict of more than 60 KB is too large. When one side deleted the file there are no lines to merge. When both sides added it there is no common version, and the card says so. The agent does not run your tests: check the result.
 
 ## Pull Request Brief
 
