@@ -797,6 +797,25 @@ impl TerminalInstance {
         self.term.selection_to_string().filter(|text| !text.is_empty())
     }
 
+    /// The first line of the selection, counted as a command's marks are.
+    pub fn selection_line(&self) -> Option<i64> {
+        Some(self.term.selection_range()?.start.line.0 as i64 + self.term.history_size() as i64)
+    }
+
+    /// The last `rows` rows as text, wrapped ones joined, without the blank ones below the cursor.
+    pub fn buffer_tail(&self, rows: usize) -> String {
+        let end = self.term.cursor().point.line.0;
+        let start = (end + 1 - rows as i32).max(-(self.term.history_size() as i32));
+        let mut text = self.term.bounds_to_string(Point::new(Line(start), Column(0)), Point::new(Line(end), Column(self.term.columns() - 1)));
+        text.truncate(text.trim_end().len());
+        text
+    }
+
+    /// The command at work with its output so far, where the shell reports its commands.
+    pub fn running_command(&self) -> Option<&FinishedCommand> {
+        (self.shell_integration.executing() && !self.current.command.is_empty()).then_some(&self.current)
+    }
+
     /// `serializeAsHTML({ onlySelection: true })`.
     pub fn selection_html(&self, colors: &colors::TerminalColors, font_family: &str, font_size: f32) -> Option<String> {
         let range = self.term.selection_range()?;

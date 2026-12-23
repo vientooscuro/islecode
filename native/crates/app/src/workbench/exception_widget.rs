@@ -14,6 +14,7 @@ mod tests;
 pub struct ExceptionWidget {
     pub model_uri: String,
     pub zone_id: u32,
+    pub line: u32,
     label: gpui::SharedString,
     /// `IExceptionInfo`: `id`, `description` and `details.stackTrace`.
     pub info: Value,
@@ -58,7 +59,7 @@ impl Workbench {
         // exceptionWidget.ts `_doLayout`: the content height plus the 6px paddings, in 11px lines (exceptionWidget.css on mac).
         let height = lines as f32 * (viewport.line_height * 11. / 12.).round() + 12. + 4.;
         let zone_id = editor.add_view_zone(Some(Position::new(line.max(1) as usize - 1, 0)), height);
-        self.debug_view.exception = Some(ExceptionWidget { model_uri: editor.document().uri_string(), zone_id, label: exception_label(&info).into(), info });
+        self.debug_view.exception = Some(ExceptionWidget { model_uri: editor.document().uri_string(), zone_id, line, label: exception_label(&info).into(), info });
         cx.notify();
     }
 

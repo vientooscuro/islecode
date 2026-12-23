@@ -69,3 +69,13 @@ impl Workbench {
         }
     }
 }
+
+#[cfg(test)]
+impl Workbench {
+    /// The labels and texts attached to the active chat, and its draft, for the tests of the panels.
+    pub(in crate::workbench) fn handed_over(&self) -> (Vec<(String, String)>, String) {
+        let session = self.agent_chat.active();
+        let items = session.attachments.iter().map(|item| (item.label.clone(), item.text.to_string())).collect();
+        (items, session.input.value.clone())
+    }
+}

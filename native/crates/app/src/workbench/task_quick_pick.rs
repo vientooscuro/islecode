@@ -743,7 +743,7 @@ fn recent_key(task: &Task) -> String {
     }
 }
 
-fn in_group(task: &Task, group: &str) -> bool {
+pub(super) fn in_group(task: &Task, group: &str) -> bool {
     task.group.as_ref().is_some_and(|value| value["_id"] == group)
 }
 

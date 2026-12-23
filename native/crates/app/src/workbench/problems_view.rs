@@ -69,6 +69,8 @@ pub struct ProblemsView {
     anchor: Option<Row>,
     /// The light bulb of the selected marker's row, which Cmd+. opens.
     selected_light_bulb: Rc<Cell<Bounds<Pixels>>>,
+    /// Reads the lines around the problems that go to an agent.
+    pub(super) sending: Option<Task<()>>,
 }
 
 /// A row of the tree: a resource by `URI.toString()`, a marker by resource and index, or a marker's related
@@ -113,6 +115,7 @@ impl ProblemsView {
             selection: Vec::new(),
             anchor: None,
             selected_light_bulb: Rc::default(),
+            sending: None,
         }
     }
 
@@ -605,6 +608,15 @@ impl Workbench {
             }
         }
         markers
+    }
+
+    /// What the view shows through its filter, in its order.
+    pub(super) fn shown_problem_markers(&self) -> Vec<Arc<Marker>> {
+        let resources = self.problems_resources();
+        if self.problems_table_mode() {
+            return self.problems_table_items(&resources).into_iter().map(|item| item.marker).collect();
+        }
+        filter_resources(&resources, &self.problems_filter_options()).iter().flat_map(|resource| resource.markers.iter().map(|shown| shown.marker.clone())).collect()
     }
 
     /// markersView.ts `openFileAtElement`, in `SIDE_GROUP` when `side`; Enter on a resource row toggles it.

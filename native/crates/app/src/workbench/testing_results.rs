@@ -111,7 +111,7 @@ impl ResultsAction {
 }
 
 /// The tests of a result in the order they were added: each chain's parents before its children.
-fn tests_in_order(result: &TestResult) -> Vec<&String> {
+pub(super) fn tests_in_order(result: &TestResult) -> Vec<&String> {
     let mut ordered = Vec::new();
     let mut stack: Vec<&String> = result.roots.iter().rev().collect();
     while let Some(id) = stack.pop() {
@@ -126,7 +126,7 @@ pub(super) fn message_text(message: &Value) -> &str {
     message["message"].as_str().or(message["message"]["value"].as_str()).unwrap_or_default()
 }
 
-fn is_error_message(message: &Value) -> bool {
+pub(super) fn is_error_message(message: &Value) -> bool {
     message["type"] == 0
 }
 

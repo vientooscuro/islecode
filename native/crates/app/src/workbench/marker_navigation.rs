@@ -188,6 +188,16 @@ impl Workbench {
         self.marker_navigation.session.is_some()
     }
 
+    /// The problems whose range has the cursor of the active editor in it.
+    pub(super) fn markers_at_cursor(&self) -> Vec<Arc<Marker>> {
+        let Some(editor) = self.editors.active() else { return Vec::new() };
+        let position = marker_position(editor, editor.selection().head);
+        let document = editor.document();
+        let mut markers = self.diagnostics.service.read(crate::markers::ReadOptions { resource: Some(&document.uri_string()), ..Default::default() });
+        markers.retain(|marker| contains(word_range(marker, &document, &self.languages), position));
+        markers
+    }
+
     /// `MarkerController.navigate`.
     fn navigate_markers(&mut self, forward: bool, multi_file: bool, window: &mut Window, cx: &mut Context<Self>) {
         let by_position = self.setting("problems.sortOrder") == "position";

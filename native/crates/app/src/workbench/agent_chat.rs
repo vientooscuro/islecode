@@ -36,7 +36,6 @@ mod data;
 mod drop;
 mod feed;
 mod handover;
-#[allow(unused_imports, reason = "the panels take it with the branches of the AI integration")]
 pub(in crate::workbench) use handover::Handover;
 #[cfg(test)]
 mod feed_tests;
