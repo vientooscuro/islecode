@@ -16,7 +16,7 @@ Upstream VS Code is a checkout of the `1.151.0` release in `upstream/`. The buil
 
 One app process owns every window. `app/src/main.rs::main` is the entry point of the binary `rscode`. The same binary also runs in three short-lived modes, chosen at the top of `main`:
 
-- The CLI. `bin/<applicationName>` starts the binary with `ELECTRON_RUN_AS_NODE=1`, and `app/src/cli.rs::main` handles the command line as upstream's `cli.ts` does. Extension commands (`--install-extension`) run in that process (`app/src/cli_process.rs`). Other command lines start the app.
+- The CLI. `bin/<applicationName>` starts the binary with `ELECTRON_RUN_AS_NODE=1`, and `app/src/cli.rs::main` handles the command line as upstream's `cli.ts` does. Extension commands (`--install-extension`) run in that process (`app/src/cli_process.rs`). `mcp` makes the process a bridge for a coding agent that started it: MCP on the standard streams, each request passed to the running app (`app/src/mcp/bridge.rs::run`). It lives as long as the agent and never starts the app. Other command lines start the app.
 - The second instance. `app/src/launch.rs::send_to_running_instance` sends the arguments to the first instance over the socket named by `app/src/launch.rs::socket_path` and exits. The first instance listens with `app/src/launch.rs::listen` and opens the windows in `app/src/launch.rs::handle_launches`.
 - The update helper. `app/src/update/install.rs::apply_update` waits for the app to quit, replaces the bundle and starts the app again. `app/src/update.rs` finds and downloads the update.
 
@@ -26,6 +26,8 @@ Each workbench has its own child processes. A window starts with one workbench a
 - Terminals: one shell per terminal behind a pty (`app/src/terminal/pty.rs::Pty`, ConPTY in `app/src/terminal/pty/conpty.rs`). Three threads per terminal read output, write input and wait for exit.
 - Search: one ripgrep process per search (`search/src/ripgrep.rs::run`).
 - Webviews: a native web view inside the app window. The OS web engine runs its own content processes.
+
+Besides the socket of the second instance the app has one more, and only while `rscode.agents.mcpServer.enabled` is on: `app/src/mcp/server.rs::Server` listens for the bridges of agents outside of the app (`app/src/mcp.rs::socket_path`), on a thread of its own and one more per request. It serves other processes of the same user only, and the grants of the project decide what they get (`app/src/workbench/outside_access.rs`). See `port/notes.md`, "IsleCode native agent chat".
 
 Extensions start more processes (git, language servers). Those are children of the extension host, not of the app.
 
