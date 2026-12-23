@@ -12,7 +12,7 @@ use super::super::output_view::OUTPUT_VIEW_ID;
 use super::super::part_grid::TOGGLE_FULL_WIDTH_PANEL;
 use super::super::part_grid::tests::{Stores, open, stores};
 use super::super::themes::HostColorScheme;
-use super::{PANEL_STRIPE, STATUS_BAR_HEIGHT, StripeState, TITLE_BAR_HEIGHT, branch_name, editor_entry_rank, project_color, project_initials};
+use super::{PANEL_STRIPE, PRISM_WAVE, STATUS_BAR_HEIGHT, StripeState, TITLE_BAR_HEIGHT, branch_name, editor_entry_rank, project_color, project_initials};
 use crate::commands::Outcome;
 use crate::host_sync::HostSync;
 use crate::languages::Languages;
@@ -567,6 +567,7 @@ fn previewing_islecode_glass_lights_the_edges_without_moving_the_controls(cx: &m
         assert_eq!(layout("IsleCode Glass", cx), original);
     }
     assert_eq!(shown(cx, "prism-glint"), None);
+    assert_eq!(shown(cx, "prism-wave"), None);
     set(&workbench, "workbench.reduceTransparency", json!("on"), cx);
     assert_eq!(shown(cx, "islands-backdrop"), None);
     assert_eq!(preview("IsleCode Glass Light", cx), original);
@@ -574,6 +575,7 @@ fn previewing_islecode_glass_lights_the_edges_without_moving_the_controls(cx: &m
     assert_eq!(preview("IsleCode Prism", cx), original);
     assert_eq!(shown(cx, "islands-backdrop"), None);
     assert_eq!(shown(cx, "prism-glint"), None);
+    assert_eq!(shown(cx, "prism-wave"), None);
     assert_eq!(preview("Islands Dark", cx), original);
 }
 
@@ -602,6 +604,15 @@ fn prism_reflects_once_in_the_title_bar_without_redrawing_the_editor(cx: &mut Te
         assert_eq!(shown(cx, "prism-glint"), None, "the system can disable transparency");
         return;
     }
+    let wave = shown(cx, "prism-wave").unwrap();
+    let backdrop = shown(cx, "islands-backdrop").unwrap();
+    assert!((wave.center().x - backdrop.center().x).abs() <= px(1.));
+    assert!(wave.bottom() <= px(TITLE_BAR_HEIGHT + ISLANDS_TOP_GAP));
+    let image = cx.update(|window, cx| PRISM_WAVE.clone().get_render_image(window, cx)).expect("the wave decoded");
+    let row_bytes = usize::from(image.size(0).width) * 4;
+    let pixels = image.as_bytes(0).unwrap();
+    assert!(pixels.chunks_exact(4).any(|pixel| pixel[3] > 0), "the wave is visible");
+    assert!(pixels.chunks_exact(row_bytes).all(|row| row[3] == 0 && row[row_bytes - 1] == 0), "both ends fade into the title bar");
     let renders = |part, cx: &mut VisualTestContext| workbench.read_with(cx, |workbench, cx| workbench.part_view_entity(part).unwrap().read(cx).renders);
     let frame = |ms, cx: &mut VisualTestContext| {
         cx.executor().advance_clock(std::time::Duration::from_millis(ms));
@@ -625,6 +636,7 @@ fn prism_reflects_once_in_the_title_bar_without_redrawing_the_editor(cx: &mut Te
     set(&workbench, "workbench.colorTheme", json!("IsleCode Glass"), cx);
     set(&workbench, "workbench.reduceMotion", json!("on"), cx);
     set(&workbench, "workbench.colorTheme", json!("IsleCode Prism"), cx);
+    assert_eq!(shown(cx, "prism-wave"), Some(wave));
     assert_eq!(shown(cx, "prism-glint").unwrap().left(), end, "reduced motion starts on the final frame");
     let title = renders(CachedPart::TitleBar, cx);
     assert_eq!(frame(100, cx), end);

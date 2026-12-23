@@ -4,6 +4,7 @@
 use gpui::{Animation, AnimationExt, AnyElement, ClickEvent, Context, Div, MouseButton, Rgba, Stateful, Window, canvas, div, linear_color_stop, linear_gradient, point, prelude::*, px, relative, rgb};
 use serde_json::json;
 use std::path::{Path, PathBuf};
+use std::sync::{Arc, LazyLock};
 
 use super::activity::BadgeContent;
 use super::hover::{HoverContent, HoverOptions, HoverPosition};
@@ -19,6 +20,7 @@ use crate::theme::{color_mix, is_lighter, make_opaque};
 
 const DESIGN_SETTING: &str = "rscode.design";
 const PRISM: &str = "IsleCode Prism";
+static PRISM_WAVE: LazyLock<Arc<gpui::Image>> = LazyLock::new(|| Arc::new(gpui::Image::from_bytes(gpui::ImageFormat::Svg, include_bytes!("islands/prism-wave.svg").to_vec())));
 pub(super) const TITLE_BAR_HEIGHT: f32 = 40.;
 pub(super) const STATUS_BAR_HEIGHT: f32 = 30.;
 pub(super) const CARD_RADIUS: f32 = 12.;
@@ -379,27 +381,27 @@ impl Workbench {
         let end = |amount: f32| linear_color_stop(color_mix(color, amount, shell), 1.);
         let height = TITLE_BAR_HEIGHT + ISLANDS_TOP_GAP;
         let stripe_left = self.arrangement().side_bar == Position::Left && self.is_part_visible(Part::ActivityBar);
+        let stripe_tint = tint(f32::min(strength, 0.1));
         let backdrop = div().debug_selector(|| "islands-backdrop".into()).absolute().top_0().left_0().w(px(width)).h(px(height + GLOW_DEPTH));
-        Some(
+        let backdrop = if self.theme.settings_id == PRISM {
+            // The wave fades into one continuous gradient, with the same color where it meets the stripe.
+            let wave_width = (width * 0.72).min(1100.);
+            let wave = gpui::img(PRISM_WAVE.clone())
+                .debug_selector(|| "prism-wave".into())
+                .object_fit(gpui::ObjectFit::Fill)
+                .absolute().top_0().left(px((width - wave_width) / 2.)).w(px(wave_width)).h(px(height))
+                .opacity(if active { 0.45 } else { 0.14 });
+            backdrop
+                .child(div().absolute().top_0().left_0().w_full().h(px(height)).bg(linear_gradient(90., stripe_tint, end(0.))))
+                .child(wave)
+        } else {
             backdrop
                 .child(div().absolute().top_0().left_0().w(px(peak)).h(px(height)).bg(linear_gradient(90., tint(edge), end(strength))))
                 .child(div().absolute().top_0().left(px(peak)).w(px(end_x - peak)).h(px(height)).bg(linear_gradient(90., tint(strength), end(0.))))
-                .when(self.theme.settings_id == PRISM, |backdrop| backdrop.children(self.prism_facets(width, height, strength)))
-                .when(stripe_left, |backdrop| backdrop.child(div().absolute().top(px(height)).left_0().w(px(ISLANDS_STRIPE_WIDTH + 1.)).h(px(GLOW_DEPTH)).bg(linear_gradient(180., tint(strength.min(0.1)), end(0.))))),
-        )
-    }
-
-    /// The facets stay on the shell. Only the reflection on the project chip asks for animation frames.
-    fn prism_facets(&self, width: f32, height: f32, strength: f32) -> [Div; 4] {
-        let silver = self.color("foreground");
-        let violet = self.color("focusBorder");
-        let blue = self.color("textLink.foreground");
-        let facet = |left: f32, angle, color: Rgba, intensity| {
-            let clear = linear_color_stop(Rgba { a: 0., ..color }, 0.);
-            let light = linear_color_stop(Rgba { a: color.a * strength * intensity, ..color }, 1.);
-            div().absolute().top_0().left(px(width * left)).w(px(width * 0.1)).h(px(height)).bg(linear_gradient(angle, clear, light))
         };
-        [facet(0.5, 105., silver, 0.4), facet(0.6, 220., violet, 0.9), facet(0.7, 130., blue, 1.), facet(0.8, 250., violet, 0.65)]
+        Some(backdrop.when(stripe_left, |backdrop| {
+            backdrop.child(div().absolute().top(px(height)).left_0().w(px(ISLANDS_STRIPE_WIDTH + 1.)).h(px(GLOW_DEPTH)).bg(linear_gradient(180., stripe_tint, end(0.))))
+        }))
     }
 
     pub(super) fn stripe_state(&self, open: bool, window: &Window, cx: &gpui::App) -> StripeState {
