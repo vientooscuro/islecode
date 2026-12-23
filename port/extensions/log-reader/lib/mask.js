@@ -5,9 +5,10 @@ const SECRET_KEY = /pass(?:word|wd)?$|pwd|secret|token|api[-_.]?key|authorizatio
 
 const VALUES = [
 	// Before the rest, which would take the scheme for the value and leave the secret after it.
-	[/(authorization["']?\s{0,4}[:=]\s{0,4}["']?(?:(?:bearer|basic|token|digest|negotiate)\s+)?)[^\s,;&"'}]{8,}/gi, '$1***'],
-	// Only this one names a secret without a header: "Basic information" is prose.
+	[/(authorization\\*["']?\s{0,4}[:=]\s{0,4}[\[(]?\\*["']?(?:(?:bearer|basic|token|digest|negotiate)\s+)?)[^\s,;&"'}\])\\]{8,}/gi, '$1***'],
 	[/\b(bearer)\s+[A-Za-z0-9._~+/=-]{8,}/gi, '$1 ***'],
+	// The other schemes are words too: "Basic information" stays, as no letter in it but the first is upper case.
+	[/\b((?:[Bb]asic|BASIC|[Tt]oken|TOKEN|[Dd]igest|DIGEST|[Nn]egotiate|NEGOTIATE)\s+)([A-Za-z0-9._~+/=-]{8,})/g, (match, scheme, value) => (/[A-Z0-9=+/]/.test(value.slice(1)) ? `${scheme}***` : match)],
 	[/\beyJ[A-Za-z0-9_-]{5,}\.[A-Za-z0-9_-]+\.[A-Za-z0-9_-]*/g, '***'],
 	[/\b(?:sk|pk|rk)[-_][A-Za-z0-9_-]{16,}/g, '***'],
 	[/\bgh[pousr]_[A-Za-z0-9]{20,}/g, '***'],

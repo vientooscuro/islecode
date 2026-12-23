@@ -4,6 +4,20 @@ const assert = require('node:assert/strict');
 const { quick, long } = require('../../agent-workspace/test/quick');
 const { maskText } = require('../lib/mask');
 
+test('a header in escaped JSON and a scheme without its header are masked', () => {
+	for (const text of [
+		String.raw`{\"authorization\":[\"Basic 0123456789abcdefghij\"]}`,
+		'got Basic 0123456789abcdefghij==',
+		'authorization=(Digest 0123456789abcdefghij)',
+	]) {
+		const masked = maskText(text);
+		assert.ok(!masked.includes('0123456789abcdefghij') && masked.includes('***'), masked);
+	}
+	for (const text of ['Basic information', 'Token validation', 'the Digest algorithm is fixed']) {
+		assert.equal(maskText(text), text);
+	}
+});
+
 test('an authorization header goes in any case and with any scheme, prose about one stays', () => {
 	for (const text of [
 		'authorization: bearer abcdefgh1234',
@@ -22,4 +36,4 @@ test('an authorization header goes in any case and with any scheme, prose about 
 	}
 });
 
-test('a hostile header is masked in linear time', () => quick(['authorization: ', 'authorization: bearer ', 'bearer ', 'authorization"'].map(part => long(part)), maskText));
+test('a hostile header is masked in linear time', () => quick(['authorization: ', 'authorization: bearer ', 'bearer ', 'authorization\\', 'Basic ', 'Basic a', 'authorization"'].map(part => long(part)), maskText));
