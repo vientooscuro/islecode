@@ -1088,7 +1088,7 @@ impl Workbench {
             }
             let offset = text.char_indices().nth(start.column).map_or(text.len(), |(offset, _)| offset);
             let token = editor.document().tokens.token_type_at(&editor.document().lines, anchor.line, offset);
-            let prose = highlights.is_cyrillic_prose(*start);
+            let prose = highlights.is_prose(*start);
             if token == textmate::StandardTokenType::String && (prose || highlights.is_cyrillic_lookalike(*start)) || token == textmate::StandardTokenType::Comment && prose {
                 continue;
             }
