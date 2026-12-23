@@ -112,6 +112,7 @@ pub(super) fn keybindings() -> Vec<Keybinding> {
         ("delete", DELETE, "commitTreeFocus"),
         ("f7", NEXT_CHANGE, "commitFocus && (config.rscode.keymap != 'idea' || debugState != 'stopped')"),
         ("shift-f7", PREVIOUS_CHANGE, "commitFocus"),
+        ("secondary-w", CLOSE, "commitWindowFocus"),
         ("escape", CLOSE, "commitWindowFocus && !commitDiffFocus && !inQuickInput"),
     ];
     commands

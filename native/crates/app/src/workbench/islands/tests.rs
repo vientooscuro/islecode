@@ -12,7 +12,7 @@ use super::super::output_view::OUTPUT_VIEW_ID;
 use super::super::part_grid::TOGGLE_FULL_WIDTH_PANEL;
 use super::super::part_grid::tests::{Stores, open, stores};
 use super::super::themes::HostColorScheme;
-use super::{PANEL_STRIPE, STATUS_BAR_HEIGHT, StripeState, TITLE_BAR_HEIGHT, branch_name, editor_entry_rank, project_color, project_initials};
+use super::{PANEL_STRIPE, PRISM_WAVE, STATUS_BAR_HEIGHT, StripeState, TITLE_BAR_HEIGHT, branch_name, editor_entry_rank, project_color, project_initials};
 use crate::commands::Outcome;
 use crate::host_sync::HostSync;
 use crate::languages::Languages;
@@ -526,7 +526,7 @@ fn previewing_islecode_glass_lights_the_edges_without_moving_the_controls(cx: &m
             assert_eq!(workbench.theme.settings_id, id);
             let border = workbench.island_card_border("sideBar.background");
             assert_eq!(border.a, 1.);
-            let glass = matches!(id, "IsleCode Glass" | "IsleCode Glass Light");
+            let glass = matches!(id, "IsleCode Glass" | "IsleCode Glass Light" | "IsleCode Prism");
             assert_eq!(border != workbench.color("sideBar.background"), glass, "{id}");
             if glass {
                 assert_eq!(workbench.theme.kind.is_light(), id == "IsleCode Glass Light");
@@ -547,28 +547,100 @@ fn previewing_islecode_glass_lights_the_edges_without_moving_the_controls(cx: &m
     };
     let original = preview("Islands Dark", cx);
     assert_eq!(preview("IsleCode Glass", cx), original);
-    run(&workbench, "workbench.action.selectTheme", cx);
-    workbench.read_with(cx, |workbench, _| {
-        let input = workbench.quick_inputs.current().unwrap();
-        let defaults = input.order.iter()
-            .map(|row| &input.rows[*row])
-            .filter(|row| row.separator.is_some())
-            .map(|row| (row.item.label.as_str(), row.item.description.as_deref()))
-            .collect::<Vec<_>>();
-        assert_eq!(defaults, [("IsleCode Glass Light", Some("Default Light")), ("IsleCode Glass", Some("Default Dark"))]);
-    });
-    cx.simulate_input("IsleCode Glass Light");
-    cx.executor().advance_clock(std::time::Duration::from_millis(200));
-    cx.run_until_parked();
-    assert_eq!(layout("IsleCode Glass Light", cx), original);
-    cx.simulate_keystrokes("escape");
-    cx.run_until_parked();
-    assert_eq!(layout("IsleCode Glass", cx), original);
+    for id in ["IsleCode Glass Light", "IsleCode Prism"] {
+        run(&workbench, "workbench.action.selectTheme", cx);
+        workbench.read_with(cx, |workbench, _| {
+            let input = workbench.quick_inputs.current().unwrap();
+            let defaults = input.order.iter()
+                .map(|row| &input.rows[*row])
+                .filter(|row| row.separator.is_some())
+                .map(|row| (row.item.label.as_str(), row.item.description.as_deref()))
+                .collect::<Vec<_>>();
+            assert_eq!(defaults, [("IsleCode Glass Light", Some("Default Light")), ("IsleCode Glass", Some("Default Dark"))]);
+        });
+        cx.simulate_input(id);
+        cx.executor().advance_clock(std::time::Duration::from_millis(200));
+        cx.run_until_parked();
+        assert_eq!(layout(id, cx), original);
+        cx.simulate_keystrokes("escape");
+        cx.run_until_parked();
+        assert_eq!(layout("IsleCode Glass", cx), original);
+    }
+    assert_eq!(shown(cx, "prism-glint"), None);
+    assert_eq!(shown(cx, "prism-wave"), None);
     set(&workbench, "workbench.reduceTransparency", json!("on"), cx);
     assert_eq!(shown(cx, "islands-backdrop"), None);
     assert_eq!(preview("IsleCode Glass Light", cx), original);
     assert_eq!(shown(cx, "islands-backdrop"), None);
+    assert_eq!(preview("IsleCode Prism", cx), original);
+    assert_eq!(shown(cx, "islands-backdrop"), None);
+    assert_eq!(shown(cx, "prism-glint"), None);
+    assert_eq!(shown(cx, "prism-wave"), None);
     assert_eq!(preview("Islands Dark", cx), original);
+}
+
+#[gpui::test]
+fn prism_reflects_once_in_the_title_bar_without_redrawing_the_editor(cx: &mut TestAppContext) {
+    use super::super::part_view::CachedPart;
+
+    let folder = Folder::new("prism");
+    let (workbench, cx) = window(&folder, "islands", cx);
+    let islands = exthost::scan::scan_extension(std::path::Path::new(concat!(env!("CARGO_MANIFEST_DIR"), "/../../../port/extensions/islands")), true).unwrap();
+    workbench.update(cx, |workbench, _| {
+        workbench.host_colors = HostColorScheme::default();
+        workbench.color_themes = crate::theme::color_themes(&[islands]).unwrap();
+    });
+    set(&workbench, "workbench.reduceMotion", json!("off"), cx);
+    set(&workbench, "workbench.colorTheme", json!("IsleCode Prism"), cx);
+    let glass = workbench.read_with(cx, |workbench, _| {
+        assert_eq!(workbench.theme.settings_id, "IsleCode Prism");
+        let background = workbench.color("editor.background");
+        for key in ["editor.foreground", "editorLineNumber.foreground", "editorInlayHint.foreground", "focusBorder"] {
+            assert!(crate::theme::contrast_ratio(workbench.color(key), background) >= 4.5, "{key}");
+        }
+        workbench.frosted_glass_enabled()
+    });
+    if !glass {
+        assert_eq!(shown(cx, "prism-glint"), None, "the system can disable transparency");
+        return;
+    }
+    let wave = shown(cx, "prism-wave").unwrap();
+    let backdrop = shown(cx, "islands-backdrop").unwrap();
+    assert!((wave.center().x - backdrop.center().x).abs() <= px(1.));
+    assert!(wave.bottom() <= px(TITLE_BAR_HEIGHT + ISLANDS_TOP_GAP));
+    let image = cx.update(|window, cx| PRISM_WAVE.clone().get_render_image(window, cx)).expect("the wave decoded");
+    let row_bytes = usize::from(image.size(0).width) * 4;
+    let pixels = image.as_bytes(0).unwrap();
+    assert!(pixels.chunks_exact(4).any(|pixel| pixel[3] > 0), "the wave is visible");
+    assert!(pixels.chunks_exact(row_bytes).all(|row| row[3] == 0 && row[row_bytes - 1] == 0), "both ends fade into the title bar");
+    let renders = |part, cx: &mut VisualTestContext| workbench.read_with(cx, |workbench, cx| workbench.part_view_entity(part).unwrap().read(cx).renders);
+    let frame = |ms, cx: &mut VisualTestContext| {
+        cx.executor().advance_clock(std::time::Duration::from_millis(ms));
+        // Settle timers separately from the frame callback that advances the reflection.
+        cx.run_until_parked();
+        let editor = renders(CachedPart::Grid(Part::Editor), cx);
+        cx.update(|window, cx| window.simulate_next_frame(cx));
+        cx.run_until_parked();
+        assert_eq!(renders(CachedPart::Grid(Part::Editor), cx), editor, "the title bar's frame after {ms} ms");
+        shown(cx, "prism-glint").unwrap().left()
+    };
+    let start = shown(cx, "prism-glint").unwrap().left();
+    let middle = frame(200, cx);
+    let end = frame(400, cx);
+    if !cx.update(|_, cx| cx.reduce_motion()) {
+        assert!(start < middle && middle < end);
+    }
+    let title = renders(CachedPart::TitleBar, cx);
+    assert_eq!(frame(50, cx), end);
+    assert_eq!(renders(CachedPart::TitleBar, cx), title, "no frames after the reflection settles");
+    set(&workbench, "workbench.colorTheme", json!("IsleCode Glass"), cx);
+    set(&workbench, "workbench.reduceMotion", json!("on"), cx);
+    set(&workbench, "workbench.colorTheme", json!("IsleCode Prism"), cx);
+    assert_eq!(shown(cx, "prism-wave"), Some(wave));
+    assert_eq!(shown(cx, "prism-glint").unwrap().left(), end, "reduced motion starts on the final frame");
+    let title = renders(CachedPart::TitleBar, cx);
+    assert_eq!(frame(100, cx), end);
+    assert_eq!(renders(CachedPart::TitleBar, cx), title);
 }
 
 /// Every design draws in light and high contrast themes.
