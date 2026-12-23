@@ -438,6 +438,8 @@ test('SQLite explains a query without running it, with the indexes of its tables
 		{ name: 'customers', rows: 2, indexes: ['by_name (name, note) unique'] },
 		{ name: 'orders', rows: 2, indexes: ['by_customer (customer_id)'] },
 	]);
+	const named = await agent({ type: 'explain', source, text: "select id from customers where name = 'Alice' and note = 'alice@example.com'" });
+	assert.match(named.plan, /by_name \(name=\? AND note=\?\)$/, 'the values are not in the plan');
 	// An endless query has a plan at once.
 	assert.ok((await agent({ type: 'explain', source, text: endless })).plan);
 
@@ -480,7 +482,7 @@ test('PostgreSQL plans the query in a read-only transaction and reads the sizes 
 	const load = id => id === 'pg' ? { Client } : class {};
 	const explain = request => ask({ engine: 'postgres' }, load, { type: 'explain', ...request });
 	const reply = await explain({ text: 'select * from open_orders', tables: [{ schema: 'public', name: 'open_orders' }] });
-	assert.deepEqual(reply.plan, [{ Plan: { 'Node Type': 'Hash Join', Plans: plan[0].Plan.Plans } }]);
+	assert.deepEqual(reply.plan, [{ Plan: { 'Node Type': 'Hash Join', Plans: [{ 'Relation Name': 'orders', Filter: '(status = ?)' }, { 'Relation Name': 'people' }] } }]);
 	assert.deepEqual(reply.tables, [
 		{ schema: 'public', name: 'orders', rows: 1200, bytes: 81920, indexes: ['CREATE INDEX a ON orders (b)'] },
 		{ schema: 'public', name: 'people', rows: undefined, bytes: 0, indexes: [] },
@@ -505,7 +507,7 @@ test('MySQL plans the query without the limit of the last one and names no histo
 	const log = [];
 	const createConnection = () => ({ on() {}, destroy() {}, promise: () => ({ async query(sql, values) {
 		log.push(sql);
-		if (sql.startsWith('EXPLAIN')) return [[{ EXPLAIN: '{"query_block":{"select_id":1}}' }]];
+		if (sql.startsWith('EXPLAIN')) return [[{ EXPLAIN: JSON.stringify({ query_block: { select_id: 1, table: { table_name: 'orders', attached_condition: "(`shop`.`orders`.`mail` = 'O'Brien ann@example.com')" } } }) }]];
 		if (sql.includes('information_schema.tables')) {
 			assert.deepEqual(values, [[['shop', 'orders']]]);
 			return [[{ db: 'shop', name: 'orders', total: '1200', bytes: '16384' }]];
@@ -514,7 +516,7 @@ test('MySQL plans the query without the limit of the last one and names no histo
 		return [[{ mode: '' }]];
 	} }) });
 	const reply = await ask({ engine: 'mysql' }, () => ({ createConnection }), { type: 'explain', text: 'select * from orders', tables: [{ schema: 'shop', name: 'orders' }] });
-	assert.deepEqual(reply.plan, { query_block: { select_id: 1 } });
+	assert.deepEqual(reply.plan, { query_block: { select_id: 1, table: { table_name: 'orders', attached_condition: '(?.`orders`.? = ?' } } });
 	assert.deepEqual(reply.tables, [{ schema: 'shop', name: 'orders', rows: 1200, bytes: 16384, indexes: ['PRIMARY (id) unique', 'by_day (day, id)'] }]);
 	assert.deepEqual(log.slice(3, 6), ['SET SESSION sql_select_limit = DEFAULT', 'START TRANSACTION READ ONLY', 'EXPLAIN FORMAT=JSON select * from orders']);
 	assert.equal(log.at(-1), 'ROLLBACK');

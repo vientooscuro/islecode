@@ -299,11 +299,16 @@ function unexplainable(text, engine) {
 	if (!queries.has(firstWord(text, engine))) return 'Give the query alone, without EXPLAIN.';
 }
 
+// The words and quoted names of a query in lower case, without its string literals.
+function namesIn(text, engine) {
+	let tokens = [];
+	try { tokens = tokenize(text, engine).filter(({ type }) => type !== 'punct'); } catch {}
+	return new Set(tokens.flatMap(({ value }) => value === undefined ? [] : [value]));
+}
+
 // The listed objects whose names stand in a query. A column of the same name adds one too many, which does no harm.
 function namedIn(text, engine, items) {
-	let tokens;
-	try { tokens = tokenize(text, engine); } catch { return []; }
-	const names = new Set(tokens.map(({ value }) => value));
+	const names = namesIn(text, engine);
 	return items.filter(({ name }) => names.has(name.toLowerCase()));
 }
 
@@ -327,4 +332,4 @@ function statementAt(text, offset, engine) {
 	return text;
 }
 
-module.exports = { checkStatement, checkFilter, refusal, measures, unexplainable, namedIn, firstWord, statementAt };
+module.exports = { checkStatement, checkFilter, refusal, measures, unexplainable, namesIn, namedIn, firstWord, statementAt };

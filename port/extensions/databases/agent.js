@@ -7,6 +7,7 @@
 const { execFile } = require('node:child_process');
 const { Worker } = require('node:worker_threads');
 const { checkStatement, checkFilter, unexplainable } = require('./readonly');
+const { redacted, redactedStep, redactedIndex } = require('./plan');
 const { pgTypes, mysqlType, mongoType, scrub, own, verify, hintOf, dialectOf } = require('./shared');
 
 const timeout = 30000;
@@ -44,10 +45,6 @@ async function moneyReader(client) {
 }
 
 const named = (name, type) => type ? { name, type } : { name };
-
-// PostgreSQL says of each step what it does not do, which is most of a plan's text.
-const lean = value => Array.isArray(value) ? value.map(lean) : !value || typeof value !== 'object' ? value
-	: Object.fromEntries(Object.entries(value).filter(([, child]) => child !== false).map(([key, child]) => [key, lean(child)]));
 
 // The tables a PostgreSQL plan reads, those behind a view included.
 function relations(plan, found = new Set()) {
@@ -144,7 +141,7 @@ async function postgres(options, load) {
 					from pg_class c join pg_namespace n on n.oid = c.relnamespace
 					where c.relkind in ('r', 'p', 'm') and c.relname = any($1) and n.nspname not in ('pg_catalog', 'information_schema', 'pg_toast')
 					order by 1, 2 limit 40`, [names]);
-				return { plan, tables: rows.map(({ schema, name, rows, bytes, indexes }) => ({ schema, name, rows: number(rows), bytes: number(bytes), indexes })) };
+				return { plan, tables: rows.map(({ schema, name, rows, bytes, indexes }) => ({ schema, name, rows: number(rows), bytes: number(bytes), indexes: indexes.map(redactedIndex) })) };
 			} catch (error) {
 				throw failure = error;
 			} finally {
@@ -396,7 +393,7 @@ function sqliteReader(db) {
 			const plan = steps.map(({ id, parent, detail }) => {
 				const depth = depths.has(parent) ? depths.get(parent) + 1 : 0;
 				depths.set(id, depth);
-				return '  '.repeat(depth) + detail;
+				return '  '.repeat(depth) + redactedStep(detail);
 			}).join('\n');
 			// Only ANALYZE makes sqlite_stat1, with counts alone. sqlite_stat4 has values of rows, so it stays unread.
 			const analyzed = tables && all("select 1 from sqlite_master where name = 'sqlite_stat1'").length > 0;
@@ -548,7 +545,7 @@ function create({ profile, password, ozmaPath, display, load = require }) {
 			const refused = !(profile.engine === 'ozma' && item) && unexplainable(text, dialectOf(profile.engine));
 			if (refused) throw own(refused);
 			const { plan, tables: sizes } = await (await connection()).explain({ text, item, tables });
-			return { plan: ['postgres', 'ozma'].includes(profile.engine) ? lean(plan) : plan, tables: sizes };
+			return { plan: ['postgres', 'ozma', 'mysql', 'mariadb'].includes(profile.engine) ? redacted(plan, profile.engine, text ?? '') : plan, tables: sizes };
 		}
 		if (['find', 'code', 'review'].includes(type)) {
 			if (profile.engine !== 'ozma') throw own('Only OzmaDB has code to read.');
