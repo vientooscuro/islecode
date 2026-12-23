@@ -37,6 +37,7 @@ mod debug_commands;
 pub(crate) mod agent_activity;
 pub(crate) mod agent_chat;
 pub(crate) mod agent_checkpoints;
+mod agent_edit;
 mod agent_runtime;
 mod agent_review;
 mod agent_tree;
@@ -574,6 +575,7 @@ pub struct Workbench {
     inline_completions: inline_completions::InlineCompletions,
     language_detection: language_detection::LanguageDetection,
     rename: rename::Rename,
+    agent_edits: agent_edit::AgentEdits,
     links: links::Links,
     semantic_tokens: semantic_tokens::SemanticTokens,
     rainbow: rainbow::Rainbow,
@@ -846,6 +848,7 @@ impl Render for Workbench {
         self.follow_standalone_color_picker_focus(window, cx);
         self.follow_hover_accessible_view(window, cx);
         self.follow_rename_editor_state(window, cx);
+        self.follow_agent_edit(window, cx);
         self.folding_model_changed(cx);
         self.sticky_outline_frame(cx);
         self.accessibility_frame(cx);
@@ -1093,6 +1096,7 @@ impl Workbench {
             inline_completions: Default::default(),
             language_detection: Default::default(),
             rename: rename::Rename::new(cx),
+            agent_edits: agent_edit::AgentEdits::new(cx),
             links: links::Links::default(),
             semantic_tokens: Default::default(),
             rainbow: Default::default(),
@@ -1336,6 +1340,7 @@ impl Workbench {
         #[cfg(target_os = "macos")]
         workbench.register_proofread();
         workbench.register_rename();
+        workbench.register_agent_edit();
         workbench.register_links();
         workbench.register_linked_editing();
         workbench.register_language_status();

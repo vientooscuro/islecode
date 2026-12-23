@@ -16,6 +16,7 @@ use gpui::{
     PathBuilder, Rgba, ScrollDelta, ScrollEvent, Stateful, StyledText, Task, Window, canvas, div, fill, font, point, prelude::*, px, rgb, size,
 };
 
+mod agent_edit_view;
 pub(super) mod diff_editor_view;
 pub(super) mod diff_gutter;
 pub(super) mod diff_sash;
@@ -1783,6 +1784,7 @@ impl Workbench {
                     .child(div().absolute().left_0().right(px(minimap_width - margin_shift)).top_0().bottom_0().overflow_hidden().child(div().absolute().left_0().right_0().top(px(lines_top)).font_weight(metrics.font_weight).children(rows)).children(self.cursor_glide_overlay(editor)))
                     .children(self.marker_navigation_widget(editor, metrics.content_left(), metrics.char_width, cx))
                     .children(self.quick_diff_widget(editor, metrics, window, cx))
+                    .children(self.agent_edit_widgets(editor, metrics, window, cx))
                     .children(self.references_peek_widget(editor, metrics.content_left(), metrics.char_width, window, cx))
                     .children(self.hierarchy_peek_widget(editor, metrics.content_left(), metrics.char_width, window, cx))
                     .children(self.testing_peek_widget(editor, metrics.content_left(), metrics.char_width, cx))

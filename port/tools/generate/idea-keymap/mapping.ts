@@ -26,6 +26,9 @@ export const extraBindings: { command: string; mac?: string; win?: string; linux
 	// An Xcode project builds through its extension, which has no tasks.
 	{ command: 'rscode.xcode.build', mac: 'ctrl+b', when: `rscode.xcode.active && ${CTRL_LETTER}` },
 	{ command: 'islecode.toolWindow.agents', mac: 'cmd+8', win: 'alt+8', linux: 'alt+8' },
+	// port/extensions/agent-workspace has these keys for both keymaps. Here they win over Implement Methods and Split Line.
+	{ command: 'islecode.agents.edit', win: 'ctrl+i', linux: 'ctrl+i', when: 'editorTextFocus && !editorReadonly && editorHasSelection' },
+	{ command: 'islecode.agents.edit.accept', mac: 'cmd+enter', win: 'ctrl+enter', linux: 'ctrl+enter', when: 'agentEditReady && (editorTextFocus || agentEditFocus)' },
 ];
 
 /** The keys an action has here instead of IDEA's. Cmd+Shift+K is Clean Build Folder (workbench/clean_build.rs), as in Xcode. */

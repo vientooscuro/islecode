@@ -9,6 +9,30 @@
 		"vscode": "^1.151.0"
 	},
 	"contributes": {
+		"keybindings": [
+			{
+				"command": "islecode.agents.edit",
+				"key": "ctrl+i",
+				"mac": "cmd+i",
+				"when": "editorTextFocus && editorHasSelection && !editorReadonly"
+			},
+			{
+				"command": "islecode.agents.edit.accept",
+				"key": "ctrl+enter",
+				"mac": "cmd+enter",
+				"when": "agentEditReady && (editorTextFocus || agentEditFocus)"
+			},
+			{
+				"command": "islecode.agents.edit.reject",
+				"key": "escape",
+				"when": "agentEditVisible && agentEditFocus"
+			},
+			{
+				"command": "islecode.agents.edit.reject",
+				"key": "escape",
+				"when": "agentEditVisible && editorTextFocus && !suggestWidgetVisible && !parameterHintsVisible && !inlineSuggestionVisible && !inSnippetMode && !findWidgetVisible && !markersNavigationVisible && !dirtyDiffVisible && !codeActionMenuVisible && !editorHasMultipleSelections"
+			}
+		],
 		"viewsContainers": {
 			"activitybar": [
 				{
