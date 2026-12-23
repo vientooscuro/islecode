@@ -18,8 +18,8 @@ pub(in crate::workbench::agent_chat) struct Rounds {
     autonomous: bool,
     /// One review ended without a verdict.
     unclear: bool,
-    /// The user agreed that rows of a database can be in what the reviewer gets.
-    data: bool,
+    /// The databases whose rows the user agreed to share with the reviewer.
+    agreed: Option<Vec<Database>>,
 }
 
 #[derive(Debug, PartialEq, Eq)]
@@ -50,8 +50,16 @@ impl Session {
 }
 
 impl Rounds {
-    /// What follows the turn that just ended.
+    /// What follows the turn that just ended, as far as the user agreed to it.
     fn step(&mut self, session: &Session) -> Step {
+        let step = self.next(session);
+        match session.databases_beyond(self.agreed.as_deref()).filter(|_| !matches!(step, Step::End(_))) {
+            Some(others) => Step::End(format!("{NAME} ended: this chat can hold rows from {} now, which you did not agree to share. Start it again to do so.", database_names(&others))),
+            None => step,
+        }
+    }
+
+    fn next(&mut self, session: &Session) -> Step {
         let Some(turn) = session.turns.last() else { return Step::End(format!("{NAME} ended.")) };
         let id = turn.trail.id;
         if !turn.complete {
@@ -72,9 +80,6 @@ impl Rounds {
         }
         if turn.about.is_some() && !session.fix_changed(turn) {
             return Step::End(format!("{NAME} ended: the last fix changed nothing. Read what {own} says to the review."));
-        }
-        if !self.data && session.databases().is_some() {
-            return Step::End(format!("{NAME} ended: the answer can hold rows of a database now. Use Review With... to share it."));
         }
         self.reviews += 1;
         Step::Review(id)
@@ -101,7 +106,7 @@ impl Workbench {
             return self.set_agent_notice(&key, reason.into(), cx);
         }
         self.pick_agent_reviewer("Who Reviews".into(), None, window, cx, move |wb, reviewer, _, window, cx| {
-            let rows = LIMITS.map(|limit| row(format!("Up to {limit} Rounds"), &format!("At most {} requests", most_requests(limit, drafted)), "sync", limit)).into();
+            let rows = Vec::from(LIMITS.map(|limit| row(format!("Up to {limit} Rounds"), &format!("At most {} requests", most_requests(limit, drafted)), "sync", limit)));
             wb.agent_choice(NAME.into(), rows, window, cx, move |wb, limit, window, cx| wb.confirm_agent_rounds(reviewer, limit, window, cx));
         });
     }
@@ -138,7 +143,7 @@ impl Workbench {
         } else {
             &["Start", "Cancel"]
         };
-        let rounds = Rounds { id: next_permission(), reviewer, limit, reviews: 0, autonomous: false, unclear: false, data: names.is_some() };
+        let rounds = Rounds { id: next_permission(), reviewer, limit, reviews: 0, autonomous: false, unclear: false, agreed: names };
         self.agent_question_box(&format!("Start Up to {limit} Rounds of Review?"), &detail, choices, window, cx, move |wb, button, window, cx| {
             if button == 0 {
                 return wb.start_agent_rounds(rounds, draft, answer, cx);
@@ -158,7 +163,7 @@ impl Workbench {
         let session = self.agent_chat.active();
         let key = session.key.clone();
         let present = (!session.input.value.trim().is_empty()).then(|| session.question());
-        if present != draft || session.last_answer() != answer {
+        if present != draft || session.last_answer() != answer || session.databases_beyond(rounds.agreed.as_deref()).is_some() {
             return self.set_agent_notice(&key, "The draft or the chat changed. Start the rounds again.".into(), cx);
         }
         match (draft, answer) {

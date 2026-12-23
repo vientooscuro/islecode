@@ -1,4 +1,5 @@
-use super::super::tests::{answer, asked, chat, choose, dialog, done, last, notice, press, rows, says};
+use super::super::tests::{answer, asked, chat, choose, dialog, done, last, notice, press, rows, says, source};
+use crate::workbench::agent_runtime::Source;
 use super::*;
 use crate::workbench::islands::tests::{Folder, click, run, shown};
 use gpui::{Entity, TestAppContext, VisualTestContext};
@@ -167,12 +168,81 @@ fn the_rounds_stay_with_their_chat_and_with_what_was_agreed(cx: &mut TestAppCont
         assert!(wb.agent_chat.active().turns.is_empty());
         assert_eq!(wb.agent_chat.find(&key).unwrap().turns.len(), 3, "it goes on out of sight");
     });
-    // Rows that came since were not a part of what the user agreed to.
-    wb.update(cx, |wb, _| wb.agent_chat.find_mut(&key).unwrap().sources = vec![super::super::tests::source("Shop")]);
+}
+
+#[gpui::test]
+fn the_consent_holds_for_the_databases_it_named(cx: &mut TestAppContext) {
+    let folder = Folder::new("agent-rounds-consent");
+    let (wb, cx) = chat(&folder, Provider::Codex, Vec::new(), cx);
+    // Another database of the same name is another one.
+    let twin = Source { id: "another".into(), ..source("Shop") };
+    for (agreed, later) in [(None, source("Shop")), (Some(source("Shop")), twin)] {
+        wb.update(cx, |wb, _| {
+            let session = wb.agent_chat.active_mut();
+            (session.turns, session.held) = (vec![done("Write it", "First version", None)], Vec::new());
+            session.sources = agreed.clone().into_iter().collect();
+        });
+        start(&wb, 5, cx);
+        assert_eq!(dialog(&wb, cx).unwrap().contains("rows and names from Shop"), agreed.is_some());
+        press(&wb, 0, cx);
+        answer(&wb, says(CHANGES), Ok(()), cx);
+        assert_eq!(works(&wb, cx), WRITES);
+        // Past every check of the panel, as a slip elsewhere would.
+        wb.update(cx, |wb, _| wb.agent_chat.active_mut().sources = vec![later]);
+        let count = asked(&wb, cx);
+        answer(&wb, says("Second version"), Ok(()), cx);
+        assert!(asked(&wb, cx) == count && !runs(&wb, cx));
+        assert!(notice(&wb, cx).contains("rows from Shop now, which you did not agree to share"), "{}", notice(&wb, cx));
+    }
+    // What the user did agree to goes on.
+    wb.update(cx, |wb, _| {
+        let session = wb.agent_chat.active_mut();
+        (session.turns, session.held, session.sources) = (vec![done("Write it", "First version", None)], Vec::new(), vec![source("Shop")]);
+    });
+    start(&wb, 2, cx);
+    press(&wb, 0, cx);
+    answer(&wb, says(CHANGES), Ok(()), cx);
     answer(&wb, says("Second version"), Ok(()), cx);
-    wb.read_with(cx, |wb, _| {
-        let session = wb.agent_chat.find(&key).unwrap();
-        assert!(session.turns.len() == 3 && session.rounds.is_none() && session.notice.as_deref().unwrap().contains("rows of a database"));
+    assert_eq!(works(&wb, cx), REVIEWS);
+    answer(&wb, says(APPROVED), Ok(()), cx);
+    assert!(notice(&wb, cx).contains("approved"));
+}
+
+#[gpui::test]
+fn sources_stay_as_they_are_while_rounds_run_or_the_chat_loads(cx: &mut TestAppContext) {
+    let folder = Folder::new("agent-rounds-sources");
+    let (wb, cx) = chat(&folder, Provider::Codex, vec![done("Write it", "First version", None)], cx);
+    wb.update(cx, |wb, _| wb.agent_chat.active_mut().sources = vec![source("Shop")]);
+    start(&wb, 2, cx);
+    press(&wb, 0, cx);
+    let refused = |reason: &str, wb: &mut Workbench| {
+        let twin = Source { id: "another".into(), ..source("Shop") };
+        let changes: [&dyn Fn(&mut Workbench); 3] = [&|wb| wb.attach_agent_source(source("Stock")), &|wb| wb.attach_agent_source(twin.clone()), &|wb| wb.remove_agent_source("id-Shop")];
+        for change in changes {
+            wb.agent_chat.active_mut().notice = None;
+            change(wb);
+            let session = wb.agent_chat.active();
+            assert!(session.notice.as_deref().is_some_and(|notice| notice.starts_with(reason)), "{:?}", session.notice);
+            assert_eq!(session.sources.iter().map(|source| source.id.as_str()).collect::<Vec<_>>(), ["id-Shop"]);
+        }
+    };
+    wb.update(cx, |wb, _| refused("Stop Review Until Approved", wb));
+    // Between two requests no job runs, and the next message is being made.
+    wb.update(cx, |wb, cx| {
+        let session = wb.agent_chat.active();
+        let (key, worker) = (session.key.clone(), session.job.as_ref().unwrap().cancel.clone());
+        wb.agent_message(&key, &worker, Message::Event(Event::Text(CHANGES.into())), cx);
+        wb.agent_message(&key, &worker, Message::Done(Ok(None)), cx);
+        assert!(wb.agent_chat.active().job.is_none() && wb.agent_chat.active().loading);
+        refused("Stop Review Until Approved", wb);
+        wb.stop_agent_rounds(cx);
+        assert!(wb.agent_chat.active().loading, "the message is still on its way");
+        refused("Wait until this chat is ready", wb);
+    });
+    cx.run_until_parked();
+    wb.update(cx, |wb, _| {
+        wb.attach_agent_source(source("Stock"));
+        assert_eq!(wb.agent_chat.active().sources.len(), 2, "free again");
     });
 }
 
