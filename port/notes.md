@@ -2193,7 +2193,7 @@ Cursor and the user's own servers are two more providers of the same chat (`app/
 - A server speaks the chat completions API (`app/src/workbench/agent_runtime/local.rs`), which Ollama, LM Studio, llama.cpp and vLLM share, so one client is enough. curl carries the request as in `apple_id/src/curl.rs::CurlTransport`, and a stop ends it as it ends a CLI. The request, with its key, goes through curl's stdin. The key is read from an environment variable, because settings can be synced and shared. Tested against a server inside the tests, not against a real model.
 - The structured loop needs a reply in one JSON form. Local servers get it as `response_format`, Cursor only in the prompt (`app/src/workbench/agent_runtime.rs::unaided`), and `json_reply` takes the object out of a code fence.
 - "Send to Both Agents" stays with Codex and Claude Code (`Provider::has_peer`), so a question to a local model never goes on to another provider.
-- Local chats have a separate index so older versions of IsleCode can still read and update existing chats. Older versions still drop the project index if it contains a Cursor chat.
+- Cursor and local chats have a separate index (`app/src/workbench/agent_chat/history.rs::NEWER_HISTORY`), because older versions of IsleCode drop the whole project index at a provider they do not know. They can still read and update the chats of Codex and Claude Code, and the order of all chats is kept.
 
 ### The feed of a turn
 
