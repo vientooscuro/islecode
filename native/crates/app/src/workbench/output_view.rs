@@ -10,6 +10,7 @@ use gpui::{Bounds, Context, Div, FocusHandle, MouseButton, MouseDownEvent, Pixel
 use serde_json::{Value, json};
 
 use super::Workbench;
+use super::agent_handover_sources::OUTPUT_COMMAND;
 use super::empty_state::EmptyState;
 use super::panel::PanelView;
 use super::bulk_text_edits::document_end;
@@ -341,7 +342,7 @@ impl Workbench {
     }
 
     /// The view's title actions in the panel title: the filter, the channel dropdown, Clear
-    /// Output, Toggle Auto Scrolling, the log level gear and More Actions... (output.contribution.ts `MenuId.ViewTitle` items).
+    /// Output, Toggle Auto Scrolling, the log level gear, Send to Agent and More Actions... (output.contribution.ts `MenuId.ViewTitle` items).
     pub(super) fn output_title_actions(&self, window: &Window, cx: &mut Context<Self>) -> Div {
         let channel = self.output.active_channel();
         let label = channel.map(|channel| channel.label.clone()).unwrap_or_default();
@@ -356,6 +357,7 @@ impl Workbench {
             .child(self.action_bar_item(OUTPUT_VIEW_ID, "clear", self.search_action("clear-all", "workbench.output.action.clearOutput", true, cx), cx))
             .child(self.action_bar_item(OUTPUT_VIEW_ID, "scroll", self.search_action(scroll_icon, "workbench.output.action.toggleAutoScroll", true, cx), cx))
             .when(level_settable, |actions| actions.child(self.action_bar_item(OUTPUT_VIEW_ID, "level", self.output_dropdown_action("gear", self.output_view.level_menu_bounds.clone(), Workbench::show_output_log_level_menu, cx), cx)))
+            .child(self.action_bar_item(OUTPUT_VIEW_ID, "agent", self.agent_command_button(OUTPUT_COMMAND, cx), cx))
             .child(self.action_bar_item(OUTPUT_VIEW_ID, "more", self.output_more_actions(cx), cx))
     }
 
