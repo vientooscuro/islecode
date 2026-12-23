@@ -84,7 +84,7 @@ In a trusted Islands workspace, select text in one local file and choose Git > S
 
 ### The Commit window
 
-`app/src/workbench/commit_view.rs` with the model `app/src/git_commit.rs`. `rscode.git.push` opens its Push dialog.
+`app/src/workbench/commit_view.rs` with the model `app/src/git_commit.rs`. `rscode.git.push` opens its Push dialog. Cmd+W (Ctrl+W on Windows and Linux) closes the focused Commit or Push window and preserves the draft and editor tabs. The docked Commit view leaves the editor shortcut unchanged.
 
 **Invariant:** a commit never goes through the real index. `app/src/git_commit.rs::prepare` fills a second index from HEAD and the checked files, `finish` runs `git commit` on it and then moves only the committed paths of the real index, whose lock it holds meanwhile. Use `update-index -z --stdin`, not `git add`: a pathspec also takes a folder's files.
 

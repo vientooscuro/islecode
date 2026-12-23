@@ -1302,7 +1302,7 @@ mod tests {
         let editor = group.active_mut().unwrap();
         let unicode_options = crate::editor::unicode_highlighter::UnicodeHighlighterOptions {
             non_basic_ascii: false,
-            allow_cyrillic_words: false,
+            allow_words: false,
             ambiguous_characters: true,
             invisible_characters: true,
             include_comments: false,

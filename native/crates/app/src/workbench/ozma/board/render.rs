@@ -100,6 +100,7 @@ impl Workbench {
             .min_w_0()
             .items_start()
             .overflow_x_scroll()
+            .restrict_scroll_to_axis()
             .track_scroll(&scroll.horizontal)
             .when(view.design.native(), |d| {
                 let before = scroll.horizontal.bounds().size.width;
@@ -552,7 +553,7 @@ impl Workbench {
                     .rounded(px(6.))
                     .when(overlay && floats, |el| el.group_hover("ozma-card", |el| el.bg(colors.bg)))
                     .when(overlay, |el| el.absolute().right(px(if detail { 32. } else { 4. })).top(px(tools_top)))
-                    .when(!overlay, |el| el.mx(px(8.)).pb(px(8.)).overflow_x_scroll())
+                    .when(!overlay, |el| el.mx(px(8.)).pb(px(8.)).overflow_x_scroll().restrict_scroll_to_axis())
                     .child(self.ozma_row_tools_at(scope, row, cx)),
             );
         }

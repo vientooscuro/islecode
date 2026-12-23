@@ -231,10 +231,23 @@ const TOC_DATA: &[TocNode] = &[
     TocNode { id: "security", label: || crate::nls::localize_key(Some("vs/workbench/contrib/preferences/browser/settingsLayout#security"), "Security").into_owned(), settings: &["security.*"], children: &[leaf("security/workspace", || crate::nls::localize_key(Some("vs/workbench/contrib/preferences/browser/settingsLayout#workspace"), "Workspace").into_owned(), &["security.workspace.*"])], hide: false },
 ];
 
+/// What the Islands design draws before a category's name.
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+pub enum Icon {
+    #[default]
+    None,
+    Codicon(&'static str),
+    /// The icon of a language's files.
+    Language(&'static str),
+}
+
+const EXTENSION_ICON: Icon = Icon::Codicon("extensions");
+
 /// A resolved `ITOCEntry<ISetting>`: its settings are indexes into `Model::settings`.
 #[derive(Clone, Debug, Default)]
 pub struct Group {
     pub id: String,
+    pub icon: Icon,
     pub label: String,
     pub settings: Vec<usize>,
     pub children: Vec<Group>,
@@ -381,12 +394,12 @@ fn extensions_group(groups: &[(&SettingsGroup, &Vec<usize>)], settings: &[Settin
         let mut matched: Vec<usize> = indexes.iter().copied().filter(|&index| !(exclude_advanced && has_tag(&settings[index], ADVANCED_SETTING_TAG))).collect();
         sort_settings(&mut matched, settings);
         let id = if !group.id.is_empty() && group.id != extension_id { group.id.clone() } else { group.title.clone() };
-        let child = Group { id, label: group.title.clone(), settings: matched, ..Group::default() };
+        let child = Group { id, icon: EXTENSION_ICON, label: group.title.clone(), settings: matched, ..Group::default() };
         let index = match by_extension.iter().position(|(id, ..)| *id == extension_id) {
             Some(index) => index,
             None => {
                 let label = extension_name(&extension_id);
-                by_extension.push((extension_id.clone(), Group { id: extension_id, label, ..Group::default() }, Vec::new()));
+                by_extension.push((extension_id.clone(), Group { id: extension_id, icon: EXTENSION_ICON, label, ..Group::default() }, Vec::new()));
                 by_extension.len() - 1
             }
         };
@@ -397,7 +410,7 @@ fn extensions_group(groups: &[(&SettingsGroup, &Vec<usize>)], settings: &[Settin
     for (_, mut root, orders) in by_extension {
         if root.children.len() == 1 {
             let only = root.children.remove(0);
-            extension_groups.push(Group { id: root.id, label: only.label, settings: only.settings, children: Vec::new(), ..Group::default() });
+            extension_groups.push(Group { id: root.id, icon: EXTENSION_ICON, label: only.label, settings: only.settings, children: Vec::new(), ..Group::default() });
             continue;
         }
         let mut ordered: Vec<(Option<f64>, Group)> = orders.into_iter().zip(root.children).collect();
@@ -411,7 +424,7 @@ fn extensions_group(groups: &[(&SettingsGroup, &Vec<usize>)], settings: &[Settin
         extension_groups.push(root);
     }
     extension_groups.sort_by(|a, b| locale_compare(&a.label, &b.label));
-    Group { id: "extensions".into(), label: crate::nls::localize_key(Some("vs/workbench/contrib/preferences/browser/settingsTree#extensions"), "Extensions").into_owned(), children: extension_groups, ..Group::default() }
+    Group { id: "extensions".into(), icon: EXTENSION_ICON, label: crate::nls::localize_key(Some("vs/workbench/contrib/preferences/browser/settingsTree#extensions"), "Extensions").into_owned(), children: extension_groups, ..Group::default() }
 }
 
 /// `createSettingMatchRegExp`: `*` matches anything, the rest literally, ignoring case.
@@ -1198,6 +1211,7 @@ pub enum Row {
 #[derive(Clone, Debug, PartialEq)]
 pub struct TocRow {
     pub id: String,
+    pub icon: Icon,
     pub label: String,
     pub level: usize,
     pub count: usize,
@@ -1344,7 +1358,7 @@ fn push_toc_rows(group: &Group, level: usize, search: bool, counted: &impl Fn(us
         return;
     }
     let has_children = group.categories().any(shown);
-    rows.push(TocRow { id: group.id.clone(), label: group.label.clone(), level, count, has_children });
+    rows.push(TocRow { id: group.id.clone(), icon: group.icon, label: group.label.clone(), level, count, has_children });
     if has_children && expanded.contains(&group.id) {
         for child in group.categories() {
             push_toc_rows(child, level + 1, search, counted, expanded, rows);

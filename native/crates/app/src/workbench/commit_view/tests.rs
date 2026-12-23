@@ -626,15 +626,50 @@ fn the_view_docks_and_remembers_it(cx: &mut TestAppContext) {
     assert!(stored.contains(r#""docked":false"#), "{stored}");
 }
 
-#[gpui::test]
-fn an_untrusted_workspace_runs_nothing(cx: &mut TestAppContext) {
-    let mut fixture = fixture(&[("a.txt", Some("1\n"), Some("2\n"))], cx);
+fn restrict_workspace(fixture: &mut Fixture) {
     fixture.workbench.update(fixture.cx, |workbench, cx| {
         let startup = Startup { enabled: true, workspace: None, empty_window_trusted: false, workspace_storage: &mut storage::Storage::in_memory(), user_data: Path::new("") };
         workbench.workspace_trust = WorkspaceTrust::new(Arc::new(Mutex::new(storage::Storage::in_memory())), startup);
         assert!(!workbench.workspace_trust.is_trusted());
         cx.notify();
     });
+}
+
+#[gpui::test]
+fn close_shortcut_targets_the_focused_commit_or_push_window(cx: &mut TestAppContext) {
+    let mut fixture = fixture(&[("a.txt", None, Some("a")), ("b.txt", None, Some("b"))], cx);
+    restrict_workspace(&mut fixture);
+    let root = fixture.root();
+    fixture.workbench.update_in(fixture.cx, |workbench, window, cx| {
+        for name in ["a.txt", "b.txt"] {
+            workbench.open_file(root.join(name), true, window, cx);
+        }
+    });
+    let tabs = |fixture: &Fixture| fixture.workbench.read_with(fixture.cx, |workbench, _| workbench.editors.editors.len());
+    let close = primary_keys("secondary-w");
+    fixture.cx.simulate_keystrokes(&primary_keys("secondary-k"));
+    fixture.window(false).simulate_input("draft");
+    fixture.keys(&close);
+    assert_eq!(tabs(&fixture), 2, "the background editor stays open");
+    assert!(!fixture.is_open());
+    fixture.run(OPEN);
+    assert_eq!(fixture.workbench.read_with(fixture.cx, |workbench, _| workbench.commit.message.selected_text()), "draft");
+    fixture.run(PUSH);
+    fixture.window(true).simulate_keystrokes(&close);
+    fixture.settle();
+    assert!(fixture.workbench.read_with(fixture.cx, |workbench, _| workbench.commit.push_window.is_none()));
+    assert!(fixture.is_open());
+    assert_eq!(tabs(&fixture), 2);
+    fixture.cx.simulate_keystrokes(&close);
+    fixture.settle();
+    assert_eq!(tabs(&fixture), 1, "the main window keeps its own shortcut");
+    assert!(fixture.is_open());
+}
+
+#[gpui::test]
+fn an_untrusted_workspace_runs_nothing(cx: &mut TestAppContext) {
+    let mut fixture = fixture(&[("a.txt", Some("1\n"), Some("2\n"))], cx);
+    restrict_workspace(&mut fixture);
     fixture.run(OPEN);
     for command in [REFRESH, COMMIT, STASH, PUSH] {
         fixture.run(command);

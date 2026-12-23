@@ -58,7 +58,7 @@ impl Workbench {
         let non_basic_ascii = value("nonBasicASCII");
         let allowed_locales = true_keys("allowedLocales", &["_os", "_vscode"]);
         let options = UnicodeHighlighterOptions {
-            allow_cyrillic_words: !trusted && non_basic_ascii == "inUntrustedWorkspace",
+            allow_words: !trusted && non_basic_ascii == "inUntrustedWorkspace",
             non_basic_ascii: resolved(non_basic_ascii),
             ambiguous_characters: boolean("ambiguousCharacters"),
             invisible_characters: boolean("invisibleCharacters"),
@@ -129,8 +129,8 @@ impl Workbench {
         for (start, end) in highlights.ranges[first..].iter().take_while(|(start, _)| start.line == line) {
             let offset = text.char_indices().nth(start.column).map_or(text.len(), |(offset, _)| offset);
             let hidden = match document.tokens.token_type_at(&document.lines, line, offset) {
-                StandardTokenType::Comment => !options.include_comments || highlights.is_cyrillic_prose(*start),
-                StandardTokenType::String => !options.include_strings || highlights.is_cyrillic_lookalike(*start) || highlights.is_cyrillic_prose(*start),
+                StandardTokenType::Comment => !options.include_comments || highlights.is_prose(*start),
+                StandardTokenType::String => !options.include_strings || highlights.is_cyrillic_lookalike(*start) || highlights.is_prose(*start),
                 _ => false,
             };
             if hidden {

@@ -16,7 +16,8 @@ mod tests;
 #[derive(Clone, Debug, PartialEq, Default)]
 pub struct UnicodeHighlighterOptions {
     pub non_basic_ascii: bool,
-    pub allow_cyrillic_words: bool,
+    /// The untrusted default of `non_basic_ascii`: Cyrillic words and accented Latin letters read as text.
+    pub allow_words: bool,
     pub ambiguous_characters: bool,
     pub invisible_characters: bool,
     pub include_comments: bool,
@@ -40,8 +41,8 @@ pub struct UnicodeHighlights {
     pub ranges: Vec<(Position, Position)>,
     // Token types are only available when painting or hovering a tokenized line.
     cyrillic_lookalikes: Vec<(usize, usize)>,
-    /// Those of words made of look-alikes only, next to words that are plainly Cyrillic.
-    cyrillic_prose: Vec<(usize, usize)>,
+    /// Those of words made of look-alikes only, next to words that are plainly Cyrillic, and accented Latin letters.
+    prose_marks: Vec<(usize, usize)>,
     pub has_more: bool,
     pub ambiguous_character_count: usize,
     pub invisible_character_count: usize,
@@ -53,9 +54,9 @@ impl UnicodeHighlights {
         self.cyrillic_lookalikes.binary_search(&(position.line, position.column)).is_ok()
     }
 
-    /// Whether the character reads as Cyrillic text once it is in a comment or a string.
-    pub fn is_cyrillic_prose(&self, position: Position) -> bool {
-        self.cyrillic_prose.binary_search(&(position.line, position.column)).is_ok()
+    /// Whether the character reads as text once it is in a comment or a string.
+    pub fn is_prose(&self, position: Position) -> bool {
+        self.prose_marks.binary_search(&(position.line, position.column)).is_ok()
     }
 
     /// The highlights shown at model version `version` moved through the model's edits since, as unicodeHighlighter.ts
@@ -69,19 +70,19 @@ impl UnicodeHighlights {
             }
         }
         // Their columns move with the character; `binary_search` needs them in order.
-        let (mut cyrillic_lookalikes, mut cyrillic_prose) = (self.cyrillic_lookalikes.clone(), self.cyrillic_prose.clone());
+        let (mut cyrillic_lookalikes, mut prose_marks) = (self.cyrillic_lookalikes.clone(), self.prose_marks.clone());
         for (start, end, new_end) in model.edits_since(version)? {
-            for at in cyrillic_lookalikes.iter_mut().chain(&mut cyrillic_prose) {
+            for at in cyrillic_lookalikes.iter_mut().chain(&mut prose_marks) {
                 let moved = tracked(Position::new(at.0, at.1), start, end, new_end, false);
                 *at = (moved.line, moved.column);
             }
         }
         cyrillic_lookalikes.sort_unstable();
-        cyrillic_prose.sort_unstable();
+        prose_marks.sort_unstable();
         Some(UnicodeHighlights {
             ranges,
             cyrillic_lookalikes,
-            cyrillic_prose,
+            prose_marks,
             has_more: self.has_more,
             ambiguous_character_count: self.ambiguous_character_count,
             invisible_character_count: self.invisible_character_count,
@@ -172,6 +173,11 @@ fn is_allowed_invisible_character(c: char) -> bool {
 /// strings.ts `isBasicASCII` for one char.
 pub(super) fn is_basic_ascii(c: char) -> bool {
     matches!(c, '\t' | '\n' | '\r' | '\x20'..='\x7E')
+}
+
+/// A letter of Latin-1 Supplement, Latin Extended-A and -B or Latin Extended Additional.
+fn is_accented_latin(c: char) -> bool {
+    matches!(c, '\u{c0}'..='\u{24f}' | '\u{1e00}'..='\u{1eff}') && c.is_alphabetic()
 }
 
 /// `CodePointHighlighter`.
@@ -284,7 +290,7 @@ pub fn compute_unicode_highlights(lines: &[String], first_line: usize, options: 
                 continue;
             }
             let mut lookalike = false;
-            if options.allow_cyrillic_words || !options.non_basic_ascii {
+            if options.allow_words || !options.non_basic_ascii {
                 match run_at(words.get_or_insert_with(|| cyrillic_runs(&CYRILLIC_TEXT, line, &highlighter.ambiguous)), byte) {
                     Some(true) => continue,
                     Some(false) => lookalike = true,
@@ -306,11 +312,11 @@ pub fn compute_unicode_highlights(lines: &[String], first_line: usize, options: 
             }
             let prose = lookalike && run_at(wide.get_or_insert_with(|| cyrillic_runs(&CYRILLIC_PROSE, line, &highlighter.ambiguous)), byte) == Some(true);
             let line = first_line + index;
-            if lookalike && options.allow_cyrillic_words {
+            if lookalike && options.allow_words {
                 result.cyrillic_lookalikes.push((line, column));
             }
-            if prose {
-                result.cyrillic_prose.push((line, column));
+            if prose || options.allow_words && is_accented_latin(c) && !highlighter.ambiguous.contains_key(&(c as u32)) {
+                result.prose_marks.push((line, column));
             }
             result.ranges.push((Position::new(line, column), Position::new(line, column + 1)));
         }

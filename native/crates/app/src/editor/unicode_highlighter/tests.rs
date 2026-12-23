@@ -34,7 +34,7 @@ fn ambiguous_characters_depend_on_the_word_and_the_locales() {
 #[test]
 fn automatic_highlighting_skips_cyrillic_words_before_the_cap() {
     let strict = UnicodeHighlighterOptions { non_basic_ascii: true, ..options() };
-    let automatic = UnicodeHighlighterOptions { allow_cyrillic_words: true, ..strict.clone() };
+    let automatic = UnicodeHighlighterOptions { allow_words: true, ..strict.clone() };
     let lines = [format!("{}\u{200b} vаlue", "Ёж ".repeat(501))];
     let result = compute_unicode_highlights(&lines, 0, &automatic);
     assert_eq!(ranges(&result), ["[1,1504 -> 1,1505]", "[1,1507 -> 1,1508]"]);
@@ -83,7 +83,7 @@ fn matches_supplementary_ambiguous_characters_once() {
 fn marked(text: &str, options: &UnicodeHighlighterOptions) -> String {
     let lines = [text.to_owned()];
     let marks = compute_unicode_highlights(&lines, 0, options);
-    marks.ranges.iter().filter(|(start, _)| !marks.is_cyrillic_prose(*start)).map(|(start, _)| text.chars().nth(start.column).unwrap()).collect()
+    marks.ranges.iter().filter(|(start, _)| !marks.is_prose(*start)).map(|(start, _)| text.chars().nth(start.column).unwrap()).collect()
 }
 
 #[test]
@@ -108,19 +108,31 @@ fn look_alike_words_among_plainly_cyrillic_ones_are_text() {
 }
 
 #[test]
+fn accented_latin_letters_are_text_only_under_the_untrusted_default() {
+    let untrusted = UnicodeHighlighterOptions { non_basic_ascii: true, allow_words: true, ..options() };
+    assert_eq!(marked("(\"Klaksv\u{ed}k\", \"Gj\u{f3}gv\", \"\u{c5}lesund\", \"Vi\u{1ec7}t\")", &untrusted), "");
+    // The mark stays in the result: outside a comment or a string it is painted.
+    assert_eq!(compute_unicode_highlights(&["caf\u{e9}".to_owned()], 0, &untrusted).ranges.len(), 1);
+    // A look-alike, a fullwidth letter, a sign and an invisible character are no accented letters.
+    assert_eq!(marked("\"p\u{430}y \u{ff41} \u{d7} \u{200b}\"", &untrusted), "\u{430}\u{ff41}\u{d7}\u{200b}");
+    let strict = UnicodeHighlighterOptions { non_basic_ascii: true, ..options() };
+    assert_eq!(marked("\"Klaksv\u{ed}k\"", &strict), "\u{ed}", "the setting turned on by hand");
+}
+
+#[test]
 fn a_language_tag_names_its_table() {
     assert_eq!(["ru-RU", "zh-Hant-TW", "zh-CN", "pt-PT", "en"].map(table_locale), ["ru", "zh-hant", "zh-hans", "pt-BR", "en"]);
 }
 
 #[test]
-fn a_moved_mark_is_still_cyrillic_prose() {
+fn a_moved_mark_is_still_prose_marks() {
     let text = "// (Прошел), его";
     let document = crate::editor::TextDocument::untitled(std::path::Path::new("Untitled-1"), text, None, &crate::languages::Languages::new(&[]), &crate::default_settings().lock().unwrap());
     let mut group = crate::editor::EditorGroup::default();
     group.open(document, false);
     let editor = group.active_mut().unwrap();
     let found = compute_unicode_highlights(&[text.to_owned()], 0, &options());
-    let prose = |highlights: &UnicodeHighlights| highlights.ranges.iter().map(|(start, _)| (start.column, highlights.is_cyrillic_prose(*start))).collect::<Vec<_>>();
+    let prose = |highlights: &UnicodeHighlights| highlights.ranges.iter().map(|(start, _)| (start.column, highlights.is_prose(*start))).collect::<Vec<_>>();
     assert_eq!(prose(&found), [(13, true), (14, true), (15, true)]);
     let version = editor.text_model().version_id;
     editor.move_to(Position::new(0, 0), false);
