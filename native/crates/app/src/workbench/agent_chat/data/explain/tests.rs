@@ -73,8 +73,8 @@ fn a_stored_view_is_explained_by_its_name_and_a_failure_gives_only_its_hint(cx: 
 
 #[test]
 fn a_long_plan_is_cut_with_a_note() {
-    let text = plan_text(&json!({ "plan": "SCAN orders\n".repeat(5000), "tables": null }));
+    let text = plan_text(&json!({ "plan": "SCAN orders\n".repeat(5000), "tables": null })).text;
     assert!(text.ends_with("\n[truncated]") && text.len() < FEEDBACK + 20);
     assert!(text.contains("This login may not see the sizes"));
-    assert!(!plan_text(&json!({ "plan": "SCAN orders" })).contains("sizes"));
+    assert!(!plan_text(&json!({ "plan": "SCAN orders" })).text.contains("sizes"));
 }

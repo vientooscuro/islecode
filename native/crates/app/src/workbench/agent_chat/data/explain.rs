@@ -1,9 +1,9 @@
 //! The plan of a slow query. The database makes it without running the query, and it goes to the provider as rows do:
 //! after the user agreed, because it repeats the values of the query.
-use super::super::project::{Ask, Share};
+use super::super::project::{Ask, Share, Told};
 use super::*;
 
-fn plan_text(reply: &Value) -> String {
+fn plan_text(reply: &Value) -> Told {
     let mut text = String::from("An estimate of the planner. The query did not run.\n");
     match reply.get("tables") {
         Some(Value::Array(tables)) => {
@@ -25,7 +25,7 @@ fn plan_text(reply: &Value) -> String {
     }
     let plan = &reply["plan"];
     text.push_str(&plan.as_str().map_or_else(|| plan.to_string(), str::to_owned));
-    bounded(crate::secret_text::mask(&text).into_owned(), false)
+    bounded(crate::secret_text::mask(&text).into_owned(), false).into()
 }
 
 impl Workbench {
@@ -59,7 +59,7 @@ impl Workbench {
         if !text.is_empty() {
             request["text"] = text.clone().into();
         }
-        let share = Share { request: request.clone(), button: "Share Plan", format: plan_text };
+        let share = Share { request: request.clone(), button: "Share Plan", format: Box::new(plan_text) };
         if text.is_empty() {
             return self.share_agent_data(key, worker, source, ask, share, reply, cx);
         }

@@ -3,14 +3,20 @@
 use super::super::data::GONE;
 use super::*;
 use agent_runtime::Edited;
-use diff::{DiffOptions, compute_diff};
+use diff::{DiffOptions, LineRangeMapping, compute_diff};
 use gpui::{FontWeight, Role, Toggled};
+use std::ops::Range;
 
-/// The differences up to so many lines are open from the start.
-const OPEN_LINES: usize = 120;
-/// What one difference draws at most. More than this, and a line longer than that, is cut with a note.
+/// The differences up to so many lines together are open from the start.
+const OPEN_LINES: usize = 600;
+/// What the card draws of one object at most. A longer difference opens in an editor.
 const DRAWN_LINES: usize = 1000;
-const DRAWN_LINE: usize = 2000;
+const DRAWN_BYTES: usize = 64 * 1024;
+/// A longer line is shown around its changes, with this much of the rest beside them.
+const LONG_LINE: usize = 1000;
+const AROUND: usize = 120;
+/// An editor stops drawing a line that is much longer.
+const ROW: usize = 200;
 
 pub(super) struct Object {
     name: String,
@@ -19,9 +25,16 @@ pub(super) struct Object {
     /// Of the code the change was made from.
     revision: Value,
     text: String,
+    /// All that changes. It is in `ROW` pieces where the card cannot draw it.
     patch: String,
     added: usize,
     gone: usize,
+    /// The card can draw the whole difference.
+    drawn: bool,
+    /// The user had the whole difference on the screen. Only then the object can be chosen.
+    seen: bool,
+    /// The code has masked places, so what the server says of it stays here.
+    secret: bool,
     /// The login may not ask the server to check code.
     unchecked: bool,
     pub(super) chosen: bool,
@@ -32,49 +45,135 @@ fn count(objects: usize) -> String {
     if objects == 1 { "1 Object".into() } else { format!("{objects} Objects") }
 }
 
-/// The changed lines with a few around them, marked as in a patch, and how many are new and gone.
-fn patch(before: &str, after: &str) -> (String, usize, usize) {
-    let lines = |text: &str| text.split('\n').map(|line| line.trim_end_matches('\r').to_owned()).collect::<Vec<_>>();
+/// The changed parts of the lines of one change, by their bytes. All of a line where the parts are not known for sure.
+fn changed_parts(change: &LineRangeMapping, old: &[String], new: &[String]) -> [Vec<Vec<Range<usize>>>; 2] {
+    let side = |lines: &[String], first: usize, original: bool| {
+        let mut parts: Vec<Vec<Range<usize>>> = vec![Vec::new(); lines.len()];
+        for inner in change.inner_changes.iter().flatten() {
+            let range = if original { inner.original } else { inner.modified };
+            for (index, line) in lines.iter().enumerate() {
+                let number = first + index;
+                if number < range.start.line || number > range.end.line {
+                    continue;
+                }
+                // Columns count characters from 1.
+                let byte = |column: usize| line.char_indices().nth(column - 1).map_or(line.len(), |(at, _)| at);
+                let start = if number == range.start.line { byte(range.start.column) } else { 0 };
+                let end = if number == range.end.line { byte(range.end.column) } else { line.len() };
+                parts[index].push(start..end.max(start));
+            }
+        }
+        parts
+    };
+    let (removed, inserted) = (&old[change.original.start - 1..change.original.end - 1], &new[change.modified.start - 1..change.modified.end - 1]);
+    let (gone, added) = (side(removed, change.original.start, true), side(inserted, change.modified.start, false));
+    // The rest has to be the same on both sides, or something would be hidden.
+    let rest = |lines: &[String], parts: &[Vec<Range<usize>>]| {
+        let mut rest = String::new();
+        for (line, parts) in lines.iter().zip(parts) {
+            let mut at = 0;
+            for part in parts {
+                rest.push_str(line.get(at..part.start).unwrap_or("\u{0}"));
+                at = part.end;
+            }
+            rest.push_str(&line[at.min(line.len())..]);
+        }
+        rest
+    };
+    if rest(removed, &gone) == rest(inserted, &added) {
+        return [gone, added];
+    }
+    [removed, inserted].map(|lines| lines.iter().map(|line| std::iter::once(0..line.len()).collect()).collect())
+}
+
+/// A long line around `parts`, or its start. What is left out is the same before and after, and its size stands in its place.
+fn around(line: &str, parts: &[Range<usize>]) -> String {
+    let (mut text, mut at) = (String::new(), 0);
+    let cut = |text: &mut String, size: usize| {
+        if size > 0 {
+            text.push_str(&format!("⟨{size} bytes⟩"));
+        }
+    };
+    let head = 0..0;
+    for part in if parts.is_empty() { std::slice::from_ref(&head) } else { parts } {
+        let start = line.floor_char_boundary(part.start.saturating_sub(AROUND)).max(at);
+        let end = line.ceil_char_boundary((part.end + AROUND).min(line.len())).max(start);
+        cut(&mut text, start - at);
+        text.push_str(&line[start..end]);
+        at = end;
+    }
+    cut(&mut text, line.len() - at);
+    text
+}
+
+struct Patch {
+    text: String,
+    added: usize,
+    gone: usize,
+    drawn: bool,
+}
+
+/// The changed lines with a few around them, marked as in a patch. Every changed byte is in it.
+fn patch(before: &str, after: &str) -> Patch {
+    // A line end shows where the two do not end all lines in the same way.
+    let crlf = |text: &str| text.contains("\r\n") && text.matches('\n').count() == text.matches("\r\n").count();
+    let same = crlf(before) && crlf(after);
+    let lines = |text: &str| text.split('\n').map(|line| if same { line.trim_end_matches('\r').to_owned() } else { line.replace('\r', "␍") }).collect::<Vec<_>>();
     let (old, new) = (lines(before), lines(after));
     let changes = compute_diff(&old, &new, DiffOptions { max_computation_time_ms: 200, ..Default::default() }).changes;
-    if changes.is_empty() {
-        return ("Only line ends change.".into(), 0, 0);
-    }
-    fn add(text: &mut String, mark: char, lines: &[String]) {
-        for line in lines {
-            text.push(mark);
-            let shown = &line[..line.floor_char_boundary(DRAWN_LINE)];
-            text.push_str(shown);
-            if shown.len() < line.len() {
-                text.push_str(&format!(" … {} more bytes in this line", line.len() - shown.len()));
-            }
-            text.push('\n');
+    // Each with its mark. A heading has none.
+    let mut rows: Vec<(&str, String)> = Vec::new();
+    let add = |rows: &mut Vec<(&str, String)>, mark: &'static str, lines: &[String], parts: Option<&[Vec<Range<usize>>]>| {
+        for (index, line) in lines.iter().enumerate() {
+            let shown = if line.len() <= LONG_LINE { line.clone() } else { around(line, parts.map_or(&[], |parts| &parts[index])) };
+            rows.push((mark, shown));
         }
-    }
-    let (mut text, mut added, mut gone, mut at) = (String::new(), 0, 0, 0);
+    };
+    let (mut added, mut gone, mut at) = (0, 0, 0);
     for (index, change) in changes.iter().enumerate() {
         // The ranges count lines from 1.
         let (removed, inserted) = (change.original.start - 1..change.original.end - 1, change.modified.start - 1..change.modified.end - 1);
         let from = removed.start.saturating_sub(CONTEXT);
         if index == 0 || from > at {
-            text.push_str(&format!("Line {}\n", removed.start + 1));
+            rows.push(("", format!("Line {}", removed.start + 1)));
             at = from;
         }
-        add(&mut text, ' ', &old[at..removed.start]);
-        add(&mut text, '-', &old[removed.clone()]);
-        add(&mut text, '+', &new[inserted.clone()]);
+        let [out, into] = changed_parts(change, &old, &new);
+        add(&mut rows, " ", &old[at..removed.start], None);
+        add(&mut rows, "-", &old[removed.clone()], Some(&out));
+        add(&mut rows, "+", &new[inserted.clone()], Some(&into));
         gone += removed.len();
         added += inserted.len();
         let next = changes.get(index + 1).map_or(old.len(), |next| next.original.start - 1);
         at = (removed.end + CONTEXT).min(next);
-        add(&mut text, ' ', &old[removed.end..at]);
+        add(&mut rows, " ", &old[removed.end..at], None);
+    }
+    let drawn = rows.len() <= DRAWN_LINES && rows.iter().map(|(_, line)| line.len()).sum::<usize>() <= DRAWN_BYTES;
+    let mut text = String::new();
+    for (mark, line) in &rows {
+        let mut rest = line.as_str();
+        text.push_str(mark);
+        while !drawn && rest.len() > ROW {
+            let (row, next) = rest.split_at(rest.floor_char_boundary(ROW));
+            text.push_str(&format!("{row}\n{mark}↪ "));
+            rest = next;
+        }
+        text.push_str(rest);
+        text.push('\n');
     }
     text.pop();
-    (text, added, gone)
+    Patch { text, added, gone, drawn }
+}
+
+/// What is wrong with a change: for the user, and for the agent.
+struct Problems {
+    shown: Vec<String>,
+    told: Vec<String>,
 }
 
 /// The new code of every object, or all that is wrong with the edits.
-fn prepared(edited: &[Edited], reply: &Value) -> Result<Vec<Object>, String> {
+/// `read` has the revision of each that the agent has read.
+fn prepared(edited: &[Edited], read: &[Value], reply: &Value) -> Result<Vec<Object>, Problems> {
     let (mut objects, mut problems, mut lines) = (Vec::<Object>::new(), Vec::new(), 0);
     for (index, Edited { item, edits }) in edited.iter().enumerate() {
         let found = &reply["items"][index];
@@ -87,17 +186,27 @@ fn prepared(edited: &[Edited], reply: &Value) -> Result<Vec<Object>, String> {
             problems.push(format!("{name}: Two names mean this object. Put its edits under one."));
             continue;
         }
+        if read.get(index) != Some(&found["revision"]) {
+            problems.push(format!("{name}: {CHANGED}"));
+            continue;
+        }
         match replaced(before, edits) {
             Ok(after) if after.trim().is_empty() => problems.push(format!("{name}: This would leave no code.")),
             Ok(text) => {
-                let (patch, added, gone) = patch(before, &text);
-                lines += patch.lines().count();
+                let Patch { text: patch, added, gone, drawn } = patch(before, &text);
+                if drawn {
+                    lines += patch.lines().count();
+                }
+                let seen = drawn && lines <= OPEN_LINES;
                 objects.push(Object {
                     item: json!({ "schema": found["schema"], "name": found["name"], "kind": found["kind"] }),
                     revision: found["revision"].clone(),
+                    secret: !masked(before).secrets().is_empty(),
                     unchecked: false,
-                    chosen: true,
-                    open: lines <= OPEN_LINES,
+                    drawn,
+                    seen,
+                    chosen: seen,
+                    open: seen,
                     name,
                     text,
                     patch,
@@ -108,21 +217,24 @@ fn prepared(edited: &[Edited], reply: &Value) -> Result<Vec<Object>, String> {
             Err(reason) => problems.push(format!("{name}: {reason}")),
         }
     }
-    if problems.is_empty() { Ok(objects) } else { Err(problems.join("\n")) }
+    if problems.is_empty() { Ok(objects) } else { Err(Problems { told: problems.clone(), shown: problems }) }
 }
 
 /// What the server says of the new code. Without its answer the user decides.
-fn reviewed(mut objects: Vec<Object>, reply: &Value) -> Result<Vec<Object>, String> {
-    let mut problems = Vec::new();
+fn reviewed(mut objects: Vec<Object>, reply: &Value) -> Result<Vec<Object>, Problems> {
+    let mut problems = Problems { shown: Vec::new(), told: Vec::new() };
     for (index, object) in objects.iter_mut().enumerate() {
         let result = &reply["items"][index];
         object.unchecked = !result.is_object() || result["unchecked"] == true;
         let issues: Vec<&str> = list(result, "issues").iter().filter_map(Value::as_str).collect();
         if !issues.is_empty() {
-            problems.push(format!("{}: {}", object.name, one_line(&issues.join("; "), 1000)));
+            let issue = format!("{}: {}", object.name, one_line(&issues.join("; "), 1000));
+            // A message can quote the code, and a mask does not know a secret without the code around it.
+            problems.told.push(if object.secret { format!("{}: The server refuses the new code. Its message is not shown, because this code has masked secrets.", object.name) } else { mask(&issue).into_owned() });
+            problems.shown.push(issue);
         }
     }
-    if problems.is_empty() { Ok(objects) } else { Err(problems.join("\n")) }
+    if problems.shown.is_empty() { Ok(objects) } else { Err(problems) }
 }
 
 /// What became of every object: the lines for the user and the agent, what the agent should make of them, and whether
@@ -168,14 +280,19 @@ fn published(chosen: &[Object], left: &[Object], reply: &Value) -> (String, Stri
 impl Workbench {
     /// Reads all objects as they are on the server, so the user sees what really changes, and has the new code checked.
     pub(super) fn prepare_agent_refactor(&mut self, key: &str, worker: &Arc<AtomicBool>, source: Source, edited: Vec<Edited>, reply: Sender<String>, cx: &mut Context<Self>) {
-        // A refusal says something about the code, so it is only given to a chat that has read it.
-        let granted = self.agent_reads_granted(std::slice::from_ref(&source));
-        let unread: Vec<String> = edited.iter().filter(|object| !granted && !self.agent_shares_code(key, &source.id, &object.item)).map(|object| code_name(&object.item)).collect();
+        // A refusal says something about the code, so it is only given to a turn that has read all of it.
+        let (mut read, mut unread) = (Vec::new(), Vec::new());
+        for object in &edited {
+            match self.agent_read_code(key, &source.id, &object.item) {
+                Some(revision) => read.push(revision),
+                None => unread.push(code_name(&object.item)),
+            }
+        }
         let title = format!("Change {}", count(edited.len()));
         if !unread.is_empty() {
             let step = Step::new(StepKind::Data, format!("{title} · Blocked")).failed(format!("Not read in this turn:\n{}", unread.join("\n")));
             self.agent_step(key, worker, step, cx);
-            let _ = reply.send(format!("Nothing was proposed. Read the source of these objects first: {}", unread.join(", ")));
+            let _ = reply.send(format!("Nothing was proposed. Read the source of these objects first, with source and up to 20 in one step. Lines from find are not enough: {}", unread.join(", ")));
             return;
         }
         self.agent_step(key, worker, Step::new(StepKind::Data, format!("Prepare · {title}")), cx);
@@ -185,8 +302,11 @@ impl Workbench {
         let (key, worker) = (key.to_owned(), worker.clone());
         cx.spawn(async move |wb, cx| {
             let mut objects = match answer(answered, limit).await {
-                Ok(value) => cx.background_spawn(async move { prepared(&edited, &value) }).await,
-                Err(failure) => Err(failure.into_texts().1),
+                Ok(value) => cx.background_spawn(async move { prepared(&edited, &read, &value) }).await,
+                Err(failure) => {
+                    let (error, hint) = failure.into_texts();
+                    Err(Problems { shown: vec![error], told: vec![hint] })
+                }
             };
             if let Ok(new) = objects {
                 let edits: Vec<_> = new.iter().map(|object| json!({ "item": object.item, "text": object.text })).collect();
@@ -205,9 +325,8 @@ impl Workbench {
                     wb.propose_agent_change(&key, &worker, title, detail, Change { source, act: Act::Publish(objects), warning: Some(warning), note: None, reply }, cx);
                 }
                 Err(problems) => {
-                    let feedback = format!("Nothing was proposed. Correct this and send all edits again:\n{}", crate::secret_text::mask(&problems));
-                    wb.agent_step_failed(&key, &worker, problems, cx);
-                    let _ = reply.send(feedback);
+                    wb.agent_step_failed(&key, &worker, problems.shown.join("\n"), cx);
+                    let _ = reply.send(format!("Nothing was proposed. Correct this and send all edits again:\n{}", problems.told.join("\n")));
                 }
             });
         })
@@ -255,6 +374,25 @@ impl Workbench {
         }
     }
 
+    /// The whole difference of an object that is too long for the card, in an editor.
+    fn open_full_difference(&mut self, key: &str, id: u64, index: usize, window: &mut Window, cx: &mut Context<Self>) {
+        let mut text = None;
+        self.change_agent_objects(
+            key,
+            id,
+            |objects| {
+                if let Some(object) = objects.get_mut(index) {
+                    object.seen = true;
+                    text = Some(format!("{}\n{}\n", object.name, object.patch));
+                }
+            },
+            cx,
+        );
+        if let Some(text) = text {
+            self.open_untitled_with_contents(&text, window, cx);
+        }
+    }
+
     /// A row for each object, with its box, and its difference under it while it is open.
     pub(super) fn agent_objects(&self, title: String, objects: &[Object], key: &str, id: u64, window: &Window, cx: &mut Context<Self>) -> Div {
         let muted = self.foreground_or("descriptionForeground");
@@ -262,7 +400,8 @@ impl Workbench {
         let (green, red) = (self.color("gitDecoration.addedResourceForeground"), self.foreground_or("gitDecoration.deletedResourceForeground"));
         let toggled = |on: bool| if on { Toggled::True } else { Toggled::False };
         let chosen = objects.iter().filter(|object| object.chosen).count();
-        let (all, some) = (chosen == objects.len(), chosen > 0);
+        // Those whose difference was not on the screen yet stay out of Select All.
+        let all = objects.iter().filter(|object| object.seen).all(|object| object.chosen) && chosen > 0;
         let owner = key.to_owned();
         let head = div()
             .flex()
@@ -272,21 +411,28 @@ impl Workbench {
             .px(px(12.))
             .py(px(4.))
             .child(
-                self.checkbox(all, some && !all)
+                self.checkbox(all && chosen == objects.len(), chosen > 0 && chosen < objects.len())
                     .id("agents-objects-all")
                     .debug_selector(|| "agents-objects-all".into())
                     .role(Role::CheckBox)
                     .aria_label("Select All")
-                    .aria_toggled(if some && !all { Toggled::Mixed } else { toggled(all) })
+                    .aria_toggled(if chosen > 0 && chosen < objects.len() { Toggled::Mixed } else { toggled(chosen > 0) })
                     .cursor_pointer()
-                    .on_click(cx.listener(move |wb, _, _, cx| wb.change_agent_objects(&owner, id, |objects| objects.iter_mut().for_each(|object| object.chosen = !all), cx))),
+                    .on_click(cx.listener(move |wb, _, _, cx| wb.change_agent_objects(&owner, id, |objects| objects.iter_mut().filter(|object| object.seen).for_each(|object| object.chosen = !all), cx))),
             )
             .child(div().flex_1().min_w_0().truncate().font_weight(FontWeight::SEMIBOLD).text_color(self.foreground_or("textLink.foreground")).child(title))
             .child(div().flex_none().text_size(px(12.)).text_color(muted).child(format!("{chosen} of {} Selected", objects.len())));
         let mut rows = div().id("agents-objects").flex().flex_col().px(px(12.)).pb(px(4.));
         for (index, object) in objects.iter().enumerate() {
-            let (check, fold) = (key.to_owned(), key.to_owned());
+            let (check, fold, full) = (key.to_owned(), key.to_owned(), key.to_owned());
             let name: SharedString = object.name.clone().into();
+            let (drawn, seen) = (object.drawn, object.seen);
+            let reason = match (seen, drawn) {
+                (true, _) => None,
+                (false, true) => Some("Open to Select"),
+                (false, false) => Some("Too Long to Show Here"),
+            };
+            let warning = self.foreground_or("editorWarning.foreground");
             let row = div()
                 .flex()
                 .items_center()
@@ -299,9 +445,11 @@ impl Workbench {
                         .role(Role::CheckBox)
                         .aria_label(name.clone())
                         .aria_toggled(toggled(object.chosen))
-                        .cursor_pointer()
+                        .aria_disabled(!seen)
+                        .when(!seen, |check| check.opacity(0.4))
+                        .when(seen, |check| check.cursor_pointer())
                         .on_click(cx.listener(move |wb, _, _, cx| {
-                            wb.change_agent_objects(&check, id, |objects| if let Some(object) = objects.get_mut(index) { object.chosen = !object.chosen }, cx)
+                            wb.change_agent_objects(&check, id, |objects| if let Some(object) = objects.get_mut(index).filter(|object| object.seen) { object.chosen = !object.chosen }, cx)
                         })),
                 )
                 .child(
@@ -321,15 +469,33 @@ impl Workbench {
                         .hover(move |row| row.bg(hover))
                         .child(self.icon(if object.open { "chevron-down" } else { "chevron-right" }, 18., 13., muted))
                         .child(div().flex_1().min_w_0().truncate().child(name))
-                        .children(object.unchecked.then(|| div().flex_none().text_size(px(11.)).text_color(self.foreground_or("editorWarning.foreground")).child("Not Checked")))
+                        .children(reason.map(|reason| div().debug_selector(move || format!("agents-object-reason-{index}")).flex_none().text_size(px(11.)).text_color(warning).child(reason)))
+                        .children(object.unchecked.then(|| div().flex_none().text_size(px(11.)).text_color(warning).child("Not Checked")))
                         .child(div().flex_none().text_size(px(11.)).text_color(green).child(format!("+{}", object.added)))
                         .child(div().flex_none().pr(px(4.)).text_size(px(11.)).text_color(red).child(format!("\u{2212}{}", object.gone)))
-                        .on_click(cx.listener(move |wb, _, _, cx| {
-                            wb.change_agent_objects(&fold, id, |objects| if let Some(object) = objects.get_mut(index) { object.open = !object.open }, cx)
+                        .on_click(cx.listener(move |wb, _, window, cx| {
+                            if !drawn {
+                                return wb.open_full_difference(&fold, id, index, window, cx);
+                            }
+                            wb.change_agent_objects(
+                                &fold,
+                                id,
+                                |objects| {
+                                    if let Some(object) = objects.get_mut(index) {
+                                        object.open = !object.open;
+                                        object.seen = true;
+                                    }
+                                },
+                                cx,
+                            )
                         })),
                 );
             rows = rows.child(row);
-            if object.open {
+            if !drawn {
+                let open = self.agent_answer_button("agents-object-full", "Open Full Difference", false, cx, move |wb, window, cx| wb.open_full_difference(&full, id, index, window, cx));
+                rows = rows.child(div().id(("agents-object-full-row", index)).flex().pb(px(6.)).pl(px(26.)).child(open));
+            }
+            if object.open && drawn {
                 let language = if object.item["kind"] == "View" { "funql" } else { "javascript" };
                 rows = rows.child(
                     div()
@@ -339,7 +505,7 @@ impl Workbench {
                         .border_color(self.agent_line())
                         .overflow_hidden()
                         .bg(self.color("textCodeBlock.background"))
-                        .child(self.agent_patch(&format!("agents-object-{index}"), &object.patch, Some(language), DRAWN_LINES, window)),
+                        .child(self.agent_patch(&format!("agents-object-{index}"), &object.patch, Some(language), usize::MAX, window)),
                 );
             }
         }

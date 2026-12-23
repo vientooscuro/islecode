@@ -231,10 +231,10 @@ save: keeps a query in the project. path is "{first}:" and a short file name wit
     if sources.iter().any(|source| source.engine == "ozma") {
         text.push_str(
             r#"In OzmaDB tables also lists UserViews (View), Actions, Triggers and Modules with their kind. Where two of them share a name, write the kind after it, as in crm.sync (Action).
-find: returns the lines that hold a text in the code of all of them. path is the database and a colon, then nothing or some of View, Action, Trigger, Module, separated by commas. text is the text, whatever its case. replacement is "regex" when text is a regular expression, else empty.
+find: returns the lines that hold a text in the code of all of them. path is the database and a colon, then nothing or some of View, Action, Trigger, Module, separated by commas. text is the text, whatever its case. replacement is "regex" when text is a regular expression, else empty. Long lines are cut.
 source: returns the code of one of them, or of up to 20 at once, FunQL or JavaScript. path is the database, a colon and the names, separated by commas. Secrets in it are shown as ***: never put such a line into an edit.
 publish: proposes to replace one fragment of one object. path is the database, a colon and its name, text is the exact current fragment, replacement is the new one. Read the source first. The user sees the difference and applies or denies it.
-refactor: proposes one change over up to 50 objects. path is the database and a colon. text is a JSON object {"edits":[{"name":"crm.orders","old":"…","new":"…"}]}. old is an exact fragment that is in the current source once, new replaces it. An object may have several edits. Find or read every object first. IsleCode checks the new code, then the user picks the objects to publish, all in one transaction. You learn what became of each object.
+refactor: proposes one change over up to 50 objects. path is the database and a colon. text is a JSON object {"edits":[{"name":"crm.orders","old":"…","new":"…"}]}. old is an exact fragment that is in the current source once, new replaces it. An object may have several edits. Read the whole source of every object first with source: lines from find are not enough. IsleCode checks the new code, then the user picks the objects to publish, all in one transaction. You learn what became of each object.
 For a change over many objects: find what uses the thing to change, read those objects together, then send one refactor. A turn has 20 steps, so never read or publish them one by one.
 "#,
         );
@@ -371,6 +371,13 @@ fn code_kind(name: &str) -> Option<&'static str> {
     CODE_KINDS.into_iter().find(|kind| kind.eq_ignore_ascii_case(name))
 }
 
+/// What a search looks for, whatever its case. The server finds the objects, this the lines in their masked code.
+pub(in crate::workbench) fn code_pattern(text: &str, expression: bool) -> Result<regex::Regex, String> {
+    let pattern = if expression { text.to_owned() } else { regex::escape(text) };
+    let built = regex::RegexBuilder::new(&pattern).case_insensitive(true).multi_line(true).size_limit(1 << 20).build();
+    built.map_err(|_| "text is not a regular expression that works here. Lookaround and references back are not supported.".into())
+}
+
 #[derive(serde::Deserialize)]
 struct Refactor {
     edits: Vec<NamedEdit>,
@@ -447,7 +454,9 @@ fn parse_project(action: &Action, sources: &[Source]) -> Result<DataRequest, Str
             }
             let kinds = rest.split(',').filter(|kind| !kind.trim().is_empty()).map(code_kind).collect::<Option<Vec<_>>>();
             let kinds = kinds.ok_or("After the colon put nothing or some of View, Action, Trigger and Module.")?;
-            Ok(DataRequest::Find { source: id, text, regex: replacement.trim() == "regex", kinds })
+            let regex = replacement.trim() == "regex";
+            code_pattern(&text, regex)?;
+            Ok(DataRequest::Find { source: id, text, regex, kinds })
         }
         "refactor" => Ok(DataRequest::Refactor { source: id, objects: refactor(&text, source)? }),
         "publish" if text == replacement => Err("replacement is the same as text.".into()),
@@ -1104,6 +1113,7 @@ mod project_tests {
         assert_eq!(find("db1:userviews, action", "a.*b", "regex"), Some(("a.*b".into(), true, vec!["View", "Action"])));
         assert!(find("db1:tables", "a", "").is_none() && find("db1:", " ", "").is_none() && find("db1:", &"x".repeat(201), "").is_none());
         assert!(parsed("postgres", "find", "db1:", "a", "").is_err());
+        assert!(find("db1:", "a(?=b)", "regex").is_none() && find("db1:", "a(?=b)", "").is_some(), "a plain text is no expression");
     }
 
     #[test]
