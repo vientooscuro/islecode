@@ -32,6 +32,8 @@ mod board_view;
 mod browse;
 mod card;
 mod card_view;
+mod compare;
+mod compare_view;
 mod data;
 mod drop;
 mod feed;
@@ -59,7 +61,7 @@ mod project;
 mod provider_log;
 mod query_view;
 mod tab;
-pub(super) use tab::{BOARD_SCHEME, RESULT_SCHEME, page_scheme};
+pub(super) use tab::{ANSWERS_SCHEME, BOARD_SCHEME, RESULT_SCHEME, page_scheme};
 mod teamwork;
 mod trail;
 pub(super) use history::private_storage_key;
@@ -177,6 +179,37 @@ impl Turn {
     /// Whether a message brings this review along itself.
     fn quoted_in(&self, message: &str) -> bool {
         self.reviews() && self.finished.as_ref().is_some_and(|review| message.contains(review.trim()))
+    }
+    /// What an event of its request changes in the turn, and what the job says it does.
+    fn follow(&mut self, job: &mut Job, event: Event) {
+        match event {
+            Event::Text(text) => {
+                self.trail.close();
+                self.answer.push_str(&text);
+            }
+            Event::Restart => {
+                self.answer.clear();
+                // The new answer can have the length of the old one.
+                self.markdown.take();
+            }
+            Event::Model(id) if job.provider == Provider::Local => self.model = id.split_once('/').map(|(_, model)| model.to_owned()),
+            Event::Model(model) => self.model = Some(model),
+            Event::Checkpoint(checkpoint) => self.checkpoint = Some(checkpoint),
+            Event::Status(label) => job.label = label,
+            Event::Round => self.trail.close(),
+            Event::Thinking { text, tokens } => {
+                self.trail.think(&text, tokens);
+                job.label = "Thinking…".into();
+            }
+            Event::Step(step) => self.trail.push(step),
+            Event::StepDone(end) => self.trail.settle(end),
+            Event::Usage(usage) => {
+                self.usage = Some((usage.input, usage.output));
+                self.thinking = usage.thinking;
+            }
+            // The chat or the window answers these.
+            Event::SharedId(_) | Event::CliOrigin(_) | Event::NewScratch(_) | Event::Writing | Event::Approval { .. } | Event::Data { .. } | Event::Host { .. } => {}
+        }
     }
     fn finish(&mut self, complete: bool) {
         self.complete = complete;
@@ -537,6 +570,18 @@ impl Session {
         prompt.push_str(question);
         prompt
     }
+    /// Adds a turn. The oldest go where the chat is full, and their trails come back.
+    fn push_turn(&mut self, turn: Turn) -> Vec<u64> {
+        let mut bytes = self.turns.iter().map(|t| t.question.len() + t.finished.as_ref().map_or(0, |s| s.len())).sum::<usize>();
+        let mut gone = Vec::new();
+        while self.turns.len() >= MAX_TURNS || bytes > 1024 * 1024 {
+            let removed = self.turns.remove(0);
+            gone.push(removed.trail.id);
+            bytes -= removed.question.len() + removed.finished.as_ref().map_or(0, |s| s.len());
+        }
+        self.turns.push(turn);
+        gone
+    }
     fn finish(&mut self, result: Result<Option<String>, String>) {
         let stopped = self.stopped();
         self.job = None;
@@ -584,6 +629,8 @@ pub(super) struct AgentChat {
     /// The results open in editor tabs, by the card's id.
     tabs: Vec<card::Card>,
     boards: Vec<board_view::OpenBoard>,
+    /// The answers of several agents that are open in editor tabs.
+    several: Vec<compare::Comparison>,
     /// The project's boards as last listed, for the first screen.
     listed: Vec<board::Listed>,
     /// The focus of a result or a board, which have no text to type in.
@@ -631,6 +678,7 @@ impl AgentChat {
             queries: Default::default(),
             tabs: Vec::new(),
             boards: Vec::new(),
+            several: Vec::new(),
             listed: Vec::new(),
             page_focus: cx.focus_handle(),
             page_width: Default::default(),
@@ -708,7 +756,7 @@ impl AgentChat {
         self.chats.iter_mut().find(|s| s.key == key)
     }
     fn running(&self) -> usize {
-        self.chats.iter().filter(|s| s.job.is_some()).count()
+        self.chats.iter().filter(|s| s.job.is_some()).count() + self.several_running()
     }
     fn reset_view(&mut self) {
         self.input_view = InputView::default();
@@ -750,12 +798,19 @@ impl AgentChat {
         true
     }
     pub(super) fn extensions_changed(&mut self, running: &[exthost::scan::ScannedExtension]) {
+        let present = |provider: Provider, path: &Path| {
+            running
+                .iter()
+                .any(|ext| ext.id.eq_ignore_ascii_case(provider.extension_id()) && ext.location == path && ext.description["isUnderDevelopment"] != true)
+        };
+        for job in self.several_jobs() {
+            if let Some(launch) = job.extension.take_if(|x| !present(job.provider, &x.path))
+                && !launch.claim()
+            {
+                job.stop();
+            }
+        }
         for s in &mut self.chats {
-            let present = |provider: Provider, path: &Path| {
-                running
-                    .iter()
-                    .any(|ext| ext.id.eq_ignore_ascii_case(provider.extension_id()) && ext.location == path && ext.description["isUnderDevelopment"] != true)
-            };
             if s.approved_extension.as_deref().is_some_and(|path| !present(s.provider, path)) {
                 s.approved_extension = None;
             }
@@ -831,6 +886,8 @@ impl Workbench {
             let session = self.agent_chat.with_project(Session::new(provider));
             self.agent_chat.chats.insert(0, session);
         }
+        // A closed or cleared chat ends what it asked several agents.
+        self.agent_chat.stop_several(false);
         self.agent_chat.reset_view();
     }
 
@@ -882,6 +939,7 @@ impl Workbench {
             session.connecting = None;
             session.review = Default::default();
         }
+        self.agent_chat.stop_several(true);
         if !self.agent_session_visible(self.agent_chat.active()) {
             self.reset_agent_selection(self.agent_chat.active().provider);
         }
@@ -1131,7 +1189,7 @@ impl Workbench {
         // The checkpoint is stored in the repository, a private chat's question is not.
         let title = if chat.save { session.title_for(&question) } else { "Worktree Task".into() };
         let seed = self.checkpoint_seed(&key, provider_name(provider), title);
-        let (tx, mut rx) = mpsc::unbounded();
+        let (tx, rx) = mpsc::unbounded();
         let work = move |mut request: Request, tx: mpsc::UnboundedSender<Message>| {
             let mut recorder = None;
             let result = (|| {
@@ -1204,18 +1262,7 @@ impl Workbench {
             session.input = InputBox::default();
             session.suggested = None;
         }
-        let mut bytes = session
-            .turns
-            .iter()
-            .map(|t| t.question.len() + t.finished.as_ref().map_or(0, |s| s.len()))
-            .sum::<usize>();
-        let mut gone = Vec::new();
-        while session.turns.len() >= MAX_TURNS || bytes > 1024 * 1024 {
-            let removed = session.turns.remove(0);
-            gone.push(removed.trail.id);
-            bytes -= removed.question.len() + removed.finished.as_ref().map_or(0, |s| s.len());
-        }
-        session.turns.push(Turn {
+        let gone = session.push_turn(Turn {
             question: question.into(),
             sending,
             model: if own { session.model.clone() } else { call.model }.filter(|_| provider != Provider::Local),
@@ -1233,27 +1280,38 @@ impl Workbench {
         }
         self.store_agent_sessions();
         cx.notify();
+        let ticking = key.clone();
+        Self::follow_agent_worker(rx, cx, move |wb, cx| wb.agent_tick(&ticking, cx), move |wb, message, cx| wb.agent_message(&key, &worker, message, cx));
+        true
+    }
+
+    /// Hands every message of a worker to `take`, and calls `tick` once a second without one.
+    fn follow_agent_worker(
+        mut rx: mpsc::UnboundedReceiver<Message>,
+        cx: &mut Context<Self>,
+        tick: impl Fn(&mut Self, &mut Context<Self>) + 'static,
+        take: impl Fn(&mut Self, Message, &mut Context<Self>) + 'static,
+    ) {
         cx.spawn(async move |wb, cx| {
             loop {
                 // Without an event the time under the answer still goes on.
-                let tick = cx.background_executor().timer(std::time::Duration::from_secs(1));
-                let message = match futures::future::select(rx.next(), Box::pin(tick)).await {
+                let timer = cx.background_executor().timer(std::time::Duration::from_secs(1));
+                let message = match futures::future::select(rx.next(), Box::pin(timer)).await {
                     futures::future::Either::Left((message, _)) => message.unwrap_or_else(|| Message::Done(Err("Agent worker stopped.".into()))),
                     futures::future::Either::Right(_) => {
-                        if wb.update(cx, |wb, cx| wb.agent_tick(&key, cx)).is_err() {
+                        if wb.update(cx, |wb, cx| tick(wb, cx)).is_err() {
                             break;
                         }
                         continue;
                     }
                 };
                 let done = matches!(message, Message::Done(_));
-                if wb.update(cx, |wb, cx| wb.agent_message(&key, &worker, message, cx)).is_err() || done {
+                if wb.update(cx, |wb, cx| take(wb, message, cx)).is_err() || done {
                     break;
                 }
             }
         })
         .detach();
-        true
     }
 
     fn start_agent_worker(&mut self, request: Request, tx: mpsc::UnboundedSender<Message>, work: impl FnOnce(Request, mpsc::UnboundedSender<Message>) + Send + 'static) -> std::io::Result<()> {
@@ -1319,12 +1377,6 @@ impl Workbench {
                         return;
                     }
                     Event::SharedId(id) if own => session.remote = Some(id),
-                    Event::SharedId(_) => {}
-                    Event::Text(text) => {
-                        turn.trail.close();
-                        turn.answer.push_str(&text);
-                    }
-                    Event::Restart => turn.answer.clear(),
                     Event::CliOrigin(origin) => {
                         job.peer = None;
                         if matches!(origin, agent_runtime::Origin::Standalone(_)) {
@@ -1343,28 +1395,6 @@ impl Workbench {
                         if session.shared.is_none() {
                             session.remote = None;
                         }
-                    }
-                    Event::Model(id) if turn.provider(session.provider) == Provider::Local => {
-                        turn.model = id.split_once('/').map(|(_, model)| model.to_owned());
-                        // Later prompts replay this chat. Keep the first endpoint even if another server becomes available.
-                        if own {
-                            session.model = Some(id);
-                        }
-                    }
-                    Event::Model(model) => turn.model = Some(model),
-                    Event::Checkpoint(checkpoint) => turn.checkpoint = Some(checkpoint),
-                    Event::Writing => {}
-                    Event::Status(label) => job.label = label,
-                    Event::Round => turn.trail.close(),
-                    Event::Thinking { text, tokens } => {
-                        turn.trail.think(&text, tokens);
-                        job.label = "Thinking…".into();
-                    }
-                    Event::Step(step) => turn.trail.push(step),
-                    Event::StepDone(end) => turn.trail.settle(end),
-                    Event::Usage(usage) => {
-                        turn.usage = Some((usage.input, usage.output));
-                        turn.thinking = usage.thinking;
                     }
                     Event::Approval {
                         step,
@@ -1396,6 +1426,16 @@ impl Workbench {
                         session.detail = None;
                         cx.notify();
                         return;
+                    }
+                    event => {
+                        // Later prompts replay this chat. Keep the first endpoint even if another server becomes available.
+                        if let Event::Model(id) = &event
+                            && own
+                            && session.provider == Provider::Local
+                        {
+                            session.model = Some(id.clone());
+                        }
+                        turn.follow(job, event);
                     }
                 }
                 if !visible {

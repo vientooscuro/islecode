@@ -328,6 +328,7 @@ impl Workbench {
                 line: 21.,
                 color: self.foreground_or("foreground"),
                 selectable: true,
+                inserts: true,
             };
             self.agent_prose("agents-detail-answer", blocks, prose, window, cx)
         } else if query.is_empty() {
@@ -544,7 +545,7 @@ impl Workbench {
                     .child(self.agent_icon("agents-dismiss", "close", "Dismiss", cx, |wb, _, _| wb.agent_chat.active_mut().notice = None)),
             );
         }
-        footer = footer.children(self.agent_rounds_row(cx));
+        footer = footer.children(self.agent_rounds_row(cx)).children(self.agent_several_row(cx));
         let hover = self.color("toolbar.hoverBackground");
         let outline = self.color("contrastActiveBorder");
         let foreground = self.foreground_or("foreground");

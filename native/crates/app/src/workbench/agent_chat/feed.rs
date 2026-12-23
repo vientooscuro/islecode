@@ -9,14 +9,14 @@ use gpui::{Animation, AnimationExt, AnyElement, Div, FontWeight, Rgba, Role, Sta
 use std::{ops::Range, time::Duration};
 
 /// An answer over this opens in full on its own page.
-const MAX_INLINE: usize = 16 * 1024;
+pub(super) const MAX_INLINE: usize = 16 * 1024;
 const TOP: f32 = 12.;
 const GAP: f32 = 8.;
 const ROW: f32 = 26.;
 /// The column of the icons, whose middle the rail runs through.
 const RAIL: f32 = 22.;
-const TEXT: f32 = 13.;
-const LINE: f32 = 20.;
+pub(super) const TEXT: f32 = 13.;
+pub(super) const LINE: f32 = 20.;
 /// The end of a command's output that shows in the feed.
 const OUTPUT_LINES: usize = 40;
 /// The last lines of a thought while it is written.
@@ -38,7 +38,7 @@ impl Turn {
         self.finished.as_deref().unwrap_or(&self.answer)
     }
 
-    fn blocks(&self, text: &str) -> std::rc::Rc<Vec<crate::markdown::Block>> {
+    pub(super) fn blocks(&self, text: &str) -> std::rc::Rc<Vec<crate::markdown::Block>> {
         let mut kept = self.markdown.borrow_mut();
         // An answer only grows, so its length tells whether these are its blocks.
         if let Some((length, blocks)) = kept.as_ref().filter(|(length, _)| *length == text.len()) {
@@ -56,10 +56,21 @@ impl Workbench {
         self.agent_chat.folds.get(&(turn, fold)).copied().unwrap_or(usual)
     }
 
-    fn toggle_agent_fold(&mut self, index: usize, fold: Fold, open: bool, cx: &mut Context<Self>) {
-        let Some(turn) = self.agent_chat.active().turns.get(index) else { return };
-        self.agent_chat.folds.insert((turn.trail.id, fold), open);
-        self.agent_chat.list.remeasure_items(index..index + 1);
+    /// A turn of the chat on screen, or one of the answers of several agents.
+    fn agent_shown_turn(&self, id: u64) -> Option<&Turn> {
+        let own = self.agent_chat.active().turns.iter().find(|turn| turn.trail.id == id);
+        own.or_else(|| self.agent_chat.candidate(id).map(|answer| &answer.turn))
+    }
+
+    fn toggle_agent_fold(&mut self, turn: u64, fold: Fold, open: bool, cx: &mut Context<Self>) {
+        if let Some(index) = self.agent_chat.active().turns.iter().position(|known| known.trail.id == turn) {
+            self.agent_chat.list.remeasure_items(index..index + 1);
+        } else if let Some(answer) = self.agent_chat.candidate(turn) {
+            answer.list.remeasure_items(0..1);
+        } else {
+            return;
+        }
+        self.agent_chat.folds.insert((turn, fold), open);
         cx.notify();
     }
 
@@ -72,7 +83,8 @@ impl Workbench {
             return self.agent_automatic(index, turn, cx);
         }
         let long = question.len() > BYTES + 200 || question.lines().nth(LINES + 1).is_some();
-        let open = self.agent_fold_open(turn.trail.id, Fold::Question, false);
+        let id = turn.trail.id;
+        let open = self.agent_fold_open(id, Fold::Question, false);
         let shown: SharedString = if long && !open {
             let text = question.lines().take(LINES).collect::<Vec<_>>().join("\n");
             format!("{}…", text[..text.floor_char_boundary(BYTES.min(text.len()))].trim_end()).into()
@@ -108,7 +120,7 @@ impl Workbench {
                         .text_size(px(12.))
                         .line_height(px(16.))
                         .child(label)
-                        .on_click(cx.listener(move |wb, _, _, cx| wb.toggle_agent_fold(index, Fold::Question, !open, cx))),
+                        .on_click(cx.listener(move |wb, _, _, cx| wb.toggle_agent_fold(id, Fold::Question, !open, cx))),
                 )
             });
         let copy = question.clone();
@@ -153,7 +165,7 @@ impl Workbench {
         cx.notify();
     }
 
-    fn agent_heading(&self, turn: &Turn) -> Div {
+    pub(super) fn agent_heading(&self, turn: &Turn) -> Div {
         let provider = turn.provider(self.agent_chat.active().provider);
         let muted = self.foreground_or("descriptionForeground");
         let tint = self.agent_tint(provider);
@@ -178,22 +190,24 @@ impl Workbench {
             .children(model.map(|model| div().min_w_0().truncate().text_color(muted).child(model)))
     }
 
-    /// The work of a turn. One line when it is done, each group on its own line while it goes on or is open.
-    fn agent_trail(&self, index: usize, turn: &Turn, window: &Window, cx: &mut Context<Self>) -> Option<Div> {
+    /// The work of a turn. One line when it is done, each group on its own line while it goes on or is open. `index` tells
+    /// its elements from those of the turns beside it.
+    pub(super) fn agent_trail(&self, index: usize, turn: &Turn, window: &Window, cx: &mut Context<Self>) -> Option<Div> {
         let trail = &turn.trail;
         let groups = trail.groups();
         if groups.is_empty() {
             return None;
         }
+        let id = trail.id;
         let live = turn.finished.is_none();
         let folded = !live && groups.len() > 1;
-        let open = !folded || self.agent_fold_open(trail.id, Fold::Trail, false);
+        let open = !folded || self.agent_fold_open(id, Fold::Trail, false);
         let mut column = div().w_full().min_w_0().flex().flex_col();
         if folded {
             let header = self
-                .agent_fold_row(("agents-trail", index), open, trail.summary().into(), self.agent_trail_facts(index, trail), cx, move |wb, cx| wb.toggle_agent_fold(index, Fold::Trail, !open, cx))
+                .agent_fold_row(("agents-trail", index), open, trail.summary().into(), self.agent_trail_facts(index, trail), cx, move |wb, cx| wb.toggle_agent_fold(id, Fold::Trail, !open, cx))
                 .debug_selector(move || format!("agents-trail-{index}"));
-            let copy = self.agent_copy(format!("trail-{}", trail.id), "Copy Steps", move |wb| wb.agent_chat.active().turns.get(index).map(|turn| turn.trail.text()).unwrap_or_default(), cx);
+            let copy = self.agent_copy(format!("trail-{id}"), "Copy Steps", move |wb| wb.agent_shown_turn(id).map(|turn| turn.trail.text()).unwrap_or_default(), cx);
             column = column.child(
                 div()
                     .group("agents-trail")
@@ -313,7 +327,7 @@ impl Workbench {
             heading = heading.child(div().flex_none().text_size(px(11.)).child(duration(took)));
         }
         if opens {
-            let group = range.start;
+            let (turn, group) = (trail.id, range.start);
             heading = heading
                 .role(Role::Button)
                 .aria_label(title)
@@ -321,7 +335,7 @@ impl Workbench {
                 .cursor_pointer()
                 .hover(move |row| row.text_color(foreground))
                 .child(self.icon(if open { "chevron-down" } else { "chevron-right" }, 14., 12., muted))
-                .on_click(cx.listener(move |wb, _, _, cx| wb.toggle_agent_fold(index, Fold::Group(group), !open, cx)));
+                .on_click(cx.listener(move |wb, _, _, cx| wb.toggle_agent_fold(turn, Fold::Group(group), !open, cx)));
         } else if let [Entry { step, .. }] = entries
             && let Some(path) = step.path.clone()
         {
@@ -368,6 +382,7 @@ impl Workbench {
             line: 18.,
             color: self.foreground_or("descriptionForeground"),
             selectable: false,
+            inserts: true,
         }
     }
 
@@ -534,7 +549,7 @@ impl Workbench {
     }
 
     /// What the agent does right now, with the time and the size of its thought.
-    fn agent_status(&self, turn: &Turn, job: &Job) -> Div {
+    pub(super) fn agent_status(&self, turn: &Turn, job: &Job) -> Div {
         let muted = self.foreground_or("descriptionForeground");
         let accent = self.foreground_or("textLink.foreground");
         let stopping = job.cancel.load(Ordering::Acquire);
@@ -626,6 +641,7 @@ impl Workbench {
                 line: LINE,
                 color: self.foreground_or("foreground"),
                 selectable: false,
+                inserts: true,
             };
             let cut = answer.len() > MAX_INLINE;
             let shown = match (cut, live) {
@@ -683,9 +699,8 @@ impl Workbench {
         row.into_any_element()
     }
 
-    /// The buttons under an answer, and what it cost.
-    fn agent_answer_tools(&self, index: usize, turn: &Turn, cx: &mut Context<Self>) -> Option<Div> {
-        let muted = self.foreground_or("descriptionForeground");
+    /// The tokens and the time of an answer, at the right of its row. None for one that has neither.
+    pub(super) fn agent_cost(&self, index: usize, turn: &Turn) -> Option<Div> {
         let mut facts = Vec::new();
         let mut all = Vec::new();
         if let Some((input, output)) = turn.usage {
@@ -700,8 +715,27 @@ impl Workbench {
             all.push(format!("Time: {took}"));
             facts.push(took);
         }
+        if facts.is_empty() {
+            return None;
+        }
+        let facts = div()
+            .id(("agents-cost", index))
+            .relative()
+            .min_w_0()
+            .truncate()
+            .text_size(px(11.))
+            .line_height(px(16.))
+            .text_color(self.foreground_or("descriptionForeground"))
+            .child(facts.join(" · "))
+            .child(self.hover_target(("agents-cost", index), HoverContent::Text(all.join("\n")), HoverOptions::element()));
+        Some(div().flex_1().min_w_0().flex().justify_end().child(facts))
+    }
+
+    /// The buttons under an answer, and what it cost.
+    fn agent_answer_tools(&self, index: usize, turn: &Turn, cx: &mut Context<Self>) -> Option<Div> {
+        let cost = self.agent_cost(index, turn);
         let written = !turn.text().trim().is_empty();
-        if !written && facts.is_empty() {
+        if !written && cost.is_none() {
             return None;
         }
         let mut tools = div().flex().w_full().min_w_0().items_center().gap(px(2.)).ml(px(-4.));
@@ -727,19 +761,7 @@ impl Workbench {
                     .on_click(cx.listener(move |wb, _, window, cx| wb.preview_agent_replacement(index, window, cx))),
             );
         }
-        let facts = div().flex_1().min_w_0().flex().justify_end().child(
-            div()
-                .id(("agents-cost", index))
-                .relative()
-                .min_w_0()
-                .truncate()
-                .text_size(px(11.))
-                .line_height(px(16.))
-                .text_color(muted)
-                .child(facts.join(" · "))
-                .children((!all.is_empty()).then(|| self.hover_target(("agents-cost", index), HoverContent::Text(all.join("\n")), HoverOptions::element()))),
-        );
-        Some(tools.child(facts))
+        Some(tools.children(cost))
     }
 
     fn show_agent_answer(&mut self, index: usize, cx: &mut Context<Self>) {

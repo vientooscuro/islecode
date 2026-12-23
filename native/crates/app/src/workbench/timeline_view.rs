@@ -205,7 +205,7 @@ impl Workbench {
         if editor.document().scheme == super::agent_chat::BOARD_SCHEME {
             return Some(crate::editor::uri_value("file", &editor.document().path));
         }
-        let excluded = ["vscode-settings", "webview-panel", "walkThrough", super::agent_chat::RESULT_SCHEME];
+        let excluded = ["vscode-settings", "webview-panel", "walkThrough", super::agent_chat::ANSWERS_SCHEME, super::agent_chat::RESULT_SCHEME];
         (!excluded.contains(&editor.document().scheme.as_str())).then(|| crate::editor::uri_value(&editor.document().scheme, &editor.document().path))
     }
 
