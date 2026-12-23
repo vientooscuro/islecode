@@ -1053,6 +1053,7 @@ impl Workbench {
                         turn.trail.close();
                         turn.answer.push_str(&text);
                     }
+                    Event::Restart => turn.answer.clear(),
                     Event::CliOrigin(origin) => {
                         job.peer = None;
                         if matches!(origin, agent_runtime::Origin::Standalone(_)) {

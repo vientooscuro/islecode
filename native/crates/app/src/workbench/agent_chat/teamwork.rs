@@ -162,6 +162,7 @@ impl Team {
                     }
                 }
                 Event::Text(text) => answer.push_str(&text),
+                Event::Restart => answer.clear(),
                 _ => {}
             })
             .map_err(|e| format!("{name} · {label}: {e}"))?;

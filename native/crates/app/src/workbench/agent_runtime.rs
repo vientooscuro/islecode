@@ -1,5 +1,6 @@
 //! One chat turn on a worker thread. The prompt goes only to stdin, never to argv or a shell.
 use std::{
+    borrow::Cow,
     io::{BufRead, BufReader, Read, Write},
     path::PathBuf,
     process::{Child, Command, Stdio},
@@ -62,6 +63,8 @@ pub(super) enum Event {
     NewScratch(String),
     SharedId(String),
     Text(String),
+    /// The answer so far is void: the provider gives it anew.
+    Restart,
     Status(String),
     /// The provider starts its next answer: what came before has ended.
     Round,
@@ -174,7 +177,7 @@ impl Request {
         if self.shared_root.is_some() {
             return Err("This provider keeps no chats to share.".into());
         }
-        if !self.images.is_empty() {
+        if !self.images.is_empty() && self.provider == Provider::Local {
             return Err("This provider takes no images here. Remove them and send again.".into());
         }
         self.persist = false;
@@ -365,7 +368,8 @@ pub(super) fn valid_model_for(provider: Provider, id: &str) -> bool {
             endpoint.len() == 32 && endpoint.bytes().all(|b| b.is_ascii_hexdigit()) && valid_model_name(name)
         });
     }
-    valid_model(id)
+    // Cursor takes parameters: `model[effort=high,fast=false]`.
+    valid_model(id) || (provider == Provider::Cursor && valid_model(&id.replace(['=', ','], "-")))
 }
 
 pub(super) fn valid_id(id: &str) -> bool {
@@ -447,7 +451,8 @@ fn command(launch: &Launch<'_>, resume: Option<&str>, images: bool) -> Result<Co
                 cmd.arg("--no-subagents");
             }
             if images {
-                launch.media.codex_args(&mut cmd);
+                launch.media.path_args(&mut cmd);
+                cmd.arg("--");
             }
             cmd.arg("-");
         }
@@ -489,7 +494,12 @@ fn command(launch: &Launch<'_>, resume: Option<&str>, images: bool) -> Result<Co
                 cmd.args(["--json-schema", &response_schema(request)]);
             }
         }
-        Provider::Cursor => launch.cursor.as_ref().ok_or("Missing Cursor configuration.")?.chat_args(&mut cmd, request.model.as_deref()),
+        Provider::Cursor => {
+            launch.cursor.as_ref().ok_or("Missing Cursor configuration.")?.chat_args(&mut cmd, request.model.as_deref());
+            if images {
+                launch.media.path_args(&mut cmd);
+            }
+        }
         Provider::Local => return Err("Local models have no CLI.".into()),
     }
     Ok(cmd)
@@ -503,15 +513,20 @@ fn unaided(prompt: &str, request: &Request) -> String {
             response_schema(request)
         );
     }
-    format!("You have no tools here. Do not call any. Answer from the text of this message alone.\n\n{prompt}")
+    format!("You have no tools here. Do not call any. Answer from this message alone.\n\n{prompt}")
 }
 
 /// The JSON object of a reply that may stand in a code fence or between words.
 fn json_reply(reply: &str) -> &str {
-    match (reply.find('{'), reply.rfind('}')) {
-        (Some(start), Some(end)) if start < end => &reply[start..=end],
-        _ => reply,
+    for (start, _) in reply.match_indices('{') {
+        let mut values = serde_json::Deserializer::from_str(&reply[start..]).into_iter::<Value>();
+        if let Some(Ok(value)) = values.next()
+            && value["action"].is_string()
+        {
+            return &reply[start..start + values.byte_offset()];
+        }
     }
+    reply
 }
 
 fn response_schema(request: &Request) -> String {
@@ -546,7 +561,7 @@ struct Turn {
 }
 
 /// Feeds the child and gives its lines. Neither pipe may block cancellation, including when a CLI stalls before consuming stdin.
-fn lines(child: &mut Running, prompt: String) -> Result<mpsc::Receiver<Result<String, &'static str>>, String> {
+fn lines(child: &mut Running, prompt: String, max: usize) -> Result<mpsc::Receiver<Result<String, &'static str>>, String> {
     let mut input = child.0.stdin.take().unwrap();
     let output = child.0.stdout.take().unwrap();
     let (tx, rx) = mpsc::sync_channel(8);
@@ -563,9 +578,9 @@ fn lines(child: &mut Running, prompt: String) -> Result<mpsc::Receiver<Result<St
             let mut reader = BufReader::new(output);
             loop {
                 let mut line = String::new();
-                match reader.by_ref().take(MAX_LINE as u64 + 1).read_line(&mut line) {
+                match reader.by_ref().take(max as u64 + 1).read_line(&mut line) {
                     Ok(0) => break,
-                    Ok(_) if line.len() <= MAX_LINE => {
+                    Ok(_) if line.len() <= max => {
                         if tx.send(Ok(line)).is_err() {
                             break;
                         }
@@ -612,7 +627,10 @@ fn turn(launch: &Launch<'_>, prompt: String, resume: Option<&str>, cancel: &Atom
     if cancel.load(Ordering::Acquire) {
         return Err("Stopped".into());
     }
-    let rx = lines(&mut child, prompt)?;
+    let errors = cursor::Errors::of(&mut child.0);
+    // Cursor repeats the prompt as one line of JSON, longer by its escapes.
+    let rx = lines(&mut child, prompt, if provider == Provider::Cursor { 4 * MAX_LINE } else { MAX_LINE })?;
+    let mut stream = cursor::Stream::default();
     let structured = request.structured();
     let mut turn = Turn {
         reply: String::new(),
@@ -624,7 +642,7 @@ fn turn(launch: &Launch<'_>, prompt: String, resume: Option<&str>, cancel: &Atom
     let mut thought = 0;
     let tick = Duration::from_millis(50);
     let failed = || match provider {
-        Provider::Cursor => "Cursor request failed. Run cursor-agent login in a terminal, or check the CLI with Provider Status.".to_owned(),
+        Provider::Cursor => errors.as_ref().and_then(cursor::Errors::message).unwrap_or_else(|| "Cursor request failed. Check the CLI with Provider Status.".into()),
         _ => format!("{provider:?} request failed. Check the CLI version and sign-in status."),
     };
     loop {
@@ -636,7 +654,8 @@ fn turn(launch: &Launch<'_>, prompt: String, resume: Option<&str>, cancel: &Atom
         }
         match rx.recv_timeout(tick) {
             Ok(line) => {
-                let line = line?;
+                // Cursor's CLI may end before it reads a long prompt, and says why.
+                let line = line.map_err(|error| errors.as_ref().and_then(cursor::Errors::message).unwrap_or_else(|| error.into()))?;
                 if line.trim().is_empty() {
                     continue;
                 }
@@ -662,6 +681,11 @@ fn turn(launch: &Launch<'_>, prompt: String, resume: Option<&str>, cancel: &Atom
                 }
                 if provider == Provider::Cursor {
                     cursor::check_tool(&event)?;
+                    if stream.restarts(&event) {
+                        bytes = 0;
+                        turn.reply.clear();
+                        emit(Event::Restart);
+                    }
                 }
                 if provider != Provider::Codex
                     && kind == "system"
@@ -681,7 +705,7 @@ fn turn(launch: &Launch<'_>, prompt: String, resume: Option<&str>, cancel: &Atom
                         }
                     }
                     if structured && provider == Provider::Cursor {
-                        turn.reply = json_reply(event["result"].as_str().unwrap_or_default()).to_owned();
+                        turn.reply = json_reply(if turn.reply.is_empty() { event["result"].as_str().unwrap_or_default() } else { &turn.reply }).to_owned();
                     }
                 }
                 if let Some(part) = step::thinking(provider, &event) {
@@ -692,7 +716,12 @@ fn turn(launch: &Launch<'_>, prompt: String, resume: Option<&str>, cancel: &Atom
                         tokens: part.tokens,
                     });
                 }
-                if let Some(text) = delta(provider, &event, bytes > 0).map_err(|_| failed())?.filter(|s| !s.is_empty()) {
+                let new = if provider == Provider::Cursor { stream.text(&event).map(Cow::Owned) } else { None };
+                let text = match new {
+                    Some(text) => Some(text),
+                    None => delta(provider, &event, bytes > 0).map_err(|_| failed())?.map(Cow::Borrowed),
+                };
+                if let Some(text) = text.filter(|s| !s.is_empty()) {
                     bytes += text.len();
                     if bytes > MAX_REPLY {
                         return Err("Reply exceeds 512 KiB.".into());
@@ -706,11 +735,19 @@ fn turn(launch: &Launch<'_>, prompt: String, resume: Option<&str>, cancel: &Atom
                         let gap = if first || provider != Provider::Codex { "" } else { "\n\n" };
                         emit(Event::Text(format!("{gap}{text}")));
                     } else if provider == Provider::Codex {
-                        turn.reply = text.to_owned();
+                        turn.reply = text.into_owned();
+                    } else if provider == Provider::Cursor && !completed {
+                        turn.reply.push_str(&text);
                     }
+                }
+                // Cursor's CLI leaves a worker running for minutes. The drop of the child, not yet waited for, stops both.
+                if completed && provider == Provider::Cursor {
+                    let answered = if structured { !turn.reply.is_empty() } else { bytes > 0 };
+                    return if answered { Ok(turn) } else { Err(failed()) };
                 }
             }
             Err(mpsc::RecvTimeoutError::Timeout) => (),
+            Err(mpsc::RecvTimeoutError::Disconnected) if provider == Provider::Cursor => return Err(failed()),
             Err(mpsc::RecvTimeoutError::Disconnected) => match child.0.try_wait().map_err(|e| e.to_string())? {
                 Some(status) => {
                     child.1 = true;
@@ -736,7 +773,6 @@ fn delta(provider: Provider, event: &Value, emitted: bool) -> Result<Option<&str
         (Provider::Codex, "item.completed") if event["item"]["type"] == "agent_message" => Ok(event["item"]["text"].as_str()),
         (Provider::Claude, "stream_event") if event["event"]["delta"]["type"] == "text_delta" => Ok(event["event"]["delta"]["text"].as_str()),
         (Provider::Claude, "result") if event["is_error"] == true => Err(()),
-        (Provider::Cursor, "assistant") => Ok(cursor::text(event)),
         (Provider::Cursor, "result") if event["is_error"] == true => Err(()),
         (Provider::Cursor, "result") if !emitted => Ok(event["result"].as_str()),
         // Claude repeats the full response after streaming, but some models only supply this final result.

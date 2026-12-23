@@ -222,7 +222,7 @@ pub(super) fn turn(launch: &Launch<'_>, prompt: String, cancel: &AtomicBool, emi
     let mut child = Running(cmd.spawn().map_err(|e| format!("Could not start curl: {e}"))?, false);
     emit(Event::Round);
     emit(Event::Status("Waiting for response…".into()));
-    let rx = lines(&mut child, config)?;
+    let rx = lines(&mut child, config, MAX_LINE)?;
     let mut turn = Turn {
         reply: String::new(),
         session: None,
