@@ -9,6 +9,7 @@ Names in bold, such as **Agents: Open Agents**, are commands. Run them from the 
 | You want to | Use |
 |---|---|
 | Choose a model and follow what an agent does | [Chats](#chats) |
+| Compare the answers of two or three agents | [Chats](#chats) |
 | Ask a question about a database | [Questions to databases](#questions-to-databases) |
 | Keep a result and refresh it later | [Tabs and boards](#tabs-and-boards) |
 | Work in a database or a CRM without a code project | [Database projects](#database-projects) |
@@ -36,7 +37,7 @@ Your messages are at the right with their files and pictures above the text; the
 
 | Tool | What is sent, and to whom |
 |---|---|
-| Agents | Your messages and attachments, and the project files you let the agent read, to the provider of the chat through its own CLI. In a Local chat, to the address of the server you added. Another agent gets what you send it: an answer to review, or the chat |
+| Agents | Your messages and attachments, and the project files you let the agent read, to the provider of the chat through its own CLI. In a Local chat, to the address of the server you added. Another agent gets what you send it: an answer to review, a message you ask several agents, or the chat |
 | Generate Commit Message | Nothing until you press the button. Then the diff of that commit, the subjects of the last ten commits, what you typed and the part about commits of `AGENTS.md`, `CLAUDE.md` or `CONTRIBUTING.md`, to the agent of `rscode.agents.quickAgent`. See [below](#commit-messages) |
 | Write Summary with Agent in Pull Request Brief | Nothing until you press it and agree. Then the commits and the diff of the branch and the text of the brief, to the same agent |
 | Questions to databases | Also the engine, table and column names, types, keys, queries and row counts. Rows, plans and Ozma code only when you share them. See [below](#what-the-provider-sees) |
@@ -63,6 +64,8 @@ Open Agents with Cmd+8 on macOS or Alt+8 on Linux and Windows, choose Codex or C
 - **A second opinion.** Press Review With... under an answer, then choose an agent and its model. The last reviewer stands first. It gets your message, the answer and, in a worktree task, a patch of what that turn changed. Hidden and private files and secrets of a known form stay out, and a long text is cut with a note. **Include the Whole Chat** sends the earlier messages too. The review is a turn of the chat and ends with a verdict. A reviewer can ask to read the files and never changes them. **Agents: Review Last Answer...** does the same from the keyboard.
 - **Fix by Review.** The button under a review sends it to the chat's own agent as advice: it fixes what is right and says why where it disagrees. Edits ask for permission as always. If the reviewed request ran autonomously, IsleCode asks whether the fix may too.
 - **Another agent for one message.** Start a message with `@claude`, `@codex`, `@cursor` or `@local`, and that agent answers it with the chat so far. A label over the field says who answers. Type `@` for the list: the arrows choose, Enter or Tab completes, Escape closes it. Your next message goes to the chat's own agent, which gets to know what was said. Any other name is an ordinary part of the message.
+- **Ask Several Agents...** in the chat's menu sends your draft with its attachments to two or three agents at the same time. Mark them in the list; the marks and models are remembered. Each answers with the model of its newest chat, or choose others with **Choose Other Models...**. Before anything goes out, IsleCode says who gets the message and how many requests that makes. The earlier messages stay in the chat unless you mark **Include the Chat So Far**. Secrets of a known form are hidden. The agents can ask to read the project, change nothing and get no database.
+- **Several answers.** They open in an editor tab, side by side where each has room, else under a row of tabs. A question to read names its agent, and Allow Reads This Turn counts for all of them. Stop ends one answer, Stop All ends all, and one that fails leaves the others alone. Under each stand its tokens and time. **Continue This Answer** makes your message and that answer a turn of the chat, and your next message goes on from there. **Compare Differences...** shows two of them as a diff. The answers are in memory only: closing the tab ends what still runs and lets them go, so copy what you want to keep. Closing or clearing the chat ends the requests too. A chat with a local model never asks other agents.
 - **Continue With...** in the chat's menu opens a new chat of another agent with the same messages. The first chat stays, with its worktree, its data sources and the steps of its answers.
 - **Review Until Approved...** in the chat's menu: choose a reviewer and up to 2, 3 or 5 rounds. The chat's agent answers your draft, or the last answer is taken as it is. Then the other agent reviews and the chat's agent fixes, until the reviewer approves, a fix changes nothing or the rounds are used up. Before the start you see how many requests it takes at most. Every step is a turn of the chat, and a line over the message field has a button that stops it. In a worktree task edits ask for permission unless you choose Start Autonomously.
 - **Another agent and your data.** Once a chat could ask a database, IsleCode names the databases and asks before another agent gets its text, be it for a review, a message, rounds or Continue With.... The other agent gets the text only, not the database. A saved chat remembers the names of its databases for this question. For one saved by an earlier version, IsleCode asks without a name if the project has a connection. **Copy Last Answer** sends nothing, so there a notice in the new chat names the databases.
@@ -70,7 +73,7 @@ Open Agents with Cmd+8 on macOS or Alt+8 on Linux and Windows, choose Codex or C
 
 Example: start a worktree task with the branch button, ask for a change, and open Edited in the finished turn to read the patch.
 
-Limits: how much of its thinking a model shows is up to its provider. Codex often sends only the size. Thoughts and steps are not saved: after a restart a saved chat has its messages and answers.
+Limits: at most four requests run at once in all chats, and each of several answers counts. How much of its thinking a model shows is up to its provider. Codex often sends only the size. Thoughts and steps are not saved: after a restart a saved chat has its messages and answers.
 
 ### Cursor
 
