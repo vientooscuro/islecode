@@ -48,8 +48,7 @@ mod host;
 mod import;
 mod quick;
 mod review;
-#[allow(unused_imports, reason = "the panels take it with the branches of the AI integration")]
-pub(in crate::workbench) use quick::{QuickEvent, QuickRun};
+pub(in crate::workbench) use quick::QuickEvent;
 mod media;
 mod mention;
 mod message;

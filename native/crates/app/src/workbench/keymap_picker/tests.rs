@@ -24,6 +24,11 @@ fn keymap() -> ScannedExtension {
     scan_extension(Path::new(concat!(env!("CARGO_MANIFEST_DIR"), "/../../../port/extensions/idea-keymap")), true).unwrap()
 }
 
+/// The keys of Edit with Agent, which both keymaps have.
+fn agent_workspace() -> ScannedExtension {
+    scan_extension(Path::new(concat!(env!("CARGO_MANIFEST_DIR"), "/../../../port/extensions/agent-workspace")), true).unwrap()
+}
+
 /// The quoted strings of one exported table of mapping.ts.
 fn section(name: &str) -> HashSet<&'static str> {
     let table = MAPPING.split(&format!("export const {name}:")).nth(1).unwrap_or_else(|| panic!("mapping.ts has {name}"));
@@ -79,7 +84,7 @@ fn press(resolver: &Resolver, context: &HashMap<String, Value>, key: &str) -> St
 
 #[track_caller]
 fn assert_keys(os: Os, keymap_name: &str, focus: &[&str], expected: &[(&str, &str)]) {
-    let resolver = resolver(os, keymap_name, &[], Vec::new());
+    let resolver = resolver(os, keymap_name, &[agent_workspace()], Vec::new());
     let context = context(keymap_name, focus);
     let found: Vec<_> = expected.iter().map(|(key, _)| (*key, press(&resolver, &context, key))).collect();
     let expected: Vec<_> = expected.iter().map(|(key, command)| (*key, (*command).to_owned())).collect();
@@ -401,6 +406,32 @@ fn cmd_shift_k_cleans_and_ctrl_shift_k_pushes_on_macos() {
         assert_eq!(press_in(name, design, EDITOR, user("mine"))[0], "mine", "{name} {design}: the user's key wins");
         assert_ne!(press_in(name, design, EDITOR, user("-rscode.cleanBuildFolder"))[0], clean, "{name} {design}: the user can take it away");
     }
+}
+
+#[test]
+fn edit_with_agent_has_its_keys_in_both_keymaps() {
+    let edit = "islecode.agents.edit";
+    let (accept, reject) = ("islecode.agents.edit.accept", "islecode.agents.edit.reject");
+    let with = |keys: &[&'static str]| [EDITOR, keys].concat();
+    for os in SYSTEMS {
+        let (start, enter) = if os == Os::Macintosh { ("cmd+i", "cmd+enter") } else { ("ctrl+i", "ctrl+enter") };
+        for keymap in ["idea", "vscode"] {
+            assert_keys(os, keymap, &with(&["editorHasSelection"]), &[(start, edit)]);
+            let ready = ["agentEditVisible", "agentEditReady"];
+            assert_keys(os, keymap, &with(&ready), &[(enter, accept), ("escape", reject)]);
+            assert_keys(os, keymap, &["editorFocus", "inputFocus", "agentEditFocus", "agentEditVisible", "agentEditReady"], &[(enter, accept), ("escape", reject)]);
+            // Before the answer, and without an edit, the keys are the editor's.
+            let line = if keymap == "idea" { "lineBreakInsert" } else { "editor.action.insertLineAfter" };
+            assert_keys(os, keymap, &with(&["agentEditVisible"]), &[(enter, line), ("escape", reject)]);
+            // A widget over the text closes first.
+            assert_keys(os, keymap, &with(&["agentEditVisible", "suggestWidgetVisible"]), &[("escape", "hideSuggestWidget")]);
+            assert_keys(os, keymap, &with(&["agentEditVisible", "findWidgetVisible"]), &[("escape", "closeFindWidget")]);
+        }
+        // Implement Methods stays where nothing is selected, on macOS also where something is.
+        assert_keys(os, "idea", EDITOR, &[("ctrl+i", "editor.action.sourceAction")]);
+        assert_keys(os, "idea", &with(&["editorHasSelection", "editorReadonly"]), &[(start, "nothing")]);
+    }
+    assert_keys(Os::Macintosh, "idea", &with(&["editorHasSelection"]), &[("ctrl+i", "editor.action.sourceAction")]);
 }
 
 #[test]

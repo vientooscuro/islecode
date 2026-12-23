@@ -52,6 +52,8 @@ pub enum InputId {
     DebugView,
     BreakpointWidget,
     AgentChat,
+    /// The instruction of Edit with Agent, above the lines it is for.
+    AgentEdit,
     AgentHistory,
     DebugConsole,
     TerminalFind,
@@ -94,7 +96,7 @@ impl InputId {
     }
 }
 
-const INPUTS: [InputId; 44] = [
+const INPUTS: [InputId; 45] = [
     InputId::QuickInput,
     InputId::Explorer,
     InputId::ExplorerFind,
@@ -117,6 +119,7 @@ const INPUTS: [InputId; 44] = [
     InputId::DebugView,
     InputId::BreakpointWidget,
     InputId::AgentChat,
+    InputId::AgentEdit,
     InputId::AgentHistory,
     InputId::DebugConsole,
     InputId::TerminalFind,
@@ -636,6 +639,7 @@ impl Workbench {
             InputId::DebugConsoleFilter => &self.debug_console.filter_view,
             InputId::VariableFilter => &self.debug_view.variables.filter_view,
             InputId::AgentChat => &self.agent_chat.input_view,
+            InputId::AgentEdit => &self.agent_edits.view,
             InputId::AgentHistory => &self.agent_chat.browser.view,
             InputId::DebugConsole => &self.debug_console.input_view,
             InputId::TerminalFind => &self.terminal_view.find.view,
@@ -692,6 +696,7 @@ impl Workbench {
             InputId::DebugConsoleFilter => &mut self.debug_console.filter_view,
             InputId::VariableFilter => &mut self.debug_view.variables.filter_view,
             InputId::AgentChat => &mut self.agent_chat.input_view,
+            InputId::AgentEdit => &mut self.agent_edits.view,
             InputId::AgentHistory => &mut self.agent_chat.browser.view,
             InputId::DebugConsole => &mut self.debug_console.input_view,
             InputId::TerminalFind => &mut self.terminal_view.find.view,
@@ -757,6 +762,7 @@ impl Workbench {
             InputId::DebugConsoleFilter => &self.debug_console.filter_focus,
             InputId::VariableFilter => &self.debug_view.variables.filter_focus,
             InputId::AgentChat => &self.agent_chat.input_focus,
+            InputId::AgentEdit => &self.agent_edits.focus,
             InputId::AgentHistory => &self.agent_chat.browser.focus,
             InputId::DebugConsole => &self.debug_console.input_focus,
             InputId::TerminalFind => &self.terminal_view.find.focus,
@@ -810,6 +816,7 @@ impl Workbench {
             InputId::DebugConsoleFilter => Some(&self.debug_console.filter),
             InputId::VariableFilter => Some(&self.debug_view.variables.filter),
             InputId::AgentChat => Some(self.agent_chat.input()),
+            InputId::AgentEdit => self.agent_edits.edit.as_ref().map(|edit| &edit.input),
             InputId::AgentHistory => Some(&self.agent_chat.browser.input),
             InputId::DebugConsole => Some(&self.debug_console.input),
             InputId::TerminalFind => Some(&self.terminal_view.find.input),
@@ -1016,6 +1023,10 @@ impl Workbench {
             }
             InputId::AgentHistory => {
                 self.edit_agent_history_search(edit, cx);
+                Outcome::done()
+            }
+            InputId::AgentEdit => {
+                self.edit_agent_edit_input(edit, cx);
                 Outcome::done()
             }
             InputId::AgentChat => {
@@ -1254,6 +1265,10 @@ impl Workbench {
             return;
         }
         if self.input_view(id).marked.is_some() {
+            return;
+        }
+        if id == InputId::AgentEdit && self.agent_edit_key(keystroke, window, cx) {
+            cx.stop_propagation();
             return;
         }
         if let InputId::Search(field) = id
@@ -1663,6 +1678,7 @@ impl Workbench {
                 InputId::DebugConsoleFilter => "debug-console-filter-text".into(),
                 InputId::VariableFilter => "isle-variable-filter-text".into(),
                 InputId::AgentChat => "agent-chat-input-text".into(),
+                InputId::AgentEdit => "agent-edit-input-text".into(),
                 InputId::AgentHistory => "agent-history-search-text".into(),
                 InputId::DebugConsole => "debug-console-input-text".into(),
                 InputId::TerminalFind => "terminal-find-text".into(),

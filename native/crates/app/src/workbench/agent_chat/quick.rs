@@ -1,14 +1,13 @@
 //! One question to an agent outside of a chat: a commit message, an edit of the selection, a conflict. It has no tools
 //! and no memory, and nothing of it is kept. The caller shows the answer, and only the user puts it to use.
-#![allow(dead_code, reason = "the panels take it with the branches of the AI integration")]
 use super::*;
 
 /// The setting that names the agent for these questions. `auto` takes the one of the chat used last.
 const QUICK: &str = "rscode.agents.quickAgent";
 
 pub(in crate::workbench) enum QuickEvent {
-    /// The answer as far as it came.
-    Text(String),
+    /// The answer begins.
+    Writing,
     Done(Result<String, String>),
 }
 
@@ -95,8 +94,10 @@ impl Workbench {
                 let mut text = String::new();
                 let result = agent_runtime::run(request, cancel, |event| match event {
                     Event::Text(part) => {
+                        if text.is_empty() {
+                            let _ = tx.unbounded_send(QuickEvent::Writing);
+                        }
                         text.push_str(&part);
-                        let _ = tx.unbounded_send(QuickEvent::Text(text.clone()));
                     }
                     Event::Restart => text.clear(),
                     _ => {}

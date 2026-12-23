@@ -6,8 +6,8 @@ use super::{OpenEditor, Position, Viewport, end_of, folding::tracked};
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct ViewZone {
     pub id: u32,
-    /// The model position the zone follows (`afterLineNumber`, `afterColumn`): the zone sits below its line; `None`
-    /// is `afterLineNumber` 0, above the first line.
+    /// The model position the zone follows (`afterLineNumber`, `afterColumn`): the zone sits below its line, of a
+    /// wrapped line below the row with the column; `None` is `afterLineNumber` 0, above the first line.
     pub anchor: Option<Position>,
     pub height: f32,
     /// The zone sits above its anchor's line instead (`afterLineNumber` of the line before, 0 above the first).
@@ -56,7 +56,10 @@ impl OpenEditor {
     fn zone_view_position(&self, zone: &ViewZone) -> Option<usize> {
         let Some(anchor) = zone.anchor else { return Some(0) };
         let view_line = self.view_line(anchor.line);
-        (self.model_line(view_line) == anchor.line).then_some(view_line + usize::from(!zone.before))
+        if self.model_line(view_line) != anchor.line {
+            return None;
+        }
+        Some(if zone.before { view_line } else { self.position_view_line(anchor, true) + 1 })
     }
 
     /// The shown zones as (view lines above, height), in the order linesLayout.ts sorts them.

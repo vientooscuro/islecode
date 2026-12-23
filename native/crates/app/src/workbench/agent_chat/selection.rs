@@ -1,20 +1,52 @@
 use super::*;
 
+/// The text of the only fenced block of an answer, without its last line break. More marks around a block let it hold
+/// fences of its own (CommonMark). `None` for no block, for several, and for one that does not close.
+fn fenced_block(answer: &str) -> Option<std::ops::Range<usize>> {
+    let mut open: Option<(u8, usize, usize)> = None;
+    let mut block = None;
+    let mut next = 0;
+    for line in answer.split_inclusive('\n') {
+        let start = next;
+        next += line.len();
+        let line = line.trim();
+        let Some(mark) = line.bytes().next().filter(|mark| matches!(mark, b'`' | b'~')) else { continue };
+        let count = line.bytes().take_while(|byte| *byte == mark).count();
+        let rest = &line[count..];
+        match open {
+            Some((fence, length, from)) => {
+                if mark == fence && count >= length && rest.is_empty() {
+                    block = Some(from..start);
+                    open = None;
+                }
+            }
+            // Three marks and more marks after them are code within a line.
+            None if count >= 3 && !(mark == b'`' && rest.contains('`')) => {
+                if block.is_some() {
+                    return None;
+                }
+                open = Some((mark, count, next));
+            }
+            None => {}
+        }
+    }
+    let block = block.filter(|_| open.is_none())?;
+    let code = &answer[block.clone()];
+    let code = code.strip_suffix('\n').unwrap_or(code);
+    Some(block.start..block.start + code.strip_suffix('\r').unwrap_or(code).len())
+}
+
 // Only one unambiguous fenced block can be offered as a selection replacement.
 pub(super) fn replacement_range(answer: &str) -> Option<std::ops::Range<usize>> {
-    let mut markers = answer.match_indices("```");
-    let (open, _) = markers.next()?;
-    let (close, _) = markers.next()?;
-    if markers.next().is_some() || !answer[..open].rsplit('\n').next()?.trim().is_empty() || !answer[close + 3..].split('\n').next()?.trim().is_empty() {
-        return None;
-    }
-    let start = open + answer[open..close].find('\n')? + 1;
-    let code = answer[start..close].strip_suffix('\n')?;
-    let code = code.strip_suffix('\r').unwrap_or(code);
-    (!code.trim().is_empty()).then_some(start..start + code.len())
+    fenced_block(answer).filter(|range| !answer[range.clone()].trim().is_empty())
 }
 
 impl Workbench {
+    /// Where the code is in an answer to a question outside of a chat.
+    pub(in crate::workbench) fn agent_code_block(answer: &str) -> Option<std::ops::Range<usize>> {
+        fenced_block(answer)
+    }
+
     pub(super) fn preview_agent_replacement(&mut self, index: usize, window: &mut Window, cx: &mut Context<Self>) {
         let origin = self.agent_chat.active().generation.clone();
         let Some(editor) = self.editors.active().filter(|e| {
@@ -85,5 +117,33 @@ impl Workbench {
             });
         })
         .detach();
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn block(answer: &str) -> Option<&str> {
+        fenced_block(answer).map(|range| &answer[range])
+    }
+
+    #[test]
+    fn only_one_closed_block_is_a_replacement() {
+        assert_eq!(block("Try this:\n```python\nfrom\n```"), Some("from"));
+        assert_eq!(block("```\r\na\r\nb\r\n```\r\nDone."), Some("a\r\nb"));
+        assert_eq!(block("  ~~~\n  a\n  ~~~"), Some("  a"));
+        assert_eq!(block("```\n```"), Some(""));
+        for answer in ["", "No block.", "```\na", "```\na\n```\n```\nb\n```", "a ``` b", "```\na\n```\n```"] {
+            assert_eq!(block(answer), None, "{answer:?}");
+        }
+        assert_eq!(replacement_range("```\n\n```"), None);
+    }
+
+    #[test]
+    fn a_longer_fence_holds_fences() {
+        assert_eq!(block("````md\n```rust\nfn a() {}\n```\n````"), Some("```rust\nfn a() {}\n```"));
+        assert_eq!(block("```rust\nlet open = \"```\";\n/// ```\n```"), Some("let open = \"```\";\n/// ```"));
+        assert_eq!(block("```md\n```rust\nfn a() {}\n```\n```"), None);
     }
 }

@@ -891,13 +891,16 @@ impl Workbench {
     }
 
     /// The diff, unchanged regions and side `editor` shows: of the active diff, of its file in the multi diff editor,
-    /// or of the quick diff peek's embedded editor.
+    /// of the quick diff peek's embedded editor, or the agent's change of its lines.
     fn diff_lines_of(&self, editor: &OpenEditor) -> Option<(Option<&LinesDiff>, &[UnchangedRegion], ZoneSide)> {
         if let Some((input, side)) = self.diff_side_of(editor) {
             return Some((input.diff.as_ref().map(|computed| &computed.diff), &input.unchanged, side));
         }
         if let Some(diff) = self.quick_diff_editor_diff(editor) {
             return Some((Some(diff), &[], ZoneSide::Modified));
+        }
+        if let Some(diff) = self.agent_edit_diff(editor) {
+            return Some((Some(diff), &[], ZoneSide::Original));
         }
         let (index, side) = self.editors.multi_diff_side(editor.model_id)?;
         let file = &self.editors.active_multi_diff()?.files[index];

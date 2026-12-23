@@ -651,7 +651,9 @@
 			{"command":"editor.action.fontZoomOut","mac":"ctrl+shift+,","win":"shift+alt+,","linux":"shift+alt+,","when":"config.rscode.keymap == 'idea' && editorTextFocus"},
 			{"command":"workbench.action.tasks.build","mac":"ctrl+b","when":"config.rscode.keymap == 'idea' && taskCommandsRegistered && !terminalFocus && (editorTextFocus || !inputFocus)"},
 			{"command":"rscode.xcode.build","mac":"ctrl+b","when":"config.rscode.keymap == 'idea' && rscode.xcode.active && !terminalFocus && (editorTextFocus || !inputFocus)"},
-			{"command":"islecode.toolWindow.agents","mac":"cmd+8","win":"alt+8","linux":"alt+8","when":"config.rscode.keymap == 'idea'"}
+			{"command":"islecode.toolWindow.agents","mac":"cmd+8","win":"alt+8","linux":"alt+8","when":"config.rscode.keymap == 'idea'"},
+			{"command":"islecode.agents.edit","win":"ctrl+i","linux":"ctrl+i","when":"config.rscode.keymap == 'idea' && editorTextFocus && !editorReadonly && editorHasSelection"},
+			{"command":"islecode.agents.edit.accept","mac":"cmd+enter","win":"ctrl+enter","linux":"ctrl+enter","when":"config.rscode.keymap == 'idea' && agentEditReady && (editorTextFocus || agentEditFocus)"}
 		]
 	}
 }

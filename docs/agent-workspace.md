@@ -10,6 +10,7 @@ Names in bold, such as **Agents: Open Agents**, are commands. Run them from the 
 |---|---|
 | Choose a model and follow what an agent does | [Chats](#chats) |
 | Compare the answers of two or three agents | [Chats](#chats) |
+| Change a few lines without leaving the editor | [Edit with Agent](#edit-with-agent) |
 | Ask a question about a database | [Questions to databases](#questions-to-databases) |
 | Keep a result and refresh it later | [Tabs and boards](#tabs-and-boards) |
 | Work in a database or a CRM without a code project | [Database projects](#database-projects) |
@@ -40,6 +41,7 @@ Your messages are at the right with their files and pictures above the text; the
 | Tool | What is sent, and to whom |
 |---|---|
 | Agents | Your messages and attachments, and the project files you let the agent read, to the provider of the chat through its own CLI. After your yes also build errors, pictures of the simulator and the variables of a paused program. In a Local chat, to the address of the server you added. Another agent gets what you send it: an answer to review, a message you ask several agents, or the chat |
+| Edit with Agent | Your instruction, the selected lines, up to 40 lines on each side, the language and the path in the project, to the agent named in the field |
 | Merge Conflicts | When you press Resolve with Agent: both sides of the conflict and the common version, up to 20 lines above and below, the path of the file in the project, the names of the branches and the titles of the commits behind the conflict. To the agent for quick questions |
 | Generate Commit Message | Nothing until you press the button. Then the diff of that commit, the subjects of the last ten commits, what you typed and the part about commits of `AGENTS.md`, `CLAUDE.md` or `CONTRIBUTING.md`, to the agent of `rscode.agents.quickAgent`. See [below](#commit-messages) |
 | Write Summary with Agent in Pull Request Brief | Nothing until you press it and agree. Then the commits and the diff of the branch and the text of the brief, to the same agent |
@@ -139,6 +141,23 @@ Add your servers to `rscode.agents.localServers` in Settings under Agents, a nam
 Local appears in Agents, and the model menu lists what every server offers. Choose a model or enter `Server Name/model-id`. **First Available** picks a server and model for a new chat and keeps that choice for subsequent messages. If you rename the server or change its address, select a model again to continue. Ollama, LM Studio, llama.cpp and vLLM work, as does any server with the chat completions API. An address without a path gets `/v1`. For a server with an API key, name the environment variable that holds it, never the key itself. **Provider Status** in the chat's menu says which servers answer.
 
 Limits: no images. Worktree tasks and data sources need a model that can answer in a given JSON form, and small ones often fail at it. Ollama gives a model a short context by default: raise it on the server when long chats lose their start. An address with `http://` sends your messages unencrypted, so use `https://` outside of your own network.
+
+## Edit with Agent
+
+The problem: you know what a few lines should become, and a chat with copy and paste is a long way there.
+
+Select the lines and press Cmd+I on macOS or Ctrl+I on Linux and Windows. **Edit with Agent...** is also in the menu of the selection and in the Command Palette. A field opens above the lines and names the agent. Say what to do and press Enter. The old lines turn red, and the new ones stand below them. The file does not change yet.
+
+- **Accept** with Cmd+Enter or Ctrl+Enter, or the button. One Undo takes the whole change back.
+- **Reject** with Escape or the button. Your instruction waits in the field for the next time in this editor.
+- **Try again.** Type what to do instead and press Enter. The agent gets its last answer and the new instruction.
+- **Stop** ends a request and keeps the field.
+
+Example: select a function, type "return early instead of nesting", read the change and accept it.
+
+The agent is the one of the chat you used last. To choose another one, set `rscode.agents.quickAgent` in Settings. It works from what it is sent and reads no other files. If it answers with words, for example a question, they show under the field.
+
+Limits: one edit at a time, whole lines only, up to 32 KiB. Without a selection it takes the line of the cursor. The edit ends when the text of the file changes or the editor closes. Private files, such as `.env`, files outside of the open folders and lines that seem to hold a secret do not go to an agent. The new lines have no syntax colors before you accept them.
 
 ## Questions to databases
 

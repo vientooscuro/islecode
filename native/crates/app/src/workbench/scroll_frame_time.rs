@@ -267,6 +267,21 @@ fn editor_among_notebook_tabs_scroll_frame_time() {
     fixture.measure("Editor among 8 notebook tabs", point(px(900.), px(500.)), 5000., |workbench| workbench.editors.active().unwrap().scroll.top);
 }
 
+/// The editor of `editor_scroll_frame_time` with an agent's change of 1500 lines, which the scroll goes through.
+#[test]
+#[ignore]
+fn agent_edit_scroll_frame_time() {
+    let mut fixture = fixture("agent-edit", "{}");
+    let file = fixture.dir.join("folder/large.ts");
+    let answer: String = (0..1500).map(|line| format!("export function g{line}(value: number): string {{ return `${{value + {line}}}`; }}\n")).collect();
+    fixture.window.update(&mut fixture.cx, |workbench, window, cx| workbench.open_file(file, true, window, cx)).unwrap();
+    fixture.cx.run_until_parked();
+    fixture.window.update(&mut fixture.cx, |workbench, window, cx| super::agent_edit::tests::propose(workbench, format!("```\n{answer}```"), window, cx)).unwrap();
+    fixture.cx.run_until_parked();
+    assert!(fixture.window.read_with(&fixture.cx, |workbench, _| super::agent_edit::tests::proposed(workbench)).unwrap());
+    fixture.measure("Editor with an agent's change of 1500 lines", point(px(900.), px(500.)), 5000., |workbench| workbench.editors.active().unwrap().scroll.top);
+}
+
 /// The editor of `editor_scroll_frame_time` tokenized by VS Code's tree-sitter grammar, its parse done.
 #[test]
 #[ignore]

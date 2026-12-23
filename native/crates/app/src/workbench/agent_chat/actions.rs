@@ -14,6 +14,7 @@ pub(crate) const COMMANDS: &[(&str, &str)] = &[
     ("islecode.agents.source", "Add Data Source..."),
     ("islecode.agents.board", "Open Board..."),
     ("islecode.agents.selection", "Add Selection to Chat"),
+    (super::super::agent_edit::EDIT, "Edit with Agent..."),
     ("islecode.agents.terminal", "Add Terminal Selection to Chat"),
     ("islecode.agents.screenshot", "Add Simulator Screenshot to Agent Chat"),
     ("islecode.agents.explainStop", "Explain This Stop"),
@@ -178,6 +179,11 @@ impl Workbench {
                 // It leads to an editor tab, not to the panel.
                 if id == "islecode.agents.board" {
                     wb.pick_agent_board(window, cx);
+                    return Outcome::done();
+                }
+                // It asks in the editor.
+                if id == super::super::agent_edit::EDIT {
+                    wb.start_agent_edit(window, cx);
                     return Outcome::done();
                 }
                 if id == "islecode.agents.terminal" {
