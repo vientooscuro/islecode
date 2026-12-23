@@ -172,6 +172,28 @@ fn a_fix_brings_the_review_as_advice_and_once(cx: &mut TestAppContext) {
 }
 
 #[gpui::test]
+fn a_fix_of_a_local_review_goes_to_no_third_agent(cx: &mut TestAppContext) {
+    let folder = Folder::new("agent-fix-local");
+    let mut turns = reviewed(done("Write it", "Done", None), "One bug.\nVerdict: changes needed");
+    turns[1].guest = Some(Guest { provider: Provider::Local, role: Role::Review });
+    let (wb, cx) = chat(&folder, Provider::Codex, turns, cx);
+    wb.update(cx, |wb, _| wb.agent_chat.save = true);
+    click("agents-fix-review", cx);
+    assert!(last(&wb, cx, |request| request.provider == Provider::Codex && request.prompt.contains("One bug")), "the user pressed it");
+    answer(&wb, says("Fixed"), Ok(()), cx);
+    wb.update_in(cx, |wb, window, cx| {
+        let session = wb.agent_chat.active();
+        let fix = session.last_answer().unwrap();
+        assert!(session.turn(fix).unwrap().quotes_local);
+        let stored = format!("islecode.agents.turns.{}", session.key);
+        assert!(wb.workspace_storage.lock().unwrap().get(&stored).is_some_and(|text| text.contains("quotes_local")), "also after a restart");
+        wb.confirm_agent_review(fix, Reviewer { provider: Provider::Claude, model: None }, false, window, cx);
+    });
+    cx.run_until_parked();
+    assert!(asked(&wb, cx) == 1 && notice(&wb, cx).contains("local model"));
+}
+
+#[gpui::test]
 fn an_approved_answer_has_nothing_to_fix(cx: &mut TestAppContext) {
     let folder = Folder::new("agent-fix-approved");
     let (_wb, cx) = chat(&folder, Provider::Codex, reviewed(done("Write it", "Done", None), "Fine.\nVerdict: approved"), cx);

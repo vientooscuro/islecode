@@ -272,7 +272,7 @@ fn masked(patches: &str) -> String {
 }
 
 /// A line of a key or of other encoded data.
-fn opaque(line: &str) -> bool {
+pub(super) fn opaque(line: &str) -> bool {
     let line = line.trim_matches(['"', '\'', ',']);
     let has = |is: fn(&u8) -> bool| line.as_bytes().iter().any(is);
     line.len() >= 40 && line.bytes().all(|byte| byte.is_ascii_alphanumeric() || b"+/=_-".contains(&byte)) && has(u8::is_ascii_digit) && has(u8::is_ascii_uppercase) && has(u8::is_ascii_lowercase)

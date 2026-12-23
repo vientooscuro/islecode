@@ -164,14 +164,20 @@ struct Turn {
     about: Option<u64>,
     /// Commands and edits ran without being asked for. In memory only.
     autonomous: bool,
+    /// It goes back to words of a local model, which the user sent to the chat's own agent and no other.
+    quotes_local: bool,
     /// In memory only: `history.rs` stores the question and the answer.
     cards: Vec<card::Card>,
 }
 
 impl Turn {
-    /// Whether `provider` may get the turn with the chat. What a local model was asked never goes on by itself.
-    fn goes_to(&self, provider: Provider) -> bool {
-        provider == Provider::Local || !self.guest.is_some_and(|guest| guest.provider == Provider::Local && guest.role != Role::Continued)
+    /// What a local model was asked or said, until the user goes on with it.
+    fn local(&self) -> bool {
+        self.guest.is_some_and(|guest| guest.provider == Provider::Local && guest.role != Role::Continued)
+    }
+    /// Whether `provider` may get the turn with a chat of `own`. What a local model was asked never goes on by itself.
+    fn goes_to(&self, provider: Provider, own: Provider) -> bool {
+        provider == Provider::Local || !self.local() && (provider == own || !self.quotes_local)
     }
     /// Who gave the answer in a chat of `own`.
     fn provider(&self, own: Provider) -> Provider {
@@ -527,7 +533,7 @@ impl Session {
         let own = self.turns.iter().rposition(|turn| turn.complete && turn.guest.is_none()).map_or(0, |at| at + 1);
         let mut left = LIMIT.saturating_sub(question.len() + 160);
         let mut said = Vec::new();
-        for turn in self.turns[own..].iter().rev().filter(|turn| turn.complete && turn.goes_to(self.provider) && !turn.quoted_in(question)) {
+        for turn in self.turns[own..].iter().rev().filter(|turn| turn.complete && turn.goes_to(self.provider, self.provider) && !turn.quoted_in(question)) {
             let Some(answer) = &turn.finished else { continue };
             let text = format!("\nUser: {}\n{}: {answer}\n", turn.own(), self.speaker(turn));
             let Some(rest) = left.checked_sub(text.len()) else { break };
@@ -553,7 +559,7 @@ impl Session {
         // successful turns and never a partially received or cancelled answer.
         let mut history = Vec::new();
         let mut remaining = LIMIT.saturating_sub(question.len() + 80);
-        for turn in self.turns.iter().rev().filter(|t| t.complete && t.goes_to(provider) && !t.quoted_in(question)) {
+        for turn in self.turns.iter().rev().filter(|t| t.complete && t.goes_to(provider, self.provider) && !t.quoted_in(question)) {
             let Some(answer) = turn.finished.as_ref() else { continue };
             // A request for a review quotes an answer that is in the chat already.
             let asked = if turn.reviews() { turn.own() } else { &turn.question };
@@ -1266,8 +1272,10 @@ impl Workbench {
             session.input = InputBox::default();
             session.suggested = None;
         }
+        let quotes_local = call.about.and_then(|id| session.turn(id)).is_some_and(|turn| turn.local() || turn.quotes_local);
         let gone = session.push_turn(Turn {
             question: question.into(),
+            quotes_local,
             sending,
             model: if own { session.model.clone() } else { call.model }.filter(|_| provider != Provider::Local),
             guest: call.guest,

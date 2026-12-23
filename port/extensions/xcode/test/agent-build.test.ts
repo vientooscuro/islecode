@@ -81,6 +81,20 @@ test('a build takes the chosen scheme to the worktree, with a derived data folde
 	expect(env.running.size).toBe(0);
 });
 
+test('a build nobody was asked about sees the tools and what the user set for builds, and nothing else', async () => {
+	state.config['sweetpad.build.env'] = { TRAIL_FLAVOR: 'dev' };
+	process.env.TRAIL_TEST_TOKEN = 'hidden';
+	try {
+		for (const bare of [false, true]) {
+			await ask({ type: 'run', id: (await prepare()).id, bare });
+			const seen = calls.at(-1).options.env;
+			expect([seen.TRAIL_FLAVOR, seen.TRAIL_TEST_TOKEN, seen.PATH]).toEqual(['dev', bare ? undefined : 'hidden', process.env.PATH]);
+		}
+	} finally {
+		delete process.env.TRAIL_TEST_TOKEN;
+	}
+});
+
 test('the errors keep their text, their place in the worktree and the notes after them', async () => {
 	code = 65;
 	const message = "cannot convert value of type 'UInt8' to expected argument type 'AVeryLongGeneratedTypeNameWithManyCharacters'";

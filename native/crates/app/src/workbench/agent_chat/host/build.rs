@@ -152,6 +152,7 @@ fn forward(pipe: impl Read + Send + 'static, lines: channel::SyncSender<String>)
 
 /// Leaves a command only where its tools are. Nobody read the command of an autonomous turn, and what it prints goes to
 /// the provider.
+/// `port/extensions/xcode/agent-build.js` has the same names for xcodebuild.
 fn without_environment(process: &mut Command) {
     const KEPT: [&str; 16] = [
         "HOME", "USER", "LOGNAME", "SHELL", "TMPDIR", "LANG", "LC_ALL", "DEVELOPER_DIR", "SDKROOT", "JAVA_HOME", "ANDROID_HOME", "ANDROID_SDK_ROOT", "CARGO_HOME", "RUSTUP_HOME", "GOPATH", "GOROOT",
@@ -379,7 +380,7 @@ pub(super) async fn run(wb: &WeakEntity<Workbench>, cx: &mut AsyncApp, caller: &
             Ok(report)
         }
         Plan::Xcode(id) => {
-            let request = json!({ "type": "run", "id": id });
+            let request = json!({ "type": "run", "id": id, "bare": autonomous });
             let answer = wb.update(cx, |wb, cx| wb.ask_xcode_extension(request, LIMIT, cx)).map_err(|_| GONE)?;
             let answer = futures::future::Abortable::new(answer, registration).await;
             // Nobody waits any more, so xcodebuild ends too.

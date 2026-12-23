@@ -3,7 +3,7 @@
 use super::steps::{Action, wait_for};
 use super::tools::{allowed, directory, open_root};
 use super::*;
-use crate::workbench::agent_tree;
+use crate::workbench::{agent_message::opaque, agent_tree};
 use std::{cell::Cell, collections::{HashMap, HashSet}, os::unix::fs::MetadataExt, path::Path};
 
 const LIMIT: usize = 32 * 1024;
@@ -93,6 +93,8 @@ fn search(rg: &Path, folder: &Folder, path: &str, needle: &str, cancel: &AtomicB
         let file = file.strip_prefix("./").unwrap_or(file);
         if allowed(file) {
             let (number, text) = rest.split_once(':').unwrap_or((rest, ""));
+            // Before anything stands in front of it: many rules begin with the line.
+            let text = if opaque(text.trim()) { "***".into() } else { crate::secret_text::mask(text) };
             let line = format!("{file}:{number}: {}\n", text.chars().take(400).collect::<String>());
             size += line.len();
             found.push((file.to_owned(), line));
@@ -311,6 +313,11 @@ mod tests {
             let text = run(action, &tools, true).0;
             assert!(text.contains("password = ***") && !text.contains("hunter2"), "{text}");
         }
+        // A key whose lines are found one at a time, and a value without quotes.
+        let key = "MIIEpAIBAAKCAQEA0123456789abcdefghijMIIEpAIBAAKCAQEA0123456789ab";
+        std::fs::write(folder.0.join("deploy.txt"), format!("DB_PASSWORD=hunter2hunter2\n{key}\n")).unwrap();
+        assert_eq!(run(action("search", "", "DB_PASSWORD"), &tools, true).0, "deploy.txt:1: DB_PASSWORD=***\n");
+        assert_eq!(run(action("search", "", "MII"), &tools, true).0, "deploy.txt:2: ***\n");
         let began = Instant::now();
         let started = Cell::new(began);
         let answered = execute(&action("read", "src/main.rs", ""), &tools, &started, &AtomicBool::new(false), &mut |event| {

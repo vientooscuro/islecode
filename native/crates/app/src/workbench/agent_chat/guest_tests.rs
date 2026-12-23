@@ -129,6 +129,10 @@ fn what_a_local_model_was_asked_stays_with_it() {
             assert!(prompt.contains("Teal"), "the user went on with that one");
         }
     }
+    // A fix quotes the review it is about. Its own agent has it, a third one does not get it.
+    session.remote = None;
+    session.turns.push(Turn { quotes_local: true, ..turn("Fix: one bug", "Fixed", None) });
+    assert!(session.prompt("Next").contains("Fix: one bug") && !session.replay("Next", Provider::Claude).contains("Fix: one bug"));
     let again = session.replay("Next", Provider::Local);
     assert!(again.contains("salary") && again.contains("One bug"));
 }

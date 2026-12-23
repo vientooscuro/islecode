@@ -126,6 +126,7 @@ impl Turn {
             model: self.model.clone(),
             usage: self.usage,
             thinking: self.thinking,
+            quotes_local: self.quotes_local,
             guest,
             ..Default::default()
         }
@@ -177,7 +178,7 @@ impl Workbench {
 
     fn continue_agent_chat(&mut self, next: Provider, window: &mut Window, cx: &mut Context<Self>) {
         let from = self.agent_chat.active();
-        let turns: Vec<_> = from.turns.iter().filter(|turn| turn.complete && turn.goes_to(next)).map(|turn| turn.handed_on(from.provider, next)).collect();
+        let turns: Vec<_> = from.turns.iter().filter(|turn| turn.complete && turn.goes_to(next, from.provider)).map(|turn| turn.handed_on(from.provider, next)).collect();
         let (title, roots, held) = (from.title.clone(), from.context_roots.clone(), from.databases().unwrap_or_default());
         // Its folder, its lock and its checkpoints have the key of the chat that made them.
         let task = from.root.is_some();

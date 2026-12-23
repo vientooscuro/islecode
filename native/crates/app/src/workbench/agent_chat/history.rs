@@ -67,6 +67,8 @@ struct Exchange {
     /// Older versions read past it and show the answer as the chat's own.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     guest: Option<Guest>,
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    quotes_local: bool,
 }
 
 impl Provider {
@@ -132,6 +134,7 @@ impl Session {
                 own: turn.sending.own_length(&turn.question),
                 sent: turn.sending.sent.clone(),
                 guest: turn.guest,
+                quotes_local: turn.quotes_local,
             });
             remaining -= size;
         }
@@ -217,6 +220,7 @@ impl Workbench {
                             model: turn.model,
                             usage: turn.usage,
                             guest: turn.guest,
+                            quotes_local: turn.quotes_local,
                             ..Default::default()
                         };
                         row.finish(true);

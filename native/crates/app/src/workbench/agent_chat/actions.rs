@@ -716,7 +716,7 @@ impl Workbench {
             return;
         }
         let last = source.turns.last().filter(|turn| turn.complete);
-        if last.is_some_and(|turn| !turn.goes_to(target)) {
+        if last.is_some_and(|turn| !turn.goes_to(target, source.provider)) {
             self.agent_chat.active_mut().notice = Some(super::review::STAYS_LOCAL.into());
             cx.notify();
             return;

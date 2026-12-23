@@ -101,7 +101,7 @@ fn a_task_builds_in_its_worktree_and_a_stop_ends_xcodebuild(cx: &mut TestAppCont
 
     let failed = send(&wb, &caller, HostTool::Build, ("", ""), Some(Plan::Xcode("9".into())), cx);
     let request = respond(&host, json!({ "ok": false, "errorCount": 1, "warningCount": 0, "errors": [{ "file": "a.swift", "line": 1, "column": 2, "message": "no" }] }), cx);
-    assert_eq!(request, json!({ "type": "run", "id": "9" }));
+    assert_eq!(request, json!({ "type": "run", "id": "9", "bare": false }));
     assert!(failed.try_recv().unwrap().text.contains("a.swift:1:2: error: no"));
 
     let stopped = send(&wb, &caller, HostTool::Build, ("", ""), Some(question.plan), cx);
@@ -109,7 +109,7 @@ fn a_task_builds_in_its_worktree_and_a_stop_ends_xcodebuild(cx: &mut TestAppCont
     wb.update(cx, |wb, cx| wb.stop_active_agent(cx));
     cx.run_until_parked();
     let calls: Vec<HostMessage> = host.try_iter().filter(|message| message.method == "$executeContributedCommand").collect();
-    assert_eq!(calls.iter().map(|message| &message.args[1]).collect::<Vec<_>>(), [&json!({ "type": "run", "id": "7" }), &json!({ "type": "cancel", "id": "7" })]);
+    assert_eq!(calls.iter().map(|message| &message.args[1]).collect::<Vec<_>>(), [&json!({ "type": "run", "id": "7", "bare": false }), &json!({ "type": "cancel", "id": "7" })]);
     let _ = calls.into_iter().last().unwrap().reply.unwrap().send(Ok(json!({})));
     cx.run_until_parked();
     assert!(stopped.try_recv().unwrap().failed);

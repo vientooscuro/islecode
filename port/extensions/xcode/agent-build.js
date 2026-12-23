@@ -95,6 +95,14 @@ function reader({ roots, cwd, project }) {
 	};
 }
 
+/** What a build nobody was asked about may know: where the tools are, and what the user set for builds. As `KEPT` in
+ * `app/src/workbench/agent_chat/host/build.rs`: what the build prints goes to the provider of the agent. */
+const KEPT = new Set(['PATH', 'HOME', 'USER', 'LOGNAME', 'SHELL', 'TMPDIR', 'LANG', 'LC_ALL', 'DEVELOPER_DIR', 'SDKROOT', 'JAVA_HOME', 'ANDROID_HOME', 'ANDROID_SDK_ROOT', 'CARGO_HOME', 'RUSTUP_HOME', 'GOPATH', 'GOROOT']);
+
+function bareEnvironment(environment = process.env) {
+	return Object.fromEntries(Object.entries(environment).filter(([name, value]) => KEPT.has(name) || process.env[name] !== value));
+}
+
 function createHandler(env, { home = require('node:os').homedir() } = {}) {
 	const plans = new Map();
 	const runs = new Map();
@@ -154,7 +162,7 @@ function createHandler(env, { home = require('node:os').homedir() } = {}) {
 		}
 	}
 
-	async function run({ id }) {
+	async function run({ id, bare }) {
 		const plan = plans.get(id);
 		plans.delete(id);
 		if (!plan) throw new Error('This build is no longer prepared. Ask again.');
@@ -179,7 +187,7 @@ function createHandler(env, { home = require('node:os').homedir() } = {}) {
 			const spellings = [worktree, await fs.realpath(worktree)].flatMap(folder => [folder, folder.replace(/^\/private(?=\/(?:var|tmp)\/)/, '')]);
 			const roots = [...new Set(spellings)];
 			const output = reader({ roots, cwd, project: plan.project });
-			const ended = await runner.stream('xcodebuild', plan.args, { cwd, env: plan.environment, onStdout: output.read, onStderr: output.read });
+			const ended = await runner.stream('xcodebuild', plan.args, { cwd, env: bare ? bareEnvironment(plan.environment) : plan.environment, onStdout: output.read, onStderr: output.read });
 			if (ended.aborted || signal.aborted) return { aborted: true };
 			const result = { ok: ended.code === 0, ...output.result() };
 			const cases = resultBundlePath && await exists(resultBundlePath) ? await results(runner, resultBundlePath) : [];
