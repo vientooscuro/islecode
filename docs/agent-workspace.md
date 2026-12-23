@@ -83,7 +83,7 @@ Add your servers to `rscode.agents.localServers` in Settings under Agents, a nam
 }
 ```
 
-Local appears in Agents, and the model menu lists what every server offers. Ollama, LM Studio, llama.cpp and vLLM work, as does any server with the chat completions API. An address without a path gets `/v1`. For a server with an API key, name the environment variable that holds it, never the key itself. **Provider Status** in the chat's menu says which servers answer.
+Local appears in Agents, and the model menu lists what every server offers. Choose a model or enter `Server Name/model-id`. **First Available** picks a server and model for a new chat and keeps that choice for subsequent messages. If you rename the server or change its address, select a model again to continue. Ollama, LM Studio, llama.cpp and vLLM work, as does any server with the chat completions API. An address without a path gets `/v1`. For a server with an API key, name the environment variable that holds it, never the key itself. **Provider Status** in the chat's menu says which servers answer.
 
 Limits: no images. Worktree tasks and data sources need a model that can answer in a given JSON form, and small ones often fail at it. Ollama gives a model a short context by default: raise it on the server when long chats lose their start. An address with `http://` sends your messages unencrypted, so use `https://` outside of your own network.
 

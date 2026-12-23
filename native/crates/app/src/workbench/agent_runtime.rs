@@ -350,8 +350,22 @@ impl Drop for Running {
     }
 }
 
+fn valid_model_name(name: &str) -> bool {
+    !name.is_empty() && name.len() <= 128 && name.bytes().all(|b| b.is_ascii_alphanumeric() || b"._-:/[]@".contains(&b))
+}
+
 pub(super) fn valid_model(model: &str) -> bool {
-    model.len() <= 128 && model.starts_with(|c: char| c.is_ascii_alphanumeric()) && model.bytes().all(|b| b.is_ascii_alphanumeric() || b"._-:/[]@".contains(&b))
+    model.starts_with(|c: char| c.is_ascii_alphanumeric()) && valid_model_name(model)
+}
+
+pub(super) fn valid_model_for(provider: Provider, id: &str) -> bool {
+    if provider == Provider::Local {
+        // The endpoint prefix is internal and does not count toward the API model name limit.
+        return id.split_once('/').is_some_and(|(endpoint, name)| {
+            endpoint.len() == 32 && endpoint.bytes().all(|b| b.is_ascii_hexdigit()) && valid_model_name(name)
+        });
+    }
+    valid_model(id)
 }
 
 pub(super) fn valid_id(id: &str) -> bool {
@@ -738,15 +752,17 @@ pub(super) fn run(mut request: Request, cancel: Arc<AtomicBool>, mut emit: impl 
         return Err("Invalid provider session ID.".into());
     }
     if let Some(model) = &request.model {
-        if !valid_model(model) {
+        if !valid_model_for(request.provider, model) {
             return Err("Invalid model name.".into());
         }
-        emit(Event::Model(model.clone()));
+        if request.provider != Provider::Local {
+            emit(Event::Model(model.clone()));
+        }
     }
     let server = match request.provider {
         Provider::Local => {
             let (server, model) = local::choose(&request.cli.servers, request.model.as_deref())?;
-            emit(Event::Model(model.clone()));
+            emit(Event::Model(server.model_id(&model)));
             Some((server, model))
         }
         _ => None,

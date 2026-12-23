@@ -40,8 +40,10 @@ fn answer(status: &str, body: &str) -> String {
 }
 
 fn request(url: &str) -> Request {
+    let servers = servers(&json!({ "My Server": url }));
+    let model = servers[0].model_id("team/coder:7b");
     Request {
-        cli: Cli { servers: servers(&json!({ "My Server": url })), ..Default::default() },
+        cli: Cli { servers, ..Default::default() },
         images: Vec::new(),
         autonomous: false,
         resume_origin: None,
@@ -50,7 +52,7 @@ fn request(url: &str) -> Request {
         resume: None,
         persist: true,
         session_key: exthost::main_thread_storage::generate_uuid().replace('-', ""),
-        model: Some("My-Server/team/coder:7b".into()),
+        model: Some(model),
         effort: None,
         shared_root: None,
         worktree: None,
@@ -82,9 +84,9 @@ fn addresses_and_names_from_the_settings() {
         "--": "http://localhost:1",
         "Wrong": 4,
     }));
-    let mut shown: Vec<_> = found.iter().map(|server| (server.id.as_str(), server.name.as_str(), server.url.as_str(), server.key.as_deref())).collect();
+    let mut shown: Vec<_> = found.iter().map(|server| (server.name.as_str(), server.url.as_str(), server.key.as_deref())).collect();
     shown.sort_unstable();
-    assert_eq!(shown, [("LM-Studio", "LM Studio", "http://localhost:1234/v1", None), ("Team", "Team", "https://models.example.com/api/v1", Some("TEAM_KEY"))]);
+    assert_eq!(shown, [("LM Studio", "http://localhost:1234/v1", None), ("Team", "https://models.example.com/api/v1", Some("TEAM_KEY"))]);
     assert_eq!(["http://[::1]:80/v1", "http://localhost", "https://a.b:1/c"].map(|url| Server { url: url.into(), ..found[0].clone() }.host().to_owned()), ["[::1]", "localhost", "a.b"]);
     assert!(servers(&Value::Null).is_empty());
 }
@@ -121,7 +123,16 @@ fn the_first_listed_model_answers_without_a_choice_also_without_a_stream() {
     let list = json!({ "data": [{ "id": "first" }, { "id": "second" }] }).to_string();
     let whole = json!({ "choices": [{ "message": { "content": "Whole" }, "finish_reason": "stop" }] });
     let (url, asked) = serve(vec![answer("200 OK", &list), answer("200 OK", &serde_json::to_string_pretty(&whole).unwrap())]);
-    let (result, text, ..) = ask(Request { model: None, ..request(&url) });
+    let request = Request { model: None, ..request(&url) };
+    let expected = request.cli.servers[0].model_id("first");
+    let mut resolved = Vec::new();
+    let mut text = String::new();
+    let result = run(request, Arc::new(AtomicBool::new(false)), |event| match event {
+        Event::Model(id) => resolved.push(id),
+        Event::Text(part) => text.push_str(&part),
+        _ => {}
+    });
+    assert_eq!(resolved, [expected]);
     assert_eq!((result, text.as_str()), (Ok(None), "Whole"));
     let asked = asked.join().unwrap();
     assert!(asked[0].0.starts_with("GET /v1/models ") && asked[1].1.contains("\"model\":\"first\""));
@@ -138,7 +149,7 @@ fn what_went_wrong_names_the_server() {
     assert_eq!(failed(request(&url)), "My Server ended the answer early.");
     asked.join().unwrap();
     assert!(failed(request(&url)).starts_with("My Server does not answer at"), "nothing listens any more");
-    assert!(failed(Request { model: Some("Gone/x".into()), ..request(&url) }).contains("not in Settings"));
+    assert!(failed(Request { model: Some("00000000000000000000000000000000/x".into()), ..request(&url) }).contains("not in Settings"));
 }
 
 #[test]
@@ -151,4 +162,25 @@ fn actions_ask_for_the_schema_and_read_the_json_of_the_reply() {
     let body: Value = serde_json::from_str(&asked.join().unwrap()[0].1).unwrap();
     assert_eq!(body["response_format"]["type"], "json_schema");
     assert!(body["response_format"]["json_schema"]["schema"].is_object());
+}
+
+#[test]
+fn a_local_model_stays_on_the_same_named_endpoint() {
+    let settings = json!({
+        "Сервер": "http://localhost:1000",
+        "My Server": "http://localhost:2000",
+        "My-Server": "http://localhost:3000",
+        "abcdefghijklmnopqrstuvwxyz123456-A": "http://localhost:4000",
+        "abcdefghijklmnopqrstuvwxyz123456-B": "http://localhost:5000",
+    });
+    let found = servers(&settings);
+    assert_eq!(found.len(), 5);
+    for server in &found {
+        let id = server.model_id("org/model:7b");
+        assert!(valid_model_for(Provider::Local, &server.model_id(&"a".repeat(128))));
+        assert_eq!(Server::entered_model(&found, &format!("{}/org/model:7b", server.name)), Some(id.clone()));
+        assert_eq!(choose(&found, Some(&id)).unwrap(), (server.clone(), "org/model:7b".into()));
+        let changed = servers(&json!({ (server.name.clone()): "http://localhost:9999" }));
+        assert!(choose(&changed, Some(&id)).is_err());
+    }
 }

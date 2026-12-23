@@ -153,7 +153,7 @@ impl Workbench {
                         .scratch
                         .filter(|key| key.len() == 32 && key.bytes().all(|b| b.is_ascii_hexdigit() && !b.is_ascii_uppercase()));
                     session.title = entry.title;
-                    session.model = entry.model.filter(|m| agent_runtime::valid_model(m));
+                    session.model = entry.model.filter(|m| agent_runtime::valid_model_for(session.provider, m));
                     session.effort = entry.effort.filter(|effort| agent_runtime::valid_effort(effort));
                     session.remote = entry.remote.filter(|id| agent_runtime::valid_id(id));
                     session.origin = entry.origin;
@@ -358,7 +358,7 @@ fn local_chats_survive_an_older_client_rewriting_the_index(cx: &mut gpui::TestAp
             session.title = Some("saved".into());
         }
         let local = wb.agent_chat.active_mut();
-        local.model = Some("server/model".into());
+        local.model = Some("0123456789abcdef0123456789abcdef/model".into());
         local.root = Some(PathBuf::from("task"));
         let key = local.key.clone();
         wb.set_agent_history(true);
@@ -372,7 +372,7 @@ fn local_chats_survive_an_older_client_rewriting_the_index(cx: &mut gpui::TestAp
         wb.restore_agent_sessions();
         assert_eq!(wb.agent_chat.chats.iter().map(|s| s.provider).collect::<Vec<_>>(), providers);
         assert_eq!(wb.agent_chat.chats[1].title.as_deref(), Some("renamed"));
-        assert_eq!(wb.agent_chat.active().model.as_deref(), Some("server/model"));
+        assert_eq!(wb.agent_chat.active().model.as_deref(), Some("0123456789abcdef0123456789abcdef/model"));
 
         // The old client disables history by deleting every transcript and its own index.
         {
@@ -381,7 +381,7 @@ fn local_chats_survive_an_older_client_rewriting_the_index(cx: &mut gpui::TestAp
             for key in db.items_with_prefix(PREFIX).map(|(key, _)| key.to_owned()).collect::<Vec<_>>() {
                 db.delete(&key);
             }
-            assert!(!db.items_with_prefix("islecode.agents.").any(|(_, value)| value.contains("saved") || value.contains("server/model")));
+            assert!(!db.items_with_prefix("islecode.agents.").any(|(_, value)| value.contains("saved") || value.contains("0123456789abcdef0123456789abcdef/model")));
         }
         wb.restore_agent_sessions();
         let task = wb.agent_chat.active();

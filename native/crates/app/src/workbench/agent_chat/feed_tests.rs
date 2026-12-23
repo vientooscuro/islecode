@@ -192,3 +192,17 @@ fn an_approval_stands_under_the_conversation_with_its_whole_text(cx: &mut TestAp
         assert_eq!(entries.last().unwrap().step.outcome, StepOutcome::Denied);
     });
 }
+
+#[gpui::test]
+fn a_local_chat_keeps_the_resolved_model(cx: &mut TestAppContext) {
+    let folder = Folder::new("local-model");
+    let (wb, cx) = window(&folder, "islands", cx);
+    wb.update(cx, |wb, _| wb.select_agent_provider(Provider::Local));
+    let worker = working(&wb, cx);
+    send(&wb, &worker, Event::Model("server/org/model:7b".into()), cx);
+    wb.read_with(cx, |wb, _| {
+        let session = wb.agent_chat.active();
+        assert_eq!(session.model.as_deref(), Some("server/org/model:7b"));
+        assert_eq!(session.turns.last().unwrap().model.as_deref(), Some("org/model:7b"));
+    });
+}

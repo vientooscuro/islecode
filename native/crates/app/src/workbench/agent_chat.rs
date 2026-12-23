@@ -825,6 +825,8 @@ impl Workbench {
             Some("Enable Provider History Sync to continue this shared chat.")
         } else if !self.provider_enabled(session.provider) {
             Some(if session.provider == Provider::Cursor { "Turn on Cursor in Settings under Agents to continue this chat." } else { "Add a server in Settings under Agents: Local Servers to continue this chat." })
+        } else if session.provider == Provider::Local && session.model.is_none() && session.turns.iter().any(|turn| turn.complete) {
+            Some("Select a server and model before continuing this chat.")
         } else if let Some(reason) = session.history_status() {
             Some(reason)
         } else if session.shared.is_some() && !session.sources.is_empty() {
@@ -972,7 +974,7 @@ impl Workbench {
         session.turns.push(Turn {
             question: question.into(),
             sending,
-            model: session.model.clone(),
+            model: session.model.clone().filter(|_| session.provider != Provider::Local),
             ..Default::default()
         });
         self.agent_chat.folds.retain(|(turn, _), _| !gone.contains(turn));
@@ -1066,6 +1068,11 @@ impl Workbench {
                         if session.shared.is_none() {
                             session.remote = None;
                         }
+                    }
+                    Event::Model(id) if session.provider == Provider::Local => {
+                        // Later prompts replay this chat. Keep the first endpoint even if another server becomes available.
+                        turn.model = id.split_once('/').map(|(_, model)| model.to_owned());
+                        session.model = Some(id);
                     }
                     Event::Model(model) => turn.model = Some(model),
                     Event::Checkpoint(checkpoint) => turn.checkpoint = Some(checkpoint),

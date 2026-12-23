@@ -3,6 +3,7 @@
 //! through curl's stdin: a command line is visible to every user of the machine, and a file would outlive a crash.
 use super::*;
 use serde_json::json;
+use sha2::{Digest, Sha256};
 
 const LIST_TIMEOUT: Duration = Duration::from_secs(15);
 const MAX_SERVERS: usize = 16;
@@ -24,13 +25,16 @@ pub(in crate::workbench) struct Server {
 pub(in crate::workbench) fn servers(setting: &Value) -> Vec<Server> {
     let mut servers: Vec<Server> = Vec::new();
     for (name, value) in setting.as_object().into_iter().flatten().take(MAX_SERVERS) {
-        let id: String = name.trim().chars().map(|c| if c.is_ascii_alphanumeric() || matches!(c, '.' | '_') { c } else { '-' }).take(32).collect();
         let Some(url) = value.as_str().or_else(|| value["url"].as_str()).and_then(address) else { continue };
-        if !id.starts_with(|c: char| c.is_ascii_alphanumeric()) || servers.iter().any(|known| known.id == id) {
+        if !name.trim().starts_with(char::is_alphanumeric) {
             continue;
         }
+        // Keep the complete Unicode name and endpoint in the identity. Reusing a label for
+        // another URL must not redirect a saved conversation.
+        let digest = Sha256::new().chain_update(name).chain_update([0]).chain_update(&url).finalize();
+        let id = format!("{:032x}", u128::from_be_bytes(digest[..16].try_into().unwrap()));
         let key = value["apiKeyVariable"].as_str().map(str::trim).filter(|key| !key.is_empty()).map(str::to_owned);
-        servers.push(Server { id, name: name.trim().to_owned(), url, key });
+        servers.push(Server { id, name: name.clone(), url, key });
     }
     servers
 }
@@ -56,6 +60,19 @@ pub(super) fn curl() -> Option<PathBuf> {
 }
 
 impl Server {
+    pub(in crate::workbench) fn model_id(&self, model: &str) -> String {
+        format!("{}/{model}", self.id)
+    }
+
+    pub(in crate::workbench) fn entered_model(servers: &[Server], value: &str) -> Option<String> {
+        let mut matches = servers.iter().filter_map(|server| {
+            let model = value.strip_prefix(&server.name)?.strip_prefix('/')?;
+            (!model.is_empty()).then(|| server.model_id(model))
+        });
+        let id = matches.next()?;
+        matches.next().is_none().then_some(id)
+    }
+
     /// What curl reads from its stdin.
     fn config(&self, path: &str, body: Option<&Value>) -> Result<String, String> {
         let quote = |text: &str| text.replace('\\', "\\\\").replace('"', "\\\"");
@@ -130,8 +147,8 @@ pub(super) fn models(servers: &[Server]) -> Result<Vec<Model>, String> {
     for (server, list) in servers.iter().zip(lists) {
         match list {
             Ok(names) => models.extend(names.into_iter().filter_map(|name| {
-                let id = format!("{}/{name}", server.id);
-                valid_model(&id).then(|| Model {
+                let id = server.model_id(&name);
+                valid_model_for(Provider::Local, &id).then(|| Model {
                     id,
                     name,
                     description: server.name.clone(),
@@ -161,7 +178,7 @@ pub(super) fn choose(servers: &[Server], model: Option<&str>) -> Result<(Server,
             &first
         }
     };
-    let found = id.split_once('/').and_then(|(server, model)| Some((servers.iter().find(|known| known.id == server)?, model)));
+    let found = id.split_once('/').filter(|(_, model)| !model.is_empty()).and_then(|(server, model)| Some((servers.iter().find(|known| known.id == server)?, model)));
     let (server, model) = found.ok_or("The server of this model is not in Settings. Select another model.")?;
     Ok((server.clone(), model.to_owned()))
 }

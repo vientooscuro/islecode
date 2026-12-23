@@ -23,17 +23,20 @@ pub(super) fn effort_name(effort: &str) -> String {
 }
 
 /// The rows of the menu. What a provider calls old needs no second line: its section says it.
-fn entries(models: &[Model], provider: Provider, chosen: Option<&str>) -> Vec<Entry> {
-    let mut entries = vec![Entry::Item(Item {
-        handle: DEFAULT,
-        label: if provider == Provider::Local { "First Available" } else { "CLI Default" }.into(),
-        detail: Some(match provider {
-            Provider::Local => "The first model your servers list".into(),
-            _ => format!("{} chooses the model", provider_name(provider)),
-        }),
-        picked: chosen.is_none(),
-        ..Default::default()
-    })];
+fn entries(models: &[Model], provider: Provider, chosen: Option<&str>, has_history: bool) -> Vec<Entry> {
+    let mut entries = Vec::new();
+    if provider != Provider::Local || !has_history {
+        entries.push(Entry::Item(Item {
+            handle: DEFAULT,
+            label: if provider == Provider::Local { "First Available" } else { "CLI Default" }.into(),
+            detail: Some(match provider {
+                Provider::Local => "Use the first available model for this chat".into(),
+                _ => format!("{} chooses the model", provider_name(provider)),
+            }),
+            picked: chosen.is_none(),
+            ..Default::default()
+        }));
+    }
     let mut generation = None;
     for (index, model) in models.iter().enumerate() {
         if generation.replace(model.generation) != Some(model.generation) {
@@ -52,9 +55,10 @@ fn entries(models: &[Model], provider: Provider, chosen: Option<&str>) -> Vec<En
             handle: FIRST + index as i64,
             label: model.name.clone(),
             detail: described.clone().filter(|_| latest),
-            tooltip: Some(match described.filter(|_| !latest) {
-                Some(text) => format!("{}\n{text}", model.id),
-                None => model.id.clone(),
+            tooltip: Some(match (provider, described.filter(|_| !latest)) {
+                (Provider::Local, _) => format!("{}/{}", model.description, model.name),
+                (_, Some(text)) => format!("{}\n{text}", model.id),
+                _ => model.id.clone(),
             }),
             picked: chosen == Some(model.id.as_str()),
             ..Default::default()
@@ -64,8 +68,8 @@ fn entries(models: &[Model], provider: Provider, chosen: Option<&str>) -> Vec<En
     if let Some(id) = chosen.filter(|id| !models.iter().any(|model| model.id == *id)) {
         entries.push(Entry::Item(Item {
             handle: -1,
-            label: model_name(id),
-            detail: Some(id.to_owned()).filter(|id| *id != model_name(id)),
+            label: if provider == Provider::Local { local_model_name(id).into() } else { model_name(id) },
+            detail: Some(id.to_owned()).filter(|id| provider != Provider::Local && *id != model_name(id)),
             picked: true,
             ..Default::default()
         }));
@@ -80,6 +84,10 @@ fn entries(models: &[Model], provider: Provider, chosen: Option<&str>) -> Vec<En
     entries
 }
 
+fn local_model_name(id: &str) -> &str {
+    id.split_once('/').map_or(id, |(_, name)| name)
+}
+
 impl Workbench {
     fn agent_models(&self, provider: Provider) -> &[Model] {
         self.agent_chat.models[provider as usize].as_ref().map_or(&[], |(_, models)| models)
@@ -89,6 +97,9 @@ impl Workbench {
     pub(super) fn agent_model_label(&self, session: &Session) -> String {
         let Some(id) = &session.model else { return "Default Model".into() };
         let known = self.agent_models(session.provider).iter().find(|model| model.id == *id);
+        if session.provider == Provider::Local {
+            return known.map_or_else(|| local_model_name(id).to_owned(), |model| format!("{}/{}", model.description, model.name));
+        }
         known.map_or_else(|| model_name(id), |model| model.name.clone())
     }
 
@@ -116,6 +127,7 @@ impl Workbench {
             return;
         }
         let provider = session.provider;
+        let has_history = provider == Provider::Local && session.turns.iter().any(|turn| turn.complete);
         let origin = session.generation.clone();
         let cli = self.agent_cli(cx);
         if !self.agent_chat.models[provider as usize].as_ref().is_some_and(|(source, _)| *source == cli) {
@@ -130,7 +142,7 @@ impl Workbench {
             look: Look::Models,
             anchor: Some((BAR, "agents-model")),
         });
-        input.set_items(entries(self.agent_models(provider), provider, self.agent_chat.active().model.as_deref()));
+        input.set_items(entries(self.agent_models(provider), provider, self.agent_chat.active().model.as_deref(), has_history));
         let picked = self.choose(input, window, cx);
         let id = self.quick_inputs.current().map(|input| input.id);
         // The menu is there at once, and the catalog fills it.
@@ -148,7 +160,7 @@ impl Workbench {
                         Err(error) => wb.agent_chat.active_mut().notice = Some(error),
                     }
                     let chosen = wb.agent_chat.active().model.clone();
-                    let items = entries(wb.agent_models(provider), provider, chosen.as_deref());
+                    let items = entries(wb.agent_models(provider), provider, chosen.as_deref(), has_history);
                     if let Some(input) = wb.quick_inputs.current_mut().filter(|input| Some(input.id) == id) {
                         // The active row stays, so Enter never takes one that just came.
                         let active = input.active_handles();
@@ -172,6 +184,12 @@ impl Workbench {
                 }
                 match handle {
                     DEFAULT => wb.change_agent_model(None),
+                    EXACT if provider == Provider::Local => wb.agent_ask("Server Name/Model ID", "", window, cx, |wb, value, _, _| {
+                        match agent_runtime::Server::entered_model(&wb.local_servers(), &value) {
+                            Some(id) => wb.change_agent_model(Some(id)),
+                            None => wb.agent_chat.active_mut().notice = Some("Enter a configured server name followed by / and the model ID.".into()),
+                        }
+                    }),
                     EXACT => wb.agent_ask("Model ID", "", window, cx, |wb, value, _, _| wb.change_agent_model(Some(value))),
                     handle => {
                         let model = usize::try_from(handle - FIRST).ok().and_then(|index| wb.agent_models(provider).get(index));
@@ -191,7 +209,7 @@ impl Workbench {
         if !session.available() {
             return;
         }
-        if model.as_ref().is_some_and(|m| !agent_runtime::valid_model(m)) {
+        if model.as_ref().is_some_and(|m| !agent_runtime::valid_model_for(session.provider, m)) {
             session.notice = Some("Invalid model ID.".into());
             return;
         }
@@ -326,10 +344,17 @@ mod tests {
     }
 
     #[test]
+    fn first_available_is_only_for_new_local_chats() {
+        let automatic = |history| entries(&[], Provider::Local, None, history).iter().any(|row| matches!(row, Entry::Item(item) if item.handle == DEFAULT));
+        assert!(automatic(false));
+        assert!(!automatic(true));
+    }
+
+    #[test]
     fn the_menu_has_a_section_for_each_generation_and_marks_the_choice() {
         let models = [model("a", Generation::Latest), model("b", Generation::Legacy)];
         let shown = |chosen| {
-            entries(&models, Provider::Codex, chosen)
+            entries(&models, Provider::Codex, chosen, false)
                 .into_iter()
                 .map(|entry| match entry {
                     Entry::Item(item) => format!("{}{}{}", if item.picked { "*" } else { "" }, item.label, item.detail.map(|text| format!(" ({text})")).unwrap_or_default()),
