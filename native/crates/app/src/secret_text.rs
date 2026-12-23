@@ -18,8 +18,8 @@ static VALUES: LazyLock<Vec<(Regex, &str)>> = LazyLock::new(|| {
         (r"(://[^\s/:@]*):[^\s/@]+@", "$1:***@"),
         // A quoted value of an assignment. Code that only names a password, such as `password = input.value`, stays.
         (r#"(?i)((?:password|passwd|pwd|secret|token|api[-_]?key|authorization|cookie|private[-_]?key|credential|signature)[a-z0-9_-]{0,20}["']?\s{0,4}(?::|=)\s{0,4})("[^"\n]{4,}"|'[^'\n]{4,}')"#, "$1***"),
-        // An unquoted one of an environment file or a log line.
-        (r"(?mi)^((?:export\s+)?[a-z0-9_]*(?:password|passwd|pwd|secret|token|api_?key|private_?key|credential)[a-z0-9_]*=)[^\s$][^\s]*$", "$1***"),
+        // An unquoted one of an environment file or a log line, also in a diff.
+        (r"(?mi)^([+\- ]?[ \t]*(?:export[ \t]+)?[a-z0-9_]*(?:password|passwd|pwd|secret|token|api_?key|private_?key|credential)[a-z0-9_]*=)[^\s$][^\s]*([ \t\r]*)$", "$1***$2"),
     ]
     .into_iter()
     .map(|(pattern, to)| (Regex::new(pattern).expect("a fixed pattern"), to))
@@ -90,6 +90,7 @@ mod tests {
             format!("let password = \"{hidden}\";"),
             format!("{{\"apiKey\":\"{hidden}\"}}"),
             format!("export DB_PASSWORD={hidden}"),
+            format!("+DB_PASSWORD={hidden}\r\n-  export API_KEY={hidden}\n"),
             format!("ghp_{hidden}{hidden}"),
             format!("-----BEGIN RSA PRIVATE KEY-----\n{hidden}\n-----END RSA PRIVATE KEY-----"),
             format!("-----BEGIN PRIVATE KEY-----\n{hidden}"),
