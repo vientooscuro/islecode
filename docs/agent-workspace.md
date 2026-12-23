@@ -66,9 +66,11 @@ Limits: how much of its thinking a model shows is up to its provider. Codex ofte
 
 Cursor is off by default. Install its CLI, run `cursor-agent login` in a terminal and turn on `rscode.agents.cursor.enabled` in Settings under Agents. Cursor then stands next to Codex and Claude Code, with the models of your Cursor account.
 
-In this chat Cursor answers from your message and the attachments alone. It runs in its read-only mode with every tool of its own denied, and a tool that runs all the same ends the request. A worktree task and a data source work as with the other agents: IsleCode runs each step and asks you.
+In this chat Cursor answers from your message and the attachments alone. It runs in its read-only mode with every tool of its own denied, and a tool that runs all the same ends the request. A worktree task and a data source work as with the other agents: IsleCode runs each step and asks you. **Run Autonomously** in a worktree task lets IsleCode run the steps without asking. Cursor's own tools stay denied.
 
-Limits: no images, no shared chats, no Send to Both Agents. The reasoning effort is a part of the model's name. Chats you had in Cursor itself do not show in the history. Cursor support was written from its published output format and has not been checked with a signed-in account yet.
+With **Send to Both Agents** Cursor drafts a plan, Claude Code reviews it and Cursor writes the final response. Claude Code gets the current message and the plan, not the earlier turns, but the plan may repeat parts of them. **Run Both Agents Autonomously** does the same in a worktree task and lets IsleCode run the steps of the final response without asking.
+
+Limits: no images, no shared chats. The reasoning effort is a part of the model's name. Chats you had in Cursor itself do not show in the history. Cursor support was written from its published output format and has not been checked with a signed-in account yet.
 
 ### Models of your own
 
