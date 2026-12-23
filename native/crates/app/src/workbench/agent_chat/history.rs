@@ -5,6 +5,9 @@ use serde::{Deserialize, Serialize};
 
 const INDEX: &str = "islecode.agents.v1";
 const PREFIX: &str = "islecode.agents.turns.";
+// Older versions clear all keys under PREFIX on opt-out. Keep only task links outside it.
+const LOCAL_HISTORY: &str = "islecode.agents.turns.local";
+const LOCAL_TASKS: &str = "islecode.agents.localTasks.v1";
 // One full-sized successful answer and its prompt must always fit.
 const HISTORY_BYTES: usize = 512 * 1024 + LIMIT;
 const INDEX_BYTES: usize = 1024 * 1024;
@@ -13,7 +16,7 @@ pub(in crate::workbench) fn private_storage_key(key: &str) -> bool {
     key.starts_with("islecode.agents.")
 }
 
-#[derive(Serialize, Deserialize)]
+#[derive(Default, Serialize, Deserialize)]
 struct History {
     save: bool,
     sessions: Vec<Record>,
@@ -54,6 +57,25 @@ struct Exchange {
     own: Option<usize>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     sent: Vec<message::Sent>,
+}
+
+impl History {
+    /// Old clients reject the whole v1 index on an unknown provider and rewrite it on every save.
+    /// Splice Local back into the order without changing the records an old client sees.
+    fn read(storage: &storage::Storage) -> Option<Self> {
+        let get = |key: &str| storage.get(key).filter(|text| text.len() <= INDEX_BYTES);
+        let mut history = get(INDEX).and_then(|text| serde_json::from_str::<Self>(text).ok()).unwrap_or_default();
+        let local = if history.save { get(LOCAL_HISTORY).or_else(|| get(LOCAL_TASKS)) } else { get(LOCAL_TASKS) };
+        if let Some(rows) = local.and_then(|text| serde_json::from_str::<Vec<(usize, Record)>>(text).ok()) {
+            history.sessions.truncate(MAX_CHATS);
+            for (at, row) in rows.into_iter().take(MAX_CHATS) {
+                if row.provider == Provider::Local {
+                    history.sessions.insert(at.min(history.sessions.len()), row);
+                }
+            }
+        }
+        (history.save || !history.sessions.is_empty()).then_some(history)
+    }
 }
 
 impl Session {
@@ -109,13 +131,7 @@ impl Workbench {
     pub(in crate::workbench) fn restore_agent_sessions(&mut self) {
         self.cancel_agent_jobs();
         self.agent_chat.storage_ready = true;
-        let history = self
-            .workspace_storage
-            .lock()
-            .unwrap()
-            .get(INDEX)
-            .filter(|text| text.len() <= INDEX_BYTES)
-            .and_then(|text| serde_json::from_str::<History>(text).ok());
+        let history = History::read(&self.workspace_storage.lock().unwrap());
         self.agent_chat.chats.clear();
         self.agent_chat.save = false;
         if let Some(history) = history {
@@ -201,7 +217,10 @@ impl Workbench {
             return;
         }
         let save = self.agent_chat.save;
-        let sessions = self
+        let mut history = History { save, sessions: Vec::new() };
+        let mut local = Vec::new();
+        let mut tasks = Vec::new();
+        for (position, session) in self
             .agent_chat
             .chats
             .iter()
@@ -216,19 +235,35 @@ impl Workbench {
                             || session.prefer_extension
                             || session.title.is_some()))
             })
-            .map(|session| session.record(save))
-            .collect::<Vec<_>>();
-        if !save && sessions.is_empty() {
-            let mut storage = self.workspace_storage.lock().unwrap();
-            if storage.get(INDEX).is_some() {
-                storage.delete(INDEX);
-            }
-            return;
-        }
-        if let Ok(index) = serde_json::to_string(&History { save, sessions })
-            && index.len() <= INDEX_BYTES
+            .enumerate()
         {
-            self.workspace_storage.lock().unwrap().set(INDEX, index);
+            if session.provider != Provider::Local {
+                history.sessions.push(session.record(save));
+                continue;
+            }
+            if save {
+                local.push((position, session.record(true)));
+            }
+            if session.root.is_some() {
+                tasks.push((position, session.record(false)));
+            }
+        }
+        let encoded = (serde_json::to_string(&history), serde_json::to_string(&local), serde_json::to_string(&tasks));
+        if let (Ok(index), Ok(messages), Ok(links)) = encoded
+            && index.len() + messages.len() + links.len() <= INDEX_BYTES
+        {
+            let mut storage = self.workspace_storage.lock().unwrap();
+            for (key, text, keep) in [
+                (INDEX, index, save || !history.sessions.is_empty()),
+                (LOCAL_HISTORY, messages, !local.is_empty()),
+                (LOCAL_TASKS, links, !tasks.is_empty()),
+            ] {
+                if keep {
+                    storage.set(key, text);
+                } else if storage.get(key).is_some() {
+                    storage.delete(key);
+                }
+            }
         } else {
             self.agent_chat.active_mut().notice = Some("Could not save the chat index. The previous index was kept.".into());
         }
@@ -309,4 +344,49 @@ fn history_includes_a_large_successful_exchange() {
     let exchanges = s.transcript();
     assert_eq!(exchanges.len(), 1);
     assert_eq!(exchanges[0].answer.len(), 512 * 1024);
+}
+
+#[gpui::test]
+fn local_chats_survive_an_older_client_rewriting_the_index(cx: &mut gpui::TestAppContext) {
+    use super::super::part_grid::tests::{open, stores};
+    let stores = stores();
+    let (wb, cx) = open(None, &stores, cx);
+    wb.update(cx, |wb, _| {
+        let providers = [Provider::Local, Provider::Codex, Provider::Local, Provider::Claude];
+        wb.agent_chat.chats = providers.into_iter().map(Session::new).collect();
+        for session in &mut wb.agent_chat.chats {
+            session.title = Some("saved".into());
+        }
+        let local = wb.agent_chat.active_mut();
+        local.model = Some("server/model".into());
+        local.root = Some(PathBuf::from("task"));
+        let key = local.key.clone();
+        wb.set_agent_history(true);
+        {
+            let mut db = stores.workspace.lock().unwrap();
+            let mut legacy: History = serde_json::from_str(db.get(INDEX).unwrap()).unwrap();
+            assert_eq!(legacy.sessions.iter().map(|row| row.provider).collect::<Vec<_>>(), [Provider::Codex, Provider::Claude]);
+            legacy.sessions[0].title = Some("renamed".into());
+            db.set(INDEX, serde_json::to_string(&legacy).unwrap());
+        }
+        wb.restore_agent_sessions();
+        assert_eq!(wb.agent_chat.chats.iter().map(|s| s.provider).collect::<Vec<_>>(), providers);
+        assert_eq!(wb.agent_chat.chats[1].title.as_deref(), Some("renamed"));
+        assert_eq!(wb.agent_chat.active().model.as_deref(), Some("server/model"));
+
+        // The old client disables history by deleting every transcript and its own index.
+        {
+            let mut db = stores.workspace.lock().unwrap();
+            db.delete(INDEX);
+            for key in db.items_with_prefix(PREFIX).map(|(key, _)| key.to_owned()).collect::<Vec<_>>() {
+                db.delete(&key);
+            }
+            assert!(!db.items_with_prefix("islecode.agents.").any(|(_, value)| value.contains("saved") || value.contains("server/model")));
+        }
+        wb.restore_agent_sessions();
+        let task = wb.agent_chat.active();
+        assert_eq!(task.key, key);
+        assert_eq!(task.root.as_deref(), Some(Path::new("task")));
+        assert!(!wb.agent_chat.save && task.title.is_none() && task.model.is_none());
+    });
 }
