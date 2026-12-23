@@ -238,7 +238,7 @@ struct Job {
     /// The ids of the sources whose rows the user shares until the turn ends.
     share_rows: Vec<String>,
     /// The code the user let this turn read, by source and name.
-    share_code: Vec<(String, String)>,
+    share_code: Vec<project::ReadCode>,
     extension: Option<ExtensionLaunch>,
     peer: Option<ExtensionLaunch>,
 }

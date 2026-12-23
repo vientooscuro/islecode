@@ -6,7 +6,8 @@
 
 const { execFile } = require('node:child_process');
 const { Worker } = require('node:worker_threads');
-const { checkStatement, checkFilter } = require('./readonly');
+const { checkStatement, checkFilter, unexplainable } = require('./readonly');
+const { redacted, redactedStep, redactedIndex } = require('./plan');
 const { pgTypes, mysqlType, mongoType, scrub, own, verify, hintOf, dialectOf } = require('./shared');
 
 const timeout = 30000;
@@ -44,6 +45,16 @@ async function moneyReader(client) {
 }
 
 const named = (name, type) => type ? { name, type } : { name };
+
+// The tables a PostgreSQL plan reads, those behind a view included.
+function relations(plan, found = new Set()) {
+	if (!plan || typeof plan !== 'object') return found;
+	if (typeof plan['Relation Name'] === 'string') found.add(plan['Relation Name']);
+	for (const child of Object.values(plan)) relations(child, found);
+	return found;
+}
+
+const number = value => value === null || value === undefined ? undefined : Number(value);
 
 function column(name, type, nullable, key, references) {
 	return { name, type, nullable, ...(key && { key: true }), ...(references && { references }) };
@@ -116,6 +127,29 @@ async function postgres(options, load) {
 				if (failure && !driver.dead) await verify('postgres', (...query) => client.query(...query), text, failure);
 			}
 		},
+		// Without ANALYZE the server plans the query and does not run it.
+		async explain({ text, tables }) {
+			await client.query('BEGIN READ ONLY');
+			let failure;
+			try {
+				const { rows: [[plan]] } = await client.query({ text: 'EXPLAIN (FORMAT JSON) ' + text, rowMode: 'array', queryMode: 'extended' });
+				if (!tables) return { plan };
+				const names = [...relations(plan, new Set(tables.map(({ name }) => name)))];
+				// The estimates of the planner. pg_stats has values of rows, so it stays unread.
+				const { rows } = await client.query(`select n.nspname as schema, c.relname as name, nullif(c.reltuples, -1) as rows, pg_table_size(c.oid) as bytes,
+					array(select pg_get_indexdef(i.indexrelid) from pg_index i where i.indrelid = c.oid order by i.indexrelid) as indexes
+					from pg_class c join pg_namespace n on n.oid = c.relnamespace
+					where c.relkind in ('r', 'p', 'm') and c.relname = any($1) and n.nspname not in ('pg_catalog', 'information_schema', 'pg_toast')
+					order by 1, 2 limit 40`, [names]);
+				return { plan, tables: rows.map(({ schema, name, rows, bytes, indexes }) => ({ schema, name, rows: number(rows), bytes: number(bytes), indexes: indexes.map(redactedIndex) })) };
+			} catch (error) {
+				throw failure = error;
+			} finally {
+				await client.query('ROLLBACK').catch(() => { driver.dead = true; });
+				// PREPARE takes no EXPLAIN.
+				if (failure && !driver.dead) await verify('postgres', (...query) => client.query(...query), text, failure);
+			}
+		},
 		async cancel() {
 			const other = open();
 			other.on('error', () => {});
@@ -182,6 +216,32 @@ async function mysql(options, load) {
 				if (failure && !driver.dead) await verify('mysql', run, text, failure);
 			}
 		},
+		async explain({ text, tables }) {
+			// The limit of the last query would change the plan and cut the lists below.
+			await run('SET SESSION sql_select_limit = DEFAULT');
+			await run('START TRANSACTION READ ONLY');
+			let failure;
+			try {
+				const [row] = await run('EXPLAIN FORMAT=JSON ' + text);
+				const plan = JSON.parse(Object.values(row)[0]);
+				if (!tables?.length) return { plan, tables };
+				const wanted = [tables.map(({ schema, name }) => [schema, name])];
+				const sizes = await run(`select table_schema as db, table_name as name, table_rows as total, data_length as bytes
+					from information_schema.tables where (table_schema, table_name) in (?)`, wanted);
+				// Never the histograms, which have values of rows.
+				const indexes = await run(`select table_schema as db, table_name as name, index_name as idx, min(non_unique) as dup,
+					group_concat(column_name order by seq_in_index separator ', ') as cols
+					from information_schema.statistics where (table_schema, table_name) in (?) group by table_schema, table_name, index_name`, wanted);
+				return { plan, tables: sizes.map(({ db, name, total, bytes }) => ({ schema: db, name, rows: number(total), bytes: number(bytes),
+					indexes: indexes.filter(index => index.db === db && index.name === name)
+						.map(({ idx, dup, cols }) => idx + ' (' + cols + ')' + (Number(dup) ? '' : ' unique')) })) };
+			} catch (error) {
+				throw failure = error;
+			} finally {
+				await run('ROLLBACK').catch(() => { driver.dead = true; });
+				if (failure && !driver.dead) await verify('mysql', run, text, failure);
+			}
+		},
 		async cancel() {
 			const other = open();
 			other.on('error', () => {});
@@ -224,6 +284,16 @@ async function mongo(p, password, load) {
 		if (value._bsontype === 'Binary') return value.buffer.subarray(0, value.position);
 		return value._bsontype ? String(value) : BSON.EJSON.stringify(value, { relaxed: true });
 	};
+	const filterOf = text => {
+		let filter;
+		try { filter = BSON.EJSON.parse(text, { relaxed: false }); } catch {}
+		if (!filter || typeof filter !== 'object' || Array.isArray(filter)) throw own('Expected a JSON object.');
+		checkFilter(filter);
+		return filter;
+	};
+	// A sharded plan names a host in each of its parts.
+	const unnamed = value => Array.isArray(value) ? value.map(unnamed) : !value || typeof value !== 'object' ? value
+		: Object.fromEntries(Object.entries(value).filter(([key]) => key !== 'serverInfo' && key !== 'connectionString').map(([key, child]) => [key, unnamed(child)]));
 	const driver = {
 		async describe({ name }) {
 			const docs = await db.collection(name).find({}, { maxTimeMS: timeout, promoteValues: false }).limit(50).toArray();
@@ -235,11 +305,7 @@ async function mongo(p, password, load) {
 		},
 		async query({ text, item, limit, budget }) {
 			if (!item) throw own('Choose a collection first.');
-			let filter;
-			try { filter = BSON.EJSON.parse(text, { relaxed: false }); } catch {}
-			if (!filter || typeof filter !== 'object' || Array.isArray(filter)) throw own('Expected a JSON object.');
-			checkFilter(filter);
-			const found = db.collection(item.name).find(filter, { maxTimeMS: timeout }).limit(limit);
+			const found = db.collection(item.name).find(filterOf(text), { maxTimeMS: timeout }).limit(limit);
 			let docs = [], cut = false;
 			if (budget) {
 				// Key names count, and so does the empty cell every other document gets for a new key.
@@ -282,6 +348,18 @@ async function mongo(p, password, load) {
 				cut,
 			};
 		},
+		async explain({ text, item, tables }) {
+			if (!item) throw own('Choose a collection first.');
+			const collection = db.collection(item.name);
+			const { queryPlanner } = await collection.find(filterOf(text), { maxTimeMS: timeout }).explain('queryPlanner');
+			const plan = unnamed(JSON.parse(BSON.EJSON.stringify(queryPlanner, { relaxed: true })));
+			if (!tables) return { plan };
+			// A role can be allowed to find and not to see these.
+			const [rows, stats, indexes] = await Promise.all([collection.estimatedDocumentCount({ maxTimeMS: timeout }),
+				db.command({ collStats: item.name }), collection.indexes()].map(read => read.catch(() => {})));
+			return { plan, tables: [{ name: item.name, rows: number(rows), bytes: number(stats?.size),
+				indexes: indexes?.map(({ name, key, unique }) => name + ' ' + JSON.stringify(key) + (unique ? ' unique' : '')) }] };
+		},
 		cancel: () => driver.close(),
 		close() {
 			driver.dead = true;
@@ -306,6 +384,25 @@ function sqliteReader(db) {
 			const references = new Map(keys.map(k => [k.source,
 				k.target + '.' + (k.field ?? info(k.target).find(c => Number(c.pk) === Number(k.seq) + 1)?.name)]));
 			return info(name).map(c => column(c.name, c.type, !Number(c.required) && !Number(c.pk), !!Number(c.pk), references.get(c.name)));
+		},
+		explain({ text, tables }) {
+			let steps;
+			// It only prepares the query, as above.
+			try { steps = all('explain query plan ' + text); } catch (error) { throw Object.assign(error, { safe: true }); }
+			const depths = new Map();
+			const plan = steps.map(({ id, parent, detail }) => {
+				const depth = depths.has(parent) ? depths.get(parent) + 1 : 0;
+				depths.set(id, depth);
+				return '  '.repeat(depth) + redactedStep(detail);
+			}).join('\n');
+			// Only ANALYZE makes sqlite_stat1, with counts alone. sqlite_stat4 has values of rows, so it stays unread.
+			const analyzed = tables && all("select 1 from sqlite_master where name = 'sqlite_stat1'").length > 0;
+			return { plan, tables: tables?.map(({ name }) => {
+				const [count] = analyzed ? all('select stat from sqlite_stat1 where tbl = ? limit 1', name) : [];
+				return { name, rows: count && Number.parseInt(count.stat, 10), indexes: all('select name, "unique" as single from pragma_index_list(?)', name)
+					.map(index => index.name + ' (' + all('select name from pragma_index_info(?)', index.name).map(({ name }) => name ?? 'expression').join(', ') + ')'
+						+ (Number(index.single) ? ' unique' : '')) };
+			}) };
 		},
 		query({ text, limit, budget }) {
 			const convert = plain(!!budget);
@@ -358,7 +455,7 @@ function sqlite({ path }) {
 		current.stdin.end(JSON.stringify({ path, method, argument }));
 	});
 	const cancel = () => child?.kill('SIGKILL');
-	return { describe: item => call('describe', item), query: request => call('query', request), cancel, close: cancel };
+	return { describe: item => call('describe', item), query: request => call('query', request), explain: request => call('explain', request), cancel, close: cancel };
 }
 
 function runSqlite() {
@@ -387,6 +484,10 @@ function ozma(p, password, path, load) {
 	const driver = {
 		describe: async item => (await connect()).describe(item),
 		query: async ({ text, args, limit }) => (await connect()).select(text, args, limit),
+		explain: async request => (await connect()).explain(request),
+		find: async request => (await connect()).find(request),
+		sources: async items => (await connect()).sources(items),
+		review: async edits => (await connect()).review(edits),
 		cancel: () => driver.close(),
 		close() {
 			driver.dead = true;
@@ -432,12 +533,25 @@ function create({ profile, password, ozmaPath, display, load = require }) {
 		return { columns: result.columns, rows: kept, truncated: !!result.cut || kept.length < result.rows.length };
 	}
 
-	async function run({ type, items, item, text, args, limit }) {
+	async function run({ type, items, item, text, args, limit, tables, edits, ...rest }) {
 		if (type === 'describe') {
 			const db = await connection();
 			const described = [];
 			for (const object of items) described.push({ ...object, columns: await db.describe(object) });
 			return { items: described };
+		}
+		if (type === 'explain') {
+			// A stored UserView comes by its name, without a text.
+			const refused = !(profile.engine === 'ozma' && item) && unexplainable(text, dialectOf(profile.engine));
+			if (refused) throw own(refused);
+			const { plan, tables: sizes } = await (await connection()).explain({ text, item, tables });
+			return { plan: ['postgres', 'ozma', 'mysql', 'mariadb'].includes(profile.engine) ? redacted(plan, profile.engine, text ?? '') : plan, tables: sizes };
+		}
+		if (['find', 'code', 'review'].includes(type)) {
+			if (profile.engine !== 'ozma') throw own('Only OzmaDB has code to read.');
+			const db = await connection();
+			if (type === 'find') return db.find({ text, ...rest });
+			return { items: type === 'code' ? await db.sources(items) : await db.review(edits) };
 		}
 		if (profile.engine !== 'mongodb') checkStatement(text, dialectOf(profile.engine));
 		if (profile.engine !== 'ozma' && args && Object.keys(args).length) throw own('Arguments are supported for Ozma only.');

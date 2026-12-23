@@ -39,7 +39,7 @@ Your messages are at the right with their files and pictures above the text; the
 | Agents | Your messages and attachments, and the project files you let the agent read, to the provider of the chat through its own CLI. In a Local chat, to the address of the server you added |
 | Generate Commit Message | Nothing until you press the button. Then the diff of that commit, the subjects of the last ten commits, what you typed and the part about commits of `AGENTS.md`, `CLAUDE.md` or `CONTRIBUTING.md`, to the agent of `rscode.agents.quickAgent`. See [below](#commit-messages) |
 | Write Summary with Agent in Pull Request Brief | Nothing until you press it and agree. Then the commits and the diff of the branch and the text of the brief, to the same agent |
-| Questions to databases | Also the engine, table and column names, types, keys, queries and row counts. Rows only when you share them. See [below](#what-the-provider-sees) |
+| Questions to databases | Also the engine, table and column names, types, keys, queries and row counts. Rows, plans and Ozma code only when you share them. See [below](#what-the-provider-sees) |
 | Databases panel | Your queries, to the database you connected |
 | New Dependencies | Nothing until you press Check Online and agree. Then package names and versions, to their public registries and `api.osv.dev` |
 | CI Status | Requests to GitHub, or to your GitHub Enterprise Server, through the GitHub CLI |
@@ -116,10 +116,23 @@ Example: attach a PostgreSQL database with orders and a SQLite file with custome
 
 The answer is a card with a table, a chart or a few large numbers. Switch between the table and the chart, copy the rows as CSV or Markdown, open the query, or press Run Again. The line under the title says Private or Shared.
 
+### Slow queries
+
+The problem: a query takes seconds, and you want to know why before you change it.
+
+A result that took over a second has **Analyze with Agent** beside it, in the Databases panel and in the tabs of a database project. The same command is in the menu of a query card and, for a UserView, in the menu of its toolbar. It opens Agents with the source attached and a draft. Nothing is sent until you send it.
+
+The agent then asks for the plan: how the database would run the query. The database makes the plan without running the query again. With it the agent can ask for the estimated rows, the sizes and the indexes of the tables. IsleCode shows the query and waits: **Share Plan** sends the plan, **Deny** keeps it here. A database can put values into the conditions of a plan, from your query and even from a row it read while planning. In PostgreSQL, MySQL, MariaDB and Ozma each of them is replaced with `?` before the plan leaves your computer. A MongoDB plan repeats the filter of the query with its values.
+
+Example: a report on orders takes four seconds. Press Analyze with Agent, send the draft and share the plan. The agent sees that the whole table is read and proposes an index on the day of the order.
+
+Limits: the numbers in a plan are estimates of the database. An agent cannot run EXPLAIN ANALYZE, because that runs the slow query again. You can run it yourself. SQLite has no sizes, and counts of rows only after ANALYZE. In Ozma the login needs a role that can read all data for a plan, and root for the sizes. A join of several databases has no plan, because its rows meet on your computer.
+
 ### What the provider sees
 
 - Always: your question, the engine of each source, the names, types and keys of the tables the agent asks about, the queries, and the column names and row count of each result. If a query fails, the provider gets an explanation that holds no row values.
-- Only after you share: up to 100 rows of that result.
+- Only after you share: up to 100 rows of that result, or the plan of that query. In a database project also the Ozma code you share.
+- Secrets with a known form, such as tokens and private keys, are replaced with *** in plans and code. This is a net, not a proof that nothing secret is in them.
 - Never from IsleCode: the password, the host, the user name or the file path of a connection. The agent works with short names, db1 and db2.
 - The name of a connection is sent when your message contains it. The suggestion "Ask <name>" on the first screen of Agents writes a draft without it.
 
@@ -173,8 +186,26 @@ Every new chat has the project's databases attached, and the agent knows which t
 - open a table or a UserView for you and save a query to `queries`
 - propose one statement that changes data. You see it in full and press Apply or Deny. IsleCode warns about an UPDATE or DELETE without WHERE and about statements that delete data for good
 - in Ozma, read the code of a UserView, action, trigger or module and propose an edit, which you see as a difference before it is published
+- in Ozma, search all code for a text and change many objects at once. See [below](#one-change-over-many-ozma-objects)
 
-**Always in This Project** on a query lets the agent run every read and see its rows without asking, up to 100 rows each. It is not offered for a production connection and never covers a change. Press Reads Allowed on the chip to take it back.
+**Always in This Project** on a query lets the agent run every read and see its rows, its plans and the code without asking, up to 100 rows each. It is not offered for a production connection and never covers a change. Press Reads Allowed on the chip to take it back.
+
+### One change over many Ozma objects
+
+The problem: a column gets a new name, and thirty UserViews, actions and triggers use the old one.
+
+1. Ask for the change, as in "Rename the field total to amount everywhere in crm".
+2. The agent searches the code and reads the objects it found. It asks before each step that sends code. **Share Code** agrees.
+3. You get one card with all objects. Each has a box, the count of its new and removed lines, and its difference under the name. Click a name to open or close it. IsleCode has checked the new code before: what the server finds wrong goes back to the agent.
+4. Clear the boxes of the objects you do not want, then press **Publish Selected**, or Deny.
+
+The chosen objects are published together. If somebody changed one of them after the agent read it, nothing is published. Afterwards IsleCode reads every object again and says for each what became of it: Published, Changed on Server, Not Published, Not Selected or Unknown. Unknown means that the answer of the server was lost. Look at the object before you do anything: IsleCode does not try again by itself.
+
+You can choose an object only after its whole difference was on the screen. In a big change some objects say Open to Select: click the name. One that says Too Long to Show Here opens in an editor with **Open Full Difference**. In a very long line the card shows the places that change and names the size of the rest.
+
+Secrets with a known form are masked in the code before the agent sees it. It cannot change such a place, and an edit beside it that would show the secret to the next reader is refused.
+
+Limits: up to 50 objects in one change and 20 in one read. The agent has to read an object in the same turn before it can change it. The check of new code and the search by a regular expression need a root login. Without it the card says Not Checked, and the search looks for plain text in the code your login may read. An object that somebody saves in the very moment of publishing keeps their code, while the others are published. The card then says Changed on Server.
 
 ### Limits
 

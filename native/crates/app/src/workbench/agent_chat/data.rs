@@ -14,6 +14,8 @@ use gpui::{Div, FontWeight, MouseButton, Task};
 use serde_json::{Value, json};
 use std::{sync::mpsc::Sender, time::Duration};
 
+mod explain;
+
 /// The extension's hidden command.
 pub(super) const COMMAND: &str = "_isle.databases.agent";
 pub(super) const SOURCES_TIMEOUT: Duration = Duration::from_secs(5);
@@ -22,7 +24,7 @@ pub(super) const REQUEST_TIMEOUT: Duration = Duration::from_secs(60);
 /// Several queries, one after another for inputs of the same source, and the final one.
 const COMBINE_TIMEOUT: Duration = Duration::from_secs(90);
 const REMOVED: &str = "The user removed this data source. Answer now.";
-const GONE: &str = "The database connection is unavailable.";
+pub(super) const GONE: &str = "The database connection is unavailable.";
 const LATE: &str = "The database did not answer in time.";
 const NO_HINT: &str = "The database reported an error. The user sees its text in the steps. It is hidden here because the rows are private.";
 pub(super) const DENIED: &str = "Denied by user. Do not retry. Answer now.";
@@ -152,7 +154,7 @@ pub(super) fn query_timeout(query: &Query) -> Duration {
     if query.inputs.is_empty() { REQUEST_TIMEOUT } else { COMBINE_TIMEOUT }
 }
 
-fn bounded(mut text: String, cut: bool) -> String {
+pub(super) fn bounded(mut text: String, cut: bool) -> String {
     if cut || text.len() > FEEDBACK {
         text.truncate(text.floor_char_boundary(FEEDBACK));
         text.push_str("\n[truncated]");
@@ -363,6 +365,12 @@ impl Workbench {
                 json!({ "type": "describe", "source": source, "items": items }),
                 object_columns,
             ),
+            DataRequest::Explain { text, item, tables, .. } => {
+                if let Some(source) = sources.into_iter().next() {
+                    self.agent_explain_request(key, worker, source, text, item, tables, reply, cx);
+                }
+                return;
+            }
             request => {
                 if let Some(source) = sources.into_iter().next() {
                     self.agent_project_request(key, worker, source, request, reply, cx);
@@ -759,7 +767,7 @@ impl Workbench {
             })
             .child(button("agents-deny", "Deny", Consent::Deny))
             .child(self.agent_answer_button("agents-stop", "Stop", false, cx, |wb, _, cx| wb.stop_active_agent(cx)));
-        let provider = provider_name(self.agent_chat.active().provider);
+        let provider = self.agent_at_work(&key);
         div()
             .flex_1()
             .min_h_0()

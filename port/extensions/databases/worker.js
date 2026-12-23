@@ -8,6 +8,7 @@ const { profile, password, ozmaPath } = workerData;
 const limit = 250;
 let db, items, agent, generation = 0;
 const originals = new Map();
+const revisionOf = source => createHash('sha256').update(source).digest('hex');
 // UserView tabs that have the colors of the instance.
 const colored = new Set();
 
@@ -45,7 +46,7 @@ function remember(item, source) {
 	let seen = originals.get(key);
 	if (!seen || seen.source !== source) {
 		// Of the text, so that a document can outlive the login that read it.
-		seen = { source, revision: createHash('sha256').update(source).digest('hex') };
+		seen = { source, revision: revisionOf(source) };
 		originals.set(key, seen);
 	}
 	return seen;
@@ -58,7 +59,16 @@ async function loadSource(item) {
 	return remember(item, source);
 }
 
-async function handle({ type, index, text, mode, argumentsText, revision }) {
+// Several objects in one transaction. It starts only while the server still has what was read of each.
+async function refactor(edits) {
+	const before = await db.sources(edits.map(({ item }) => item));
+	const same = edits.map(({ revision }, i) => typeof before[i] === 'string' && revisionOf(before[i]) === revision);
+	if (same.includes(false)) return same.map(same => ({ state: same ? 'skipped' : 'changed' }));
+	const states = await db.publishAll(edits.map(({ item, text }, i) => ({ item, text, original: before[i] })));
+	return states.map((state, i) => state === 'published' ? { state, revision: remember(edits[i].item, edits[i].text).revision } : { state });
+}
+
+async function handle({ type, index, text, mode, argumentsText, revision, edits }) {
 	if (!db) {
 		db = await connect(profile, password, ozmaPath);
 		db.onInvalidate?.(invalidate => {
@@ -71,6 +81,7 @@ async function handle({ type, index, text, mode, argumentsText, revision }) {
 		items = await db.catalog();
 		return { items };
 	}
+	if (type === 'refactor') return { refactored: await refactor(edits.map(({ index, ...edit }) => ({ ...edit, item: items[index] }))) };
 	const item = items[index];
 	if (type === 'source') return loadSource(item);
 	if (type === 'publish') {

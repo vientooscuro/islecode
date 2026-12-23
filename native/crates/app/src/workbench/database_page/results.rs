@@ -142,7 +142,7 @@ impl Page {
                 key: "",
                 tab: Some(tab),
                 locked: false,
-                bar: ResultsBar { tabs: tab.has_structure, filter: tab.has_rows(), ask: tab.shows_ask(), presentation: None, inspect: tab.has_rows(), copy: tab.has_rows() },
+                bar: ResultsBar { tabs: tab.has_structure, filter: tab.has_rows(), ask: tab.shows_ask(), slow: tab.slow().is_some(), presentation: None, inspect: tab.has_rows(), copy: tab.has_rows() },
                 view: tab.view,
                 result: tab.result.as_ref(),
                 arrangement: &tab.arrangement,
@@ -535,6 +535,11 @@ impl Workbench {
                 button.on_click(cx.listener(move |workbench, _: &ClickEvent, window, cx| workbench.act_on_results(id, window, cx, Workspace::ask, |tab| tab.ask())))
             })
         });
+        let analyze = bar.slow.then(|| {
+            button("database-analyze", "Analyze with Agent").when(enabled, |button| {
+                button.on_click(cx.listener(move |workbench, _: &ClickEvent, window, cx| workbench.act_on_results(id, window, cx, Workspace::ask_slow, |tab| tab.ask_slow())))
+            })
+        });
         let presentation = bar.presentation.map(|label| {
             button("database-presentation", label).when(enabled, |button| {
                 button.on_click(cx.listener(move |workbench, _: &ClickEvent, window, cx| {
@@ -598,6 +603,7 @@ impl Workbench {
             .children(tabs)
             .child(stats)
             .children(wide_filter)
+            .children(analyze)
             .children(ask)
             .children(presentation)
             .children(query)

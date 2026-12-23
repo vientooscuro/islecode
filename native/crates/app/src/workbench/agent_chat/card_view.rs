@@ -6,6 +6,7 @@ use super::data::Place;
 use super::query_view::{blocks, query_text};
 use super::*;
 use crate::menus::MenuAction;
+use crate::workbench::database_page::{AskKind, ask_draft};
 use gpui::{
     Bounds, ClickEvent, DispatchPhase, Div, ElementId, FontFeatureTag, FontFeatures, FontWeight, ListHorizontalSizingBehavior, MouseMoveEvent, PathBuilder,
     Pixels, Rgba, Role, Stateful, TextAlign, TextRun, canvas, fill, point, size, uniform_list,
@@ -53,6 +54,7 @@ pub(super) enum Command {
     Query,
     Editor,
     Run,
+    Analyze,
 }
 
 impl Workbench {
@@ -95,6 +97,7 @@ impl Workbench {
             Command::Earlier => return self.move_board_card(id, false, cx),
             Command::Later => return self.move_board_card(id, true, cx),
             Command::Remove => return self.remove_board_card(id, cx),
+            Command::Analyze => return self.analyze_agent_card(id, window, cx),
             _ => (),
         }
         let Some((place, card)) = self.agent_card_mut(id) else { return };
@@ -123,16 +126,32 @@ impl Workbench {
         }
     }
 
+    /// Fills a draft about a card's query in a chat of its own, unless the open one is new. It never sends.
+    fn analyze_agent_card(&mut self, id: u64, window: &mut Window, cx: &mut Context<Self>) {
+        let Some((_, card)) = self.agent_card_mut(id) else { return };
+        let [source] = card.sources.as_slice() else { return };
+        let elapsed = card.loaded().map(|loaded| loaded.rows.elapsed as u64);
+        let text = ask_draft(AskKind::Slow(elapsed), card.query.item.as_deref().unwrap_or_default(), &card.query.text, None);
+        let source = serde_json::json!({ "id": source.id, "name": source.name, "engine": source.engine, "production": source.production });
+        let outcome = self.ask_agent_data(Some(&serde_json::json!({ "source": source, "text": text })), window, cx);
+        if let Outcome::Ready(Err(error)) = outcome {
+            self.agent_chat.active_mut().notice = error["message"].as_str().map(str::to_owned);
+        }
+    }
+
     pub(super) fn agent_card_menu(&mut self, id: u64, event: &ClickEvent, window: &mut Window, cx: &mut Context<Self>) {
         let Some((place, card)) = self.agent_card_mut(id) else { return };
         let (rows, idle) = (card.loaded().is_some(), !card.running);
         let board = matches!(place, Place::Board(_));
+        // The rows of a join meet on this computer, so no database has a plan of it.
+        let planned = card.query.inputs.is_empty();
         // The groups between separators.
         let items = [
             (0, "agents.card.tab", "Open in Tab", place != Place::Tab, true, Command::Tab),
             (0, "agents.card.pin", "Pin to Board...", !board, true, Command::Pin),
             (0, "agents.card.query", "Show Query", place != Place::Tab, true, Command::Query),
             (0, "agents.card.run", if board { "Refresh" } else { "Run Again" }, true, idle, Command::Run),
+            (0, "agents.card.analyze", "Analyze with Agent", planned, true, Command::Analyze),
             (1, "agents.card.csv", "Copy as CSV", true, rows, Command::Csv),
             (1, "agents.card.markdown", "Copy as Markdown", true, rows, Command::Markdown),
             (1, "agents.card.editor", "Open Rows in Editor", true, rows, Command::Editor),

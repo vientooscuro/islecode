@@ -58,7 +58,7 @@ const vaultOn = secrets => vaultOf({ get: async key => secrets.get(key), store: 
 function host(t, dir, { fake = false, input = () => 'secret', secrets = new Map(), answer = () => undefined, memento = new Map(), used = true, ozma } = {}) {
 	// The person connected these before, unless the test is about the first time.
 	if (used) memento.set('approvedConnections', connectionsOf(dir).map(profile => addressOf(profile))).set('passwordScope', 'here');
-	const commands = new Map(), panels = [], prompts = [], questions = [], errors = [], offered = [], shown = [], documents = [], tickets = new Map(), views = [];
+	const commands = new Map(), panels = [], prompts = [], questions = [], errors = [], offered = [], shown = [], documents = [], tickets = new Map(), views = [], asked = [];
 	let provider;
 	FakeWorker.all = [];
 	class Emitter { listeners = []; event = listener => { this.listeners.push(listener); }; fire(value) { this.listeners.forEach(listener => listener(value)); } }
@@ -94,6 +94,7 @@ function host(t, dir, { fake = false, input = () => 'secret', secrets = new Map(
 				if (name === '_isle.databases.workspaceTrusted') return true;
 				if (name === '_isle.agents.projectSources') offered.push(plain(value.sources));
 				if (name === '_isle.ozma.userView') { views.push(plain(value)); return new Promise(() => {}); }
+				if (name === '_isle.agents.askData') asked.push(plain(value));
 				if (name === '_isle.agents.takeChange') { const change = tickets.get(value); tickets.delete(value); return change ?? null; }
 			},
 		},
@@ -112,7 +113,7 @@ function host(t, dir, { fake = false, input = () => 'secret', secrets = new Map(
 	t.after(() => context.subscriptions.forEach(item => item?.dispose?.()));
 	const label = node => provider.getTreeItem(node).label;
 	return {
-		vscode, providers, restore, tickets, views, panels, prompts, questions, errors, offered, secrets, shown, documents, memento,
+		vscode, providers, restore, tickets, views, asked, panels, prompts, questions, errors, offered, secrets, shown, documents, memento,
 		workers: () => FakeWorker.all,
 		run: (name, ...args) => commands.get(name)(...args),
 		agent: async request => plain(await commands.get('_isle.databases.agent')(request)),
@@ -720,4 +721,95 @@ test('a restored code tab gets its text and the main view is only offered while 
 	it.workers()[0].emit('message', { source: 'export default 1', revision: 'r1' });
 	await settle();
 	assert.equal(seen.at(-1), 'export default 1');
+});
+
+const catalogOf = [{ schema: 'crm', name: 'people', kind: 'Entity', id: 1 }, { schema: 'crm', name: 'people', kind: 'View', id: 1 }, { schema: 'crm', name: 'sync', kind: 'Action', id: 5 },
+	{ schema: 'crm', name: 'sync', kind: 'View', id: 6 }, { schema: 'crm', name: 'lib/money.mjs', kind: 'Module', id: 7 }];
+
+test('an agent reads the code of several objects in one request beside the panel, and each by its kind', async t => {
+	const it = await crmProject(t, catalogOf);
+	const [worker] = it.workers();
+	const { sources: [{ id: source }] } = await it.agent({ type: 'sources' });
+	const answer = async (request, data) => {
+		const reply = it.agent({ source, ...request });
+		await settle();
+		const { agentId, request: sent } = plain(worker.sent.at(-1));
+		worker.emit('message', { agentId, ...data });
+		return [await reply, sent];
+	};
+	const items = [{ schema: 'crm', name: 'people' }, { schema: 'crm', name: 'sync' }, { schema: 'crm', name: 'sync', kind: 'Action' }, { name: 'lib/money.mjs' }, { schema: 'crm', name: 'gone' }];
+	const [reply, sent] = await answer({ type: 'code', items }, { items: ['select 1', 'export default 1', undefined] });
+	assert.deepEqual(sent.items.map(({ kind, id }) => [kind, id]), [['View', 1], ['Action', 5], ['Module', 7]], 'a view, not the entity of its name');
+	assert.deepEqual(reply.items.map(({ kind, text }) => [kind, text]), [['View', 'select 1'], [undefined, undefined], ['Action', 'export default 1'], ['Module', undefined], [undefined, undefined]]);
+	assert.match(reply.items[0].revision, /^[0-9a-f]{64}$/);
+	assert.match(reply.items[1].error, /crm\.sync names several objects: crm\.sync \(Action\), crm\.sync \(View\)/);
+	assert.match(reply.items[3].error, /not on the server any more/);
+	assert.match(reply.items[4].error, /Unknown object crm\.gone/);
+
+	const [, search] = await answer({ type: 'find', text: 'total', kinds: ['Action', 'Entity'] }, { error: 'x' });
+	assert.deepEqual(search, { type: 'find', text: 'total', regex: false, kinds: ['Action'] });
+	// The whole code of what was found goes to the workbench, which masks it before it cuts lines out of it.
+	const finding = it.agent({ source, type: 'find', text: 'total' });
+	await settle();
+	worker.emit('message', { agentId: worker.sent.at(-1).agentId, objects: [{ kind: 'Module', schema: 'crm', name: 'lib/money.mjs' }, { kind: 'View', schema: 'crm', name: 'new' }, { kind: 'View', schema: 'crm', name: 'sync' }], truncated: false, skipped: ['Trigger'] });
+	await settle();
+	const asked = plain(worker.sent.at(-1));
+	assert.deepEqual([asked.request.type, asked.request.items.map(({ id }) => id)], ['code', [7, 6]]);
+	worker.emit('message', { agentId: asked.agentId, items: ['export const total = 1', undefined] });
+	assert.deepEqual(await finding, { items: [{ schema: 'crm', name: 'lib/money.mjs', kind: 'Module', text: 'export const total = 1' }], truncated: true, skipped: ['Trigger'] });
+	const [, reviewed] = await answer({ type: 'review', edits: [{ item: items[2], text: 'let' }] }, { items: [{}] });
+	assert.deepEqual([reviewed.edits[0].item.id, reviewed.edits[0].text], [5, 'let']);
+	const [, view] = await answer({ type: 'explain', item: { schema: 'crm', name: 'people' }, tables: true }, { plan: {} });
+	assert.deepEqual(view, { type: 'explain', item: { schema: 'crm', name: 'people' }, tables: [] });
+
+	const count = worker.sent.length;
+	for (const request of [{ type: 'code', items: [] }, { type: 'code', items: Array(51).fill(items[0]) }, { type: 'find', text: ' ' }, { type: 'find', text: 'x'.repeat(201) },
+		{ type: 'review', edits: [{ item: items[1], text: 'x' }] }, { type: 'explain', text: 'delete from crm.people' }, { type: 'explain', item: { schema: 'crm', name: 'gone' } }]) {
+		assert.ok((await it.agent({ source, ...request })).error, JSON.stringify(request).slice(0, 80));
+	}
+	assert.equal(worker.sent.length, count);
+});
+
+test('approved changes of several objects are published together, and open documents learn of theirs', async t => {
+	const it = await crmProject(t, catalogOf);
+	const [worker] = it.workers();
+	const { sources: [{ id: source }] } = await it.agent({ type: 'sources' });
+	void it.run('rscode.databases.editSource', { connection: 'crm', schema: 'crm', name: 'people' });
+	await settle();
+	worker.emit('message', { source: 'select 1', revision: 'r1' });
+	await settle();
+	const document = it.shown.at(-1);
+	const change = { type: 'refactor', source, edits: [{ item: { schema: 'crm', name: 'people', kind: 'View' }, text: 'select 2', revision: 'r1' }, { item: { schema: 'crm', name: 'sync', kind: 'Action' }, text: 'let a', revision: 'r2' }] };
+	assert.match((await it.agent({ type: 'change', ticket: 'none' })).error, /was not approved/);
+	it.tickets.set('t', change);
+	const published = it.agent({ type: 'change', ticket: 't' });
+	await settle();
+	assert.deepEqual(plain(worker.sent.at(-1)), { type: 'refactor', edits: [{ index: 1, text: 'select 2', revision: 'r1' }, { index: 2, text: 'let a', revision: 'r2' }] });
+	worker.emit('message', { refactored: [{ state: 'published', revision: 'r3' }, { state: 'changed' }] });
+	assert.deepEqual(await published, { items: [{ state: 'published' }, { state: 'changed' }] });
+	await settle();
+	assert.deepEqual([document.getText(), document.isDirty], ['select 2', false], 'the open document follows');
+
+	// A refusal of the server is an answer. A connection that ends meanwhile is not.
+	it.tickets.set('refused', change);
+	const refused = it.agent({ type: 'change', ticket: 'refused' });
+	await settle();
+	worker.emit('message', { error: 'Broken view crm.c. Ozma HTTP 422.', hint: 'Ozma HTTP 422.' });
+	assert.deepEqual(await refused, { error: 'Broken view crm.c. Ozma HTTP 422.', hint: 'Ozma HTTP 422.' });
+	it.tickets.set('gone', { ...change, edits: [{ ...change.edits[0], item: { schema: 'crm', name: 'gone' } }] });
+	assert.match((await it.agent({ type: 'change', ticket: 'gone' })).error, /Unknown object crm\.gone/);
+	it.tickets.set('lost', change);
+	const lost = it.agent({ type: 'change', ticket: 'lost' });
+	await settle();
+	worker.emit('exit');
+	assert.deepEqual(await lost, { items: [{ state: 'unknown' }, { state: 'unknown' }] });
+});
+
+test('a UserView page asks an agent over its own connection', async t => {
+	const it = await crmProject(t, catalogOf);
+	await it.run('_isle.databases.askView', { connection: 'crm', text: 'The UserView crm.people is slow.' });
+	const { sources: [source] } = await it.agent({ type: 'sources' });
+	assert.deepEqual(it.asked, [{ source, text: 'The UserView crm.people is slow.' }]);
+	await it.run('_isle.databases.askView', { connection: 'other', text: 'x' });
+	assert.equal(it.asked.length, 1);
 });

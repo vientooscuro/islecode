@@ -1,19 +1,28 @@
 //! What a database project adds to its chats: its databases are attached from the start, the agent knows what is
 //! open and can open it or save a query, reading can be allowed once for the project, and a change waits for Apply.
 use super::card::one_line;
-use super::data::{DENIED, Failure, REQUEST_TIMEOUT, answer, object_name};
+use super::data::{DENIED, Failure, REQUEST_TIMEOUT, answer, bounded, object_name};
 use super::source::parse;
 use super::*;
 use crate::commands::Outcome;
+use crate::secret_text::{mask, masked};
 use agent_runtime::{DataRequest, Finished, Source, Step, StepKind, StepOutcome};
 use gpui::Div;
 use serde_json::{Value, json};
 use std::sync::mpsc::Sender;
 
+mod refactor;
+
 /// The connections whose rows the user shares without being asked, by the extension's name of their address.
 const GRANTS: &str = "islecode.agents.dataGrants";
 const CONTEXT: usize = 3;
+/// The code one step sends, of all its objects together.
 const MAX_SOURCE: usize = 128 * 1024;
+/// The lines a search sends, and how much of a long one.
+const MAX_LINES: usize = 200;
+const MAX_LINE: usize = 240;
+const MASKED: &str = "The fragment touches a secret that is masked with ***. Leave that place as it is, or ask the user to change it.";
+const CHANGED: &str = "It changed on the server after you read it. Read it again with source.";
 
 /// A connected database of the project.
 pub(super) struct Known {
@@ -27,8 +36,48 @@ pub(super) struct Known {
 enum Act {
     /// The extension fetches this with a ticket, so nobody else can ask it to write.
     Apply(Value),
-    /// Sends code to the provider. It can hold a secret, so it is asked for like rows.
-    Share(Value),
+    /// New code of several objects, fetched in the same way. The user picks which.
+    Publish(Vec<refactor::Object>),
+    Share(Share),
+}
+
+/// The code of an object that a turn has read as a whole.
+pub(super) struct ReadCode {
+    source: String,
+    name: String,
+    revision: Value,
+}
+
+/// What a reply tells the provider, with the objects whose whole code is in it: name and revision.
+#[derive(Default)]
+pub(super) struct Told {
+    pub text: String,
+    read: Vec<(String, Value)>,
+}
+
+impl From<String> for Told {
+    fn from(text: String) -> Self {
+        Self { text, read: Vec::new() }
+    }
+}
+
+type Format = Box<dyn FnOnce(&Value) -> Told + Send>;
+
+/// What goes to the provider only after the user agreed, as rows do: code can hold a secret, and a plan repeats the
+/// values of its query.
+pub(super) struct Share {
+    pub request: Value,
+    /// The button that agrees.
+    pub button: &'static str,
+    pub format: Format,
+}
+
+/// What a request to share says.
+pub(super) struct Ask {
+    pub title: String,
+    /// The query it is about.
+    pub code: Option<String>,
+    pub sentence: String,
 }
 
 impl Known {
@@ -42,6 +91,8 @@ pub(super) struct Change {
     source: Source,
     act: Act,
     warning: Option<String>,
+    /// What becomes of the code above it.
+    note: Option<String>,
     reply: Sender<String>,
 }
 
@@ -68,16 +119,51 @@ fn warning(text: &str, engine: &str) -> Option<String> {
     }
 }
 
-/// The source with one fragment replaced. The fragment has to be in it exactly once.
-fn replaced(source: &str, old: &str, new: &str) -> Result<String, String> {
-    if old.is_empty() {
-        return Err("text must be a fragment of the current source, copied exactly.".into());
+/// The source with each fragment replaced. A fragment has to be in it exactly once, and no two may overlap.
+/// The agent has seen the masked source, so the fragments are looked up there: a guess at a secret gets the answer of
+/// any other text that is not in it.
+fn replaced(source: &str, edits: &[(String, String)]) -> Result<String, String> {
+    let seen = masked(source);
+    let mut places = Vec::with_capacity(edits.len());
+    for (old, new) in edits {
+        if old.is_empty() {
+            return Err("The old fragment is empty. Copy it exactly from the current source.".into());
+        }
+        // An agent writes \n where the source may have \r\n, which its other lines keep.
+        let plain = !seen.text.contains("\r\n") || (old.contains('\n') && seen.text.contains(old.as_str()));
+        let lines = |text: &str| if plain { text.to_owned() } else { text.replace('\n', "\r\n") };
+        let old = lines(old);
+        let mut found = seen.text.match_indices(old.as_str());
+        match (found.next(), found.next()) {
+            (Some((start, _)), None) => places.push((seen.original(&(start..start + old.len())).ok_or(MASKED)?, lines(new))),
+            (None, _) => return Err("The fragment is not in the current source. Read it again with source and copy the fragment exactly.".into()),
+            _ => return Err("The fragment is in the source more than once. Give a longer one.".into()),
+        }
     }
-    match source.matches(old).count() {
-        1 => Ok(source.replacen(old, new, 1)),
-        0 => Err("text is not in the current source. Read it again with source and copy the fragment exactly.".into()),
-        _ => Err("text is in the source more than once. Give a longer fragment.".into()),
+    places.sort_by_key(|(range, _)| range.start);
+    if places.windows(2).any(|pair| pair[0].0.end > pair[1].0.start) {
+        return Err("Two fragments overlap. Join them into one.".into());
     }
+    let (mut text, mut at) = (String::with_capacity(source.len()), 0);
+    for (range, new) in &places {
+        text.push_str(&source[at..range.start]);
+        text.push_str(new);
+        at = range.end;
+    }
+    text.push_str(&source[at..]);
+    // A mask knows a secret by the code around it. An edit there could show the secret to the next reader.
+    let secrets = seen.secrets();
+    if !secrets.is_empty() {
+        let still = masked(&text).secrets();
+        for secret in secrets {
+            let before = || places.iter().filter(|(range, _)| range.end <= secret.start);
+            let start = secret.start + before().map(|(_, new)| new.len()).sum::<usize>() - before().map(|(range, _)| range.len()).sum::<usize>();
+            if !still.iter().any(|hidden| hidden.start <= start && start + secret.len() <= hidden.end) {
+                return Err(MASKED.into());
+            }
+        }
+    }
+    Ok(text)
 }
 
 /// The changed lines with a few around them, marked as in a patch.
@@ -100,9 +186,85 @@ fn diff(before: &str, after: &str) -> String {
     text
 }
 
-fn source_text(value: &Value) -> String {
-    let text = value["text"].as_str().unwrap_or_default();
-    if text.len() > MAX_SOURCE { "The source is too long to share. Ask the user to open it.".into() } else { text.to_owned() }
+/// A code object as the list names it, with the kind that tells it from others of its name.
+fn code_name(item: &Value) -> String {
+    let name = object_name(item);
+    item["kind"].as_str().map_or_else(|| name.clone(), |kind| format!("{name} ({kind})"))
+}
+
+fn list<'a>(reply: &'a Value, key: &str) -> &'a [Value] {
+    reply[key].as_array().map_or(&[], Vec::as_slice)
+}
+
+/// The code of the objects one step asked for. What does not go out as a whole does not count as read.
+fn code_text(reply: &Value) -> Told {
+    let (mut told, mut left) = (Told::default(), MAX_SOURCE);
+    for item in list(reply, "items") {
+        let name = code_name(item);
+        let line = match item["text"].as_str() {
+            Some(code) if code.len() <= left => {
+                left -= code.len();
+                // Each on its own: a key without its end would mask all that follows it.
+                told.text.push_str(&format!("--- {name} ---\n{}\n", mask(code)));
+                told.read.push((object_name(item), item["revision"].clone()));
+                told.read.push((name, item["revision"].clone()));
+                continue;
+            }
+            Some(code) if code.len() > MAX_SOURCE => "The source is too long to share. Ask the user to open it.",
+            Some(_) => "Left out, because this reply is full. Read it in another step.",
+            None => item["error"].as_str().unwrap_or("The code is not available."),
+        };
+        told.text.push_str(&format!("{name}: {line}\n"));
+    }
+    told
+}
+
+/// The lines of the code that hold what was looked for. They are found in the masked code: an excerpt of the raw one can
+/// cut a secret in two, and a search that matches inside a secret would tell what it is.
+fn found_text(reply: &Value, pattern: &regex::Regex) -> Told {
+    let (mut lines, mut more) = (Vec::new(), reply["truncated"] == true);
+    'objects: for item in list(reply, "items") {
+        let Some(code) = item["text"].as_str() else { continue };
+        let (name, code) = (code_name(item), mask(code));
+        let (mut number, mut counted, mut shown) = (1, 0, 0);
+        for found in pattern.find_iter(&code).filter(|found| !found.is_empty()) {
+            number += code[counted..found.start()].matches('\n').count();
+            counted = found.start();
+            // A line is named once.
+            if number == shown {
+                continue;
+            }
+            if lines.len() == MAX_LINES {
+                more = true;
+                break 'objects;
+            }
+            shown = number;
+            let start = code[..found.start()].rfind('\n').map_or(0, |at| at + 1);
+            let end = code[found.start()..].find('\n').map_or(code.len(), |at| found.start() + at);
+            lines.push(format!("{name}:{number}: {}", excerpt(&code[start..end], found.start() - start)));
+        }
+    }
+    let mut text = String::new();
+    let skipped: Vec<&str> = list(reply, "skipped").iter().filter_map(Value::as_str).collect();
+    if !skipped.is_empty() {
+        text.push_str(&format!("Not searched, because this login may not read them: {}.\n", skipped.join(", ")));
+    }
+    if more {
+        text.push_str("There are more lines than these. Search for something more precise to see all.\n");
+    }
+    text.push_str(&if lines.is_empty() { "No line holds this text.".to_owned() } else { lines.join("\n") });
+    bounded(text, false).into()
+}
+
+/// The part of a line around `at`, with a mark where it is cut.
+fn excerpt(line: &str, at: usize) -> String {
+    let line = line.trim_end();
+    if line.len() <= MAX_LINE {
+        return line.trim_start().to_owned();
+    }
+    let start = line.floor_char_boundary(at.saturating_sub(MAX_LINE / 4).min(line.len() - MAX_LINE));
+    let end = line.floor_char_boundary(start + MAX_LINE);
+    format!("{}{}{}", if start > 0 { "…" } else { "" }, &line[start..end], if end < line.len() { "…" } else { "" })
 }
 
 impl AgentChat {
@@ -223,56 +385,108 @@ impl Workbench {
             return;
         }
         let id = source.id.clone();
+        let step = |title: String| Step::new(StepKind::Data, title);
         match request {
             DataRequest::Open { item, .. } => {
-                let label = format!("Open · {}", object_name(&item));
-                self.ask_agent_project(key, worker, label, json!({ "type": "open", "source": id, "item": item }), reply, |_| "Opened for the user.".into(), cx);
+                let request = json!({ "type": "open", "source": id, "item": item });
+                self.ask_agent_project(key, worker, step(format!("Open · {}", object_name(&item))), request, reply, Box::new(|_| "Opened for the user.".to_owned().into()), cx);
             }
             DataRequest::Save { name, text, .. } => {
-                let label = format!("Save Query · {name}");
                 let request = json!({ "type": "save", "source": id, "name": name, "text": text });
-                self.ask_agent_project(key, worker, label, request, reply, |value| format!("Saved as queries/{}.", value["name"].as_str().unwrap_or_default()), cx);
+                let saved = |value: &Value| format!("Saved as queries/{}.", value["name"].as_str().unwrap_or_default()).into();
+                self.ask_agent_project(key, worker, step(format!("Save Query · {name}")), request, reply, Box::new(saved), cx);
             }
-            DataRequest::Source { item, .. } => {
-                let title = format!("Read Source · {}", object_name(&item));
-                let request = json!({ "type": "source", "source": id, "item": item });
-                if self.agent_reads_granted(std::slice::from_ref(&source)) {
-                    self.ask_agent_project(key, worker, title, request, reply, source_text, cx);
-                } else {
-                    let detail = format!("Sends the code of {} to {}.", object_name(&item), self.agent_chat.find(key).map_or("the provider", |session| provider_name(session.provider)));
-                    self.propose_agent_change(key, worker, title, detail, Change { source, act: Act::Share(request), warning: None, reply }, cx);
-                }
+            DataRequest::Source { items, .. } => {
+                let (names, provider) = (items.iter().map(code_name).collect::<Vec<_>>(), self.agent_at_work(key));
+                let (title, sentence) = match names.as_slice() {
+                    [name] => (format!("Read Source · {name}"), format!("Sends the code of {name} to {provider}.")),
+                    _ => (format!("Read Source · {} Objects", names.len()), format!("Sends the code of these objects to {provider}:\n{}", names.join("\n"))),
+                };
+                let share = Share { request: json!({ "type": "code", "source": id, "items": items }), button: "Share Code", format: Box::new(code_text) };
+                self.share_agent_data(key, worker, source, Ask { title, code: None, sentence }, share, reply, cx);
+            }
+            DataRequest::Find { text, regex, kinds, .. } => {
+                // The runtime has built it before.
+                let Ok(pattern) = agent_runtime::code_pattern(&text, regex) else { return };
+                let places = if kinds.is_empty() { "UserViews, actions, triggers and modules".to_owned() } else { kinds.iter().map(|kind| format!("{kind}s")).collect::<Vec<_>>().join(", ") };
+                let sentence = format!(
+                    "Searches the code of all {places} for {} and sends the lines that hold it to {}:\n{text}",
+                    if regex { "a regular expression" } else { "a text" },
+                    self.agent_at_work(key)
+                );
+                let share = Share { request: json!({ "type": "find", "source": id, "text": text, "regex": regex, "kinds": kinds }), button: "Share Code", format: Box::new(move |reply| found_text(reply, &pattern)) };
+                self.share_agent_data(key, worker, source, Ask { title: format!("Find in Code · {}", one_line(&text, 60)), code: None, sentence }, share, reply, cx);
             }
             DataRequest::Change { text, title, .. } => {
                 let warning = warning(&text, &source.engine);
                 let request = json!({ "type": "apply", "source": id, "text": text });
-                self.propose_agent_change(key, worker, title, text, Change { source, act: Act::Apply(request), warning, reply }, cx);
+                self.propose_agent_change(key, worker, title, text, Change { source, act: Act::Apply(request), warning, note: None, reply }, cx);
             }
-            // A refusal says something about the code, so it is only given to a chat that has read it.
-            DataRequest::Publish { item, .. } if !self.agent_reads_granted(std::slice::from_ref(&source)) && !self.agent_shares_code(key, &id, &item) => {
-                let step = Step::new(StepKind::Data, format!("Publish Blocked · {}", object_name(&item))).failed("The source was not read in this turn.");
-                self.agent_step(key, worker, step, cx);
-                let _ = reply.send("Read the source of this object first.".into());
-            }
-            DataRequest::Publish { item, old, new, .. } => self.prepare_agent_publish(key, worker, source, item, old, new, reply, cx),
+            DataRequest::Refactor { objects, .. } => self.prepare_agent_refactor(key, worker, source, objects, reply, cx),
+            // A refusal says something about the code, so it is only given to a turn that has read it.
+            DataRequest::Publish { item, old, new, .. } => match self.agent_read_code(key, &id, &item) {
+                Some(revision) => self.prepare_agent_publish(key, worker, source, (item, revision), old, new, reply, cx),
+                None => {
+                    self.agent_step(key, worker, step(format!("Publish Blocked · {}", code_name(&item))).failed("The source was not read in this turn."), cx);
+                    let _ = reply.send("Read the source of this object first, all of it, with source. Lines from find are not enough.".into());
+                }
+            },
             _ => {}
         }
     }
 
-    fn agent_shares_code(&self, key: &str, source: &str, item: &Value) -> bool {
-        let job = self.agent_chat.find(key).and_then(|session| session.job.as_ref());
-        job.is_some_and(|job| job.share_code.iter().any(|(id, name)| id == source && *name == object_name(item)))
+    /// Who gets what a turn shares. A guest answers in place of the chat's own agent.
+    pub(super) fn agent_at_work(&self, key: &str) -> &'static str {
+        self.agent_chat.find(key).map_or("the provider", |session| provider_name(session.job.as_ref().map_or(session.provider, |job| job.provider)))
     }
 
-    /// Sends a request that needs no approval and passes its answer on as text.
-    fn ask_agent_project(&mut self, key: &str, worker: &Arc<AtomicBool>, label: String, request: Value, reply: Sender<String>, format: fn(&Value) -> String, cx: &mut Context<Self>) {
-        self.agent_step(key, worker, Step::new(StepKind::Data, label), cx);
+    /// The revision of an object's code that this turn has read as a whole. The name without a kind counts too: the
+    /// extension takes it only where no other object has it.
+    fn agent_read_code(&self, key: &str, source: &str, item: &Value) -> Option<Value> {
+        let (job, name) = (self.agent_chat.find(key)?.job.as_ref()?, code_name(item));
+        job.share_code.iter().rfind(|code| code.source == source && code.name == name).map(|code| code.revision.clone())
+    }
+
+    fn note_read_code(&mut self, key: &str, worker: &Arc<AtomicBool>, source: &str, read: Vec<(String, Value)>) {
+        if let Some(job) = self.agent_chat.find_mut(key).and_then(|session| session.job.as_mut()).filter(|job| Arc::ptr_eq(&job.cancel, worker)) {
+            job.share_code.extend(read.into_iter().map(|(name, revision)| ReadCode { source: source.to_owned(), name, revision }));
+        }
+    }
+
+    /// Asks the user before `share` goes to the provider. Where all reads of the project are allowed it goes at once.
+    pub(super) fn share_agent_data(&mut self, key: &str, worker: &Arc<AtomicBool>, source: Source, ask: Ask, share: Share, reply: Sender<String>, cx: &mut Context<Self>) {
+        let runs = self.agent_chat.find(key).is_some_and(|session| {
+            self.agent_can_run(session) && !session.stopped() && session.job.as_ref().is_some_and(|job| Arc::ptr_eq(&job.cancel, worker)) && session.sources.iter().any(|attached| attached.id == source.id)
+        });
+        if !runs {
+            return;
+        }
+        let Ask { title, code, sentence } = ask;
+        if self.agent_reads_granted(std::slice::from_ref(&source)) {
+            let step = Step::new(StepKind::Data, title).detail(code.unwrap_or_default());
+            return self.ask_agent_project(key, worker, step, share.request, reply, share.format, cx);
+        }
+        let (detail, note) = match code {
+            Some(code) => (code, Some(sentence)),
+            None => (sentence, None),
+        };
+        self.propose_agent_change(key, worker, title, detail, Change { source, act: Act::Share(share), warning: None, note, reply }, cx);
+    }
+
+    /// Sends a request that needs no approval, or has it, and passes its answer on as text.
+    fn ask_agent_project(&mut self, key: &str, worker: &Arc<AtomicBool>, step: Step, request: Value, reply: Sender<String>, format: Format, cx: &mut Context<Self>) {
+        self.agent_step(key, worker, step, cx);
+        let source = request["source"].as_str().unwrap_or_default().to_owned();
         let answered = self.call_agent_data(request);
         let limit = cx.background_executor().timer(REQUEST_TIMEOUT);
         let (key, worker) = (key.to_owned(), worker.clone());
         cx.spawn(async move |wb, cx| {
             let text = match answer(answered, limit).await {
-                Ok(value) => format(&value),
+                Ok(value) => {
+                    let told = cx.background_spawn(async move { format(&value) }).await;
+                    let _ = wb.update(cx, |wb, _| wb.note_read_code(&key, &worker, &source, told.read));
+                    told.text
+                }
                 Err(failure) => {
                     let (error, hint) = failure.into_texts();
                     let _ = wb.update(cx, |wb, cx| wb.agent_step_failed(&key, &worker, error, cx));
@@ -284,7 +498,7 @@ impl Workbench {
         .detach();
     }
 
-    fn agent_step(&mut self, key: &str, worker: &Arc<AtomicBool>, step: Step, cx: &mut Context<Self>) {
+    pub(super) fn agent_step(&mut self, key: &str, worker: &Arc<AtomicBool>, step: Step, cx: &mut Context<Self>) {
         self.with_agent_turn(key, worker, cx, |job, turn| {
             job.label = one_line(&step.title, 80);
             turn.trail.push(step);
@@ -328,24 +542,25 @@ impl Workbench {
     }
 
     /// Reads the source as it is on the server, so the user sees what really changes.
-    fn prepare_agent_publish(&mut self, key: &str, worker: &Arc<AtomicBool>, source: Source, item: Value, old: String, new: String, reply: Sender<String>, cx: &mut Context<Self>) {
+    fn prepare_agent_publish(&mut self, key: &str, worker: &Arc<AtomicBool>, source: Source, (item, read): (Value, Value), old: String, new: String, reply: Sender<String>, cx: &mut Context<Self>) {
         let answered = self.call_agent_data(json!({ "type": "source", "source": source.id, "item": item }));
         let limit = cx.background_executor().timer(REQUEST_TIMEOUT);
         let (key, worker) = (key.to_owned(), worker.clone());
         cx.spawn(async move |wb, cx| {
             let prepared = match answer(answered, limit).await {
+                Ok(value) if value["revision"] != read => Err(CHANGED.into()),
                 Ok(value) => {
                     let before = value["text"].as_str().unwrap_or_default();
-                    replaced(before, &old, &new).map(|after| (diff(before, &after), after, value["revision"].clone()))
+                    replaced(before, &[(old, new)]).map(|after| (diff(before, &after), after, value["revision"].clone()))
                 }
                 Err(failure) => Err(failure.into_texts().1),
             };
             let _ = wb.update(cx, |wb, cx| match prepared {
                 Ok((detail, after, revision)) => {
-                    let title = format!("Publish {}", object_name(&item));
+                    let title = format!("Publish {}", code_name(&item));
                     let request = json!({ "type": "publish", "source": source.id, "item": item, "text": after, "revision": revision });
                     let warning = Some("This replaces the code for everyone on this instance.".into());
-                    wb.propose_agent_change(&key, &worker, title, detail, Change { source, act: Act::Apply(request), warning, reply }, cx);
+                    wb.propose_agent_change(&key, &worker, title, detail, Change { source, act: Act::Apply(request), warning, note: None, reply }, cx);
                 }
                 Err(error) => {
                     wb.agent_step(&key, &worker, Step::new(StepKind::Data, "Publish Blocked").failed(error.to_string()), cx);
@@ -360,7 +575,9 @@ impl Workbench {
         let permitted = self.agent_chat.find(key).is_some_and(|session| self.agent_can_run(session) && !session.stopped());
         let Some(session) = self.agent_chat.find_mut(key) else { return };
         let Some(job) = session.job.as_mut() else { return };
-        let Some(permission) = job.permission.take_if(|p| p.id == id && matches!(p.reply, Answer::Change(_))) else { return };
+        // With no object chosen there is nothing to publish yet.
+        let idle = |change: &Change| apply && matches!(&change.act, Act::Publish(objects) if !objects.iter().any(|object| object.chosen));
+        let Some(permission) = job.permission.take_if(|p| p.id == id && matches!(&p.reply, Answer::Change(change) if !idle(change))) else { return };
         let Answer::Change(change) = permission.reply else { return };
         let worker = job.cancel.clone();
         let attached = session.sources.iter().any(|source| source.id == change.source.id);
@@ -372,11 +589,11 @@ impl Workbench {
         }
         let request = match change.act {
             Act::Apply(request) => request,
-            Act::Share(request) => {
-                if let Some(job) = self.agent_chat.find_mut(key).and_then(|session| session.job.as_mut()) {
-                    job.share_code.push((change.source.id.clone(), object_name(&request["item"])));
-                }
-                return self.ask_agent_project(key, &worker, permission.title, request, change.reply, source_text, cx);
+            Act::Publish(objects) => return self.publish_agent_refactor(key, &worker, &change.source, objects, change.reply, cx),
+            Act::Share(share) => {
+                let code = if change.note.is_some() { permission.detail.as_ref() } else { "" };
+                let step = Step::new(StepKind::Data, permission.title).detail(code);
+                return self.ask_agent_project(key, &worker, step, share.request, change.reply, share.format, cx);
             }
         };
         let step = Step::new(StepKind::Data, permission.title.clone()).note("Applied").detail(permission.detail.as_ref());
@@ -408,7 +625,13 @@ impl Workbench {
     }
 
     pub(super) fn agent_change_permission(&self, permission: &Approval, change: &Change, window: &Window, cx: &mut Context<Self>) -> Div {
-        let (key, id, shares) = (self.agent_chat.active().key.clone(), permission.id, matches!(change.act, Act::Share(_)));
+        let (key, id) = (self.agent_chat.active().key.clone(), permission.id);
+        let (label, title) = match &change.act {
+            Act::Apply(_) => ("Apply", format!("Proposed Change · {}", permission.title)),
+            Act::Publish(_) => ("Publish Selected", format!("Proposed Change · {}", permission.title)),
+            Act::Share(share) => (share.button, permission.title.clone()),
+        };
+        let nothing = matches!(&change.act, Act::Publish(objects) if !objects.iter().any(|object| object.chosen));
         let mut button = |button_id: &'static str, label: &'static str, apply: bool| {
             let key = key.clone();
             self.agent_answer_button(button_id, label, apply, cx, move |wb, _, cx| wb.answer_agent_change(&key, id, apply, cx))
@@ -420,12 +643,18 @@ impl Workbench {
             .items_center()
             .gap(px(6.))
             .p(px(10.))
-            .child(button("agents-change-apply", if shares { "Share Code" } else { "Apply" }, true))
+            .child(button("agents-change-apply", label, true).when(nothing, |button| button.opacity(0.5).aria_disabled(true)))
             .child(button("agents-change-deny", "Deny", false))
             .child(self.agent_answer_button("agents-stop", "Stop", false, cx, |wb, _, cx| wb.stop_active_agent(cx)));
-        // A statement and a difference read as code, a request to share it is a sentence.
-        let block = super::query_view::Block { label: None, engine: change.source.engine.clone(), text: permission.detail.clone() };
-        let code: Vec<_> = (!shares).then_some(block).into_iter().collect();
+        let content = match &change.act {
+            Act::Publish(objects) => self.agent_objects(title, objects, &key, id, window, cx),
+            // A statement, a query and a difference read as code, a request to share something else is a sentence.
+            act => {
+                let block = super::query_view::Block { label: None, engine: change.source.engine.clone(), text: permission.detail.clone() };
+                let code: Vec<_> = (!matches!(act, Act::Share(_)) || change.note.is_some()).then_some(block).into_iter().collect();
+                self.agent_detail(title, permission.detail.clone(), &code, None, window, cx)
+            }
+        };
         let place = self.agent_chat.project.iter().find(|known| known.source.id == change.source.id).map_or("", |known| known.place.as_str());
         let line = div().flex().flex_none().items_center().gap_2().px_3().py_1().text_size(px(12.)).text_color(self.foreground_or("descriptionForeground"));
         div()
@@ -437,7 +666,17 @@ impl Workbench {
                 line.child(div().min_w_0().truncate().child([change.source.name.as_str(), change.source.engine_label(), place].into_iter().filter(|part| !part.is_empty()).collect::<Vec<_>>().join(" · ")))
                     .children(change.source.production.then(|| self.agent_production_label("agents-change-production"))),
             )
-            .child(self.agent_detail(if shares { permission.title.clone() } else { format!("Proposed Change · {}", permission.title) }, permission.detail.clone(), &code, None, window, cx))
+            .child(content)
+            .children(change.note.clone().map(|note| {
+                div()
+                    .debug_selector(|| "agents-change-note".into())
+                    .flex_none()
+                    .px_3()
+                    .pt_1()
+                    .text_size(px(12.))
+                    .text_color(self.foreground_or("descriptionForeground"))
+                    .child(note)
+            }))
             .children(change.warning.clone().map(|warning| {
                 div()
                     .debug_selector(|| "agents-change-warning".into())

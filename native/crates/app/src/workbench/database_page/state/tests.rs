@@ -811,3 +811,48 @@ fn a_draft_that_comes_with_the_catalog_leaves_the_kept_text_under_restore() {
     page.act(|state, text| state.restore_draft(text));
     assert_eq!(page.editor, "typed");
 }
+
+#[test]
+fn a_slow_result_is_offered_for_analysis() {
+    let mut page = sql();
+    page.get(json!({ "type": "askable" }));
+    page.editor = "select slow".into();
+    page.act(|state, text| state.run(text, ""));
+    page.get(result(1, json!({ "text": "select slow", "elapsed": 1000 })));
+    assert!(!page.work().results_bar(true).slow);
+    page.act(|state, text| state.run(text, ""));
+    page.get(result(1, json!({ "text": "select slow", "elapsed": 2440 })));
+    assert!(page.work().results_bar(true).slow && !page.work().results_bar(false).slow);
+    page.act(|state, text| state.ask_slow(text));
+    let ask = |object: &str, query: &str| [Effect::Ask { session: Some("a".into()), kind: AskKind::Slow(Some(2440)), object: object.into(), query: query.into(), hint: None }];
+    assert!(page.last == ask("", "select slow"));
+    // A write has no plan here.
+    page.act(|state, text| state.run(text, ""));
+    page.get(json!({ "type": "result", "session": "a", "elapsed": 9000, "text": "x", "result": { "columns": [], "rows": [], "affected": 5 } }));
+    assert!(!page.work().results_bar(true).slow);
+
+    let mut page = ozma();
+    page.get(json!({ "type": "askable" }));
+    page.open(VIEW).get(result(1, json!({ "text": "{}", "elapsed": 2440 })));
+    assert!(page.work().results_bar(true).slow);
+    page.act(|state, text| state.ask_slow(text));
+    assert!(page.last == ask("usr.board", ""), "the arguments of a view are not its query");
+    page.mode(Mode::Sql);
+    page.editor = "select 1".into();
+    page.act(|state, text| state.run(text, ""));
+    page.get(result(1, json!({ "elapsed": 2440 })));
+    assert!(!page.work().results_bar(true).slow, "no plan of the server's own SQL");
+}
+
+#[test]
+fn a_tab_offers_the_analysis_too() {
+    let mut tab = tab();
+    let mut slow = tab_result(json!([["1"]]));
+    tab.receive(&slow);
+    assert_eq!(tab.slow(), None);
+    slow["result"]["elapsed"] = json!(1500);
+    tab.receive(&slow);
+    assert!(tab.ask_slow() == [Effect::Ask { session: None, kind: AskKind::Slow(Some(1500)), object: "public.users".into(), query: "select 1".into(), hint: None }]);
+    tab.show_tab(ObjectView::Structure);
+    assert_eq!(tab.slow(), None);
+}

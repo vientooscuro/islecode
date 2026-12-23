@@ -28,6 +28,7 @@ use crate::editor::OpenEditor;
 use crate::input_box::InputBox;
 use crate::menus::MenuAction;
 use crate::theme::color_mix;
+pub(super) use logic::{AskKind, ask_draft};
 pub(super) use results::DatabaseList;
 use results::Results;
 use state::{Effect, Field, FormValues, Kept, MenuEntry, ObjectTab, ObjectView, Screen, Workspace};

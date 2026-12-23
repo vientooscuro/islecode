@@ -15,6 +15,10 @@ const metadata = new Map([
 	['Module', ['modules', 'path', 'source']],
 ]);
 
+// What OzmaDB's Introspection.fs::searchKinds calls the objects that have code.
+const searchKinds = new Map([['View', 'user_views'], ['Action', 'actions'], ['Trigger', 'triggers'], ['Module', 'modules']]);
+const foundKinds = { user_view: 'View', action: 'Action', trigger: 'Trigger', module: 'Module' };
+
 function endpoint(input) {
 	let url;
 	try { url = new URL(input); } catch { throw new Error('Invalid Ozma endpoint.'); }
@@ -491,6 +495,18 @@ const own = error => Object.assign(error, { safe: true });
 class InconclusiveResponse extends Error {}
 class AccessDenied extends Error {}
 
+// Some routes are for root only, and a role without them still has everything else. Such a refusal must not
+// reach `checked`, which would drop the revisions of all open documents.
+const forbidden = error => error instanceof AccessDenied && error.status === 403;
+
+// The tables a PostgreSQL plan reads.
+function relations(plan, found = new Set()) {
+	if (!plan || typeof plan !== 'object') return found;
+	if (typeof plan['Relation Name'] === 'string') found.add(plan['Relation Name']);
+	for (const child of Object.values(plan)) relations(child, found);
+	return found;
+}
+
 // Http/Utils.fs::requestError answers with { error, message }, and an argument that was refused
 // also with its name and { inner: { error: 'required' | 'invalidType' } }.
 async function refusalOf(response) {
@@ -705,9 +721,56 @@ async function connect({ host, user, database, username }, password = '') {
 		return text;
 	}
 
+	// The code of several objects in the order asked for, undefined for one that is gone or has another name now.
+	async function sources(items) {
+		if (!items.every(item => metadata.get(item?.kind)?.[2] && Number.isSafeInteger(item.id))) throw new Error('Invalid Ozma source object.');
+		const found = new Map();
+		for (const [kind, [table, identity, field]] of metadata) {
+			const ids = items.filter(item => item.kind === kind).map(item => item.id);
+			if (!ids.length) continue;
+			const { rows } = await entries({
+				query: `select id, schema_id=>name as schema_name, "${identity}", "${field}" from public.${table} where id in (${ids.join(', ')})`, limit: ids.length
+			});
+			for (const [id, ...row] of rows) found.set(kind + id, row);
+		}
+		return items.map(item => {
+			const [schema, name, text] = found.get(item.kind + item.id) ?? [];
+			return schema === item.schema && name === item.name && typeof text === 'string' ? text : undefined;
+		});
+	}
+
 	function preview(item) {
 		if (item.kind === 'View') return '{}';
 		return `select * from ${JSON.stringify(item.schema)}.${JSON.stringify(item.name)}`;
+	}
+
+	const validate = text => request('/introspection/funql/validate', { query: text });
+	const checkCode = (kind, text) => request('/introspection/code/check', {
+		kind: ['action', 'trigger', 'module'].includes(kind) ? kind : 'module', source: text,
+	});
+
+	// What is wrong with new code, by the two checks above. Only root may ask for them, and the reply has to come
+	// before the connection's own time limit, so a text can stay unchecked.
+	async function review(edits) {
+		const end = Date.now() + 20000;
+		const results = [];
+		let next = 0, refused = false;
+		async function run() {
+			while (next < edits.length) {
+				const index = next++, { item, text } = edits[index];
+				results[index] = { unchecked: true };
+				if (refused || Date.now() > end) continue;
+				try {
+					const { ok, errors } = await (item.kind === 'View' ? validate(text) : checkCode(item.kind.toLowerCase(), text));
+					results[index] = ok ? {} : { issues: (errors ?? []).slice(0, 5).map(({ line, message }) => (line ? 'Line ' + line + ': ' : '') + message) };
+				} catch (error) {
+					if (error instanceof AccessDenied && !forbidden(error)) throw error;
+					refused ||= forbidden(error);
+				}
+			}
+		}
+		await Promise.all(Array.from({ length: Math.min(4, edits.length) }, run));
+		return results;
 	}
 
 	async function query(text, item, limit, mode, kind, args = {}) {
@@ -717,16 +780,13 @@ async function connect({ host, user, database, username }, password = '') {
 			return { columns: result.columns.map(column => column.name), rows: result.rows.slice(0, limit) };
 		}
 		if (mode === 'validate') {
-			const result = await request('/introspection/funql/validate', { query: text });
+			const result = await validate(text);
 			if (!result.ok) return diagnostics(result);
 			return { columns: ['Status', 'Columns', 'Arguments', 'Used', 'SQL'],
 				rows: [['OK', result.columns, result.arguments, result.used, result.sql]] };
 		}
 		if (mode === 'javascript') {
-			const target = kind ?? item?.kind?.toLowerCase();
-			return diagnostics(await request('/introspection/code/check', {
-				kind: ['action', 'trigger', 'module'].includes(target) ? target : 'module', source: text,
-			}));
+			return diagnostics(await checkCode(kind ?? item?.kind?.toLowerCase(), text));
 		}
 		if (mode === 'view' || (!mode && item?.kind === 'View')) {
 			if (item?.kind !== 'View') throw new Error('Select an Ozma view.');
@@ -754,18 +814,77 @@ async function connect({ host, user, database, username }, password = '') {
 		return columns;
 	}
 
+	// The endpoints of a view do not say what is wrong with a query. Validation does, and reads no rows.
+	async function reasonOf(error, text) {
+		if (!error.message.startsWith('Ozma HTTP 400.')) return error;
+		const check = await validate(text).catch(() => {});
+		const issue = check?.errors?.[0]?.message;
+		return issue ? own(Error('FunQL: ' + issue)) : error;
+	}
+
+	// The plan of a query, or of a stored view as its first page reads it. OzmaDB's HTTP/Views.fs::UserViewExplainHTTPRequest
+	// also takes `analyze`, which would run the query, and its reply has the compiled SQL and the arguments: neither is passed on.
+	async function explain({ text, item, tables }) {
+		let reply;
+		try {
+			reply = await request('/views/' + (item ? 'by_name/' + refPath(item) : 'anonymous') + '/explain', item ? { chunk: { offset: 0, limit: 51 } } : { query: text });
+		} catch (error) {
+			if (forbidden(error)) throw own(Error('This Ozma login may not see query plans. It takes a role that can read all data.'));
+			throw item ? error : await reasonOf(error, text);
+		}
+		const plan = { rows: reply.rows?.explanation, ...(reply.attributes && { attributes: reply.attributes.explanation }) };
+		if (!tables) return { plan };
+		const names = relations(plan);
+		// Of the server's reports only this one: the others show the queries of other people. It is for root.
+		const report = await request('/introspection/pg/table_sizes', undefined, 'GET').catch(() => {});
+		// Not an empty list, which would say that the query reads no table.
+		if (!Array.isArray(report?.rows)) return { plan, tables: null };
+		const [schema, table, bytes, indexBytes] = ['schema', 'table', 'table_bytes', 'index_bytes'].map(name => report.columns.findIndex(column => column.name === name));
+		return { plan, tables: report.rows.filter(row => names.has(row[table]))
+			.map(row => ({ schema: row[schema], name: row[table], bytes: Number(row[bytes]), indexBytes: Number(row[indexBytes]) })) };
+	}
+
+	// The objects whose code holds a text, or matches a regular expression where the login is root. Only their names: the
+	// server cuts its excerpts from the raw code, and a cropped secret no longer looks like one.
+	async function find({ text, regex = false, kinds = [...searchKinds.keys()] }, limit = 2000) {
+		const named = objects => [...new Map(objects.map(object => [JSON.stringify(object), object])).values()];
+		try {
+			const query = new URLSearchParams({ q: text, regex, kinds: kinds.map(kind => searchKinds.get(kind)).join(), limit });
+			const { errors = [], matches = [], truncated } = await request('/introspection/search?' + query, undefined, 'GET');
+			if (errors.length && !matches.length) throw own(Error(errors[0].message));
+			// The catalog lists a trigger under the full name of its table.
+			return { truncated: truncated === true || errors.length > 0, objects: named(matches.map(({ kind, schema, name, entity }) =>
+				({ kind: foundKinds[kind], schema, name: kind === 'trigger' ? [schema, entity, name].join('.') : name }))) };
+		} catch (error) {
+			// An older server has no such route.
+			if (!forbidden(error) && error.status !== 404) throw error;
+		}
+		if (regex) throw own(Error('This Ozma login can search for plain text only. Repeat it without the regular expression.'));
+		const objects = [], skipped = [];
+		let truncated = false;
+		for (const kind of kinds) {
+			const [table, identity, field] = metadata.get(kind);
+			try {
+				const { rows } = await entries({ args: { text: '%' + text.replaceAll(/[\\%_]/g, '\\$&') + '%' }, limit: 500,
+					query: `{ $text string }: select schema_id=>name as schema_name, "${identity}" from public.${table} where "${field}" ilike $text order by id` });
+				for (const [schema, name] of rows) objects.push({ kind, schema, name });
+				truncated ||= rows.length === 500;
+			} catch (error) {
+				if (!/^Ozma HTTP (400|403|404)\./.test(error.message)) throw error;
+				skipped.push(kind);
+			}
+		}
+		if (skipped.length === kinds.length) throw own(Error('This Ozma login may not read the code.'));
+		return { truncated, objects, skipped };
+	}
+
 	// A FunQL SELECT for an agent: column names rather than captions, and the value types.
 	async function select(text, args, limit) {
 		let response;
 		try {
 			response = await request('/views/anonymous/entries', { query: text, args: args ?? {}, chunk: { limit } });
 		} catch (error) {
-			// The entries endpoint does not say what is wrong with a query.
-			if (!error.message.startsWith('Ozma HTTP 400.')) throw error;
-			const check = await request('/introspection/funql/validate', { query: text }).catch(() => {});
-			const issue = check?.errors?.[0]?.message;
-			// Validation reads no rows.
-			throw issue ? own(Error('FunQL: ' + issue)) : error;
+			throw await reasonOf(error, text);
 		}
 		const { info, result } = response;
 		const rows = result.rows.slice(0, limit);
@@ -776,26 +895,46 @@ async function connect({ host, user, database, username }, password = '') {
 		};
 	}
 
-	async function publish(item, original, text) {
+	// Only a conditional write closes the race after the identity check.
+	// Table and field names come from the fixed metadata above. Source and
+	// object names are parameters, including trigger full_name and module path.
+	function replacement(item, original, text) {
 		const [table, identity, field] = metadata.get(item?.kind) ?? [];
 		if (!field || !Number.isSafeInteger(item.id) || typeof original !== 'string') throw Error('Load the source before publishing.');
 		if (typeof text !== 'string' || !text.trim()) throw Error('Cannot publish empty source.');
 		if (text === original) throw Error('No changes to publish.');
-		if (await source(item) !== original) throw Error('The server version changed. Reload the source and merge your edits.');
-		// Only a conditional write closes the race after the identity check.
-		// Table and field names come from the fixed metadata above. Source and
-		// object names are parameters, including trigger full_name and module path.
-		const operation = {
+		return {
 			type: 'command',
 			command: `{ $id int, $schema_name string, $object_name string, $original string, $replacement string }: ` +
 				`update public.${table} set "${field}" = $replacement where id = $id and schema_id=>name = $schema_name ` +
 				`and "${identity}" = $object_name and "${field}" = $original`,
 			args: { id: item.id, schema_name: item.schema, object_name: item.name, original, replacement: text },
 		};
+	}
+
+	async function publish(item, original, text) {
+		const operation = replacement(item, original, text);
+		if (await source(item) !== original) throw Error('The server version changed. Reload the source and merge your edits.');
 		const response = await request('/transaction/', { operations: [operation] });
 		if (response.results?.length !== 1 || response.results[0]?.type !== 'command') throw Error('Unconfirmed update. Check the server before retrying.');
 		// Transaction commands do not report the number of affected rows.
 		if (await source(item) !== text) throw Error('The server version changed. Reload the source and merge your edits.');
+	}
+
+	// Several objects, which the caller has just read, in one transaction. An update of an object that changed since
+	// then matches nothing and does not stop the others, so each is read again: 'published', 'changed' or 'unknown'.
+	async function publishAll(edits) {
+		const operations = edits.map(({ item, original, text }) => replacement(item, original, text));
+		const { results } = await request('/transaction/', { operations });
+		const unknown = edits.map(() => 'unknown');
+		// Without the answer of the server the transaction may have been committed or not.
+		if (results?.length !== edits.length || !results.every(({ type }) => type === 'command')) return unknown;
+		try {
+			const now = await sources(edits.map(({ item }) => item));
+			return edits.map(({ text }, i) => now[i] === text ? 'published' : 'changed');
+		} catch {
+			return unknown;
+		}
 	}
 
 	// OzmaCRM state/entries.ts scopes a reference to an options view or the referring row's
@@ -1425,9 +1564,10 @@ async function connect({ host, user, database, username }, password = '') {
 	return {
 		catalog: checked(catalog), source: checked(source), preview, query: checked(query),
 		userView: checked(explained(runUserView)), watch: live.watch, colors,
-		describe: checked(describe), select: checked(select),
+		describe: checked(describe), select: checked(select), sources: checked(sources), review: checked(review), find: checked(find), explain: checked(explain),
 		onInvalidate(listener) { onInvalidate = listener; },
 		publish: explained((...args) => writing(() => publish(...args))),
+		publishAll: explained(edits => writing(() => publishAll(edits))),
 		close: () => { live.close(); invalidate(true); depths.clear(); controller.abort(); },
 	};
 }

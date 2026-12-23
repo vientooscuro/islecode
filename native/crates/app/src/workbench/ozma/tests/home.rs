@@ -179,3 +179,26 @@ fn a_menu_fills_the_width_with_cards_and_is_walked_and_searched_by_keyboard(cx: 
     let (first, last) = (card(cx, "ozma-menu-group-0"), card(cx, "ozma-menu-group-1"));
     assert_eq!(first.left(), last.left());
 }
+
+#[gpui::test]
+fn the_menu_of_a_view_asks_an_agent_about_its_plan(cx: &mut gpui::TestAppContext) {
+    let (wb, cx) = fixture(cx);
+    let asked = std::rc::Rc::new(std::cell::RefCell::new(Vec::new()));
+    let log = asked.clone();
+    wb.update(cx, |wb, _| {
+        wb.commands.register("_isle.databases.askView", move |_, args, _, _| {
+            log.borrow_mut().extend(args);
+            Outcome::done()
+        });
+    });
+    command(&wb, cx, opening("a", ("crm", "deals"), Value::Null));
+    let Outcome::Pending(mut request) = command(&wb, cx, json!({"session":"a","view":model::records::tests::writable()})) else { panic!() };
+    click(cx, "ozma-actions");
+    wb.update_in(cx, |wb, w, cx| {
+        let run = wb.context_menu.as_ref().unwrap().item_runs["ozma.analyze"].clone();
+        run(wb, w, cx);
+    });
+    cx.run_until_parked();
+    assert_eq!(*asked.borrow(), [json!({"connection":"crm","text":"Look at the plan of the UserView crm.deals and suggest how to make it faster."})]);
+    assert!(request.try_recv().unwrap().is_none(), "the page keeps its reply");
+}

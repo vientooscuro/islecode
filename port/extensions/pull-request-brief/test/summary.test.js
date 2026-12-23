@@ -74,6 +74,12 @@ test('an answer gives a title and prose that acts on nothing', () => {
 	assert.equal(parse(' \n'), undefined);
 	assert.equal(parse('A --> b <!-- c\n\nx').title, 'A - b !- c');
 	assert.equal(parse('T\n\nThanks @team, fixes #12, ![x](http://e) <img> `Vec<T> @a`').summary, 'Thanks @<!-- -->team, fixes #<!-- -->12, !\\[x](http://e) \\<img> `Vec<T> @a`');
+	// What is escaped already must not come alive by escaping it again.
+	const inert = text => parse(`T\n\n${text}`).summary;
+	assert.equal(inert('\\<img src=x>'), '\\\\\\<img src=x>');
+	assert.equal(inert('\\![x](http://e)'), '\\\\!\\[x](http://e)');
+	assert.equal(inert('\\`@team #12 <b>\\`'), '\\\\\\`@<!-- -->team #<!-- -->12 \\<b>\\\\\\`');
+	assert.equal(inert('``a`@b`` and `lone @team'), '``a`@b`` and \\`lone @<!-- -->team');
 	assert.ok(!parse('T\n\ntoken: abcdefgh123').summary.includes('abcdefgh123'));
 });
 

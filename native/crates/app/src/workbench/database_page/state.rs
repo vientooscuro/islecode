@@ -12,7 +12,7 @@ use std::rc::Rc;
 
 use serde_json::{Map, Value, json};
 
-use super::logic::{AskKind, Table};
+use super::logic::{AskKind, Table, slow};
 
 #[cfg(test)]
 mod tests;
@@ -787,6 +787,11 @@ impl ResultData {
             table,
         }
     }
+
+    /// How long it took, when that is worth an analysis. A statement without columns has no plan to read.
+    fn slow(&self) -> Option<u64> {
+        slow(&self.elapsed).filter(|_| self.columns > 0)
+    }
 }
 
 /// How the grid shows the result: its filter, its sort (column, descending) and the rows left.
@@ -842,6 +847,8 @@ pub(super) struct ResultsBar {
     pub(super) tabs: bool,
     pub(super) filter: bool,
     pub(super) ask: bool,
+    /// Analyze with Agent, for a result that took long.
+    pub(super) slow: bool,
     pub(super) presentation: Option<&'static str>,
     pub(super) inspect: bool,
     pub(super) copy: bool,
@@ -892,6 +899,8 @@ pub(super) struct Session {
     replaced: HashMap<DraftKey, (String, Option<Value>)>,
     last_preview: Option<String>,
     last_query: String,
+    /// An agent can ask for its plan: not for a check of code, nor for the SQL of an Ozma server.
+    explainable: bool,
     /// The hint of the last failure, the only part of it an agent may read.
     failure: Option<String>,
     note: Option<Note>,
@@ -929,6 +938,7 @@ impl Session {
             replaced: HashMap::new(),
             last_preview: None,
             last_query: String::new(),
+            explainable: true,
             failure: None,
             note: None,
         }
@@ -1040,10 +1050,15 @@ impl Session {
             tabs: self.has_structure(),
             filter: rows,
             ask: askable && if data { self.result.is_some() } else { self.structure.as_ref().is_some_and(|structure| structure.columns().is_some()) },
+            slow: askable && data && self.slow().is_some(),
             presentation: (rows && self.engine == Engine::Ozma).then_some(if self.cards { "Table" } else { "Form" }),
             inspect: rows && !self.cards,
             copy: rows,
         }
+    }
+
+    fn slow(&self) -> Option<u64> {
+        self.result.as_ref().filter(|_| self.explainable).and_then(ResultData::slow)
     }
 
     pub(super) fn context_line(&self) -> Cow<'static, str> {
@@ -1220,6 +1235,7 @@ impl Session {
             return;
         }
         self.last_query.clear();
+        self.explainable = true;
         self.request(if code { "source" } else { "preview" }, json!({ "index": index }), out);
     }
 
@@ -1232,6 +1248,7 @@ impl Session {
             }
         } else if self.result.is_none() && self.failure.is_none() && self.selected().is_some_and(Item::is_queryable) {
             self.last_query.clear();
+            self.explainable = true;
             self.request("preview", json!({ "index": self.index }), out);
         }
         self.settle();
@@ -1390,6 +1407,7 @@ impl Session {
         let arguments = self.view_arguments();
         let message = json!({ "index": self.index, "mode": mode, "text": text, "argumentsText": arguments });
         self.last_query = text;
+        self.explainable = self.engine != Engine::Ozma || matches!(mode, "funql" | "view");
         self.request("query", message, out);
     }
 
@@ -1409,6 +1427,13 @@ impl Session {
 
     fn ask(&self, kind: AskKind, out: &mut Out) {
         out.effects.push(Effect::Ask { session: Some(self.id.clone()), kind, object: self.object_name(), query: self.last_query.clone(), hint: self.failure.clone() });
+    }
+
+    fn ask_slow(&self, out: &mut Out) {
+        // The query of a UserView is on the server: what ran here are its arguments.
+        let arguments = self.engine == Engine::Ozma && serde_json::from_str::<serde_json::Map<String, Value>>(&self.last_query).is_ok();
+        let query = if arguments { String::new() } else { self.last_query.clone() };
+        out.effects.push(Effect::Ask { session: Some(self.id.clone()), kind: AskKind::Slow(self.slow()), object: self.object_name(), query, hint: None });
     }
 
     /// What a restart of the extension host must not lose; `connection` is the session's entry in the roster.
@@ -1992,6 +2017,11 @@ impl Workspace {
         self.act_idle(text, |session, out| session.ask(if session.view == ObjectView::Structure { AskKind::Structure } else { AskKind::Results }, out))
     }
 
+    /// Analyze with Agent beside a slow result.
+    pub(super) fn ask_slow(&mut self, text: &str) -> Vec<Effect> {
+        self.act_idle(text, |session, out| session.ask_slow(out))
+    }
+
     /// Ask Agent under a failure. Shown only while `askable`.
     pub(super) fn ask_error(&mut self, text: &str) -> Vec<Effect> {
         self.act_idle(text, |session, out| session.ask(AskKind::Error, out))
@@ -2210,6 +2240,15 @@ impl ObjectTab {
             ObjectView::Data => AskKind::Results,
         };
         vec![Effect::Ask { session: None, kind, object: self.object.clone().unwrap_or_default(), query: self.text.clone(), hint: self.failure.clone() }]
+    }
+
+    /// Analyze with Agent is offered.
+    pub(super) fn slow(&self) -> Option<u64> {
+        self.result.as_ref().filter(|_| self.askable && self.view == ObjectView::Data).and_then(ResultData::slow)
+    }
+
+    pub(super) fn ask_slow(&self) -> Vec<Effect> {
+        vec![Effect::Ask { session: None, kind: AskKind::Slow(self.slow()), object: self.object.clone().unwrap_or_default(), query: self.text.clone(), hint: None }]
     }
 
     /// New Query.

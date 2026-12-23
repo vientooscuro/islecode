@@ -1,6 +1,7 @@
 //! OzmaCRM buttons.ts, BaseUserView.ts and UserViewCommon.vue. A button borrows its
 //! metadata. Draw only the current level and resolve the payload on an explicit click.
 use super::{Model, Phase, Ticket, View, Workbench, model};
+use crate::workbench::database_page::{AskKind, ask_draft};
 use indexmap::IndexSet;
 use serde_json::{Value, json};
 
@@ -41,6 +42,15 @@ impl Workbench {
             view.send(message);
             cx.notify();
         }
+    }
+
+    /// Fills a draft about the view on the page, over the connection it came from. It never sends.
+    pub(super) fn ozma_analyze(&mut self, ticket: ButtonTicket, window: &mut gpui::Window, cx: &mut gpui::Context<Self>) {
+        let Some(view) = self.ozma_button_view(ticket) else { return };
+        let Some((schema, name)) = view.named() else { return };
+        let text = ask_draft(AskKind::Slow(None), &format!("{schema}.{name}"), "", None);
+        let target = json!({"connection":view.origin.connection,"text":text});
+        drop(self.execute_command("_isle.databases.askView", vec![target], window, cx));
     }
 
     pub(super) fn ozma_button_view(&self, ticket: ButtonTicket) -> Option<&View> {

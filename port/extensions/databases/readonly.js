@@ -6,7 +6,7 @@
 const reads = new Set(['select', 'with', 'values', 'table', 'show', 'describe', 'desc', 'explain']);
 const writes = new Set(['insert', 'update', 'delete', 'replace', 'merge', 'create', 'execute', 'declare', 'refresh', 'for']);
 const locks = new Set(['update', 'share', 'no', 'key']);
-const explainOptions = new Set(['analyze', 'analyse', 'verbose', 'costs', 'settings', 'generic_plan', 'buffers', 'wal', 'timing', 'summary', 'memory', 'serialize', 'format']);
+const queries = new Set(['select', 'with', 'values', 'table']);
 // Functions with effects that a read-only transaction does not stop: they end or signal sessions,
 // reach other servers, run SQL from a string, read server files, take locks or stall the server.
 // PostgreSQL has too many to name, so whole families are refused with a short list of exceptions.
@@ -180,9 +180,11 @@ function skipGroup(tokens, from, open, close) {
 	return at;
 }
 
-function checkExplain(tokens, at, engine) {
+// The options of EXPLAIN or DESCRIBE from `at` on: whether one of them runs the query, and where they end.
+function explainedAt(tokens, at) {
 	let analyze = false;
-	if (punct(tokens[at], '(') && explainOptions.has(tokens[at + 1]?.value)) {
+	// Each version of PostgreSQL has options of its own, so a group that is no query is one of options.
+	if (punct(tokens[at], '(') && !punct(tokens[at + 1], '(') && !queries.has(tokens[at + 1]?.value)) {
 		const end = skipGroup(tokens, at, '(', ')');
 		analyze = tokens.slice(at, end).some(t => t.value === 'analyze' || t.value === 'analyse');
 		at = end;
@@ -194,8 +196,13 @@ function checkExplain(tokens, at, engine) {
 		else if (!['verbose', 'query', 'plan', 'extended', 'partitions'].includes(value)) break;
 		at++;
 	}
+	return { analyze, at };
+}
+
+function checkExplain(tokens, from, engine) {
+	const { analyze, at } = explainedAt(tokens, from);
 	const next = tokens[at];
-	if (punct(next, '(') || ['select', 'with', 'values', 'table'].includes(next?.value)) return;
+	if (punct(next, '(') || queries.has(next?.value)) return;
 	// MySQL: DESCRIBE and EXPLAIN also take a table name.
 	if (engine !== 'postgres' && !analyze && next && !writes.has(next.value)) return;
 	refuse('Only a read query can be explained.');
@@ -274,6 +281,37 @@ function refusal(text, engine) {
 	}
 }
 
+// Whether the statement runs the query it explains, as EXPLAIN ANALYZE and MariaDB's ANALYZE do. A person may
+// ask for that, an agent has `explain`. Text that does not parse is for `refusal`.
+function measures(text, engine) {
+	if (engine === 'mongodb' || engine === 'ozma') return false;
+	let tokens;
+	try { tokens = tokenize(text, engine); } catch { return false; }
+	const first = tokens[0]?.value;
+	if (first === 'analyze' || first === 'analyse') return true;
+	return ['explain', 'describe', 'desc'].includes(first) && explainedAt(tokens, 1).analyze;
+}
+
+// Why the driver cannot put its own EXPLAIN before this text, if so.
+function unexplainable(text, engine) {
+	const refused = refusal(text, engine);
+	if (refused || engine === 'mongodb' || engine === 'ozma') return refused;
+	if (!queries.has(firstWord(text, engine))) return 'Give the query alone, without EXPLAIN.';
+}
+
+// The words and quoted names of a query in lower case, without its string literals.
+function namesIn(text, engine) {
+	let tokens = [];
+	try { tokens = tokenize(text, engine).filter(({ type }) => type !== 'punct'); } catch {}
+	return new Set(tokens.flatMap(({ value }) => value === undefined ? [] : [value]));
+}
+
+// The listed objects whose names stand in a query. A column of the same name adds one too many, which does no harm.
+function namedIn(text, engine, items) {
+	const names = namesIn(text, engine);
+	return items.filter(({ name }) => names.has(name.toLowerCase()));
+}
+
 // The first word of a statement, past comments and opening parentheses. For text that `refusal` passed.
 function firstWord(text, engine) {
 	return tokenize(text, engine).find(token => !punct(token, '('))?.value;
@@ -294,4 +332,4 @@ function statementAt(text, offset, engine) {
 	return text;
 }
 
-module.exports = { checkStatement, checkFilter, refusal, firstWord, statementAt };
+module.exports = { checkStatement, checkFilter, refusal, measures, unexplainable, namesIn, namedIn, firstWord, statementAt };

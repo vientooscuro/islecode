@@ -178,6 +178,12 @@ impl Menu {
                         let id = "ozma.editSource".to_owned();
                         self.runs.insert(id.clone(), Rc::new(move |wb, _, cx| wb.ozma_edit_source(ticket, 0, cx)));
                         items.push(MenuAction::Command { id, title: "Edit UserView Source".into(), enabled: true, checked: false, alt: None });
+                        // A page does not say how long its query took, so the command is there for every view.
+                        if view.named().is_some() && !view.origin.connection.is_empty() {
+                            let id = "ozma.analyze".to_owned();
+                            self.runs.insert(id.clone(), Rc::new(move |wb, window, cx| wb.ozma_analyze(ticket, window, cx)));
+                            items.push(MenuAction::Command { id, title: "Analyze with Agent".into(), enabled: true, checked: false, alt: None });
+                        }
                     }
                 } else {
                     panel.creation.iter().for_each(add);

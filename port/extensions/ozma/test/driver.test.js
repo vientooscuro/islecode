@@ -1344,3 +1344,159 @@ test('the themes load once per connection, choose the header of current_theme() 
 		bare.close();
 	});
 });
+
+const code = (id, name, kind = 'View') => ({ kind, schema: 'crm', name, id });
+
+// A server with this code, by kind and id. `forbid` are the routes that answer 403.
+async function served(stored, { forbid = [], transaction, handler = () => {} }, run) {
+	const calls = [];
+	const tables = { user_views: 'View', actions: 'Action', triggers: 'Trigger', modules: 'Module' };
+	await fixture(async (url, options) => {
+		const route = url.replace('https://sample.api.ozma.org', '').split('?')[0];
+		const body = options.body && JSON.parse(options.body);
+		calls.push([options.method, route, body, url]);
+		if (forbid.includes(route)) return Response.json({ error: 'accessDenied', message: 'Introspection is available only to root' }, { status: 403 });
+		const answer = await handler(route, body, url);
+		if (answer) return answer;
+		if (route === '/transaction/') {
+			await transaction?.(body.operations);
+			for (const { args } of body.operations) {
+				const found = stored.find(object => object.id === args.id && object.name === args.object_name);
+				if (found?.text === args.original) found.text = args.replacement;
+			}
+			return Response.json({ results: body.operations.map(({ type }) => ({ type })) });
+		}
+		const [, table] = /from public\.(\w+)/.exec(body.query);
+		if (forbid.includes(table)) return new Response(null, { status: 403 });
+		let rows = stored.filter(object => object.kind === tables[table]);
+		const ids = /where id in \(([\d, ]+)\)/.exec(body.query)?.[1].split(', ').map(Number);
+		if (ids) return entries(['id', 'schema', 'name', 'text'], rows.filter(({ id }) => ids.includes(id)).map(({ id, schema, name, text }) => [id, schema, name, text]));
+		const wanted = body.args.text.slice(1, -1).replaceAll(/\\(.)/g, '$1').toLowerCase();
+		rows = rows.filter(({ text }) => text.toLowerCase().includes(wanted));
+		return entries(['schema', 'name', 'text'], rows.map(({ schema, name, text }) => [schema, name, text]));
+	}, async () => {
+		const db = await connect({ host: 'sample' });
+		const revoked = [];
+		db.onInvalidate(({ reason }) => revoked.push(reason));
+		try { await run(db, calls, revoked); } finally { db.close(); }
+	});
+}
+
+test('the code of several objects comes in one query for each kind, without those that moved', async () => {
+	const stored = [{ ...code(1, 'a'), text: 'select 1' }, { ...code(2, 'b'), text: 'select 2' }, { ...code(1, 'save', 'Action'), text: 'export default 1' }];
+	await served(stored, {}, async (db, calls) => {
+		assert.deepEqual(await db.sources([code(2, 'b'), code(1, 'save', 'Action'), code(1, 'a'), code(9, 'gone'), code(1, 'renamed')]),
+			['select 2', 'export default 1', 'select 1', undefined, undefined]);
+		assert.equal(calls.length, 2);
+		await assert.rejects(db.sources([{ ...code(1, 'people'), kind: 'Entity' }]), /Invalid/);
+		await assert.rejects(db.sources([{ ...code('1); drop', 'a') }]), /Invalid/);
+	});
+});
+
+test('a search names the objects and passes on nothing of their code', async () => {
+	const token = 'token = "0123456789';
+	const found = [{ kind: 'user_view', schema: 'crm', name: 'orders', entity: null, line: 3, column: 5, excerpt: token }, { kind: 'user_view', schema: 'crm', name: 'orders', entity: null, line: 9, column: 5, excerpt: token },
+		{ kind: 'trigger', schema: 'crm', name: 'on_save', entity: 'sales.orders', line: 1, column: 1, excerpt: 'status()' }];
+	let reply = { ok: true, errors: [], truncated: false, matches: found };
+	await served([], { handler: route => route === '/introspection/search' && Response.json(reply) }, async (db, calls, revoked) => {
+		assert.deepEqual(await db.find({ text: 'a&b +c', regex: true, kinds: ['View', 'Trigger'] }), { truncated: false,
+			objects: [{ kind: 'View', schema: 'crm', name: 'orders' }, { kind: 'Trigger', schema: 'crm', name: 'crm.sales.orders.on_save' }] });
+		assert.deepEqual([calls.length, calls[0][0]], [1, 'GET']);
+		assert.deepEqual(Object.fromEntries(new URL(calls[0][3]).searchParams), { q: 'a&b +c', regex: 'true', kinds: 'user_views,triggers', limit: '2000' });
+		reply = { ok: false, errors: [{ kind: 'regex_invalid', message: 'Invalid pattern' }], truncated: false, matches: [] };
+		await assert.rejects(db.find({ text: '(' , regex: true }), error => error.safe && /Invalid pattern/.test(error.message));
+		assert.deepEqual(revoked, []);
+	});
+});
+
+test('a login that is not root searches the code tables, and the refusal leaves the connection alone', async () => {
+	const stored = [{ ...code(1, 'a'), text: 'select Total_Sum' }, { ...code(2, 'b'), text: 'select totalXsum' }, { ...code(3, 'm', 'Module'), text: 'total_sum' }];
+	await served(stored, { forbid: ['/introspection/search', 'modules'] }, async (db, calls, revoked) => {
+		assert.deepEqual(await db.find({ text: 'total_sum' }), { objects: [{ kind: 'View', schema: 'crm', name: 'a' }], truncated: false, skipped: ['Module'] }, 'an underscore is no wildcard');
+		assert.equal(calls[1][2].args.text, '%total\\_sum%');
+		assert.ok(!/select[^]*"query"[^]*from/.test(calls[1][2].query), 'the code itself is not asked for here');
+		await assert.rejects(db.find({ text: 'a.*b', regex: true }), /plain text only/);
+		await assert.rejects(db.find({ text: 'total', kinds: ['Module'] }), /may not read the code/);
+		assert.deepEqual(revoked, [], 'open documents keep their revisions');
+	});
+	await served(stored, { handler: route => route === '/introspection/search' && new Response(null, { status: 401 }) }, async (db, calls, revoked) => {
+		await assert.rejects(db.find({ text: 'total' }), /401/);
+		assert.deepEqual(revoked, ['access'], 'a lost login is another matter');
+	});
+});
+
+test('new code is checked by its kind, and stays unchecked where the login may not ask', async () => {
+	const edits = [{ item: code(1, 'a'), text: 'select nope' }, { item: code(2, 'on_save', 'Trigger'), text: 'let 1' }, { item: code(3, 'm', 'Module'), text: 'export const a = 1' }];
+	await served([], { handler: (route, body) => Response.json(route.endsWith('/validate') ? { ok: false, errors: [{ message: 'Unknown column: nope', line: 1 }] }
+		: body.kind === 'trigger' ? { ok: false, errors: [{ message: 'Unexpected number', line: null }] } : { ok: true, errors: [], warnings: ['a warning is no error'] }) }, async db => {
+		assert.deepEqual(await db.review(edits), [{ issues: ['Line 1: Unknown column: nope'] }, { issues: ['Unexpected number'] }, {}]);
+	});
+	await served([], { forbid: ['/introspection/funql/validate', '/introspection/code/check'] }, async (db, calls, revoked) => {
+		assert.deepEqual(await db.review(Array.from({ length: 20 }, (_, id) => ({ item: code(id, 'v' + id), text: 'select 1' }))), Array(20).fill({ unchecked: true }));
+		assert.ok(calls.length <= 4, 'one refusal is enough');
+		assert.deepEqual(revoked, []);
+	});
+});
+
+const edit = (object, text) => { const { text: original, ...item } = object; return { item, original, text }; };
+
+test('several objects are published in one transaction, and each is read again', async () => {
+	const stored = [{ ...code(1, 'a'), text: 'select 1' }, { ...code(2, 'b'), text: 'select 2' }, { ...code(1, 'save', 'Action'), text: 'export default 1' }];
+	const edits = () => stored.map(object => edit(object, object.text + ' new'));
+	await served(stored, {}, async (db, calls) => {
+		assert.deepEqual(await db.publishAll(edits()), ['published', 'published', 'published']);
+		const written = calls.filter(([, route]) => route === '/transaction/');
+		assert.deepEqual([written.length, written[0][2].operations.length], [1, 3]);
+		assert.match(written[0][2].operations[2].command, /update public\.actions set "function" = \$replacement where id = \$id .* and "function" = \$original$/);
+	});
+	// Another person saves one of them at the last moment.
+	await served(stored, { transaction: () => { stored[1].text = 'select 3'; } }, async db => {
+		assert.deepEqual(await db.publishAll(edits()), ['published', 'changed', 'published']);
+		assert.equal(stored[1].text, 'select 3', 'nothing of theirs is lost');
+	});
+});
+
+test('without the answer of the server every object is unknown, and nothing is sent again', async () => {
+	const stored = [{ ...code(1, 'a'), text: 'select 1' }, { ...code(2, 'b'), text: 'select 2' }];
+	const edits = stored.map(object => edit(object, object.text + ' new'));
+	const publish = async (handler, check) => served(stored, { handler }, async (db, calls) => {
+		await check(db);
+		assert.equal(calls.filter(([, route]) => route === '/transaction/').length, 1);
+	});
+	await publish(route => { if (route === '/transaction/') throw Error('lost'); }, async db => assert.deepEqual(await db.publishAll(edits), ['unknown', 'unknown']));
+	await publish(route => route === '/transaction/' && new Response(null, { status: 502 }), async db => assert.deepEqual(await db.publishAll(edits), ['unknown', 'unknown']));
+	await publish(route => route === '/transaction/' ? Response.json({ results: [{ type: 'command' }] }) : undefined, async db => assert.deepEqual(await db.publishAll(edits), ['unknown', 'unknown']));
+	await publish(route => route === '/transaction/' ? undefined : new Response(null, { status: 500 }), async db => assert.deepEqual(await db.publishAll(edits), ['unknown', 'unknown']));
+	stored[0].text = 'select 1';
+	stored[1].text = 'select 2';
+	// A refusal is an answer: the transaction did not happen.
+	await publish(route => route === '/transaction/' && Response.json({ error: 'x', message: 'Broken view crm.c' }, { status: 422 }), async db => {
+		await assert.rejects(db.publishAll(edits), error => error.message === 'Broken view crm.c. Ozma HTTP 422.' && error.hint === 'Ozma HTTP 422.');
+	});
+	await publish(route => route === '/transaction/' ? undefined : undefined, async db => {
+		await assert.rejects(db.publishAll([{ ...edits[0], text: ' ' }]), /empty/);
+		assert.deepEqual(await db.publishAll([edits[0]]), ['published']);
+	});
+});
+
+test('a plan is asked for without running the query and comes without the SQL and the arguments', async () => {
+	const reply = { rows: { query: 'SELECT secret_sql', parameters: { 0: 'ann' }, explanation: [{ Plan: { 'Relation Name': 'people' } }] },
+		attributes: { query: 'SELECT secret_sql', parameters: {}, explanation: [{ Plan: { 'Node Type': 'Result' } }] } };
+	const sizes = { ok: true, columns: ['schema', 'table', 'total_bytes', 'table_bytes', 'index_bytes'].map(name => ({ name })), rows: [['crm', 'people', 30, 20, 10], ['hr', 'salaries', 3, 2, 1]] };
+	await served([], { handler: route => Response.json(route.endsWith('/table_sizes') ? sizes : reply) }, async (db, calls) => {
+		const plan = { rows: reply.rows.explanation, attributes: reply.attributes.explanation };
+		assert.deepEqual(await db.explain({ text: 'select name from crm.people' }), { plan });
+		assert.deepEqual(calls[0].slice(0, 3), ['POST', '/views/anonymous/explain', { query: 'select name from crm.people' }]);
+		assert.deepEqual(await db.explain({ item: { schema: 'crm', name: 'people' }, tables: [] }), { plan, tables: [{ schema: 'crm', name: 'people', bytes: 20, indexBytes: 10 }] });
+		assert.deepEqual(calls[1].slice(1, 3), ['/views/by_name/crm/people/explain', { chunk: { offset: 0, limit: 51 } }]);
+		assert.deepEqual(calls.map(([, route]) => route).slice(2), ['/introspection/pg/table_sizes']);
+	});
+	await served([], { forbid: ['/views/anonymous/explain', '/introspection/pg/table_sizes'], handler: route => route.startsWith('/views/by_name/') && Response.json(reply) }, async (db, calls, revoked) => {
+		await assert.rejects(db.explain({ text: 'select 1' }), error => error.safe && /may not see query plans/.test(error.message));
+		assert.equal((await db.explain({ item: { schema: 'crm', name: 'people' }, tables: [] })).tables, null);
+		assert.deepEqual(revoked, []);
+	});
+	await served([], { handler: route => route.endsWith('/validate') ? Response.json({ ok: false, errors: [{ message: 'Unknown column: nope' }] }) : new Response(null, { status: 400 }) }, async db => {
+		await assert.rejects(db.explain({ text: 'select nope from crm.people' }), /FunQL: Unknown column: nope/);
+	});
+});

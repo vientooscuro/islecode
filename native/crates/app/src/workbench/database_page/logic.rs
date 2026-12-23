@@ -460,14 +460,24 @@ pub(super) fn find_reference(items: &[Value], reference: &str) -> Option<usize> 
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub(super) enum AskKind {
+pub(in crate::workbench) enum AskKind {
     Results,
     Error,
     Structure,
+    /// How to make it faster, with the milliseconds it took where they are known. Without a query it is a UserView.
+    Slow(Option<u64>),
+}
+
+/// A result that took this many milliseconds is offered for analysis.
+const SLOW: f64 = 1000.;
+
+/// `elapsed` as the page shows it, when it is worth an analysis.
+pub(super) fn slow(elapsed: &str) -> Option<u64> {
+    elapsed.parse::<f64>().ok().filter(|elapsed| elapsed.is_finite() && *elapsed > SLOW).map(|elapsed| elapsed as u64)
 }
 
 /// A draft never carries row values: an error reaches it only as the hint the worker made.
-pub(super) fn ask_draft(kind: AskKind, object: &str, query: &str, hint: Option<&str>) -> String {
+pub(in crate::workbench) fn ask_draft(kind: AskKind, object: &str, query: &str, hint: Option<&str>) -> String {
     const QUERY_LIMIT: usize = 4000;
     let subject = if object.is_empty() { String::new() } else { format!(" on {object}") };
     let code = match query.char_indices().nth(QUERY_LIMIT) {
@@ -482,5 +492,11 @@ pub(super) fn ask_draft(kind: AskKind, object: &str, query: &str, hint: Option<&
             format!("This query{subject} failed:{code}\n\nError: {hint}\n\nExplain why and suggest a fix.")
         }
         AskKind::Results => format!("Help me analyze the results of this query{subject}:{code}"),
+        AskKind::Slow(elapsed) => {
+            let what = if query.is_empty() { format!("the UserView {object}") } else { format!("this query{subject}") };
+            let took = elapsed.filter(|ms| *ms as f64 > SLOW).map(|ms| format!(", which took {:.1} s,", ms as f64 / 1000.)).unwrap_or_default();
+            let end = if query.is_empty() { "." } else { ":" };
+            format!("Look at the plan of {what}{took} and suggest how to make it faster{end}{code}")
+        }
     }
 }
