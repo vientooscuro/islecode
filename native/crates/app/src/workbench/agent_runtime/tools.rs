@@ -18,7 +18,7 @@ const LIMIT: usize = 32 * 1024;
 const MAX_FILE: u64 = 1024 * 1024;
 const DIR: OFlags = OFlags::RDONLY.union(OFlags::DIRECTORY).union(OFlags::CLOEXEC).union(OFlags::NOFOLLOW);
 
-fn allowed(path: &str) -> bool {
+pub(super) fn allowed(path: &str) -> bool {
     path.len() <= 1024
         && !path.is_empty()
         && !path.contains(['\\', ':', '?'])
@@ -162,7 +162,7 @@ fn diff_lines(prefix: char, text: &str) -> String {
 }
 
 impl Action {
-    fn title(&self) -> String {
+    pub(super) fn title(&self) -> String {
         let verb = match self.action.as_str() {
             "edit" => "Edit",
             "read" => "Read",
@@ -180,7 +180,7 @@ impl Action {
     }
 
     /// The action as the feed shows it, once its path passed `approval`.
-    fn step(&self) -> Step {
+    pub(super) fn step(&self) -> Step {
         let kind = match self.action.as_str() {
             "read" => StepKind::Read,
             "list" => StepKind::List,
@@ -207,7 +207,7 @@ impl Action {
         step
     }
 
-    fn finished(&self, result: Option<&str>) -> Finished {
+    pub(super) fn finished(&self, result: Option<&str>) -> Finished {
         let reads = matches!(self.action.as_str(), "read" | "list" | "search");
         let count = |one: &str, many: &str| match result.unwrap_or_default().lines().filter(|line| *line != "[truncated]").count() {
             1 => format!("1 {one}"),
@@ -246,7 +246,7 @@ impl Action {
         size > FILE_LIMIT || size.saturating_sub(self.text.len()) + self.replacement.len() > FILE_LIMIT
     }
 
-    fn approval(&self) -> Option<(bool, String)> {
+    pub(super) fn approval(&self) -> Option<(bool, String)> {
         if self.text.len() + self.replacement.len() > LIMIT || self.text.contains('\0') || self.replacement.contains('\0') {
             return None;
         }
@@ -278,7 +278,7 @@ impl Action {
         }
     }
 
-    fn perform(&self, root: &File, cancel: &AtomicBool) -> Option<String> {
+    pub(super) fn perform(&self, root: &File, cancel: &AtomicBool) -> Option<String> {
         if cancel.load(Ordering::Relaxed) {
             return None;
         }

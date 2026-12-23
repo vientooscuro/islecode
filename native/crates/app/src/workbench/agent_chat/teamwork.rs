@@ -164,6 +164,7 @@ impl Team {
                 replay: None,
                 sources: Vec::new(),
                 project: None,
+                tools: Default::default(),
             };
             let mut answer = String::new();
             ask(advisory, cancel.clone(), &mut |ev| match ev {
@@ -251,6 +252,7 @@ mod tests {
             replay: None,
             sources: Vec::new(),
             project: None,
+            tools: Default::default(),
         }
     }
 

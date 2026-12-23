@@ -35,7 +35,7 @@ Your messages are at the right with their files and pictures above the text; the
 
 | Tool | What is sent, and to whom |
 |---|---|
-| Agents | Your messages and attachments, to the provider of the chat through its own CLI. In a Local chat, to the address of the server you added |
+| Agents | Your messages and attachments, and the project files you let the agent read, to the provider of the chat through its own CLI. In a Local chat, to the address of the server you added |
 | Questions to databases | Also the engine, table and column names, types, keys, queries and row counts. Rows only when you share them. See [below](#what-the-provider-sees) |
 | Databases panel | Your queries, to the database you connected |
 | New Dependencies | Nothing until you press Check Online and agree. Then package names and versions, to their public registries and `api.osv.dev` |
@@ -55,6 +55,7 @@ Open Agents with Cmd+8 on macOS or Alt+8 on Linux and Windows, choose Codex or C
 
 - **The model.** Press the model's name, or run **Agents: Select Model...**. The menu says what each model is for. At its foot is the reasoning effort: Auto leaves it to the provider, higher levels think longer and use more tokens. **Agents: Select Reasoning Effort...** does the same from the keyboard. A chat remembers both.
 - **The work.** While the agent works you see its thoughts, the files it reads, its edits, commands and queries, grouped by kind. When the answer is there, the work folds to one line. Press the line to open it, and a group to see the patch or the output.
+- **Your project.** An agent can list, search and read the files of the project when it needs them. It asks before the first look: Allow Once, Allow Reads This Turn or Always in This Project. **Ask Before Reading the Project** in the chat's menu takes the last one back. Hidden and private files, such as `.env` and keys, and what Git ignores stay out. It cannot change anything there: for that, start a worktree task. To send only what you attach, turn off `rscode.agents.readProject`. macOS and Linux only.
 - **The answer.** Code blocks have Copy and Insert at Cursor. Insert at Cursor replaces the selection of the active editor, and Undo takes it back. Show Full Answer opens the answer on its own page, where you can select text.
 - **Your message.** Point at an earlier message to copy it or to write it anew.
 

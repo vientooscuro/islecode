@@ -2201,6 +2201,14 @@ Cursor and the user's own servers are two more providers of the same chat (`app/
 - Cursor and local chats have a separate index (`app/src/workbench/agent_chat/history.rs::NEWER_HISTORY`), because older versions of IsleCode drop the whole project index at a provider they do not know. They can still read and update the chats of Codex and Claude Code, and the order of all chats is kept.
 - Left out: resuming a Cursor chat, because the CLI starts an empty one without a word when it cannot read the old one, and the history of Cursor's own chats, whose files name neither the project nor the time.
 
+### Guests, project reads and the actions of the window
+
+A chat stays with one provider, and another agent can give one of its turns (`app/src/workbench/agent_chat.rs::Guest`). The turn names it, the replayed chat too (`Session::speaker`). A guest is always a request of its own: it never resumes or changes the provider's kept chat, gets no data source, and the chat's own agent hears of it with the next message (`Session::with_guests`). A guest that reviews has no action that writes.
+
+A chat without a worktree or a database may look at the project (`app/src/workbench/agent_runtime/reads.rs`). The CLIs have read tools of their own, but each draws the line elsewhere: Codex's sandbox reads the whole disk. So IsleCode reads, with the checks of the worktree tools, and ripgrep searches, so what Git ignores stays out. The forced JSON reply of the other loops would end the streaming of plain answers, so here the provider writes text and only a reply that is one JSON action runs (`app/src/workbench/agent_runtime/free.rs::Gate`). A plain question still costs one request.
+
+A build, a picture of the simulator and the debugger belong to the window (`app/src/workbench/agent_runtime/host.rs::HostTool`): the worker sends `Event::Host` and waits. There is no action that evaluates an expression, because `evaluate` of a debug adapter can run code of the program.
+
 ### The feed of a turn
 
 `app/src/workbench/agent_chat/feed.rs::agent_row` draws a turn in the order a reader asks for it: the question, the work, the cards, the answer, its buttons. `app/src/workbench/agent_chat/trail.rs::Trail` keeps the work as typed steps (`app/src/workbench/agent_runtime/step.rs::Step`) and puts neighbors of one meaning into one group: thinking, exploring, editing, commands, data, the other agent. The groups show while the turn goes on and fold to one line at its end, with the time and a count per kind. A step holds what was asked and what came back, so a command shows its output and an edit its patch. Steps stay in memory, as the cards do: a saved chat keeps the question and the answer. A shared chat that is read again from the provider's log keeps the steps of the turns that ran here.

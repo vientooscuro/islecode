@@ -23,7 +23,7 @@ fn working(wb: &Entity<Workbench>, cx: &mut VisualTestContext) -> (String, Arc<A
     wb.update(cx, |wb, _| {
         let session = wb.agent_chat.active_mut();
         session.turns.push(Turn { question: "How many orders?".into(), ..Default::default() });
-        let mut job = Job::new("Running");
+        let mut job = Job::new(Provider::Codex, "Running");
         job.sources = session.sources.iter().map(|source| source.id.clone()).collect();
         let worker = job.cancel.clone();
         session.job = Some(job);

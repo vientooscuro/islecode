@@ -37,7 +37,7 @@ pub(in crate::workbench::agent_chat) fn working(wb: &Entity<Workbench>, cx: &mut
             question: "How many orders?".into(),
             ..Default::default()
         });
-        let mut job = Job::new("Running");
+        let mut job = Job::new(Provider::Codex, "Running");
         job.sources = vec![source().id];
         let worker = job.cancel.clone();
         session.job = Some(job);

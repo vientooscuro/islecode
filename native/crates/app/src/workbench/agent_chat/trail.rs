@@ -14,6 +14,7 @@ pub(super) enum Family {
     Edit,
     Shell,
     Data,
+    Host,
     Peer,
     Note,
 }
@@ -26,6 +27,7 @@ impl Family {
             StepKind::Edit | StepKind::Create => Self::Edit,
             StepKind::Shell => Self::Shell,
             StepKind::Data => Self::Data,
+            StepKind::Host => Self::Host,
             StepKind::Peer => Self::Peer,
             StepKind::Note => Self::Note,
         }
@@ -38,6 +40,7 @@ impl Family {
             Self::Edit => "edit",
             Self::Shell => "terminal",
             Self::Data => "database",
+            Self::Host => "tools",
             Self::Peer => "comment-discussion",
             Self::Note => "info",
         }
@@ -193,7 +196,8 @@ impl Trail {
             Family::Shell => format!("Ran {}", counted(entries.len(), "Command")),
             Family::Data if one => step.title.clone(),
             Family::Data => format!("Used the Database {}", counted(entries.len(), "Time")),
-            Family::Peer | Family::Note if one => step.title.clone(),
+            Family::Host | Family::Peer | Family::Note if one => step.title.clone(),
+            Family::Host => format!("Used the Editor {}", counted(entries.len(), "Time")),
             Family::Peer => "Worked With the Other Agent".into(),
             Family::Note => counted(entries.len(), "Note"),
         }

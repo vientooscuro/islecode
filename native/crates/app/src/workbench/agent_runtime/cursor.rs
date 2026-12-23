@@ -408,6 +408,7 @@ mod tests {
             replay: None,
             sources: Vec::new(),
             project: None,
+            tools: Default::default(),
         };
         let launch = Launch {
             media: Default::default(),
@@ -513,6 +514,7 @@ echo '{"type":"result","subtype":"success","is_error":false,"result":"x"}'"#,
                 replay: None,
                 sources: Vec::new(),
                 project: None,
+                tools: Default::default(),
             };
             let mut text = String::new();
             run(request, Default::default(), |event| {
@@ -561,6 +563,7 @@ echo '{"type":"result","subtype":"success","is_error":false,"result":"x"}'"#,
             replay: None,
             sources: Vec::new(),
             project: None,
+            tools: Default::default(),
         };
         let mut text = String::new();
         run(request, Default::default(), |event| match event {

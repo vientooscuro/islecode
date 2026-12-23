@@ -154,7 +154,7 @@ impl Workbench {
     }
 
     fn agent_heading(&self, turn: &Turn) -> Div {
-        let provider = self.agent_chat.active().provider;
+        let provider = turn.provider(self.agent_chat.active().provider);
         let muted = self.foreground_or("descriptionForeground");
         let tint = self.agent_tint(provider);
         let model = turn.model.as_deref().map(agent_runtime::model_name);
@@ -174,6 +174,7 @@ impl Workbench {
                     .child(self.icon(provider_icon(provider), RAIL, 13., tint)),
             )
             .child(div().flex_none().font_weight(FontWeight::SEMIBOLD).child(provider_name(provider)))
+            .when(turn.reviews(), |row| row.child(div().flex_none().text_color(muted).child("Review")))
             .children(model.map(|model| div().min_w_0().truncate().text_color(muted).child(model)))
     }
 
@@ -497,6 +498,17 @@ impl Workbench {
                 let title = (!single && query.is_none()).then(|| div().text_size(px(12.)).line_height(px(17.)).text_color(muted).child(step.title.clone()));
                 div().w_full().min_w_0().flex().flex_col().gap(px(4.)).children(title).children(query).children(error).into_any_element()
             }
+            StepKind::Host => {
+                let title = (!single).then(|| div().text_size(px(12.)).line_height(px(17.)).text_color(muted).child(step.title.clone()));
+                let output = (!step.output.trim().is_empty()).then(|| {
+                    let count = step.output.lines().count();
+                    let end = step.output.lines().skip(count.saturating_sub(OUTPUT_LINES)).collect::<Vec<_>>().join("\n");
+                    let buttons = self.agent_step_note(step).map(IntoElement::into_any_element).into_iter().collect();
+                    self.agent_frame(self.icon("tools", 16., 13., muted).into_any_element(), step.title.clone().into(), buttons)
+                        .child(self.agent_mono(format!("{id}-output"), plain(&end).into(), &Vec::new(), false, window))
+                });
+                div().w_full().min_w_0().flex().flex_col().gap(px(4.)).children(title.filter(|_| output.is_none())).children(output).into_any_element()
+            }
             StepKind::Note => {
                 let text = [step.title.trim(), step.detail.trim()].into_iter().filter(|part| !part.is_empty()).collect::<Vec<_>>().join("\n");
                 div().text_size(px(12.)).line_height(px(17.)).text_color(muted).child(text).into_any_element()
@@ -721,7 +733,7 @@ impl Workbench {
         let session = self.agent_chat.active_mut();
         let Some(turn) = session.turns.get(index) else { return };
         session.detail = Some(Attachment {
-            label: format!("{} · Answer", provider_name(session.provider)),
+            label: format!("{} · {}", provider_name(turn.provider(session.provider)), if turn.reviews() { "Review" } else { "Answer" }),
             text: turn.finished.clone().unwrap_or_else(|| turn.answer.clone().into()),
             blocks: Some(std::rc::Rc::new(crate::markdown::parse_answer(turn.text()))),
             ..Default::default()

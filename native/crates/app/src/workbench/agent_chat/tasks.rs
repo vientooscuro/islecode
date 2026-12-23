@@ -448,7 +448,7 @@ impl Workbench {
             return;
         }
         let (abort, _) = AbortHandle::new_pair();
-        let mut job = Job::new(if test { "Testing" } else { "Building" });
+        let mut job = Job::new(self.agent_chat.active().provider, if test { "Testing" } else { "Building" });
         job.check_abort = Some(abort.clone());
         let token = job.cancel.clone();
         let key = session.key.clone();

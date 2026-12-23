@@ -11,6 +11,8 @@ pub(in crate::workbench) enum StepKind {
     Create,
     Shell,
     Data,
+    /// A build, a test run, a screenshot or a look into the debugger.
+    Host,
     /// A plan or a review of one of the two agents.
     Peer,
     /// A remark of IsleCode itself.
@@ -28,6 +30,7 @@ impl StepKind {
             Self::Create => "new-file",
             Self::Shell => "terminal",
             Self::Data => "database",
+            Self::Host => "tools",
             Self::Peer => "comment-discussion",
             Self::Note => "info",
         }

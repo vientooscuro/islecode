@@ -1,0 +1,102 @@
+use super::super::islands::tests::{Folder, click, run, shown, window};
+use super::agent_runtime::{Step, StepKind};
+use super::*;
+
+fn turn(question: &str, answer: &str, guest: Option<Guest>) -> Turn {
+    let mut turn = Turn { question: question.to_owned().into(), answer: answer.into(), guest, ..Default::default() };
+    turn.finish(true);
+    turn
+}
+
+const REVIEW: Guest = Guest { provider: Provider::Claude, role: Role::Review };
+
+#[test]
+fn a_replayed_chat_says_who_spoke() {
+    let mut session = Session::new(Provider::Codex);
+    session.turns = vec![turn("Write it", "Done", None), turn("Review it", "One bug", Some(REVIEW))];
+    let prompt = session.prompt("Fix it");
+    assert!(prompt.contains("Assistant: Done") && prompt.contains("Review (Claude Code): One bug") && prompt.ends_with("User: Fix it"));
+}
+
+#[test]
+fn a_kept_chat_learns_what_a_guest_said_since_its_last_answer() {
+    let mut session = Session::new(Provider::Codex);
+    session.remote = Some("kept".into());
+    session.turns = vec![turn("a", "old advice", Some(REVIEW)), turn("Write it", "Done", None)];
+    assert_eq!(session.prompt("Next"), "Next", "the provider knows its own chat");
+    session.turns.push(turn("Review it", "One bug", Some(REVIEW)));
+    let prompt = session.prompt("Fix it");
+    assert!(prompt.contains("One bug") && !prompt.contains("old advice") && !prompt.contains("Done") && prompt.ends_with("User: Fix it"));
+}
+
+#[test]
+fn a_guest_leaves_the_provider_s_chat_alone() {
+    let mut session = Session::new(Provider::Codex);
+    session.remote = Some("kept".into());
+    for result in [Ok(None), Err("Failed".to_owned())] {
+        session.turns.push(Turn { guest: Some(REVIEW), ..Default::default() });
+        session.job = Some(Job::new(Provider::Claude, "Review"));
+        session.finish(result);
+        assert_eq!(session.remote.as_deref(), Some("kept"));
+    }
+    session.turns.push(Turn::default());
+    session.finish(Ok(None));
+    assert_eq!(session.remote, None);
+}
+
+#[gpui::test]
+fn a_look_at_the_project_asks_until_it_is_allowed_for_good(cx: &mut gpui::TestAppContext) {
+    let folder = Folder::new("agent-reads");
+    let (wb, cx) = window(&folder, "islands", cx);
+    run(&wb, "islecode.agents.focus", cx);
+    let ask = |reads: bool, read_only: bool, cx: &mut gpui::VisualTestContext| {
+        let (reply, answer) = std::sync::mpsc::channel();
+        wb.update(cx, |wb, cx| {
+            let session = wb.agent_chat.active_mut();
+            let mut job = Job::new(session.provider, "Running");
+            job.reads = reads;
+            let worker = job.cancel.clone();
+            session.turns.push(Turn { question: "Look".into(), ..Default::default() });
+            session.job = Some(job);
+            let key = session.key.clone();
+            wb.agent_chat.reset_view();
+            let event = Event::Approval { step: Step::new(StepKind::Read, "a.rs"), title: "Read a.rs".into(), detail: "Path: a.rs".into(), read_only, reply };
+            wb.agent_message(&key, &worker, Message::Event(event), cx);
+        });
+        cx.run_until_parked();
+        answer
+    };
+    assert_eq!(ask(false, true, cx).try_recv(), Ok(false), "nothing was offered");
+    assert_eq!(ask(true, false, cx).try_recv(), Ok(false), "a chat without a worktree never writes");
+    let answer = ask(true, true, cx);
+    assert!(answer.try_recv().is_err() && shown(cx, "agents-allow-project").is_some());
+    click("agents-allow-project", cx);
+    assert_eq!(answer.try_recv(), Ok(true));
+    assert_eq!(ask(true, true, cx).try_recv(), Ok(true), "the project stays readable");
+    wb.update(cx, |wb, _| wb.set_agent_project_reads(false));
+    assert!(ask(true, true, cx).try_recv().is_err());
+}
+
+#[gpui::test]
+fn a_panel_hands_over_without_sending_and_without_secrets(cx: &mut gpui::TestAppContext) {
+    let folder = Folder::new("agent-handover");
+    let (wb, cx) = window(&folder, "islands", cx);
+    let hand = |text: &str, cx: &mut gpui::VisualTestContext| {
+        wb.update_in(cx, |wb, window, cx| {
+            let item = Handover { label: "Failed Test: a".into(), text: text.into(), draft: "Why does it fail?".into(), roots: wb.workspace_folders(), image: None };
+            wb.hand_to_agent(item, window, cx)
+        })
+    };
+    hand("\u{1b}[31mexpected 1\u{1b}[0m\nAuthorization: Bearer 0123456789abcdef", cx).unwrap();
+    wb.update(cx, |wb, _| {
+        let session = wb.agent_chat.active_mut();
+        assert_eq!(session.attachments[0].text.as_ref(), "expected 1\nAuthorization: Bearer ***");
+        assert_eq!(session.input.value, "Why does it fail?");
+        assert!(session.job.is_none() && session.turns.is_empty());
+        session.job = Some(Job::new(session.provider, "Running"));
+    });
+    hand("more", cx).unwrap();
+    wb.read_with(cx, |wb, _| {
+        assert_eq!(wb.agent_chat.chats.iter().filter(|chat| !chat.attachments.is_empty()).count(), 2, "a chat that works is left alone");
+    });
+}

@@ -118,6 +118,7 @@ mod search_model;
 #[cfg(target_os = "macos")]
 mod rscode_data;
 #[cfg(target_os = "macos")]
+mod secret_text;
 mod secure_input;
 mod semantic_tokens;
 mod default_document_colors;

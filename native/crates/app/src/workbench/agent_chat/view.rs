@@ -417,10 +417,12 @@ impl Workbench {
             .flex_none()
             .gap(px(6.))
             .p(px(10.))
-            .child(button("agents-allow", "Allow Once", true, true, false))
-            .child(button("agents-deny", "Deny", false, false, false));
+            .child(button("agents-allow", "Allow Once", true, true, Remember::No))
+            .child(button("agents-deny", "Deny", false, false, Remember::No));
         if permission.read_only {
-            buttons = buttons.child(button("agents-allow-reads", "Allow Reads This Turn", false, true, true));
+            buttons = buttons
+                .child(button("agents-allow-reads", "Allow Reads This Turn", false, true, Remember::Turn))
+                .child(button("agents-allow-project", "Always in This Project", false, true, Remember::Project));
         }
         let changed = |line: &str| line.starts_with("- ") || line.starts_with("+ ");
         let facts = permission.detail.lines().take_while(|line| !changed(line)).collect::<Vec<_>>().join("\n");

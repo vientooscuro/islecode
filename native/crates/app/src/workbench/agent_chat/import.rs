@@ -368,6 +368,7 @@ mod tests {
                     replay: None,
                     sources: Vec::new(),
                     project: None,
+                    tools: Default::default(),
                 };
                 let mut announced = None;
                 let id = agent_runtime::run(request, Arc::new(AtomicBool::new(false)), |ev| {

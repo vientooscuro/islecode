@@ -14,7 +14,7 @@ fn working(wb: &Entity<Workbench>, cx: &mut VisualTestContext) -> Worker {
             sending: message::Sending { own: Some("Fix it".into()), ..Default::default() },
             ..Default::default()
         });
-        let job = Job::new("Running");
+        let job = Job::new(session.provider, "Running");
         let worker = job.cancel.clone();
         session.job = Some(job);
         let key = session.key.clone();

@@ -32,6 +32,8 @@ pub(crate) const COMMANDS: &[(&str, &str)] = &[
 
 pub(super) enum Manage {
     Team(bool, bool),
+    /// Ask again before an agent reads the project.
+    AskReads,
     Sync,
     Shared(PathBuf),
     Rename,
@@ -77,6 +79,7 @@ impl Manage {
         match self {
             Self::Team(_, true) => "rocket",
             Self::Team(..) => "comment-discussion",
+            Self::AskReads => "lock",
             Self::Sync => "sync",
             Self::Shared(_) => "add",
             Self::Rename => "edit",
@@ -104,7 +107,7 @@ impl Manage {
     fn section(&self) -> &'static str {
         match self {
             Self::Team(..) => "Send",
-            Self::Rename | Self::Clear | Self::Forget | Self::History | Self::Transfer | Self::RestorePrompt => "Chat",
+            Self::Rename | Self::Clear | Self::Forget | Self::History | Self::Transfer | Self::RestorePrompt | Self::AskReads => "Chat",
             Self::TaskInfo | Self::ForgetTask | Self::Remove | Self::Build | Self::Test | Self::Result => "Worktree",
             Self::Sync | Self::Shared(_) | Self::Reset | Self::CopyId | Self::CopyResume | Self::Status | Self::SwitchCli => "Provider",
             Self::Extension(_) | Self::Find(_) | Self::File(..) => "Extension",
@@ -141,6 +144,8 @@ impl Workbench {
         // For the Databases panel. A command without a menu item is absent from the palette.
         self.commands
             .register("_isle.agents.askData", |wb, args, window, cx| wb.ask_agent_data(args.first(), window, cx));
+        self.commands
+            .register("_isle.agents.attach", |wb, args, window, cx| wb.attach_from_extension(args.first(), window, cx));
         self.register_agent_project();
         // The panel registry provides the focus command.
         for &(id, _) in &COMMANDS[1..] {
@@ -530,6 +535,9 @@ impl Workbench {
             }
         }
         add("Rename Chat...", "", Manage::Rename);
+        if self.agent_project_reads() {
+            add("Ask Before Reading the Project", "Agents read it without asking now", Manage::AskReads);
+        }
         if session.available() {
             let checked = if provider == Provider::Local { "Servers and their models" } else { "CLI, sign-in and capabilities" };
             add("Provider Status", checked, Manage::Status);
@@ -803,6 +811,7 @@ impl Workbench {
             Manage::Find(id) => {
                 self.execute_command("workbench.extensions.search", vec![serde_json::json!(format!("@id:{id}"))], window, cx);
             }
+            Manage::AskReads => self.set_agent_project_reads(false),
             Manage::Rename => {
                 let title = self.agent_chat.active().label();
                 self.agent_ask("Rename Chat", &title, window, cx, |wb, title, _, _| {

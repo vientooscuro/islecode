@@ -59,6 +59,7 @@ fn request(url: &str) -> Request {
         replay: None,
         sources: Vec::new(),
         project: None,
+        tools: Default::default(),
     }
 }
 

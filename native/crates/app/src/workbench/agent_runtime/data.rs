@@ -602,6 +602,7 @@ mod tests {
             worktree,
             sources,
             project: None,
+            tools: Default::default(),
         }
     }
 

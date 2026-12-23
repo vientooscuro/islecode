@@ -2,37 +2,66 @@
 use super::*;
 use base64::{Engine, engine::general_purpose::STANDARD};
 use serde_json::json;
+use std::cell::RefCell;
 
 pub(in crate::workbench) type ImageAttachment = Arc<gpui::Image>;
 
 #[derive(Default)]
 pub(super) struct Media {
-    paths: Vec<PathBuf>,
-    sent: std::cell::Cell<bool>,
+    /// Where the CLIs that read files find the pictures.
+    folder: Option<PathBuf>,
+    paths: RefCell<Vec<PathBuf>>,
+    /// Pictures that came during the request, for the next step.
+    added: RefCell<Vec<ImageAttachment>>,
+    /// How many pictures the provider has. A kept chat gets each once.
+    sent: std::cell::Cell<usize>,
 }
 
 impl Media {
     pub(super) fn prepare(provider: Provider, scratch: &Scratch, images: &[ImageAttachment]) -> Result<Self, String> {
         let mut media = Media::default();
-        if matches!(provider, Provider::Codex | Provider::Cursor) {
-            for (index, image) in images.iter().enumerate() {
-                let path = scratch.0.join(format!("attachment-{}.{}", index + 1, image.format.extension()));
-                let mut file = std::fs::File::create_new(&path).map_err(|_| "Could not stage the image.")?;
-                media.paths.push(path);
-                file.write_all(&image.bytes).map_err(|_| "Could not write the image.")?;
-            }
-        }
+        media.folder = matches!(provider, Provider::Codex | Provider::Cursor).then(|| scratch.0.clone());
+        media.stage(images)?;
         Ok(media)
     }
 
+    fn stage(&self, images: &[ImageAttachment]) -> Result<(), String> {
+        let Some(folder) = &self.folder else { return Ok(()) };
+        for image in images {
+            let mut paths = self.paths.borrow_mut();
+            let path = folder.join(format!("attachment-{}.{}", paths.len() + 1, image.format.extension()));
+            let mut file = std::fs::File::create_new(&path).map_err(|_| "Could not stage the image.")?;
+            paths.push(path);
+            file.write_all(&image.bytes).map_err(|_| "Could not write the image.")?;
+        }
+        Ok(())
+    }
+
+    pub(super) fn add(&self, images: Vec<ImageAttachment>) -> Result<(), String> {
+        self.stage(&images)?;
+        self.added.borrow_mut().extend(images);
+        Ok(())
+    }
+
+    /// The pictures the next request takes along.
+    pub(super) fn images(&self, request: &Request) -> Vec<ImageAttachment> {
+        let from = if request.persist { self.sent.get() } else { 0 };
+        request.images.iter().chain(self.added.borrow().iter()).skip(from).cloned().collect()
+    }
+
+    /// Whether the next request has pictures. Ephemeral tool calls replay all of them on each step.
     pub(super) fn include(&self, request: &Request) -> bool {
-        // Ephemeral tool calls replay the original prompt on each step.
-        !request.images.is_empty() && (!request.persist || !self.sent.replace(true))
+        !self.images(request).is_empty()
+    }
+
+    /// The provider got them all.
+    pub(super) fn done(&self, request: &Request) {
+        self.sent.set(request.images.len() + self.added.borrow().len());
     }
 
     /// Codex and Cursor name the flag alike. Cursor's CLI reads the files itself, so its denied tools do not matter.
-    pub(super) fn path_args(&self, cmd: &mut Command) {
-        for path in &self.paths {
+    pub(super) fn path_args(&self, cmd: &mut Command, persist: bool) {
+        for path in self.paths.borrow().iter().skip(if persist { self.sent.get() } else { 0 }) {
             cmd.arg("--image").arg(path);
         }
     }
@@ -40,7 +69,7 @@ impl Media {
 
 impl Drop for Media {
     fn drop(&mut self) {
-        for path in &self.paths {
+        for path in self.paths.borrow().iter() {
             let _ = std::fs::remove_file(path);
         }
     }
@@ -66,10 +95,10 @@ mod tests {
         let scratch = Scratch::new(&format!("{:032x}", getrandom::u64().unwrap())).unwrap();
         let images = vec![Arc::new(gpui::Image::from_bytes(gpui::ImageFormat::Png, vec![0, 1, 2]))];
         let media = Media::prepare(Provider::Codex, &scratch, &images).unwrap();
-        let path = media.paths[0].clone();
+        let path = media.paths.borrow()[0].clone();
         assert_eq!(std::fs::read(&path).unwrap(), images[0].bytes);
         let mut cmd = Command::new("codex");
-        media.path_args(&mut cmd);
+        media.path_args(&mut cmd, false);
         assert_eq!(cmd.get_args().next().unwrap(), "--image");
         drop(media);
         assert!(!path.exists());

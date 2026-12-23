@@ -26,6 +26,11 @@ pub(super) use sql::{Line as QueryLine, lines as query_lines};
 mod step;
 pub(super) use step::{Finished, Outcome as StepOutcome, Step, StepKind, Usage, patch};
 mod steps;
+mod free;
+mod host;
+pub(super) use host::{HostCall, HostReply, HostTool};
+#[cfg(unix)]
+mod reads;
 mod catalog;
 mod cursor;
 mod local;
@@ -56,6 +61,7 @@ pub(super) struct Request {
     pub sources: Vec<Source>,
     /// A database project, whose chats can also open, save and propose changes.
     pub project: Option<Project>,
+    pub tools: Tools,
 }
 
 pub(super) enum Event {
@@ -86,6 +92,11 @@ pub(super) enum Event {
     Data {
         request: DataRequest,
         reply: mpsc::Sender<String>,
+    },
+    /// An action the window runs. Dropping the sender refuses it.
+    Host {
+        call: HostCall,
+        reply: mpsc::Sender<HostReply>,
     },
     Usage(Usage),
     Model(String),
@@ -160,6 +171,27 @@ impl Cli {
         check(profile, false)
             .or_else(|| (profile != &default).then(|| check(&default, true)).flatten())
             .unwrap_or(false)
+    }
+}
+
+/// A folder of the project that a chat may read.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(super) struct Folder {
+    pub name: String,
+    pub path: PathBuf,
+}
+
+/// What IsleCode runs for a chat besides its worktree and data sources.
+#[derive(Clone, Default)]
+pub(super) struct Tools {
+    pub folders: Vec<Folder>,
+    pub rg: PathBuf,
+    pub host: Vec<HostTool>,
+}
+
+impl Tools {
+    fn is_empty(&self) -> bool {
+        self.folders.is_empty() && self.host.is_empty()
     }
 }
 
@@ -451,7 +483,7 @@ fn command(launch: &Launch<'_>, resume: Option<&str>, images: bool) -> Result<Co
                 cmd.arg("--no-subagents");
             }
             if images {
-                launch.media.path_args(&mut cmd);
+                launch.media.path_args(&mut cmd, request.persist);
                 cmd.arg("--");
             }
             cmd.arg("-");
@@ -497,7 +529,7 @@ fn command(launch: &Launch<'_>, resume: Option<&str>, images: bool) -> Result<Co
         Provider::Cursor => {
             launch.cursor.as_ref().ok_or("Missing Cursor configuration.")?.chat_args(&mut cmd, request.model.as_deref());
             if images {
-                launch.media.path_args(&mut cmd);
+                launch.media.path_args(&mut cmd, request.persist);
             }
         }
         Provider::Local => return Err("Local models have no CLI.".into()),
@@ -512,6 +544,9 @@ fn unaided(prompt: &str, request: &Request) -> String {
             "You have no tools of your own here. IsleCode runs one action for each reply. Reply with exactly one JSON object and no other text. It must match this JSON Schema:\n{}\n\n{prompt}",
             response_schema(request)
         );
+    }
+    if !request.tools.is_empty() {
+        return format!("You have no tools of your own here. Do not call any: IsleCode runs the actions this message names.\n\n{prompt}");
     }
     format!("You have no tools here. Do not call any. Answer from this message alone.\n\n{prompt}")
 }
@@ -553,6 +588,10 @@ fn response_schema(request: &Request) -> String {
             actions.extend(data::project_actions(&request.sources));
         }
     }
+    if request.worktree.is_none() && !request.tools.folders.is_empty() {
+        actions.extend(["list", "read", "search"]);
+    }
+    actions.extend(request.tools.host.iter().map(|tool| tool.name()));
     actions.push("answer");
     let text = serde_json::json!({ "type": "string" });
     serde_json::json!({
@@ -620,7 +659,7 @@ fn turn(launch: &Launch<'_>, prompt: String, resume: Option<&str>, cancel: &Atom
     }
     let images = launch.media.include(request);
     let prompt = if images && provider == Provider::Claude {
-        media::claude_stdin(&prompt, &request.images)
+        media::claude_stdin(&prompt, &launch.media.images(request))
     } else if provider == Provider::Cursor {
         unaided(&prompt, request)
     } else {
@@ -632,6 +671,7 @@ fn turn(launch: &Launch<'_>, prompt: String, resume: Option<&str>, cancel: &Atom
             .map_err(|e| format!("Could not start {provider:?}: {e}"))?,
         false,
     );
+    launch.media.done(request);
     emit(Event::Round);
     emit(Event::Status("Waiting for response…".into()));
     if cancel.load(Ordering::Acquire) {
@@ -834,6 +874,10 @@ pub(super) fn run(mut request: Request, cancel: Arc<AtomicBool>, mut emit: impl 
     if request.structured() {
         return steps::run(&launch, &cancel, &mut emit);
     }
+    // A provider's own chat keeps only what the user wrote.
+    if !request.tools.is_empty() && request.shared_root.is_none() {
+        return free::run(&launch, &cancel, &mut emit);
+    }
     let result = turn(&launch, request.prompt.clone(), request.resume.as_deref(), &cancel, &mut emit)?;
     emit(Event::Usage(result.usage));
     Ok(result.session.filter(|_| request.persist))
@@ -878,6 +922,7 @@ mod tests {
             replay: Some("local context".into()),
             sources: Vec::new(),
             project: None,
+            tools: Default::default(),
         };
         let mut rotated = None;
         let scratch = Scratch::for_request(&mut request, &mut |event| {
@@ -941,6 +986,7 @@ mod tests {
                 replay: Some("old messages".into()),
                 sources: Vec::new(),
                 project: None,
+                tools: Default::default(),
             };
             request.prepare_shared().unwrap();
             request.bind_origin(&Origin::Extension("extension".into())).unwrap();
@@ -991,6 +1037,7 @@ mod tests {
             replay: Some("local transcript".into()),
             sources: Vec::new(),
             project: None,
+            tools: Default::default(),
         };
         request.bind_origin(&Origin::Standalone(0)).unwrap();
         assert!(request.resume.is_some());
@@ -1053,6 +1100,7 @@ fn live_cancellation_stops_both_provider_processes() {
             replay: None,
             sources: Vec::new(),
             project: None,
+            tools: Default::default(),
             shared_root: None,
             worktree: None,
         };

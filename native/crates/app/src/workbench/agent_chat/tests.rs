@@ -81,7 +81,7 @@ fn stopped_turn_is_not_replayed() {
         answer: "partial".into(),
         ..Default::default()
     });
-    session.job = Some(Job::new("Working"));
+    session.job = Some(Job::new(Provider::Codex, "Working"));
     session.job.as_mut().unwrap().stop();
     session.finish(Ok(None));
     let prompt = session.prompt("next");
@@ -433,7 +433,7 @@ fn approvals_stay_with_their_worker_and_only_reads_can_be_remembered(cx: &mut gp
         let s = wb.agent_chat.active_mut();
         s.root = Some(folder.0.join("OzmaBot"));
         s.turns.push(Turn::default());
-        let job = Job::new("Running");
+        let job = Job::new(Provider::Codex, "Running");
         let worker = job.cancel.clone();
         s.job = Some(job);
         let key = s.key.clone();
@@ -660,7 +660,7 @@ fn exercise_worktrees(cx: &mut gpui::TestAppContext, bundled: bool) {
                         assert!(p.detail.contains("sample.txt") && (p.read_only || p.detail.contains(new)));
                         let id = p.id;
                         approved[i] += 1;
-                        wb.answer_agent_permission(&tree.key, id, true, false, cx);
+                        wb.answer_agent_permission(&tree.key, id, true, Remember::No, cx);
                     }
                 } else {
                     assert!(s.turns.last().is_some_and(|t| t.complete), "{:?}: {:?}", s.provider, s.notice);
@@ -768,7 +768,7 @@ fn stop_one_request_does_not_drop_another_sessions_response(cx: &mut gpui::TestA
     let (wb, cx) = window(&folder, "islands", cx);
     wb.update(cx, |wb, cx| {
         let start = |s: &mut Session| {
-            let job = Job::new("running");
+            let job = Job::new(Provider::Codex, "running");
             let token = job.cancel.clone();
             s.turns.push(Turn::default());
             s.job = Some(job);
@@ -892,7 +892,7 @@ fn disabling_an_agent_extension_revokes_its_actions_and_worker(cx: &mut gpui::Te
         let id = "chatgpt.addToThread";
         let path = folder.0.join("openai.chatgpt-test");
         let session = wb.agent_chat.active_mut();
-        let mut job = Job::new("Test request");
+        let mut job = Job::new(Provider::Codex, "Test request");
         let extension = ExtensionLaunch::new(path.clone());
         assert!(extension.claim());
         job.extension = Some(extension);
@@ -912,7 +912,7 @@ fn disabling_an_agent_extension_revokes_its_actions_and_worker(cx: &mut gpui::Te
         assert!(wb.extension_action_available(id));
         assert!(!token.load(Ordering::Acquire));
         assert!(wb.agent_chat.add(Provider::Claude));
-        let mut pending = Job::new("Resolving default CLI");
+        let mut pending = Job::new(Provider::Codex, "Resolving default CLI");
         let candidate = ExtensionLaunch::new(folder.0.join("anthropic.claude-code-test"));
         pending.extension = Some(candidate.clone());
         wb.agent_chat.active_mut().job = Some(pending);
@@ -1017,7 +1017,7 @@ fn peer_shutdown_after_review_keeps_the_lead_running(cx: &mut gpui::TestAppConte
     wb.update(cx, |wb, cx| {
         let peer = ExtensionLaunch::new(folder.0.join("reviewer"));
         assert!(peer.claim());
-        let mut job = Job::new("Review");
+        let mut job = Job::new(Provider::Codex, "Review");
         job.peer = Some(peer);
         let token = job.cancel.clone();
         let s = wb.agent_chat.active_mut();

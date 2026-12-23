@@ -243,6 +243,18 @@ impl Registry {
                 "default": false,
                 "markdownDescription": "Show Cursor in the Agents panel, next to Codex and Claude Code. It needs the Cursor CLI: install `cursor-agent` in `~/.local/bin` and run `cursor-agent login` in a terminal. Cursor answers questions and never runs tools of its own there.",
             })),
+            ("rscode.agents.readProject", json!({
+                "type": "boolean",
+                "default": true,
+                "markdownDescription": "Let an agent ask to list, search and read the files of the project in any chat. IsleCode asks you before the first look and leaves out hidden and private files and what Git ignores. Turn it off to send only what you attach.",
+            })),
+            ("rscode.agents.quickAgent", json!({
+                "type": "string",
+                "enum": ["auto", "codex", "claude", "cursor", "local"],
+                "enumItemLabels": ["Last Used", "Codex", "Claude Code", "Cursor", "Local"],
+                "default": "auto",
+                "markdownDescription": "The agent that writes commit messages, edits a selection and proposes how to resolve a conflict. It takes the model of its newest chat.",
+            })),
             ("rscode.agents.localServers", json!({
                 "type": "object",
                 "default": {},

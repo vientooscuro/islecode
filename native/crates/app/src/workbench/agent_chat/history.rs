@@ -58,6 +58,9 @@ struct Exchange {
     own: Option<usize>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     sent: Vec<message::Sent>,
+    /// Older versions read past it and show the answer as the chat's own.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    guest: Option<Guest>,
 }
 
 impl Provider {
@@ -122,6 +125,7 @@ impl Session {
                 usage: turn.usage,
                 own: turn.sending.own_length(&turn.question),
                 sent: turn.sending.sent.clone(),
+                guest: turn.guest,
             });
             remaining -= size;
         }
@@ -203,6 +207,7 @@ impl Workbench {
                             answer: turn.answer,
                             model: turn.model,
                             usage: turn.usage,
+                            guest: turn.guest,
                             ..Default::default()
                         };
                         row.finish(true);
