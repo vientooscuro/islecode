@@ -10,8 +10,11 @@ const MAX_BUILD_STEPS: usize = 40;
 #[serde(deny_unknown_fields)]
 pub(super) struct Action {
     pub action: String,
+    #[serde(default)]
     pub path: String,
+    #[serde(default)]
     pub text: String,
+    #[serde(default)]
     pub replacement: String,
 }
 
@@ -66,7 +69,7 @@ pub(super) fn run(launch: &Launch<'_>, cancel: &AtomicBool, emit: &mut impl FnMu
             }
             #[cfg(unix)]
             if worktree.is_none() && !request.tools.folders.is_empty() && reads::handles(&action.action) {
-                return reads::execute(action, &request.tools, launch.started.get(), cancel, emit);
+                return reads::execute(action, &request.tools, &launch.started, cancel, emit);
             }
             if let Some(tool) = HostTool::of(&action.action).filter(|tool| request.tools.host.contains(tool)) {
                 return host::execute(tool, action, launch, cancel, emit);

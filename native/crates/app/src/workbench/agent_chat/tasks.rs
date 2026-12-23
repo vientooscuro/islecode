@@ -2,6 +2,7 @@
 //! Build/Test action can run a command. Agent responses never enter that path.
 use super::*;
 use crate::git_command;
+use crate::tasks::configuration::Task;
 use std::{
     process::Command,
     time::{Duration, Instant},
@@ -46,6 +47,20 @@ pub(super) fn check_process(folder: &Path, command: &str) -> Command {
         }
     }
     process
+}
+
+/// What a task runs, where an agent's build or test action can run the same.
+fn check_of(task: Task, test: bool) -> Option<Check> {
+    let group = task.group.filter(|group| group["_id"] == if test { "test" } else { "build" })?;
+    if task.hide || task.is_background || !task.depends_on.is_empty() {
+        return None;
+    }
+    let execution = task.execution?;
+    if execution.get("process").is_some() || execution["options"].as_object().is_some_and(|options| !options.is_empty()) {
+        return None;
+    }
+    let line = super::super::task_service::shell_command_line(&execution, &execution, Path::new("/bin/sh"), false);
+    (available_command(&line) && !line.contains("${")).then(|| Check { label: task.label, line, default: group["isDefault"] == true })
 }
 
 fn run_check(tree: &Tree, command: &str, test: bool, abort: AbortHandle) -> Report {
@@ -372,30 +387,20 @@ impl Workbench {
 
     /// The project's own tasks of the group that are one plain command line.
     pub(super) fn agent_check_commands(&mut self, root: &Path, test: bool) -> Vec<Check> {
-        let group = if test { "test" } else { "build" };
-        let mut checks = Vec::new();
+        self.configured_tasks().into_iter().filter(|task| task.workspace_folder.as_deref() == Some(root)).filter_map(|task| check_of(task, test)).collect()
+    }
+
+    /// The folders with a task that runs their tests. It reads all tasks once.
+    pub(super) fn agent_test_roots(&mut self) -> Vec<PathBuf> {
+        let mut roots = Vec::new();
         for task in self.configured_tasks() {
-            if task.hide
-                || task.is_background
-                || !task.depends_on.is_empty()
-                || task.workspace_folder.as_deref() != Some(root)
-                || task.group.as_ref().is_none_or(|g| g["_id"] != group)
+            if let Some(root) = task.workspace_folder.clone().filter(|root| !roots.contains(root))
+                && check_of(task, true).is_some()
             {
-                continue;
-            }
-            let default = task.group.as_ref().is_some_and(|g| g["isDefault"] == true);
-            let Some(execution) = task.execution else {
-                continue;
-            };
-            if execution.get("process").is_some() || execution["options"].as_object().is_some_and(|o| !o.is_empty()) {
-                continue;
-            }
-            let line = super::super::task_service::shell_command_line(&execution, &execution, Path::new("/bin/sh"), false);
-            if available_command(&line) && !line.contains("${") {
-                checks.push(Check { label: task.label, line, default });
+                roots.push(root);
             }
         }
-        checks
+        roots
     }
 
     pub(super) fn choose_agent_check(&mut self, test: bool, window: &mut Window, cx: &mut Context<Self>) {

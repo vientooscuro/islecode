@@ -5,6 +5,8 @@ use super::*;
 use serde_json::json;
 
 const MAX_STEPS: usize = 24;
+/// How much of a reply that could not be read goes back to the agent.
+const MAX_QUOTE: usize = 2048;
 
 fn instructions(tools: &Tools) -> String {
     let mut text = String::from(
@@ -70,6 +72,12 @@ impl Gate {
         // Only what was kept back can be an action, so a quote in an answer that was shown never is.
         serde_json::from_str(json_reply(&self.text[self.sent..])).ok()
     }
+
+    /// What was kept back as an action and is none: a wrong field, or two of them.
+    fn misformed(&self) -> Option<&str> {
+        let rest = self.text[self.sent..].trim();
+        rest.split_once('{').filter(|(_, rest)| rest.trim_start().starts_with("\"action\"")).map(|_| &rest[..rest.floor_char_boundary(MAX_QUOTE)])
+    }
 }
 
 pub(super) fn run(launch: &Launch<'_>, cancel: &AtomicBool, emit: &mut impl FnMut(Event)) -> Result<Option<String>, String> {
@@ -86,7 +94,7 @@ fn execute(action: &Action, launch: &Launch<'_>, cancel: &AtomicBool, emit: &mut
     let tools = &launch.request.tools;
     #[cfg(unix)]
     if !tools.folders.is_empty() && reads::handles(&action.action) {
-        return reads::execute(action, tools, launch.started.get(), cancel, emit);
+        return reads::execute(action, tools, &launch.started, cancel, emit);
     }
     if let Some(tool) = HostTool::of(&action.action).filter(|tool| tools.host.contains(tool)) {
         return host::execute(tool, action, launch, cancel, emit);
@@ -105,6 +113,8 @@ fn drive<E: FnMut(Event)>(
     let mut prompt = format!("{}\n{}", instructions(&request.tools), request.prompt);
     let mut usage = Usage::default();
     let mut said = false;
+    // One in a row: an answer may be such a JSON text after all.
+    let mut corrected = false;
     for _ in 0..MAX_STEPS {
         let mut gate = Gate::default();
         let mut shown = false;
@@ -137,6 +147,14 @@ fn drive<E: FnMut(Event)>(
         }
         said |= shown;
         let Some(action) = gate.action() else {
+            if let Some(reply) = gate.misformed().filter(|_| !corrected) {
+                corrected = true;
+                if request.persist {
+                    prompt.clear();
+                }
+                prompt.push_str(&format!("\nIsleCode could not read this reply as an action: {}\nReply with exactly one JSON object with the four string fields and no other text. If it was your answer to the user, give it again.", json!(reply)));
+                continue;
+            }
             let rest = &gate.text[gate.sent..];
             if !rest.trim().is_empty() {
                 emit(Event::Text(rest.to_owned()));
@@ -145,6 +163,7 @@ fn drive<E: FnMut(Event)>(
             }
             return Ok(resume);
         };
+        corrected = false;
         let feedback = execute(&action, emit)?;
         let exchange = json!({"requested":{"action":action.action,"path":action.path,"text":action.text,"replacement":action.replacement},"result":feedback});
         if request.persist {
@@ -227,6 +246,35 @@ mod tests {
             assert_eq!(end.unwrap().as_deref(), persist.then_some("id"));
             assert_eq!(text, "Looking.\n\n\nIt is empty.");
             assert!(prompts[1].contains("content of a.rs") && prompts[1].contains("What is in a.rs?") != persist);
+        }
+    }
+
+    #[test]
+    fn a_misformed_action_goes_back_once_and_then_is_the_answer() {
+        const WRONG: &str = r#"{"action":"read","path":"a.rs","text":120}"#;
+        for (replies, asked, answer) in [(vec![WRONG, "Empty."], 2, "Empty."), (vec![WRONG, WRONG], 2, WRONG), (vec![r#"{"action":"list"}"#, "Two files."], 2, "Two files.")] {
+            let (mut prompts, mut text, mut ran) = (Vec::new(), String::new(), 0);
+            let request = request(false);
+            let end = drive(
+                &request,
+                &mut |event| {
+                    if let Event::Text(part) = event {
+                        text.push_str(&part);
+                    }
+                },
+                |prompt, _, emit| {
+                    emit(Event::Text(replies[prompts.len()].into()));
+                    prompts.push(prompt);
+                    Ok(Turn { reply: String::new(), session: None, usage: Usage::default() })
+                },
+                |_, _| {
+                    ran += 1;
+                    Ok("done".into())
+                },
+            );
+            assert!(end.is_ok());
+            assert_eq!((prompts.len(), text.as_str()), (asked, answer));
+            assert_eq!(prompts[1].contains("could not read"), ran == 0, "a missing field is an empty one");
         }
     }
 

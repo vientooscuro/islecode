@@ -310,7 +310,8 @@ impl Provider {
             .or_else(|| self.bundled(cli))
             .ok_or_else(|| match self {
                 Self::Cursor => "Cursor CLI not found. Install cursor-agent in ~/.local/bin.".into(),
-                _ => format!("{self:?} CLI not found. Install {name} in ~/.local/bin or choose Use Extension CLI in Manage Chat."),
+                _ if cli.extension.is_some() => format!("{self:?} CLI not found. Install {name} in ~/.local/bin or choose Use Extension CLI in Manage Chat."),
+                _ => format!("{self:?} CLI not found. Install {name} in ~/.local/bin. The one inside of an extension answers in chats only."),
             })
     }
 }

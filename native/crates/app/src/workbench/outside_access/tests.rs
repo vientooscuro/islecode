@@ -437,6 +437,7 @@ fn taking_it_back_stops_a_running_call(cx: &mut TestAppContext) {
     cx.run_until_parked();
     let answer = answer.try_recv().unwrap();
     assert!(answer.failed && !answer.text.contains("name"), "{answer:?}");
+    assert!(answered(&root, "symbols", json!({ "path": "api/auth.py" }), cx).failed && shown(cx, ALLOW).is_none(), "no question right after a no");
 }
 
 #[gpui::test]

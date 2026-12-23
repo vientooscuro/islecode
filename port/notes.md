@@ -2278,6 +2278,17 @@ A build, a picture of the simulator and the debugger belong to the window (`app/
 - The lens stands behind the ones of the merge-conflict extension without a change to it: `app/src/workbench/code_lens.rs::add_agent_lenses` adds one after each "Compare Changes". A built-in extension with a provider for every file would have been asked about each edit of each file for a few conflicts a month. The menu row uses that extension's context key `mergeConflictsCount`.
 - The consent `islecode.agents.diffGrant` is the one of the commit messages: it names the agents the user agreed to, and each request checks that the same one answers.
 
+### What holds across the features
+
+Found by a last review of all parts together:
+
+- **A local model.** What a message asks `@local`, its answer and its review go to no other agent (`app/src/workbench/agent_chat.rs::Turn::goes_to`): not with the next message, not with Continue With... and not with Copy Last Answer. Fix by Review sends a review because the user pressed it. So does Continue This Answer, which marks the turn (`Role::Continued`).
+- **Always in This Project** names the agent (`app/src/workbench/agent_chat.rs::allow_agent_project_reads`), as `islecode.agents.diffGrant` does. The older yes for the rows of a database holds for the database and all agents, and stays so: its chip shows it in every chat.
+- **`rscode.agents.quickAgent`** never falls back to another agent than the one it names, because the text may be meant for a local model only.
+- **Masking.** `app/src/secret_text.rs::RULES` serves both `mask` and `masked`, so an edit is compared under the same rules as the text that was read. Pieces of keys are found line by line (`key_pieces`): a pattern that looked for the end of a key from every line took seconds on 1 MB of such lines. Files an agent reads in a chat are masked too, since nothing there edits them.
+- **Autonomous builds** get the names of the tools' folders and nothing else of the environment (`app/src/workbench/agent_chat/host/build.rs::without_environment`). xcodebuild runs in the extension host with its environment. It is a net, not a wall: such a command has the user's permissions.
+- **A reply that is almost an action** goes back to the agent once (`app/src/workbench/agent_runtime/free.rs::Gate::misformed`). The second one in a row is the answer, as an answer can be such a JSON text.
+
 ### Send to Agent from the panels
 
 `app/src/workbench/agent_handover_sources.rs` builds the texts from plain data, `agent_handover_sources/send.rs` takes them from the panels and registers the commands, and `app/src/workbench/agent_chat/handover.rs::hand_to_agent` attaches them. The panels hold a button and nothing else. Decisions:

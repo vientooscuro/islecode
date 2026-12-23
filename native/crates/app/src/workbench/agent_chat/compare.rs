@@ -448,7 +448,7 @@ impl Workbench {
             _ => return self.set_agent_notice(&key, "The draft changed. Ask again.".into(), cx),
         };
         let (question, sending) = masked(&draft.question, &sending);
-        let prompt = if share { mask(&session.replay(&question)).into_owned() } else { question.clone() };
+        let prompts: Vec<_> = asked.iter().map(|asked| if share { mask(&session.replay(&question, asked.provider)).into_owned() } else { question.clone() }).collect();
         let images: Vec<_> = session.attachments.iter().filter_map(|item| item.image.clone()).collect();
         let databases = session.databases().unwrap_or_default();
         let mut roots = if share { session.context_roots.clone() } else { Vec::new() };
@@ -459,7 +459,7 @@ impl Workbench {
         let (root, chat) = (session.root.clone(), session.generation.clone());
         let id = next_permission();
         let mut answers = Vec::with_capacity(asked.len());
-        for Asked { provider, model, effort } in asked {
+        for (Asked { provider, model, effort }, prompt) in asked.into_iter().zip(prompts) {
             let cli = self.guest_cli(provider, cx);
             let mut job = Job::new(provider, "Starting");
             job.extension = cli.extension.clone().map(ExtensionLaunch::new);
@@ -477,7 +477,7 @@ impl Workbench {
                 cli,
                 images: images.clone(),
                 autonomous: false,
-                prompt: prompt.clone(),
+                prompt,
                 model,
                 effort,
                 resume: None,
@@ -614,7 +614,7 @@ impl Workbench {
                 answer.list.remeasure_items(0..1);
                 if !read_only || !job.reads {
                     let _ = reply.send(false);
-                } else if *allow_reads || granted {
+                } else if *allow_reads || granted.contains(&job.provider) {
                     add_roots(roots, &job.folders);
                     answer.turn.trail.push(step);
                     let _ = reply.send(true);
@@ -693,12 +693,14 @@ impl Workbench {
         let every = valid && allow && remember != Remember::No;
         let Some(Comparison { answers, roots, allow_reads, .. }) = self.agent_chat.comparison_mut(id) else { return };
         *allow_reads |= every;
+        let mut readers = Vec::new();
         for answer in answers.iter_mut().filter(|answer| every || asks(answer)) {
             let Some(job) = &mut answer.job else { continue };
             let Some(Approval { step, reply: Answer::File(reply), .. }) = job.permission.take() else { continue };
             let granted = valid && allow && !job.cancel.load(Ordering::Acquire);
             if granted {
                 add_roots(roots, &job.folders);
+                readers.push(job.provider);
             }
             if let Some(step) = step {
                 answer.turn.trail.push(if granted { step } else { step.denied() });
@@ -707,7 +709,7 @@ impl Workbench {
             let _ = reply.send(granted);
         }
         if every && remember == Remember::Project {
-            self.set_agent_project_reads(true);
+            readers.into_iter().for_each(|provider| self.allow_agent_project_reads(provider));
         }
         cx.notify();
     }
@@ -730,7 +732,9 @@ impl Workbench {
         }
         // The provider keeps a shared chat itself and never got this message, so it learns of it as of a guest's.
         let own = provider == session.provider && session.shared.is_none();
-        let turn = Turn { guest: answer.turn.guest.filter(|_| !own), ..answer.turn.copy() };
+        // The press hands on also what a local model said.
+        let role = if provider == Provider::Local { Role::Continued } else { Role::Answer };
+        let turn = Turn { guest: (!own).then_some(Guest { provider, role }), ..answer.turn.copy() };
         let (draft, roots, databases) = (comparison.draft.clone(), comparison.roots.clone(), comparison.databases.clone());
         let Some(session) = self.agent_chat.chats.iter_mut().find(|session| Arc::ptr_eq(&session.generation, &chat)) else { return };
         let key = session.key.clone();

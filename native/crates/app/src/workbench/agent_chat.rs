@@ -76,7 +76,7 @@ const CURSOR: &str = "rscode.agents.cursor.enabled";
 const LOCAL_SERVERS: &str = "rscode.agents.localServers";
 /// Whether a chat offers the agent to read the project. It still asks before the first look.
 const READ_PROJECT: &str = "rscode.agents.readProject";
-/// The user lets agents read this project without being asked. Kept with the workspace, outside of the project.
+/// The agents that may read this project without being asked. Kept with the workspace, outside of the project.
 const READS_GRANTED: &str = "islecode.agents.projectReads";
 const LIMIT: usize = 64 * 1024;
 /// How a message starts that brings along what guests said. The provider's log has it so.
@@ -102,6 +102,8 @@ enum Role {
     Answer,
     /// Reviews what the chat's agent did, and changes nothing.
     Review,
+    /// An answer of a local model the user went on with, so the chat's own agent gets it too.
+    Continued,
 }
 
 /// Another agent that gave one answer in a chat.
@@ -167,6 +169,10 @@ struct Turn {
 }
 
 impl Turn {
+    /// Whether `provider` may get the turn with the chat. What a local model was asked never goes on by itself.
+    fn goes_to(&self, provider: Provider) -> bool {
+        provider == Provider::Local || !self.guest.is_some_and(|guest| guest.provider == Provider::Local && guest.role != Role::Continued)
+    }
     /// Who gave the answer in a chat of `own`.
     fn provider(&self, own: Provider) -> Provider {
         self.guest.map_or(own, |guest| guest.provider)
@@ -514,14 +520,14 @@ impl Session {
         if self.shared.is_some() || self.remote.is_some() {
             return self.with_guests(question);
         }
-        self.replay(question)
+        self.replay(question, self.provider)
     }
     /// What the other agents said since the chat's own one answered last. Its provider keeps the chat without them.
     fn with_guests(&self, question: &str) -> String {
         let own = self.turns.iter().rposition(|turn| turn.complete && turn.guest.is_none()).map_or(0, |at| at + 1);
         let mut left = LIMIT.saturating_sub(question.len() + 160);
         let mut said = Vec::new();
-        for turn in self.turns[own..].iter().rev().filter(|turn| turn.complete && !turn.quoted_in(question)) {
+        for turn in self.turns[own..].iter().rev().filter(|turn| turn.complete && turn.goes_to(self.provider) && !turn.quoted_in(question)) {
             let Some(answer) = &turn.finished else { continue };
             let text = format!("\nUser: {}\n{}: {answer}\n", turn.own(), self.speaker(turn));
             let Some(rest) = left.checked_sub(text.len()) else { break };
@@ -541,12 +547,13 @@ impl Session {
             Some(guest) => format!("{} ({})", if turn.reviews() { "Review" } else { "Assistant" }, provider_name(guest.provider)),
         }
     }
-    fn replay(&self, question: &str) -> String {
+    /// The chat as `provider` gets it with a question.
+    fn replay(&self, question: &str, provider: Provider) -> String {
         // The opt-out path has no provider-side session. Replay only whole,
         // successful turns and never a partially received or cancelled answer.
         let mut history = Vec::new();
         let mut remaining = LIMIT.saturating_sub(question.len() + 80);
-        for turn in self.turns.iter().rev().filter(|t| t.complete && !t.quoted_in(question)) {
+        for turn in self.turns.iter().rev().filter(|t| t.complete && t.goes_to(provider) && !t.quoted_in(question)) {
             let Some(answer) = turn.finished.as_ref() else { continue };
             // A request for a review quotes an answer that is in the chat already.
             let asked = if turn.reviews() { turn.own() } else { &turn.question };
@@ -1038,13 +1045,9 @@ impl Workbench {
             cx.notify();
             return;
         }
-        if !self.verify_agent_source(collaborate, autonomous, cx) {
-            self.start_agent_request(collaborate, autonomous, cx);
-        }
-    }
-
-    fn start_agent_request(&mut self, collaborate: bool, autonomous: bool, cx: &mut Context<Self>) {
-        self.start_agent_call(Call { collaborate, autonomous, ..Default::default() }, cx);
+        self.with_agent_sources(cx, move |wb, cx| {
+            wb.start_agent_call(Call { collaborate, autonomous, ..Default::default() }, cx);
+        });
     }
 
     /// The folders a chat may read, by the names their paths start with.
@@ -1061,18 +1064,21 @@ impl Workbench {
         folders
     }
 
-    /// Whether the user lets agents read this project without being asked.
-    fn agent_project_reads(&self) -> bool {
-        self.workspace_storage.lock().unwrap().get(READS_GRANTED).is_some()
+    /// The agents the user lets read this project without being asked. A yes for a local model is none for a provider.
+    fn agent_project_reads(&self) -> Vec<Provider> {
+        self.workspace_storage.lock().unwrap().get(READS_GRANTED).and_then(|text| serde_json::from_str(text).ok()).unwrap_or_default()
     }
 
-    fn set_agent_project_reads(&mut self, granted: bool) {
-        let mut storage = self.workspace_storage.lock().unwrap();
-        if granted {
-            storage.set(READS_GRANTED, "1".into());
-        } else {
-            storage.delete(READS_GRANTED);
+    fn allow_agent_project_reads(&mut self, provider: Provider) {
+        let mut granted = self.agent_project_reads();
+        if !granted.contains(&provider) {
+            granted.push(provider);
+            self.workspace_storage.lock().unwrap().set(READS_GRANTED, serde_json::json!(granted).to_string());
         }
+    }
+
+    fn forget_agent_project_reads(&mut self) {
+        self.workspace_storage.lock().unwrap().delete(READS_GRANTED);
     }
 
     /// Starts one request in the active chat. False when it cannot, which the chat's notice explains.
@@ -1168,7 +1174,7 @@ impl Workbench {
             prompt: match (own, plain) {
                 (true, true) => session.prompt(&question),
                 (true, false) => session.data_prompt(&question),
-                (false, _) if call.share_chat => session.replay(&question),
+                (false, _) if call.share_chat => session.replay(&question, provider),
                 (false, _) => question.clone(),
             },
             resume: session.remote.clone().filter(|_| plain && own),
@@ -1177,7 +1183,7 @@ impl Workbench {
             worktree: None,
             persist: own && ((chat.save && plain) || shared.is_some()),
             session_key: if own { session.scratch.clone().unwrap_or_else(|| key.clone()) } else { new_key() },
-            replay: session.remote.as_ref().filter(|_| shared.is_none() && plain && own).map(|_| session.replay(&question)),
+            replay: session.remote.as_ref().filter(|_| shared.is_none() && plain && own).map(|_| session.replay(&question, provider)),
             sources,
             project: project.then_some(agent_runtime::Project { open }),
             tools,
@@ -1341,6 +1347,7 @@ impl Workbench {
         let Some(job) = session.job.as_mut() else {
             return;
         };
+        let granted = granted.contains(&job.provider);
         if !Arc::ptr_eq(worker, &job.cancel) {
             return;
         }
@@ -1482,7 +1489,7 @@ impl Workbench {
             }
         };
         let granted = valid && allow && (remember == Remember::No || request.read_only);
-        let always = granted && remember == Remember::Project;
+        let always = (granted && remember == Remember::Project).then_some(job.provider);
         if granted && remember != Remember::No {
             job.allow_reads = true;
         }
@@ -1493,8 +1500,8 @@ impl Workbench {
             turn.trail.push(if granted { step } else { step.denied() });
         }
         let _ = reply.send(granted);
-        if always {
-            self.set_agent_project_reads(true);
+        if let Some(provider) = always {
+            self.allow_agent_project_reads(provider);
         }
         cx.notify();
     }

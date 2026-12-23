@@ -7,7 +7,7 @@ use regex::Regex;
 use std::{
     collections::VecDeque,
     io::{BufRead, BufReader, Read},
-    process::Stdio,
+    process::{Command, Stdio},
     sync::{LazyLock, mpsc as channel},
     time::Instant,
 };
@@ -150,9 +150,20 @@ fn forward(pipe: impl Read + Send + 'static, lines: channel::SyncSender<String>)
     });
 }
 
+/// Leaves a command only where its tools are. Nobody read the command of an autonomous turn, and what it prints goes to
+/// the provider.
+fn without_environment(process: &mut Command) {
+    const KEPT: [&str; 16] = [
+        "HOME", "USER", "LOGNAME", "SHELL", "TMPDIR", "LANG", "LC_ALL", "DEVELOPER_DIR", "SDKROOT", "JAVA_HOME", "ANDROID_HOME", "ANDROID_SDK_ROOT", "CARGO_HOME", "RUSTUP_HOME", "GOPATH", "GOROOT",
+    ];
+    let given: Vec<_> = process.get_envs().map(|(name, _)| name.to_owned()).collect();
+    for (name, _) in std::env::vars_os().filter(|(name, _)| !KEPT.iter().any(|kept| name == kept) && !given.contains(name)) {
+        process.env_remove(name);
+    }
+}
+
 /// Runs one command line and reads both of its streams as they come: compilers do not agree on the one for errors.
-fn run_command(folder: &Path, line: &str, limit: Duration, abort: &AbortHandle) -> Result<(End, Output), String> {
-    let mut process = check_process(folder, line);
+fn run_command(mut process: Command, limit: Duration, abort: &AbortHandle) -> Result<(End, Output), String> {
     process.stdin(Stdio::null()).stdout(Stdio::piped()).stderr(Stdio::piped());
     // A group of its own, so that a stop reaches the compilers.
     #[cfg(unix)]
@@ -343,17 +354,21 @@ pub(super) async fn run(wb: &WeakEntity<Workbench>, cx: &mut AsyncApp, caller: &
     let test = call.tool == HostTool::Test;
     let (_, tree) = worktree(wb, cx, caller).await?;
     let label = if test { "Testing" } else { "Building" };
-    let (abort, registration) = wb.update(cx, |wb, cx| {
+    let (abort, registration, autonomous) = wb.update(cx, |wb, cx| {
         cx.notify();
-        caller.begin(wb, label.into())
+        let autonomous = caller.session(wb)?.turns.last().is_some_and(|turn| turn.autonomous);
+        caller.begin(wb, label.into()).map(|(abort, registration)| (abort, registration, autonomous))
     }).ok().flatten().ok_or(GONE)?;
     match plan {
         Plan::Command(line) => {
             let (done, ended) = oneshot::channel();
-            let folder = tree.path.clone();
+            let mut process = check_process(&tree.path, &line);
+            if autonomous {
+                without_environment(&mut process);
+            }
             // Twenty minutes are too long for a thread of the shared pool.
             let started = std::thread::Builder::new().name("agent-build".into()).spawn(move || {
-                let _ = done.send(run_command(&folder, &line, LIMIT, &abort));
+                let _ = done.send(run_command(process, LIMIT, &abort));
             });
             started.map_err(|error| error.to_string())?;
             let (end, output) = ended.await.map_err(|_| "The build stopped.")??;
@@ -478,7 +493,7 @@ mod tests {
 
     fn report(line: &str, test: bool) -> HostReply {
         let folder = Folder::new();
-        let (end, output) = run_command(&folder.0, line, LIMIT, &AbortHandle::new_pair().0).unwrap();
+        let (end, output) = run_command(check_process(&folder.0, line), LIMIT, &AbortHandle::new_pair().0).unwrap();
         command_report(end, &output, &folder.0, test)
     }
 
@@ -489,7 +504,7 @@ mod tests {
             echo "$PWD/src/a.swift:3:7: error: cannot find 'x' in scope"; echo "    x + 1"; echo; sleep 0.3
             printf 'error[E0308]: mismatched types\n  --> src/b.rs:9:1\n' >&2; echo 'let password = "hunter2hunter2"' >&2
             echo done; exit 65"#;
-        let (end, output) = run_command(&folder.0, line, LIMIT, &AbortHandle::new_pair().0).unwrap();
+        let (end, output) = run_command(check_process(&folder.0, line), LIMIT, &AbortHandle::new_pair().0).unwrap();
         assert_eq!(end, End::Exit(Some(65)));
         let reply = command_report(end, &output, &folder.0, false);
         assert!(reply.failed && reply.note == "failed" && reply.text.starts_with("The build failed, exit code 65."));
@@ -531,7 +546,7 @@ mod tests {
     fn a_stop_and_the_limit_end_the_command_with_its_children() {
         let folder = Folder::new();
         let began = Instant::now();
-        let (end, _) = run_command(&folder.0, "sleep 30 & sleep 30", Duration::from_millis(300), &AbortHandle::new_pair().0).unwrap();
+        let (end, _) = run_command(check_process(&folder.0, "sleep 30 & sleep 30"), Duration::from_millis(300), &AbortHandle::new_pair().0).unwrap();
         assert_eq!(end, End::TooLong);
         let abort = AbortHandle::new_pair().0;
         let late = abort.clone();
@@ -539,11 +554,11 @@ mod tests {
             std::thread::sleep(Duration::from_millis(300));
             late.abort();
         });
-        let (end, output) = run_command(&folder.0, "echo begun; sleep 30; touch after", LIMIT, &abort).unwrap();
+        let (end, output) = run_command(check_process(&folder.0, "echo begun; sleep 30; touch after"), LIMIT, &abort).unwrap();
         assert_eq!((&end, output.tail.len()), (&End::Stopped, 1));
         assert!(command_report(end, &output, &folder.0, false).text.contains("stopped"));
         // A server the build left behind does not hold the answer.
-        let (end, _) = run_command(&folder.0, "sleep 20 & exit 0", LIMIT, &AbortHandle::new_pair().0).unwrap();
+        let (end, _) = run_command(check_process(&folder.0, "sleep 20 & exit 0"), LIMIT, &AbortHandle::new_pair().0).unwrap();
         assert_eq!(end, End::Exit(Some(0)));
         assert!(began.elapsed() < Duration::from_secs(15) && !folder.0.join("after").exists());
     }
@@ -580,7 +595,7 @@ mod tests {
         let source = folder.0.join("Sources/Demo/Demo.swift");
         std::fs::write(&source, "public func total() -> Int { missing + 1 }\n").unwrap();
         let build = || {
-            let (end, output) = run_command(&folder.0, "swift build", LIMIT, &AbortHandle::new_pair().0).unwrap();
+            let (end, output) = run_command(check_process(&folder.0, "swift build"), LIMIT, &AbortHandle::new_pair().0).unwrap();
             command_report(end, &output, &folder.0, false)
         };
         let reply = build();
@@ -588,5 +603,17 @@ mod tests {
         assert!(reply.failed && reply.text.contains("Sources/Demo/Demo.swift:1:30: error: cannot find 'missing' in scope"));
         std::fs::write(&source, "public func total() -> Int { 1 }\n").unwrap();
         assert_eq!(build().text, "The build passed.");
+    }
+
+    #[test]
+    fn a_command_nobody_read_does_not_see_the_environment() {
+        let folder = Folder::new();
+        let mut process = check_process(&folder.0, "env");
+        without_environment(&mut process);
+        let (_, output) = run_command(process, LIMIT, &AbortHandle::new_pair().0).unwrap();
+        let shown = command_report(End::Exit(Some(1)), &output, &folder.0, false).text;
+        // Cargo gives it to every test.
+        assert!(std::env::var_os("CARGO_MANIFEST_DIR").is_some() && !shown.contains("CARGO_MANIFEST_DIR"), "{shown}");
+        assert!(shown.contains("PATH=") && shown.contains("HOME="), "{shown}");
     }
 }

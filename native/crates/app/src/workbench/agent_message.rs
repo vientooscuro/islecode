@@ -12,6 +12,7 @@ use gpui::{AsyncWindowContext, ClickEvent, Context, Div, PromptLevel, Role, Shar
 use serde_json::{Value, json};
 
 use super::Workbench;
+use super::agent_tree::guarded;
 use super::commit_view::CommitScope;
 use super::git_log_view::{GitField, WorkingScope};
 use super::hover::{HoverContent, HoverOptions};
@@ -126,18 +127,18 @@ impl Source {
 
     /// What the git extension commits from the Source Control view: the index, else what its smart commit takes.
     fn of_index(git: GitRunner, untracked: bool) -> Result<Self, GitError> {
-        let staged = match git.run(&GitCommand::query(["diff", "--cached", "--quiet", "--no-ext-diff"])) {
+        let staged = match git.run(&guarded(&["diff", "--cached", "--quiet", "--no-ext-diff"], OUTPUT_LIMIT)) {
             Ok(_) => false,
             Err(error) if error.code == Some(1) => true,
             Err(error) => return Err(error),
         };
-        let born = git.run(&GitCommand::query(["rev-parse", "--verify", "--quiet", "HEAD^{commit}"])).is_ok();
+        let born = git.run(&guarded(&["rev-parse", "--verify", "--quiet", "HEAD^{commit}"], OUTPUT_LIMIT)).is_ok();
         let side = if staged || !born { "--cached" } else { "HEAD" };
         Ok(Source { git, sides: vec![side.to_owned()], untracked: untracked && !staged })
     }
 
     fn diff(&self, options: &[&str], paths: &[&str], limit: usize) -> Result<Vec<u8>, GitError> {
-        let mut command = GitCommand::query(["diff", "--no-color", "--no-ext-diff", "--no-textconv", "--submodule=short", "--find-renames"]).env("GIT_LITERAL_PATHSPECS", "1").limit(limit);
+        let mut command = guarded(&["diff", "--no-color", "--no-ext-diff", "--no-textconv", "--submodule=short", "--find-renames"], limit).env("GIT_LITERAL_PATHSPECS", "1");
         command.args.extend(options.iter().map(|option| (*option).to_owned()).chain(self.sides.iter().cloned()).chain(["--".to_owned()]).chain(paths.iter().map(|path| (*path).to_owned())));
         self.git.run(&command)
     }
@@ -221,7 +222,7 @@ fn changed(source: &Source, at: usize) -> Result<Vec<File>, GitError> {
         files.push(file(path, from, counts, false));
     }
     if source.untracked {
-        let output = source.git.run(&GitCommand::query(["ls-files", "--others", "--exclude-standard", "-z"]))?;
+        let output = source.git.run(&guarded(&["ls-files", "--others", "--exclude-standard", "-z"], OUTPUT_LIMIT))?;
         // A nested repository ends in a slash.
         for path in output.split(|byte| *byte == 0).filter(|path| !path.is_empty() && !path.ends_with(b"/")).take(UNTRACKED) {
             let metadata = std::str::from_utf8(path).ok().and_then(|path| std::fs::symlink_metadata(source.git.root.join(path)).ok()).filter(std::fs::Metadata::is_file);

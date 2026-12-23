@@ -309,6 +309,7 @@ impl Workbench {
         }
         if affects(change, "tasks") {
             self.find_default_build_task(cx);
+            self.forget_agent_tasks();
         }
         if affects(change, "launch") {
             self.select_default_dynamic(cx);

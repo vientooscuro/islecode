@@ -133,7 +133,10 @@ impl Workbench {
 
     /// Starts or stops the one server of the app after the setting, which a project cannot change.
     pub(crate) fn follow_mcp_setting(&self, cx: &mut Context<Self>) {
-        if let Some(user_data) = super::command_line::USER_DATA.get() {
+        // The user data of a test belongs to another test of the process.
+        if !cfg!(test)
+            && let Some(user_data) = super::command_line::USER_DATA.get()
+        {
             crate::mcp::set_enabled(self.setting(ENABLED) == json!(true), user_data, cx);
         }
     }
@@ -343,8 +346,8 @@ impl Workbench {
 
     fn turn_outside_access(&mut self, switch: Switch, cx: &mut Context<Self>) {
         let access = self.outside_access();
-        // The user decides here, so an earlier no is over.
-        self.outside.declined = false;
+        // The user decides here, so an earlier no is over. Taking the access back is a no of its own.
+        self.outside.declined = switch == Switch::Read && access.read;
         match switch {
             Switch::Read => self.set_outside_grant(READ, (!access.read).then_some(PROJECT)),
             Switch::Inspect => self.set_outside_grant(READ, Some(if access.inspect { PROJECT } else { PROJECT_AND_DATA })),

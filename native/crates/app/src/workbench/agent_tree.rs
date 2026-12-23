@@ -41,7 +41,7 @@ fn runner(root: &Path) -> GitRunner {
 }
 
 /// A command of Git in which the configuration of the repository starts no program.
-fn guarded(args: &[&str], limit: usize) -> GitCommand {
+pub(super) fn guarded(args: &[&str], limit: usize) -> GitCommand {
     let command = GitCommand::query(
         [
             "--no-replace-objects",

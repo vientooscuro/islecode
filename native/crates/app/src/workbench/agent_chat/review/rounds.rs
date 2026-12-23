@@ -168,12 +168,16 @@ impl Workbench {
         }
         match (draft, answer) {
             (Some(_), _) => {
-                // A refusal has its notice, and leaves no rounds behind that a later message would wake.
-                if self.start_agent_call(Call { autonomous: rounds.autonomous, ..Default::default() }, cx)
-                    && let Some(session) = self.agent_chat.find_mut(&key)
-                {
-                    session.rounds = Some(rounds);
-                }
+                // The page of one answer would refuse the draft without a word.
+                self.agent_chat.active_mut().detail = None;
+                self.with_agent_sources(cx, move |wb, cx| {
+                    // A refusal has its notice, and leaves no rounds behind that a later message would wake.
+                    if wb.start_agent_call(Call { autonomous: rounds.autonomous, ..Default::default() }, cx)
+                        && let Some(session) = wb.agent_chat.find_mut(&key)
+                    {
+                        session.rounds = Some(rounds);
+                    }
+                });
             }
             (None, Some(answer)) => {
                 rounds.reviews = 1;

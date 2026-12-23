@@ -240,7 +240,7 @@ impl Session {
             recent.reverse();
             prompt = format!("Queries already run in this chat, for reference:\n{}\n", recent.join("\n"));
         }
-        prompt + &self.replay(question)
+        prompt + &self.replay(question, self.provider)
     }
 
     /// An earlier query under the aliases of now, `None` when one of its databases is no longer attached.
@@ -282,15 +282,15 @@ impl Workbench {
         drop(self.call_agent_data(json!({ "type": "cancel", "source": sources.first().map(|source| &source.id), "id": id })));
     }
 
-    /// Asks whether the attached sources are still connected, then sends. False when there is nothing to ask.
-    pub(super) fn verify_agent_source(&mut self, collaborate: bool, autonomous: bool, cx: &mut Context<Self>) -> bool {
+    /// Asks whether the attached sources are still connected, then sends the draft. At once when there is nothing to ask.
+    pub(super) fn with_agent_sources(&mut self, cx: &mut Context<Self>, send: impl FnOnce(&mut Self, &mut Context<Self>) + 'static) {
         let chat = &self.agent_chat;
         let session = chat.active();
         let sources = session.sources.clone();
         if sources.is_empty() || !session.available() || session.detail.is_some() || chat.input_view.marked.is_some() || !self.agent_can_run(session) {
-            return false;
+            return send(self, cx);
         }
-        let Ok(question) = session.question() else { return false };
+        let Ok(question) = session.question() else { return send(self, cx) };
         let known = self.agent_sources(cx);
         let session = self.agent_chat.active_mut();
         session.loading = true;
@@ -312,7 +312,7 @@ impl Workbench {
                     match found {
                         Ok(found) => {
                             session.sources = found;
-                            wb.start_agent_request(collaborate, autonomous, cx);
+                            send(wb, cx);
                         }
                         Err(source) => session.offer_reconnect(format!("Reconnect {} or remove it.", source.name), source, None),
                     }
@@ -322,7 +322,6 @@ impl Workbench {
         })
         .detach();
         cx.notify();
-        true
     }
 
     /// `agent_message` checked that `worker` still runs in this chat. A return drops the reply, which ends the turn.

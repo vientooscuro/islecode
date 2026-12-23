@@ -97,7 +97,7 @@ fn only_the_words_of_a_message_show_and_all_of_it_goes_into_the_history(cx: &mut
     wb.update(cx, |wb, cx| {
         wb.agent_message(&worker.0, &worker.1, Message::Event(Event::Text("ok".into())), cx);
         wb.agent_message(&worker.0, &worker.1, Message::Done(Ok(None)), cx);
-        assert!(wb.agent_chat.active().replay("next").contains("secret"));
+        assert!(wb.agent_chat.active().replay("next", Provider::Codex).contains("secret"));
     });
 }
 

@@ -1,4 +1,4 @@
-use super::super::islands::tests::{Folder, click, run, shown, window};
+use super::super::islands::tests::{Folder, click, run, set, shown, window};
 use super::agent_runtime::{Step, StepKind};
 use super::*;
 
@@ -83,7 +83,13 @@ fn a_look_at_the_project_asks_until_it_is_allowed_for_good(cx: &mut gpui::TestAp
     assert_eq!(answer.try_recv(), Ok(true));
     wb.read_with(cx, |wb, _| assert_eq!(wb.agent_chat.active().context_roots, wb.workspace_folders(), "the chat depends on its trust now"));
     assert_eq!(ask(true, true, cx).try_recv(), Ok(true), "the project stays readable");
-    wb.update(cx, |wb, _| wb.set_agent_project_reads(false));
+    wb.update(cx, |wb, _| wb.agent_chat.active_mut().provider = Provider::Claude);
+    let other = ask(true, true, cx);
+    assert!(other.try_recv().is_err(), "the yes was for Codex");
+    wb.update(cx, |wb, _| {
+        wb.agent_chat.active_mut().provider = Provider::Codex;
+        wb.forget_agent_project_reads();
+    });
     assert!(ask(true, true, cx).try_recv().is_err());
 }
 
@@ -108,5 +114,48 @@ fn a_panel_hands_over_without_sending_and_without_secrets(cx: &mut gpui::TestApp
     hand("more", cx).unwrap();
     wb.read_with(cx, |wb, _| {
         assert_eq!(wb.agent_chat.chats.iter().filter(|chat| !chat.attachments.is_empty()).count(), 2, "a chat that works is left alone");
+    });
+}
+
+#[test]
+fn what_a_local_model_was_asked_stays_with_it() {
+    let local = |role| Some(Guest { provider: Provider::Local, role });
+    let mut session = Session::new(Provider::Codex);
+    session.turns = vec![turn("Write it", "Done", None), turn("My salary", "A lot", local(Role::Answer)), turn("Look again", "One bug", local(Role::Review)), turn("Name a color", "Teal", local(Role::Continued))];
+    for remote in [None, Some("kept".to_owned())] {
+        session.remote = remote;
+        for prompt in [session.prompt("Next"), session.data_prompt("Next"), session.replay("Next", Provider::Claude)] {
+            assert!(!prompt.contains("salary") && !prompt.contains("A lot") && !prompt.contains("One bug"), "{prompt}");
+            assert!(prompt.contains("Teal"), "the user went on with that one");
+        }
+    }
+    let again = session.replay("Next", Provider::Local);
+    assert!(again.contains("salary") && again.contains("One bug"));
+}
+
+#[gpui::test]
+fn a_local_answer_is_not_copied_to_another_agent(cx: &mut gpui::TestAppContext) {
+    let folder = Folder::new("agent-local-copy");
+    let guest = Some(Guest { provider: Provider::Local, role: Role::Answer });
+    let (wb, cx) = super::review::tests::chat(&folder, Provider::Codex, vec![turn("My salary", "A lot", guest)], cx);
+    wb.update_in(cx, |wb, window, cx| {
+        let chats = wb.agent_chat.chats.len();
+        wb.transfer_agent_answer(window, cx);
+        assert!(wb.agent_chat.chats.len() == chats && wb.agent_chat.active().notice.as_deref().is_some_and(|notice| notice.contains("local model")));
+        wb.agent_chat.active_mut().turns[0].guest = Some(REVIEW);
+        wb.transfer_agent_answer(window, cx);
+        assert_eq!(wb.agent_chat.active().attachments[0].label, "Answer from Claude Code");
+    });
+}
+
+#[gpui::test]
+fn a_quick_question_for_a_local_model_never_goes_elsewhere(cx: &mut gpui::TestAppContext) {
+    let folder = Folder::new("agent-quick-local");
+    let (wb, cx) = window(&folder, "islands", cx);
+    set(&wb, "rscode.agents.quickAgent", serde_json::json!("local"), cx);
+    wb.update(cx, |wb, cx| {
+        wb.workspace_trust.enabled = false;
+        assert_eq!(wb.quick_agent_name(), "Local");
+        assert!(wb.ask_quick("Hello", Vec::new(), cx).is_err_and(|error| error.starts_with("There is no server")));
     });
 }

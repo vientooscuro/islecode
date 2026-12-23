@@ -574,8 +574,10 @@ impl Workbench {
             }
         }
         add("Rename Chat...", "", Manage::Rename);
-        if self.agent_project_reads() {
-            add("Ask Before Reading the Project", "Agents read it without asking now", Manage::AskReads);
+        let readers = self.agent_project_reads();
+        if !readers.is_empty() {
+            let names: Vec<_> = readers.into_iter().map(provider_name).collect();
+            add("Ask Before Reading the Project", &format!("Without asking now: {}", super::review::listed(&names)), Manage::AskReads);
         }
         if session.available() {
             let checked = if provider == Provider::Local { "Servers and their models" } else { "CLI, sign-in and capabilities" };
@@ -705,7 +707,7 @@ impl Workbench {
         });
     }
 
-    fn transfer_agent_answer(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+    pub(super) fn transfer_agent_answer(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let source = self.agent_chat.active();
         let target = source.provider.other();
         if let Some(reason) = self.agent_guest_refused(source.provider, target) {
@@ -713,7 +715,14 @@ impl Workbench {
             cx.notify();
             return;
         }
-        let Some(answer) = source.turns.last().filter(|t| t.complete).and_then(|t| t.finished.clone()) else {
+        let last = source.turns.last().filter(|turn| turn.complete);
+        if last.is_some_and(|turn| !turn.goes_to(target)) {
+            self.agent_chat.active_mut().notice = Some(super::review::STAYS_LOCAL.into());
+            cx.notify();
+            return;
+        }
+        let author = last.map_or(source.provider, |turn| turn.provider(source.provider));
+        let Some(answer) = last.and_then(|turn| turn.finished.clone()) else {
             self.agent_chat.active_mut().notice = Some("Finish a reply before copying it to a new chat.".into());
             cx.notify();
             return;
@@ -724,7 +733,7 @@ impl Workbench {
             return;
         }
         let (roots, databases) = (source.context_roots.clone(), source.databases());
-        let label = format!("Answer from {}", provider_name(source.provider));
+        let label = format!("Answer from {}", provider_name(author));
         if self.agent_chat.add(target) {
             let dest = self.agent_chat.active_mut();
             if let Some(databases) = databases {
@@ -869,7 +878,7 @@ impl Workbench {
             Manage::Find(id) => {
                 self.execute_command("workbench.extensions.search", vec![serde_json::json!(format!("@id:{id}"))], window, cx);
             }
-            Manage::AskReads => self.set_agent_project_reads(false),
+            Manage::AskReads => self.forget_agent_project_reads(),
             Manage::Rename => {
                 let title = self.agent_chat.active().label();
                 self.agent_ask("Rename Chat", &title, window, cx, |wb, title, _, _| {

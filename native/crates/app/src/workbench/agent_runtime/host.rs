@@ -8,7 +8,7 @@ use std::cell::{Cell, RefCell};
 const MAX_RUNS: usize = 8;
 const MAX_PICTURES: usize = 4;
 /// Over the window's own limits, so it ends only a question nobody answers.
-const LIMIT: Duration = Duration::from_secs(45 * 60);
+pub(super) const LIMIT: Duration = Duration::from_secs(45 * 60);
 const DENIED: &str = "Denied by the user. Do not retry. Answer without it.";
 
 /// One action of the window. A chat offers those that can work in it at that moment.

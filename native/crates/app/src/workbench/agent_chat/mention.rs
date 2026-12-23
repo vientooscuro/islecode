@@ -43,7 +43,7 @@ impl Turn {
     /// The message as the user typed it to a guest.
     pub(super) fn addressed(&self) -> String {
         match self.guest {
-            Some(Guest { provider, role: Role::Answer }) => format!("@{} {}", name(provider), self.question),
+            Some(Guest { provider, role: Role::Answer | Role::Continued }) => format!("@{} {}", name(provider), self.question),
             _ => self.question.to_string(),
         }
     }
@@ -205,6 +205,7 @@ impl Workbench {
         let label: SharedString = refused.map_or_else(|| format!("{} Answers This Message", provider_name(provider)).into(), Into::into);
         let help = match refused {
             Some(reason) => reason.to_owned(),
+            None if provider == Provider::Local => format!("The local model gets this message and the chat so far. {} stays the agent of this chat and does not get this message or its answer.", provider_name(session.provider)),
             None => format!("{} gets this message and the chat so far. {} stays the agent of this chat.", provider_name(provider), provider_name(session.provider)),
         };
         Some(

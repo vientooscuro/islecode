@@ -1,12 +1,13 @@
 //! Reading the project in a chat without a worktree. ripgrep finds, so what Git ignores stays out, and every path it
 //! gives passes the check of the worktree tools before anything of it goes to a provider.
-use super::steps::{Action, wait};
+use super::steps::{Action, wait_for};
 use super::tools::{allowed, directory, open_root};
 use super::*;
 use crate::workbench::agent_tree;
-use std::{collections::{HashMap, HashSet}, os::unix::fs::MetadataExt, path::Path};
+use std::{cell::Cell, collections::{HashMap, HashSet}, os::unix::fs::MetadataExt, path::Path};
 
 const LIMIT: usize = 32 * 1024;
+const SEARCH_LIMIT: Duration = Duration::from_secs(60);
 const TRUNCATED: &str = "[truncated]";
 
 pub(super) const INSTRUCTIONS: &str = r#"Paths are relative, never hidden or private. Actions that look at the project:
@@ -86,7 +87,7 @@ fn search(rg: &Path, folder: &Folder, path: &str, needle: &str, cancel: &AtomicB
     let searched = plain(folder, path)?;
     let (mut found, mut size, mut full) = (Vec::new(), 0, false);
     let stop = search::ripgrep::Cancellation::default();
-    let finished = search::ripgrep::run(rg, &args, &folder.path, &stop, false, &mut |line| {
+    let mut take = |line: &str| {
         // `path\0number:text`
         let Some((file, rest)) = line.split_once('\0') else { return !cancel.load(Ordering::Relaxed) };
         let file = file.strip_prefix("./").unwrap_or(file);
@@ -98,8 +99,25 @@ fn search(rg: &Path, folder: &Folder, path: &str, needle: &str, cancel: &AtomicB
         }
         full = size >= LIMIT;
         !full && !cancel.load(Ordering::Relaxed)
+    };
+    // ripgrep says nothing while it finds nothing, so a stop and the time limit reach it from another thread.
+    let finished = thread::scope(|scope| {
+        let (done, running) = mpsc::channel::<()>();
+        let stop = &stop;
+        scope.spawn(move || {
+            let began = Instant::now();
+            while running.recv_timeout(Duration::from_millis(50)) == Err(mpsc::RecvTimeoutError::Timeout) {
+                if cancel.load(Ordering::Relaxed) || began.elapsed() > SEARCH_LIMIT {
+                    return stop.cancel();
+                }
+            }
+        });
+        let finished = search::ripgrep::run(rg, &args, &folder.path, stop, false, &mut take);
+        drop(done);
+        finished
     });
     finished.ok()?;
+    full |= stop.is_cancelled();
     // A folder swapped for a link while the search ran gives nothing away.
     if cancel.load(Ordering::Relaxed) || plain(folder, path) != Some(searched) {
         return None;
@@ -115,7 +133,7 @@ fn search(rg: &Path, folder: &Folder, path: &str, needle: &str, cancel: &AtomicB
     Some(output)
 }
 
-pub(super) fn execute(action: &Action, tools: &Tools, started: Instant, cancel: &AtomicBool, emit: &mut impl FnMut(Event)) -> Result<String, String> {
+pub(super) fn execute(action: &Action, tools: &Tools, started: &Cell<Instant>, cancel: &AtomicBool, emit: &mut impl FnMut(Event)) -> Result<String, String> {
     if cancel.load(Ordering::Acquire) {
         return Err("Stopped".into());
     }
@@ -142,7 +160,11 @@ pub(super) fn execute(action: &Action, tools: &Tools, started: Instant, cancel: 
     }
     let (reply, rx) = mpsc::channel();
     emit(Event::Approval { step: action.step(), title: action.title(), detail, reply, read_only: true });
-    if !wait(&rx, started, cancel)? {
+    let asked = Instant::now();
+    let allowed = wait_for(&rx, asked, host::LIMIT, cancel)?;
+    // The agent did not spend this time.
+    started.set(started.get() + asked.elapsed());
+    if !allowed {
         return Ok("Denied by the user. Answer without it.".into());
     }
     emit(Event::Status(action.title()));
@@ -157,7 +179,7 @@ pub(super) fn execute(action: &Action, tools: &Tools, started: Instant, cancel: 
     emit(Event::StepDone(inner.finished(result.as_deref())));
     Ok(match result {
         Some(text) if text.is_empty() => "Nothing found.".into(),
-        Some(text) => text,
+        Some(text) => crate::secret_text::mask(&text).into_owned(),
         None => "Failed. Check the path and the size.".into(),
     })
 }
@@ -192,7 +214,7 @@ mod tests {
 
     fn run(action: Action, tools: &Tools, allow: bool) -> (String, usize) {
         let mut asked = 0;
-        let result = execute(&action, tools, Instant::now(), &AtomicBool::new(false), &mut |event| {
+        let result = execute(&action, tools, &Cell::new(Instant::now()), &AtomicBool::new(false), &mut |event| {
             if let Event::Approval { reply, read_only, .. } = event {
                 assert!(read_only);
                 asked += 1;
@@ -279,5 +301,45 @@ mod tests {
         assert_eq!(run(action("list", "", ""), &tools, true), ("app/\nlib/\n".into(), 0));
         assert_eq!(run(action("read", "lib/main.rs", "2"), &tools, true).0, "// needle\n");
         assert!(run(action("read", "main.rs", ""), &tools, true).0.starts_with("Unknown folder"));
+    }
+
+    #[test]
+    fn a_secret_in_a_file_stays_and_the_question_costs_the_agent_no_time() {
+        let (folder, tools) = project();
+        std::fs::write(folder.0.join("settings.py"), "password = \"hunter2hunter2\"\n").unwrap();
+        for action in [action("read", "settings.py", ""), action("search", "", "password")] {
+            let text = run(action, &tools, true).0;
+            assert!(text.contains("password = ***") && !text.contains("hunter2"), "{text}");
+        }
+        let began = Instant::now();
+        let started = Cell::new(began);
+        let answered = execute(&action("read", "src/main.rs", ""), &tools, &started, &AtomicBool::new(false), &mut |event| {
+            if let Event::Approval { reply, .. } = event {
+                std::thread::spawn(move || {
+                    std::thread::sleep(Duration::from_millis(80));
+                    reply.send(true)
+                });
+            }
+        });
+        assert!(answered.unwrap().contains("main") && started.get() >= began + Duration::from_millis(80));
+    }
+
+    #[test]
+    fn a_stop_ends_a_search_that_finds_nothing() {
+        let (folder, mut tools) = project();
+        // Like ripgrep in a huge project: it runs on and prints nothing.
+        let slow = folder.0.join("slow");
+        std::fs::write(&slow, "#!/bin/sh\nexec sleep 30\n").unwrap();
+        std::fs::set_permissions(&slow, std::os::unix::fs::PermissionsExt::from_mode(0o700)).unwrap();
+        tools.rg = slow;
+        let (cancel, began) = (AtomicBool::new(false), Instant::now());
+        thread::scope(|scope| {
+            scope.spawn(|| {
+                std::thread::sleep(Duration::from_millis(200));
+                cancel.store(true, Ordering::Release);
+            });
+            assert_eq!(search(&tools.rg, &tools.folders[0], "", "needle", &cancel), None);
+        });
+        assert!(began.elapsed() < Duration::from_secs(10));
     }
 }

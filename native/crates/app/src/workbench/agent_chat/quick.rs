@@ -45,7 +45,7 @@ impl Workbench {
             _ => None,
         };
         // The first chat is the one used last. Its provider's newest chat knows the model.
-        let provider = wanted.filter(|provider| self.provider_enabled(*provider)).unwrap_or(self.agent_chat.active().provider);
+        let provider = wanted.unwrap_or(self.agent_chat.active().provider);
         let chat = self.agent_chat.chats.iter().find(|chat| chat.provider == provider);
         (provider, chat.and_then(|chat| chat.model.clone()), chat.and_then(|chat| chat.effort.clone()))
     }
@@ -61,8 +61,9 @@ impl Workbench {
             return Err("Trust the workspace to use an agent here.".into());
         }
         let (provider, model, effort) = self.quick_agent();
-        if !self.provider_enabled(provider) {
-            return Err(format!("{} is turned off in Settings under Agents.", provider_name(provider)));
+        // Never another one in its place: the text may be meant for a local model only.
+        if let Some(reason) = self.agent_guest_refused(provider, provider) {
+            return Err(reason.into());
         }
         // An extension's CLI belongs to a chat, which watches that the extension stays.
         let cli = Cli { extension: None, prefer_extension: false, approved_location: false, ..self.provider_cli(provider, None, cx) };

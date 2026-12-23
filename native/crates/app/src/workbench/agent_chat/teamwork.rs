@@ -26,6 +26,11 @@ impl Workbench {
         if !session.available() {
             return;
         }
+        if session.mentions().is_some() {
+            self.agent_chat.active_mut().notice = Some("The chat's own agent does this. Remove the name at the start of the message.".into());
+            cx.notify();
+            return;
+        }
         if team && !session.provider.has_peer() {
             self.agent_chat.active_mut().notice = Some("A question to a local model never goes on to another provider. Select another agent first.".into());
             cx.notify();
@@ -54,6 +59,10 @@ impl Workbench {
             if !session.sources.is_empty() {
                 text.push_str(&format!("Only {lead} can use the data sources, in its final response.\n\n"));
             }
+        }
+        let databases = session.databases().filter(|_| team);
+        if let Some(databases) = &databases {
+            text.push_str(&format!("The text can hold rows and names from {}, and {} gets them with it.\n\n", super::review::database_names(databases), provider_name(session.provider.other())));
         }
         if auto {
             text.push_str(&format!("For this request the selected agent {AUTONOMY}\n\n"));
@@ -84,6 +93,11 @@ impl Workbench {
                 }
                 if s.question().as_ref() != Ok(&question) || s.root != root || images(s) != snapshot {
                     wb.agent_chat.active_mut().notice = Some("The draft or worktree changed. Confirm again.".into());
+                    cx.notify();
+                    return;
+                }
+                if team && s.databases_beyond(databases.as_deref()).is_some() {
+                    wb.agent_chat.active_mut().notice = Some(super::review::DATA_CHANGED.into());
                     cx.notify();
                     return;
                 }
@@ -163,7 +177,7 @@ impl Workbench {
 
     fn continue_agent_chat(&mut self, next: Provider, window: &mut Window, cx: &mut Context<Self>) {
         let from = self.agent_chat.active();
-        let turns: Vec<_> = from.turns.iter().filter(|turn| turn.complete).map(|turn| turn.handed_on(from.provider, next)).collect();
+        let turns: Vec<_> = from.turns.iter().filter(|turn| turn.complete && turn.goes_to(next)).map(|turn| turn.handed_on(from.provider, next)).collect();
         let (title, roots, held) = (from.title.clone(), from.context_roots.clone(), from.databases().unwrap_or_default());
         // Its folder, its lock and its checkpoints have the key of the chat that made them.
         let task = from.root.is_some();
@@ -505,6 +519,25 @@ mod tests {
             });
             cx.run_until_parked();
         }
+        wb.update_in(cx, |wb, window, cx| {
+            *wb.agent_chat.active_mut() = chat(Provider::Cursor);
+            wb.agent_chat.active_mut().input.insert(None, "question");
+            wb.agent_chat.active_mut().held = vec![super::super::review::Database::of(&super::super::review::tests::source("Shop"))];
+            wb.confirm_agent_request(true, false, window, cx);
+        });
+        cx.run_until_parked();
+        wb.update(cx, |wb, cx| {
+            let detail = wb.dialogs.last().expect("the confirmation").dialog.detail.clone().unwrap();
+            assert!(detail.contains("Shop") && detail.contains("Claude Code gets them"), "{detail}");
+            wb.close_custom_dialog(1, cx);
+        });
+        cx.run_until_parked();
+        wb.update_in(cx, |wb, window, cx| {
+            *wb.agent_chat.active_mut() = chat(Provider::Codex);
+            wb.agent_chat.active_mut().input.insert(None, "@claude question");
+            wb.confirm_agent_request(true, false, window, cx);
+            assert!(wb.agent_chat.active().notice.as_deref().is_some_and(|notice| notice.contains("Remove the name")));
+        });
         wb.update_in(cx, |wb, window, cx| {
             *wb.agent_chat.active_mut() = chat(Provider::Local);
             wb.agent_chat.active_mut().input.insert(None, "question");

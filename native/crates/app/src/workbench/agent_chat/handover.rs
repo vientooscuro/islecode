@@ -16,6 +16,9 @@ pub(in crate::workbench) struct Handover {
     pub image: Option<agent_runtime::ImageAttachment>,
 }
 
+/// How much of a text is looked through for secrets on the main thread. Far more than is kept of it.
+const MAX_TEXT: usize = 256 * 1024;
+
 /// The text as an agent may get it: without colors, hidden characters and secrets of a known form.
 pub(super) fn clean(text: &str) -> String {
     let text = super::super::debug_console::strip_ansi(text);
@@ -36,7 +39,7 @@ impl Workbench {
             return Err("Agents cannot open another chat now.".into());
         }
         let session = self.agent_chat.active_mut();
-        let text = super::attachments::tail(&clean(&item.text), super::attachments::MAX_CONTEXT - 64);
+        let text = super::attachments::tail(&clean(&item.text[item.text.ceil_char_boundary(item.text.len().saturating_sub(MAX_TEXT))..]), super::attachments::MAX_CONTEXT - 64);
         session.attach(clean(&item.label), text, item.roots);
         if let Some(notice) = session.notice.clone() {
             return Err(notice);

@@ -28,8 +28,8 @@ const GONE: &str = "This chat no longer works on the request.";
 #[derive(Default)]
 pub(super) struct Known {
     xcode: Option<Xcode>,
-    /// The folders whose tasks.json has a test task.
-    test_roots: Vec<PathBuf>,
+    /// The folders of the project, and those of them whose tasks.json has a test task. None after the tasks changed.
+    test_roots: Option<(Vec<PathBuf>, Vec<PathBuf>)>,
     /// The commands the user gave the tasks, by the chat's key.
     commands: HashMap<String, build::Commands>,
     /// The stop whose call stack a chat read last, by the chat's key: its frame numbers belong to that stop.
@@ -140,7 +140,7 @@ impl Workbench {
             if given.is_some_and(|given| given.build.is_some()) || xcode || self.can_build_project() {
                 tools.push(HostTool::Build);
             }
-            if given.is_some_and(|given| given.test.is_some()) || xcode || known.test_roots.contains(root) {
+            if given.is_some_and(|given| given.test.is_some()) || xcode || known.test_roots.as_ref().is_some_and(|(_, roots)| roots.contains(root)) {
                 tools.push(HostTool::Test);
             }
         }
@@ -153,10 +153,16 @@ impl Workbench {
         tools
     }
 
+    pub(in crate::workbench) fn forget_agent_tasks(&mut self) {
+        self.agent_chat.host.test_roots = None;
+    }
+
     /// Asks again what `agent_host_tools` cannot find out by itself.
     pub(super) fn refresh_agent_host(&mut self, cx: &mut Context<Self>) {
-        let roots = self.workspace_folders();
-        self.agent_chat.host.test_roots = roots.into_iter().filter(|root| !self.agent_check_commands(root, true).is_empty()).collect();
+        let folders = self.workspace_folders();
+        if self.agent_chat.host.test_roots.as_ref().is_none_or(|(known, _)| *known != folders) {
+            self.agent_chat.host.test_roots = Some((folders, self.agent_test_roots()));
+        }
         if !cfg!(target_os = "macos") || !self.workspace_trust.is_trusted() || !self.has_xcode_project() {
             self.agent_chat.host.xcode = None;
             return;
