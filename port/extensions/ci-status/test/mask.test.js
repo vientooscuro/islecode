@@ -47,6 +47,19 @@ test('a header goes with its brackets and slashes, and a scheme never takes a na
 	assert.ok(!/hunter2|more/.test(named) && named.includes('***'), named);
 });
 
+test('a header does not take the name of the secret after it', () => {
+	for (const [text, secrets] of [
+		[String.raw`authorization: abcdefgh\r\npassword: hunter2`, /abcdefgh|hunter2/],
+		['[authorization: abcdefgh][token: 0123456789]', /abcdefgh|0123456789/],
+		// Shorter than the header rule asks for, or behind a scheme it does not know.
+		['authorization: abc123', /abc123/],
+		['"Authorization": "Custom abcdefgh1234"', /abcdefgh1234/],
+	]) {
+		const masked = maskText(text);
+		assert.ok(!secrets.test(masked) && masked.includes('***'), masked);
+	}
+});
+
 test('an authorization header goes in any case and with any scheme, prose about one stays', () => {
 	for (const text of [
 		'authorization: bearer abcdefgh1234',
