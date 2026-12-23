@@ -40,6 +40,13 @@ test('a header in escaped JSON and a scheme without its header are masked', () =
 	}
 });
 
+test('a header goes with its brackets and slashes, and a scheme never takes a name for the secret', () => {
+	const header = maskText(String.raw`authorization: ab\/cd)ef]0123456789`);
+	assert.ok(!/ab|cd|ef|0123456789/.test(header) && header.includes('***'), header);
+	const named = maskText('Token DB_PASSWORD="hunter2 and more"');
+	assert.ok(!/hunter2|more/.test(named) && named.includes('***'), named);
+});
+
 test('an authorization header goes in any case and with any scheme, prose about one stays', () => {
 	for (const text of [
 		'authorization: bearer abcdefgh1234',

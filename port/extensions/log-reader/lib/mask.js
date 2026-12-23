@@ -5,10 +5,8 @@ const SECRET_KEY = /pass(?:word|wd)?$|pwd|secret|token|api[-_.]?key|authorizatio
 
 const VALUES = [
 	// Before the rest, which would take the scheme for the value and leave the secret after it.
-	[/(authorization\\*["']?\s{0,4}[:=]\s{0,4}[\[(]?\\*["']?(?:(?:bearer|basic|token|digest|negotiate)\s+)?)[^\s,;&"'}\])\\]{8,}/gi, '$1***'],
+	[/(authorization\\*["']?\s{0,4}[:=]\s{0,4}[\[(]?\\*["']?(?:(?:bearer|basic|token|digest|negotiate)\s+)?)[^\s,;&"'}]{8,}/gi, '$1***'],
 	[/\b(bearer)\s+[A-Za-z0-9._~+/=-]{8,}/gi, '$1 ***'],
-	// The other schemes are words too: "Basic information" stays, as no letter in it but the first is upper case.
-	[/\b((?:[Bb]asic|BASIC|[Tt]oken|TOKEN|[Dd]igest|DIGEST|[Nn]egotiate|NEGOTIATE)\s+)([A-Za-z0-9._~+/=-]{8,})/g, (match, scheme, value) => (/[A-Z0-9=+/]/.test(value.slice(1)) ? `${scheme}***` : match)],
 	[/\beyJ[A-Za-z0-9_-]{5,}\.[A-Za-z0-9_-]+\.[A-Za-z0-9_-]*/g, '***'],
 	[/\b(?:sk|pk|rk)[-_][A-Za-z0-9_-]{16,}/g, '***'],
 	[/\bgh[pousr]_[A-Za-z0-9]{20,}/g, '***'],
@@ -19,6 +17,9 @@ const VALUES = [
 	[/(:\/\/[^\s/:@]*):[^\s/@]+@/g, '$1:***@'],
 	// `key=value`, `key: value` and `"key":"value"` wherever they sit in a message.
 	[/((?:password|passwd|pwd|secret|token|api[-_]?key|authorization|cookie|private[-_]?key|credential|signature)[A-Za-z0-9_-]{0,20}["']?\s{0,4}[:=]\s{0,4})("[^"]*"|'[^']*'|(?!(?:bearer|basic|token|digest|negotiate)\s+\*\*\*)(?:(?:bearer|basic|token|digest|negotiate)\s+)?[^\s,;&"'}]+)/gi, '$1***'],
+	// Last, so that in `Token DB_PASSWORD="..."` it does not take the name for the value. The schemes are words too:
+	// "Basic information" stays, as no letter in it but the first is upper case.
+	[/\b((?:[Bb]asic|BASIC|[Tt]oken|TOKEN|[Dd]igest|DIGEST|[Nn]egotiate|NEGOTIATE)\s+)([A-Za-z0-9._~+/=-]{8,})/g, (match, scheme, value) => (/[A-Z0-9=+/]/.test(value.slice(1)) ? `${scheme}***` : match)],
 ];
 
 const maskText = text => VALUES.reduce((result, [pattern, to]) => result.replace(pattern, to), text);
