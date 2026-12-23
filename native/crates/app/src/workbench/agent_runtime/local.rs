@@ -237,7 +237,7 @@ pub(super) fn turn(launch: &Launch<'_>, prompt: String, cancel: &AtomicBool, emi
         if cancel.load(Ordering::Relaxed) {
             return Err("Stopped".into());
         }
-        if launch.started.elapsed() > TIMEOUT {
+        if launch.started.get().elapsed() > TIMEOUT {
             return Err(format!("{} timed out.", server.name));
         }
         let line = match rx.recv_timeout(tick) {

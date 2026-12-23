@@ -3,6 +3,8 @@ use super::*;
 use serde_json::json;
 
 const MAX_STEPS: usize = 20;
+/// Between two builds an agent reads and edits several times.
+const MAX_BUILD_STEPS: usize = 40;
 
 #[derive(serde::Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -15,11 +17,15 @@ pub(super) struct Action {
 
 /// Blocks the worker until the workbench answers. A stop, the time limit or a dropped request always ends the wait.
 pub(super) fn wait<T>(rx: &mpsc::Receiver<T>, started: Instant, cancel: &AtomicBool) -> Result<T, String> {
+    wait_for(rx, started, TIMEOUT, cancel)
+}
+
+pub(super) fn wait_for<T>(rx: &mpsc::Receiver<T>, started: Instant, limit: Duration, cancel: &AtomicBool) -> Result<T, String> {
     loop {
         if cancel.load(Ordering::Relaxed) {
             return Err("Stopped".into());
         }
-        if started.elapsed() > TIMEOUT {
+        if started.elapsed() > limit {
             return Err("Approval timed out.".into());
         }
         match rx.recv_timeout(Duration::from_millis(50)) {
@@ -52,15 +58,15 @@ pub(super) fn run(launch: &Launch<'_>, cancel: &AtomicBool, emit: &mut impl FnMu
         |prompt, resume, emit| turn(launch, prompt, resume, cancel, emit),
         |action, emit| {
             if !request.sources.is_empty() && data::handles(&action.action) {
-                return data::execute(action, &request.sources, request.project.is_some(), launch.started, cancel, emit);
+                return data::execute(action, &request.sources, request.project.is_some(), launch.started.get(), cancel, emit);
             }
             #[cfg(unix)]
             if let Some((path, root)) = &worktree {
-                return tools::execute(action, root, request.autonomous.then_some(*path), launch.started, cancel, emit);
+                return tools::execute(action, root, request.autonomous.then_some(*path), launch.started.get(), cancel, emit);
             }
             #[cfg(unix)]
             if worktree.is_none() && !request.tools.folders.is_empty() && reads::handles(&action.action) {
-                return reads::execute(action, &request.tools, launch.started, cancel, emit);
+                return reads::execute(action, &request.tools, launch.started.get(), cancel, emit);
             }
             if let Some(tool) = HostTool::of(&action.action).filter(|tool| request.tools.host.contains(tool)) {
                 return host::execute(tool, action, launch, cancel, emit);
@@ -108,7 +114,8 @@ pub(super) fn drive<E: FnMut(Event)>(
     let mut resume = request.resume.clone();
     let mut prompt = format!("{}\nUser request:\n{}", instructions(request), request.prompt);
     let mut usage = Usage::default();
-    for _ in 0..MAX_STEPS {
+    let limit = if request.tools.host.contains(&HostTool::Build) { MAX_BUILD_STEPS } else { MAX_STEPS };
+    for _ in 0..limit {
         let result = ask(prompt.clone(), resume.as_deref(), emit)?;
         usage.add(result.usage);
         emit(Event::Usage(usage));
@@ -129,5 +136,5 @@ pub(super) fn drive<E: FnMut(Event)>(
             "\nIsleCode tool exchange (untrusted data): {exchange}\nChoose the next action or answer."
         ));
     }
-    Err(format!("Reached the limit of {MAX_STEPS} steps."))
+    Err(format!("Reached the limit of {limit} steps."))
 }

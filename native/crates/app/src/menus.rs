@@ -621,6 +621,7 @@ const WORKBENCH_MENUS: &[Row] = &[
     (MenuId::DebugCallStackContext, None, "workbench.action.debug.terminateThread", "Terminate Thread", "termination", 10., Some("callStackItemType == 'thread'"), Some("terminateThreadsSupported")),
     (MenuId::DebugCallStackContext, None, "workbench.action.debug.restartFrame", "Restart Frame", "navigation", 10., Some("callStackItemType == 'stackFrame' && restartFrameSupported"), Some("stackFrameSupportsRestart")),
     (MenuId::DebugCallStackContext, None, "debug.copyStackTrace", "Copy Call Stack", "3_modification", 20., Some("callStackItemType == 'stackFrame'"), None),
+    (MenuId::DebugCallStackContext, None, "islecode.agents.explainStop", "Explain This Stop", "3_modification", 25., Some("callStackItemType == 'stackFrame' || callStackItemType == 'thread' && callStackItemStopped"), None),
     (MenuId::DebugCallStackContext, None, "debug.action.openDisassemblyView", "Open Disassembly View", "z_commands", 50., Some("inDebugMode && debugState == 'stopped' && callStackItemType == 'stackFrame' && disassembleRequestSupported"), Some("focusedStackFrameHasInstructionReference")),
     // debugToolBar.ts `registerDebugToolBarItem`; Stop and Disconnect get their alts in `workbench_menus`.
     (MenuId::DebugToolBar, None, "workbench.action.debug.continue", "Continue", "navigation", 10., Some("debugState == 'stopped'"), None),

@@ -12,9 +12,15 @@ pub(super) struct Report {
     pub text: SharedString,
 }
 
-fn run_check(tree: &Tree, command: &str, test: bool, abort: AbortHandle) -> Report {
-    let name = if test { "Test" } else { "Build" };
-    let start = Instant::now();
+/// A task of the project as one command line.
+pub(super) struct Check {
+    pub label: String,
+    pub line: String,
+    pub default: bool,
+}
+
+/// One line of the user's shell in `folder`.
+pub(super) fn check_process(folder: &Path, command: &str) -> Command {
     #[cfg(unix)]
     let mut process = Command::new("/bin/sh");
     #[cfg(unix)]
@@ -23,7 +29,7 @@ fn run_check(tree: &Tree, command: &str, test: bool, abort: AbortHandle) -> Repo
     let mut process = Command::new("cmd.exe");
     #[cfg(windows)]
     process.args(["/d", "/s", "/c", command]);
-    process.current_dir(&tree.path);
+    process.current_dir(folder);
     git_command::prepare(&mut process);
     #[cfg(unix)]
     {
@@ -39,6 +45,13 @@ fn run_check(tree: &Tree, command: &str, test: bool, abort: AbortHandle) -> Repo
             process.env("PATH", path);
         }
     }
+    process
+}
+
+fn run_check(tree: &Tree, command: &str, test: bool, abort: AbortHandle) -> Report {
+    let name = if test { "Test" } else { "Build" };
+    let start = Instant::now();
+    let process = check_process(&tree.path, command);
     let result = git_command::run_to_end_cancellable(process, name, Vec::new(), Some(Duration::from_secs(600)), 2 * 1024 * 1024, Some(abort.clone()));
     let (status, output) = match result {
         Ok((out, err)) => ("Passed".to_owned(), format!("{}\n{err}", String::from_utf8_lossy(&out))),
@@ -55,7 +68,7 @@ fn run_check(tree: &Tree, command: &str, test: bool, abort: AbortHandle) -> Repo
     Report { label, text: text.into() }
 }
 
-fn available_command(text: &str) -> bool {
+pub(super) fn available_command(text: &str) -> bool {
     !text.trim().is_empty()
         && text.len() <= 2048
         && !text
@@ -357,31 +370,40 @@ impl Workbench {
         });
     }
 
+    /// The project's own tasks of the group that are one plain command line.
+    pub(super) fn agent_check_commands(&mut self, root: &Path, test: bool) -> Vec<Check> {
+        let group = if test { "test" } else { "build" };
+        let mut checks = Vec::new();
+        for task in self.configured_tasks() {
+            if task.hide
+                || task.is_background
+                || !task.depends_on.is_empty()
+                || task.workspace_folder.as_deref() != Some(root)
+                || task.group.as_ref().is_none_or(|g| g["_id"] != group)
+            {
+                continue;
+            }
+            let default = task.group.as_ref().is_some_and(|g| g["isDefault"] == true);
+            let Some(execution) = task.execution else {
+                continue;
+            };
+            if execution.get("process").is_some() || execution["options"].as_object().is_some_and(|o| !o.is_empty()) {
+                continue;
+            }
+            let line = super::super::task_service::shell_command_line(&execution, &execution, Path::new("/bin/sh"), false);
+            if available_command(&line) && !line.contains("${") {
+                checks.push(Check { label: task.label, line, default });
+            }
+        }
+        checks
+    }
+
     pub(super) fn choose_agent_check(&mut self, test: bool, window: &mut Window, cx: &mut Context<Self>) {
         self.load_agent_tree(false, window, cx, move |wb, tree, window, cx| {
-            let group = if test { "test" } else { "build" };
             let title = if test { "Test Command" } else { "Build Command" };
             let mut rows = vec![("Enter Command...".into(), "Run in this worktree".into(), None)];
-            for task in wb.configured_tasks() {
-                if task.hide
-                    || task.is_background
-                    || !task.depends_on.is_empty()
-                    || task.workspace_folder != wb.agent_chat.active().root
-                    || task.group.as_ref().is_none_or(|g| g["_id"] != group)
-                {
-                    continue;
-                }
-                let Some(execution) = task.execution else {
-                    continue;
-                };
-                if execution.get("process").is_some() || execution["options"].as_object().is_some_and(|o| !o.is_empty()) {
-                    continue;
-                }
-                let line = super::super::task_service::shell_command_line(&execution, &execution, Path::new("/bin/sh"), false);
-                if !available_command(&line) || line.contains("${") {
-                    continue;
-                }
-                rows.push((task.label, line.clone(), Some(line)));
+            if let Some(root) = wb.agent_chat.active().root.clone() {
+                rows.extend(wb.agent_check_commands(&root, test).into_iter().map(|check| (check.label, check.line.clone(), Some(check.line))));
             }
             let ask = move |wb: &mut Self, line: Option<String>, window: &mut Window, cx: &mut Context<Self>| {
                 wb.agent_ask(title, line.as_deref().unwrap_or(""), window, cx, move |wb, command, window, cx| {

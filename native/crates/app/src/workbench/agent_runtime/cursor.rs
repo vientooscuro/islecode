@@ -418,7 +418,8 @@ mod tests {
             scratch: &scratch,
             modified: binary.metadata().unwrap().modified().unwrap(),
             binary,
-            started: Instant::now(),
+            started: std::cell::Cell::new(Instant::now()),
+            host: Default::default(),
         };
         let (mut text, mut thought) = (String::new(), String::new());
         let _user = Clean(tools.0.join("user"));

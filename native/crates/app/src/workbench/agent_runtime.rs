@@ -28,7 +28,7 @@ pub(super) use step::{Finished, Outcome as StepOutcome, Step, StepKind, Usage, p
 mod steps;
 mod free;
 mod host;
-pub(super) use host::{HostCall, HostReply, HostTool};
+pub(super) use host::{HostCall, HostReply, HostTool, Plan, Question};
 #[cfg(unix)]
 mod reads;
 mod catalog;
@@ -422,7 +422,9 @@ struct Launch<'a> {
     scratch: &'a Scratch,
     binary: PathBuf,
     modified: std::time::SystemTime,
-    started: Instant,
+    /// Moves on while the window works or asks, so the limit counts the agent's own time.
+    started: std::cell::Cell<Instant>,
+    host: host::Used,
 }
 
 fn command(launch: &Launch<'_>, resume: Option<&str>, images: bool) -> Result<Command, String> {
@@ -699,7 +701,7 @@ fn turn(launch: &Launch<'_>, prompt: String, resume: Option<&str>, cancel: &Atom
         if cancel.load(Ordering::Relaxed) {
             return Err("Stopped".into());
         }
-        if launch.started.elapsed() > TIMEOUT {
+        if launch.started.get().elapsed() > TIMEOUT {
             return Err(format!("{provider:?} request timed out."));
         }
         match rx.recv_timeout(tick) {
@@ -869,7 +871,8 @@ pub(super) fn run(mut request: Request, cancel: Arc<AtomicBool>, mut emit: impl 
         scratch: &scratch,
         binary,
         modified,
-        started: Instant::now(),
+        started: std::cell::Cell::new(Instant::now()),
+        host: Default::default(),
     };
     if request.structured() {
         return steps::run(&launch, &cancel, &mut emit);
@@ -1004,7 +1007,8 @@ mod tests {
                 scratch: &stage,
                 modified: binary.metadata().unwrap().modified().unwrap(),
                 binary,
-                started: Instant::now(),
+                started: std::cell::Cell::new(Instant::now()),
+                host: Default::default(),
             };
             let cmd = command(&launch, request.resume.as_deref(), false).unwrap();
             assert_eq!(cmd.get_current_dir(), Some(project.0.as_path()));
