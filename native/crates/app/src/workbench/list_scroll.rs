@@ -39,6 +39,8 @@ pub enum ListId {
     AgentChat,
     /// The table of an agent's query card, inside the chat's list.
     AgentCard(u64),
+    /// One of the answers of several agents, by the id of its trail.
+    AgentAnswer(u64),
     Explorer,
     /// The Outline view's tree, a notebook's outline included.
     Outline,
@@ -169,6 +171,7 @@ impl Workbench {
             ListId::ParameterHints => ListScroller::Div(self.parameter_hints.body_scroll.clone()),
             ListId::AgentChat => ListScroller::List(self.agent_chat.list.clone()),
             ListId::AgentCard(id) => ListScroller::Div(self.agent_chat.card_scroll(id)),
+            ListId::AgentAnswer(id) => ListScroller::List(self.agent_chat.answer_list(id)),
             ListId::QuickInput => ListScroller::List(self.quick_inputs.list.clone()),
             ListId::Suggest => self.suggest_list_scroller(),
             ListId::Scrollable(id) | ListId::Page(id) => ListScroller::Div(self.scrollable_handle(id)),
@@ -290,7 +293,7 @@ impl Workbench {
         // keybindingsEditor.ts creates its table with `horizontalScrolling: false`.
         match list {
             // The pages and the multi diff list lay their content out to their width and scroll it only down.
-            ListId::AgentChat | ListId::KeybindingsTable | ListId::SettingsTree | ListId::CommentThread { .. } | ListId::ParameterHints | ListId::Page(_) | ListId::MultiDiff(_) => false,
+            ListId::AgentChat | ListId::AgentAnswer(_) | ListId::KeybindingsTable | ListId::SettingsTree | ListId::CommentThread { .. } | ListId::ParameterHints | ListId::Page(_) | ListId::MultiDiff(_) => false,
             // multiDiffEditorFileList.ts creates its tree with `horizontalScrolling: false`.
             ListId::Scrollable("multi-diff-file-list") => false,
             ListId::Database(_, list) => list == super::database_page::DatabaseList::Structure,

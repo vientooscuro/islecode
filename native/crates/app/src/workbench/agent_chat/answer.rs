@@ -32,6 +32,8 @@ pub(super) struct Prose {
     pub color: Rgba,
     /// The text takes part in the window's selection. The rows of a virtual list cannot: they measure out of order.
     pub selectable: bool,
+    /// Its code can go to the active editor, which a page in an editor tab is itself.
+    pub inserts: bool,
 }
 
 type Runs = Vec<(Range<usize>, HighlightStyle)>;
@@ -293,7 +295,7 @@ impl Workbench {
                         .child(self.agent_strong(&id, inline, prose, cx))
                         .into_any_element()
                 }
-                Block::Code { language, text } => self.agent_code(&id, language, text, prose.selectable, window, cx).into_any_element(),
+                Block::Code { language, text } => self.agent_code(&id, language, text, prose, window, cx).into_any_element(),
                 Block::List { start, items } => self.agent_list(&id, *start, items, prose, depth, window, cx).into_any_element(),
                 Block::Quote(blocks) => {
                     let muted = self.foreground_or("descriptionForeground");
@@ -503,7 +505,7 @@ impl Workbench {
         body
     }
 
-    fn agent_code(&self, id: &str, info: &str, text: &str, selectable: bool, window: &Window, cx: &mut Context<Self>) -> Div {
+    fn agent_code(&self, id: &str, info: &str, text: &str, prose: Prose, window: &Window, cx: &mut Context<Self>) -> Div {
         let (name, path) = fence(info);
         let language = self.agent_language(name, path);
         let muted = self.foreground_or("descriptionForeground");
@@ -514,20 +516,20 @@ impl Workbench {
             (None, id) => self.languages.name(id).to_owned(),
         };
         let icon = self.agent_language_icon(&language, path, muted);
-        let (insert, copy) = (text.to_owned(), text.to_owned());
-        let insert_id = SharedString::from(format!("agents-insert-{id}"));
-        let buttons = vec![
-            self.agent_tool(insert_id, "insert", "Insert at Cursor")
-                .on_click(cx.listener(move |wb, _, window, cx| wb.insert_agent_code(&insert, window, cx)))
-                .into_any_element(),
-            self.agent_copy(id.to_owned(), "Copy Code", move |_| copy.clone(), cx).into_any_element(),
-        ];
+        let mut buttons = Vec::with_capacity(2);
+        if prose.inserts {
+            let insert = text.to_owned();
+            let button = self.agent_tool(SharedString::from(format!("agents-insert-{id}")), "insert", "Insert at Cursor");
+            buttons.push(button.on_click(cx.listener(move |wb, _, window, cx| wb.insert_agent_code(&insert, window, cx))).into_any_element());
+        }
+        let copy = text.to_owned();
+        buttons.push(self.agent_copy(id.to_owned(), "Copy Code", move |_| copy.clone(), cx).into_any_element());
         let frame = self.agent_frame(icon, title.into(), buttons);
         if language == "diff" {
             return frame.child(self.agent_patch(id, text, None, PATCH_LINES, window));
         }
         let (shown, runs) = self.agent_colors(&language, text);
-        frame.child(self.agent_mono(format!("{id}-code"), shown, &runs, selectable, window))
+        frame.child(self.agent_mono(format!("{id}-code"), shown, &runs, prose.selectable, window))
     }
 
     fn agent_language_icon(&self, language: &str, path: Option<&str>, muted: Rgba) -> AnyElement {

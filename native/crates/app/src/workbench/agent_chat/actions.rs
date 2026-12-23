@@ -28,6 +28,7 @@ pub(crate) const COMMANDS: &[(&str, &str)] = &[
     ("islecode.agents.untilApproved", "Review Until Approved..."),
     ("islecode.agents.stop", "Stop Active Request"),
     ("islecode.agents.team", "Send to Both Agents..."),
+    ("islecode.agents.several", "Ask Several Agents..."),
     ("islecode.agents.auto", "Run Autonomously in Worktree..."),
     ("islecode.agents.sync", "Toggle Provider History Sync..."),
     ("islecode.agents.manage", "Manage Chat..."),
@@ -35,6 +36,7 @@ pub(crate) const COMMANDS: &[(&str, &str)] = &[
 
 pub(super) enum Manage {
     Team(bool, bool),
+    Several,
     Rounds,
     /// Ask again before an agent reads the project.
     AskReads,
@@ -84,6 +86,7 @@ impl Manage {
         match self {
             Self::Team(_, true) => "rocket",
             Self::Team(..) => "comment-discussion",
+            Self::Several => "split-horizontal",
             Self::Rounds => "sync",
             Self::AskReads => "lock",
             Self::Sync => "sync",
@@ -113,7 +116,7 @@ impl Manage {
 
     fn section(&self) -> &'static str {
         match self {
-            Self::Team(..) | Self::Rounds => "Send",
+            Self::Team(..) | Self::Several | Self::Rounds => "Send",
             Self::Rename | Self::Clear | Self::Forget | Self::History | Self::Transfer | Self::Continue | Self::RestorePrompt | Self::AskReads => "Chat",
             Self::TaskInfo | Self::ForgetTask | Self::Remove | Self::Build | Self::Test | Self::Result => "Worktree",
             Self::Sync | Self::Shared(_) | Self::Reset | Self::CopyId | Self::CopyResume | Self::Status | Self::SwitchCli => "Provider",
@@ -173,6 +176,7 @@ impl Workbench {
                 match id {
                     "islecode.agents.team" => wb.confirm_agent_request(true, false, window, cx),
                     "islecode.agents.auto" => wb.confirm_agent_request(false, true, window, cx),
+                    "islecode.agents.several" => wb.ask_several_agents(window, cx),
                     "islecode.agents.sync" => wb.toggle_agent_sync(window, cx),
                     "islecode.agents.new" => wb.new_agent_chat(window, cx),
                     "islecode.agents.history" => wb.show_agent_history(window, cx),
@@ -200,8 +204,9 @@ impl Workbench {
 
     pub(super) fn agent_badge(&self) -> Option<NumberBadge> {
         let chats = &self.agent_chat.chats;
-        let waiting = chats.iter().filter(|s| s.job.as_ref().is_some_and(|j| j.permission.is_some())).count();
-        let number = chats.iter().filter(|s| s.unread || s.job.is_some()).count();
+        let several = || self.agent_chat.several.iter().filter(|comparison| comparison.running() > 0);
+        let waiting = chats.iter().filter(|s| s.job.as_ref().is_some_and(|j| j.permission.is_some())).count() + several().filter(|comparison| comparison.waiting().is_some()).count();
+        let number = chats.iter().filter(|s| s.unread || s.job.is_some()).count() + several().count();
         (number > 0).then(|| NumberBadge {
             number,
             description: format!("{number} active or unread, {waiting} waiting for approval"),
@@ -535,6 +540,7 @@ impl Workbench {
         if session.available() && session.history_status().is_none() {
             if provider.has_peer() {
                 add("Send to Both Agents...", "Draft, peer review and final response", Manage::Team(true, false));
+                add("Ask Several Agents...", "Two or three answers to one message, side by side", Manage::Several);
             }
             if !session.input.value.trim().is_empty() || session.turns.iter().any(|t| t.complete) {
                 add("Review Until Approved...", "Another agent reviews and this one fixes, 2 to 5 times", Manage::Rounds);
@@ -780,6 +786,7 @@ impl Workbench {
     fn manage_agent_action(&mut self, action: Manage, window: &mut Window, cx: &mut Context<Self>) {
         match action {
             Manage::Team(team, auto) => self.confirm_agent_request(team, auto, window, cx),
+            Manage::Several => self.ask_several_agents(window, cx),
             Manage::Rounds => self.pick_agent_rounds(window, cx),
             Manage::Sync => self.toggle_agent_sync(window, cx),
             Manage::Shared(root) => {

@@ -1,5 +1,5 @@
-//! The editor tabs of this panel: one result as large as the editor, and a board. Each is an empty read-only document
-//! whose path names what `AgentChat` holds.
+//! The editor tabs of this panel: one result as large as the editor, a board, and the answers of several agents. Each is
+//! an empty read-only document whose path names what `AgentChat` holds.
 use super::super::part_view::redraw_after_frame;
 use super::card::{Card, Figure};
 use super::card_view::Command;
@@ -10,6 +10,7 @@ use crate::editor::{OpenEditor, TextDocument};
 use gpui::{AnyElement, Div, FontWeight, MouseButton, Role, canvas};
 use std::{cell::Cell, rc::Rc};
 
+pub(in crate::workbench) const ANSWERS_SCHEME: &str = "isle-answers";
 pub(in crate::workbench) const BOARD_SCHEME: &str = "isle-board";
 pub(in crate::workbench) const RESULT_SCHEME: &str = "isle-result";
 const QUERY: &str = "isle-agent-result-query";
@@ -18,7 +19,7 @@ const MAX_TABS: usize = 12;
 const WIDE: f32 = 860.;
 
 pub(in crate::workbench) fn page_scheme(scheme: &str) -> bool {
-    matches!(scheme, BOARD_SCHEME | RESULT_SCHEME)
+    matches!(scheme, ANSWERS_SCHEME | BOARD_SCHEME | RESULT_SCHEME)
 }
 
 fn result_path(id: u64) -> PathBuf {
@@ -53,6 +54,7 @@ impl Workbench {
                     .map_or_else(|| "Query Result".into(), |card| card.query.show.title.clone()),
             ),
             BOARD_SCHEME => Some(self.agent_board_name(&document.path)),
+            ANSWERS_SCHEME => Some(self.agent_answers_name(&document.path)),
             _ => None,
         }
     }
@@ -61,6 +63,7 @@ impl Workbench {
         match scheme {
             RESULT_SCHEME => Some("graph"),
             BOARD_SCHEME => Some("dashboard"),
+            ANSWERS_SCHEME => Some("split-horizontal"),
             _ => None,
         }
     }
@@ -85,6 +88,9 @@ impl Workbench {
             .line_height(px(19.));
         if scheme == BOARD_SCHEME {
             return page.child(self.agent_board(&path, window, cx)).into_any_element();
+        }
+        if scheme == ANSWERS_SCHEME {
+            return page.child(self.agent_answers(&path, cx)).into_any_element();
         }
         match self.agent_page_card(&path) {
             Some(card) => page.child(self.agent_result(card, window, cx)),
@@ -118,12 +124,13 @@ impl Workbench {
         TextDocument::from_text(scheme, path, "", "utf8".into(), None, &self.languages, &self.settings.lock().unwrap())
     }
 
-    /// Lets go of the rows whose tab is closed.
+    /// Lets go of the rows and the answers whose tab is closed.
     pub(in crate::workbench) fn release_agent_pages(&mut self) {
         let AgentChat { tabs, boards, .. } = &mut *self.agent_chat;
         let editors = &self.editors;
         tabs.retain(|card| editors.model(RESULT_SCHEME, &result_path(card.id)).is_some());
         boards.retain(|board| editors.model(BOARD_SCHEME, &board.path).is_some());
+        self.agent_chat.release_several(|id| self.editors.model(ANSWERS_SCHEME, &super::compare::answers_path(id)).is_some());
     }
 
     pub(super) fn open_agent_card(&mut self, id: u64, window: &mut Window, cx: &mut Context<Self>) {

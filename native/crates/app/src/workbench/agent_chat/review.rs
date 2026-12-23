@@ -289,7 +289,12 @@ pub(super) fn database_names(databases: &[Database]) -> String {
             names.push(&database.name);
         }
     }
-    match &names[..] {
+    listed(&names)
+}
+
+/// `One, Two and Three`.
+pub(super) fn listed(names: &[&str]) -> String {
+    match names {
         [] => String::new(),
         [name] => (*name).to_owned(),
         [first @ .., last] => format!("{} and {last}", first.join(", ")),

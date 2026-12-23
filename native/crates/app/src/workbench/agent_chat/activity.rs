@@ -74,9 +74,14 @@ impl Workbench {
             .filter(started)
             .map(|session| {
                 let approval = session.job.as_ref().and_then(|job| job.permission.as_ref());
+                let several = self.agent_chat.answers_of(session).filter(|comparison| comparison.running() > 0);
                 let (state, step) = match (&session.job, approval) {
                     (_, Some(approval)) => (ChatState::Waiting, Some(approval.title.clone())),
                     (Some(job), None) => (ChatState::Working, Some(job.label.clone())),
+                    (None, None) if let Some(comparison) = several => match comparison.waiting() {
+                        Some((_, approval)) => (ChatState::Waiting, Some(approval.title.clone())),
+                        None => (ChatState::Working, Some(format!("Asking {}", comparison.names()))),
+                    },
                     (None, None) => (ChatState::Idle, session.unread.then(|| "Unread answer".to_owned())),
                 };
                 let usage = session.turns.iter().filter_map(|turn| turn.usage);

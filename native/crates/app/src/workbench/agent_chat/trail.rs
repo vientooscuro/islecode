@@ -47,6 +47,7 @@ impl Family {
     }
 }
 
+#[derive(Clone)]
 pub(super) struct Entry {
     pub(super) step: Step,
     pub(super) took: Duration,
@@ -80,6 +81,18 @@ impl Default for Trail {
 }
 
 impl Trail {
+    /// The same steps under an id of their own, for another place that folds them.
+    pub(super) fn copy(&self) -> Self {
+        Self {
+            entries: self.entries.clone(),
+            began: self.began,
+            mark: self.mark,
+            took: self.took,
+            thinking: self.thinking,
+            ..Default::default()
+        }
+    }
+
     fn open(&self) -> Option<&Step> {
         self.entries.last().map(|entry| &entry.step).filter(|step| step.outcome == StepOutcome::Running)
     }
