@@ -23,6 +23,7 @@ pub(crate) const COMMANDS: &[(&str, &str)] = &[
     ("islecode.agents.test", "Run Worktree Tests..."),
     ("islecode.agents.task", "New Worktree Task..."),
     ("islecode.agents.review", "Review Worktree Changes"),
+    ("islecode.agents.reviewAnswer", "Review Last Answer..."),
     ("islecode.agents.stop", "Stop Active Request"),
     ("islecode.agents.team", "Send to Both Agents..."),
     ("islecode.agents.auto", "Run Autonomously in Worktree..."),
@@ -180,6 +181,7 @@ impl Workbench {
                     "islecode.agents.effort" => wb.pick_agent_effort(window, cx),
                     "islecode.agents.task" => wb.new_agent_task(window, cx),
                     "islecode.agents.review" => wb.review_agent_task(window, cx),
+                    "islecode.agents.reviewAnswer" => wb.review_last_agent_answer(window, cx),
                     "islecode.agents.manage" => wb.manage_agent_chat(window, cx),
                     _ => {}
                 }

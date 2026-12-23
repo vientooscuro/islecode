@@ -46,6 +46,7 @@ mod history;
 mod host;
 mod import;
 mod quick;
+mod review;
 #[allow(unused_imports, reason = "the panels take it with the branches of the AI integration")]
 pub(in crate::workbench) use quick::{QuickEvent, QuickRun};
 mod media;
@@ -128,6 +129,8 @@ struct Call {
     prepared: Option<Prepared>,
     /// The guest gets the chat so far. Without it only the message.
     share_chat: bool,
+    /// The turn it is about, by its trail: the reviewed answer, or the review that is answered.
+    about: Option<u64>,
 }
 
 #[derive(Default)]
@@ -151,6 +154,10 @@ struct Turn {
     checkpoint: Option<super::agent_checkpoints::TurnRef>,
     /// Who answered, where it is not the chat's own agent.
     guest: Option<Guest>,
+    /// The turn it is about, as in `Call`. In memory only.
+    about: Option<u64>,
+    /// Commands and edits ran without being asked for. In memory only.
+    autonomous: bool,
     /// In memory only: `history.rs` stores the question and the answer.
     cards: Vec<card::Card>,
 }
@@ -162,6 +169,10 @@ impl Turn {
     }
     fn reviews(&self) -> bool {
         self.guest.is_some_and(|guest| guest.role == Role::Review)
+    }
+    /// Whether a message brings this review along itself.
+    fn quoted_in(&self, message: &str) -> bool {
+        self.reviews() && self.finished.as_ref().is_some_and(|review| message.contains(review.trim()))
     }
     fn finish(&mut self, complete: bool) {
         self.complete = complete;
@@ -457,7 +468,7 @@ impl Session {
         let own = self.turns.iter().rposition(|turn| turn.complete && turn.guest.is_none()).map_or(0, |at| at + 1);
         let mut left = LIMIT.saturating_sub(question.len() + 160);
         let mut said = Vec::new();
-        for turn in self.turns[own..].iter().rev().filter(|turn| turn.complete) {
+        for turn in self.turns[own..].iter().rev().filter(|turn| turn.complete && !turn.quoted_in(question)) {
             let Some(answer) = &turn.finished else { continue };
             let text = format!("\nUser: {}\n{}: {answer}\n", turn.own(), self.speaker(turn));
             let Some(rest) = left.checked_sub(text.len()) else { break };
@@ -482,13 +493,15 @@ impl Session {
         // successful turns and never a partially received or cancelled answer.
         let mut history = Vec::new();
         let mut remaining = LIMIT.saturating_sub(question.len() + 80);
-        for turn in self.turns.iter().rev().filter(|t| t.complete) {
+        for turn in self.turns.iter().rev().filter(|t| t.complete && !t.quoted_in(question)) {
             let Some(answer) = turn.finished.as_ref() else { continue };
-            let size = turn.question.len() + answer.len() + 48;
+            // A request for a review quotes an answer that is in the chat already.
+            let asked = if turn.reviews() { turn.own() } else { &turn.question };
+            let size = asked.len() + answer.len() + 48;
             if size > remaining {
                 break;
             }
-            history.push((&turn.question, self.speaker(turn), answer));
+            history.push((asked, self.speaker(turn), answer));
             remaining -= size;
         }
         if history.is_empty() {
@@ -571,6 +584,9 @@ pub(super) struct AgentChat {
     drawn: std::cell::Cell<usize>,
     #[cfg(test)]
     rows_drawn: std::cell::Cell<usize>,
+    /// The requests a test answers itself, in place of a worker. Without it a request starts the real CLI.
+    #[cfg(test)]
+    asked: Option<Vec<(Request, mpsc::UnboundedSender<Message>)>>,
 }
 impl AgentChat {
     pub(super) fn new(cx: &mut gpui::App) -> Self {
@@ -606,6 +622,8 @@ impl AgentChat {
             drawn: Default::default(),
             #[cfg(test)]
             rows_drawn: Default::default(),
+            #[cfg(test)]
+            asked: None,
         }
     }
     pub(super) fn theme_changed(&self) {
@@ -668,8 +686,11 @@ impl AgentChat {
     fn reset_view(&mut self) {
         self.input_view = InputView::default();
         self.active_mut().unread = false;
-        self.reveal.take();
         self.start.row = 0;
+        self.show_newest();
+    }
+    fn show_newest(&mut self) {
+        self.reveal.take();
         self.list.reset(self.active().turns.len());
         self.list.scroll_to_end();
     }
@@ -852,6 +873,16 @@ impl Workbench {
         let session = self.agent_chat.active();
         self.provider_cli(session.provider, Some(session), cx)
     }
+    /// The CLI of an agent that is a guest here, as the last chat with it chose.
+    fn guest_cli(&self, provider: Provider, cx: &gpui::App) -> Cli {
+        self.provider_cli(provider, self.agent_chat.chats.iter().find(|s| s.provider == provider), cx)
+    }
+    fn set_agent_notice(&mut self, key: &str, notice: String, cx: &mut Context<Self>) {
+        if let Some(session) = self.agent_chat.find_mut(key) {
+            session.notice = Some(notice);
+            cx.notify();
+        }
+    }
     fn provider_cli(&self, provider: Provider, session: Option<&Session>, cx: &gpui::App) -> Cli {
         let extension = cx.try_global::<crate::AppState>().and_then(|app| {
             self.extensions
@@ -956,9 +987,16 @@ impl Workbench {
     /// Starts one request in the active chat. False when it cannot, which the chat's notice explains.
     fn start_agent_call(&mut self, call: Call, cx: &mut Context<Self>) -> bool {
         self.load_agent_history();
+        let key = self.agent_chat.active().key.clone();
+        self.start_agent_call_in(&key, call, cx)
+    }
+
+    /// `start_agent_call` in a chat the user may have left since. A prepared message leaves the draft and the open page alone.
+    fn start_agent_call_in(&mut self, key: &str, call: Call, cx: &mut Context<Self>) -> bool {
         let chat = &self.agent_chat;
-        let session = chat.active();
-        if !session.available() || session.detail.is_some() || chat.input_view.marked.is_some() || (call.prepared.is_none() && session.input.value.trim().is_empty()) {
+        let Some(session) = chat.find(key) else { return false };
+        let drafted = call.prepared.is_none();
+        if !session.available() || (drafted && (session.detail.is_some() || chat.input_view.marked.is_some() || session.input.value.trim().is_empty())) {
             return false;
         }
         let (collaborate, autonomous) = (call.collaborate, call.autonomous);
@@ -966,6 +1004,8 @@ impl Workbench {
         let review = call.guest.is_some_and(|guest| guest.role == Role::Review);
         let error = if call.guest.is_some() && session.provider == Provider::Local && provider != Provider::Local {
             Some("A chat with a local model never goes on to another provider.")
+        } else if call.guest.is_some() && !self.workspace_trust.is_trusted() {
+            Some("Trust the workspace before another agent gets this chat.")
         } else if session.shared.is_some() && !self.agent_sync_enabled() {
             Some("Enable Provider History Sync to continue this shared chat.")
         } else if !self.provider_enabled(provider) {
@@ -988,16 +1028,13 @@ impl Workbench {
             None
         };
         if let Some(error) = error {
-            self.agent_chat.active_mut().notice = Some(error.into());
-            cx.notify();
+            self.set_agent_notice(key, error.into(), cx);
             return false;
         }
-        let drafted = call.prepared.is_none();
         let prepared = match call.prepared.map_or_else(|| session.compose().map(|(question, sending)| Prepared { question, sending, images: session.attachments.iter().filter_map(|a| a.image.clone()).collect() }), Ok) {
             Ok(prepared) => prepared,
             Err(e) => {
-                self.agent_chat.active_mut().notice = Some(e);
-                cx.notify();
+                self.set_agent_notice(key, e, cx);
                 return false;
             }
         };
@@ -1005,14 +1042,14 @@ impl Workbench {
         let key = session.key.clone();
         let mut job = Job::new(provider, "Starting");
         let own = call.guest.is_none();
-        let cli = if own { self.agent_cli(cx) } else { self.provider_cli(provider, chat.chats.iter().find(|s| s.provider == provider), cx) };
+        let cli = if own { self.provider_cli(provider, Some(session), cx) } else { self.guest_cli(provider, cx) };
         let extension = cli.extension.clone().map(ExtensionLaunch::new);
         job.extension = extension.clone();
         let worker = job.cancel.clone();
         let cancel = worker.clone();
         let team = collaborate.then(|| {
             let other = provider.other();
-            let other_cli = self.provider_cli(other, chat.chats.iter().find(|s| s.provider == other), cx);
+            let other_cli = self.guest_cli(other, cx);
             job.peer = other_cli.extension.clone().map(ExtensionLaunch::new);
             teamwork::Team::new(question.clone(), job.peer.clone(), other_cli)
         });
@@ -1029,7 +1066,7 @@ impl Workbench {
         let open = self.agent_open_object();
         let plain = sources.is_empty();
         job.sources = sources.iter().map(|source| source.id.clone()).collect();
-        let mut request = Request {
+        let request = Request {
             shared_root: shared.as_ref().map(|link| link.root.clone()),
             cli,
             autonomous,
@@ -1059,7 +1096,7 @@ impl Workbench {
         let title = if chat.save { session.title_for(&question) } else { "Worktree Task".into() };
         let seed = self.checkpoint_seed(&key, provider_name(provider), title);
         let (tx, mut rx) = mpsc::unbounded();
-        let started = std::thread::Builder::new().name("agent-chat".into()).spawn(move || {
+        let work = move |mut request: Request, tx: mpsc::UnboundedSender<Message>| {
             let mut recorder = None;
             let result = (|| {
                 if let Some(root) = root {
@@ -1112,18 +1149,18 @@ impl Workbench {
                 _ => {}
             }
             let _ = tx.unbounded_send(Message::Done(result));
-        });
-        if let Err(error) = started {
-            self.agent_chat.active_mut().notice = Some(error.to_string());
-            cx.notify();
+        };
+        if let Err(error) = self.start_agent_worker(request, tx, work) {
+            self.set_agent_notice(&key, error.to_string(), cx);
             return false;
         }
-        let session = self.agent_chat.active_mut();
+        let shown = self.agent_chat.active().key == key;
+        let Some(session) = self.agent_chat.find_mut(&key) else { return false };
         session.job = Some(job);
         session.report = None;
         session.notice = None;
-        session.detail = None;
         if drafted {
+            session.detail = None;
             session.submit_context();
             session.input = InputBox::default();
             session.suggested = None;
@@ -1144,10 +1181,17 @@ impl Workbench {
             sending,
             model: if own { session.model.clone() } else { call.model }.filter(|_| provider != Provider::Local),
             guest: call.guest,
+            about: call.about,
+            autonomous,
             ..Default::default()
         });
         self.agent_chat.folds.retain(|(turn, _), _| !gone.contains(turn));
-        self.agent_chat.reset_view();
+        if drafted {
+            self.agent_chat.reset_view();
+        } else if shown {
+            // The caret and a composition in the message field stay.
+            self.agent_chat.show_newest();
+        }
         self.store_agent_sessions();
         cx.notify();
         cx.spawn(async move |wb, cx| {
@@ -1171,6 +1215,15 @@ impl Workbench {
         })
         .detach();
         true
+    }
+
+    fn start_agent_worker(&mut self, request: Request, tx: mpsc::UnboundedSender<Message>, work: impl FnOnce(Request, mpsc::UnboundedSender<Message>) + Send + 'static) -> std::io::Result<()> {
+        #[cfg(test)]
+        if let Some(asked) = &mut self.agent_chat.asked {
+            asked.push((request, tx));
+            return Ok(());
+        }
+        std::thread::Builder::new().name("agent-chat".into()).spawn(move || work(request, tx)).map(drop)
     }
 
     fn agent_tick(&self, key: &str, cx: &mut Context<Self>) {

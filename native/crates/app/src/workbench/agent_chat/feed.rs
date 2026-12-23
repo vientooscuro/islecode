@@ -708,6 +708,14 @@ impl Workbench {
                     .on_click(cx.listener(move |wb, _, _, cx| wb.show_agent_answer(index, cx))),
             );
         }
+        if written && turn.complete && !turn.reviews() {
+            let id = turn.trail.id;
+            tools = tools.child(
+                self.agent_tool(("agents-review-with", index), "comment-discussion", "Review With...")
+                    .debug_selector(move || format!("agents-review-with-{index}"))
+                    .on_click(cx.listener(move |wb, _, window, cx| wb.review_agent_answer(id, window, cx))),
+            );
+        }
         if turn.replacement.is_some() {
             tools = tools.child(
                 self.agent_tool(("preview-agent", index), "diff", "Preview in Selection")
