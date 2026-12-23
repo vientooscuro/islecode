@@ -162,6 +162,12 @@ fn a_reference_finds_its_table_and_a_draft_carries_the_hint_of_an_error_not_its_
     assert!(ask_draft(AskKind::Error, "", "select 1", None).contains("Error: The request failed."));
     assert!(ask_draft(AskKind::Structure, "public.users", "", None).contains("structure of public.users"));
     assert_eq!(ask_draft(AskKind::Results, "", "select 1", None), "Help me analyze the results of this query:\n\n```\nselect 1\n```");
+    assert_eq!(
+        ask_draft(AskKind::Slow(Some(2440)), "public.orders", "select 1", None),
+        "Look at the plan of this query on public.orders, which took 2.4 s, and suggest how to make it faster:\n\n```\nselect 1\n```"
+    );
+    assert_eq!(ask_draft(AskKind::Slow(Some(30)), "crm.people", "", None), "Look at the plan of the UserView crm.people and suggest how to make it faster.");
+    assert_eq!(["1000", "1000.5", "2440", "x", "inf"].map(slow), [None, Some(1000), Some(2440), None, None]);
     assert!(ask_draft(AskKind::Results, "", &"x".repeat(5000), None).ends_with(&format!("{}\n…\n```", "x".repeat(4000))));
 }
 

@@ -809,7 +809,15 @@ fn a_card_copies_opens_and_runs_again(cx: &mut TestAppContext) {
         assert_eq!(wb.editors.active().unwrap().document().lines[0], "Name");
     });
     click("agents-card-more", cx);
-    assert!(wb.read_with(cx, |wb, _| wb.context_menu.is_some()));
+    // Its analysis is a draft in a chat of its own, and nothing is sent.
+    wb.update_in(cx, |wb, window, cx| {
+        let analyze = wb.context_menu.as_ref().unwrap().item_runs["agents.card.analyze"].clone();
+        analyze(wb, window, cx);
+        let session = wb.agent_chat.active();
+        assert!(session.turns.is_empty() && session.job.is_none());
+        assert_eq!(session.sources[0].id, "login-2");
+        assert_eq!(session.input.value, "Look at the plan of this query and suggest how to make it faster:\n\n```\nselect name, total from orders\n```");
+    });
 }
 
 #[gpui::test]

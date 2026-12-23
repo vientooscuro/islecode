@@ -8,7 +8,7 @@ fn login(id: &str, production: bool) -> Value {
     json!({ "sources": [{ "id": id, "name": "Shop", "engine": "sqlite", "production": production, "key": "address-1", "place": "/data/shop.db" }] })
 }
 
-fn project<'a>(folder: &Folder, production: bool, cx: &'a mut TestAppContext) -> (Entity<Workbench>, Host, &'a mut VisualTestContext) {
+pub(super) fn project<'a>(folder: &Folder, production: bool, cx: &'a mut TestAppContext) -> (Entity<Workbench>, Host, &'a mut VisualTestContext) {
     let (wb, host, cx) = chat(folder, cx);
     wb.update(cx, |wb, cx| {
         wb.database_project = true;
@@ -19,7 +19,7 @@ fn project<'a>(folder: &Folder, production: bool, cx: &'a mut TestAppContext) ->
     (wb, host, cx)
 }
 
-fn working(wb: &Entity<Workbench>, cx: &mut VisualTestContext) -> (String, Arc<AtomicBool>) {
+pub(super) fn working(wb: &Entity<Workbench>, cx: &mut VisualTestContext) -> (String, Arc<AtomicBool>) {
     wb.update(cx, |wb, _| {
         let session = wb.agent_chat.active_mut();
         session.turns.push(Turn { question: "How many orders?".into(), ..Default::default() });
@@ -33,7 +33,7 @@ fn working(wb: &Entity<Workbench>, cx: &mut VisualTestContext) -> (String, Arc<A
     })
 }
 
-fn send(wb: &Entity<Workbench>, turn: &(String, Arc<AtomicBool>), request: DataRequest, cx: &mut VisualTestContext) -> Receiver<String> {
+pub(super) fn send(wb: &Entity<Workbench>, turn: &(String, Arc<AtomicBool>), request: DataRequest, cx: &mut VisualTestContext) -> Receiver<String> {
     let (reply, answer) = channel();
     wb.update(cx, |wb, cx| wb.agent_message(&turn.0, &turn.1, Message::Event(Event::Data { request, reply }), cx));
     cx.run_until_parked();
@@ -137,11 +137,11 @@ fn a_publish_shows_the_difference(cx: &mut TestAppContext) {
     let unread = send(&wb, &turn, publish("mail"), cx);
     assert_eq!(unread.try_recv().unwrap(), "Read the source of this object first.");
     assert!(asked(&host).is_none(), "a refusal would tell something about the code");
-    let shared = send(&wb, &turn, DataRequest::Source { source: "login-1".into(), item: json!({ "schema": "crm", "name": "people" }) }, cx);
+    let shared = send(&wb, &turn, DataRequest::Source { source: "login-1".into(), items: vec![json!({ "schema": "crm", "name": "people" })] }, cx);
     assert!(asked(&host).is_none(), "code is asked for like rows");
     click("agents-change-apply", cx);
     let current = json!({ "text": "select\n  name,\n  mail\nfrom crm.people", "revision": "r1" });
-    respond(&host, "source", current.clone(), cx);
+    respond(&host, "code", json!({ "items": [{ "schema": "crm", "name": "people", "kind": "View", "text": current["text"], "revision": "r1" }] }), cx);
     assert!(shared.try_recv().unwrap().contains("from crm.people"));
     let missing = send(&wb, &turn, publish("fax"), cx);
     respond(&host, "source", current.clone(), cx);
@@ -202,5 +202,105 @@ fn a_chat_keeps_its_own_database_and_the_users_choice(cx: &mut TestAppContext) {
         other["sources"][0]["production"] = json!(true);
         wb.agent_project_sources(&other, cx);
         assert!(!wb.agent_reads_granted(&[attached]));
+    });
+}
+
+pub(super) fn read(items: Value) -> DataRequest {
+    DataRequest::Source { source: "login-1".into(), items: items.as_array().unwrap().clone() }
+}
+
+pub(super) fn trail(wb: &Entity<Workbench>, cx: &mut VisualTestContext) -> String {
+    wb.read_with(cx, |wb, _| wb.agent_chat.active().turns.last().unwrap().trail.text())
+}
+
+#[gpui::test]
+fn a_search_shares_lines_of_code_after_a_question_and_opens_their_objects_for_a_change(cx: &mut TestAppContext) {
+    let folder = Folder::new("agent-project-find");
+    let (wb, host, cx) = project(&folder, false, cx);
+    let turn = working(&wb, cx);
+    let find = || DataRequest::Find { source: "login-1".into(), text: "total".into(), regex: false, kinds: vec!["Action"] };
+    let denied = send(&wb, &turn, find(), cx);
+    assert!(asked(&host).is_none() && shown(cx, "agents-change-apply").is_some(), "a line of code can hold a secret");
+    click("agents-change-deny", cx);
+    assert_eq!(denied.try_recv().unwrap(), DENIED);
+
+    let found = send(&wb, &turn, find(), cx);
+    click("agents-change-apply", cx);
+    let line = |name: &str, line: u32, excerpt: &str| json!({ "schema": "crm", "name": name, "kind": "Action", "line": line, "excerpt": excerpt });
+    let token = format!("const token = \"{}\"", "0123456789abcdef");
+    let request = respond(&host, "find", json!({ "matches": [line("sync", 3, "  let total = 1;"), line("sync", 3, "  let total = 1;"), line("sync", 9, &token)], "truncated": true, "skipped": ["Module"] }), cx);
+    assert_eq!((&request["text"], &request["kinds"], &request["regex"]), (&json!("total"), &json!(["Action"]), &json!(false)));
+    let text = found.try_recv().unwrap();
+    assert_eq!(text.matches("crm.sync (Action):3: let total = 1;").count(), 1, "{text}");
+    assert!(text.contains("Not searched, because this login may not read them: Module.") && text.contains("There are more lines"));
+    assert!(text.contains("crm.sync (Action):9:") && !text.contains("0123456789abcdef"), "a secret stays here");
+
+    // The excerpts were code, so a change of that object is not a question about unread code.
+    let publish = |name: &str| DataRequest::Publish { source: "login-1".into(), item: json!({ "schema": "crm", "name": name }), old: "1".into(), new: "2".into() };
+    let _open = send(&wb, &turn, publish("sync"), cx);
+    respond(&host, "source", json!({ "text": "let total = 1;", "revision": "r1" }), cx);
+    assert!(shown(cx, "agents-change-apply").is_some());
+    click("agents-change-deny", cx);
+    assert_eq!(send(&wb, &turn, publish("other"), cx).try_recv().unwrap(), "Read the source of this object first.");
+}
+
+#[gpui::test]
+fn several_objects_are_read_with_one_question(cx: &mut TestAppContext) {
+    let folder = Folder::new("agent-project-code");
+    let (wb, host, cx) = project(&folder, false, cx);
+    let turn = working(&wb, cx);
+    let items = json!([{ "schema": "crm", "name": "a" }, { "schema": "crm", "name": "b", "kind": "Action" }, { "schema": "crm", "name": "c" }, { "schema": "crm", "name": "gone" }]);
+    let code = send(&wb, &turn, read(items.clone()), cx);
+    click("agents-change-apply", cx);
+    let object = |name: &str, kind: &str, text: &str| json!({ "schema": "crm", "name": name, "kind": kind, "text": text, "revision": "r" });
+    let request = respond(&host, "code", json!({ "items": [object("a", "View", "select 1"), object("b", "Action", &"x".repeat(100 * 1024)), object("c", "View", &"y".repeat(60 * 1024)),
+        { "schema": "crm", "name": "gone", "error": "Unknown object crm.gone." }] }), cx);
+    assert_eq!(request["items"], items);
+    let text = code.try_recv().unwrap();
+    assert!(text.starts_with("--- crm.a (View) ---\nselect 1\n--- crm.b (Action) ---\nxxx"));
+    assert!(text.contains("crm.c (View): Left out, because this reply is full.") && !text.contains("yyy"));
+    assert!(text.ends_with("crm.gone: Unknown object crm.gone.\n"));
+    wb.read_with(cx, |wb, _| {
+        let shared = |item: Value| wb.agent_shares_code(&turn.0, "login-1", &item);
+        assert!(shared(json!({ "schema": "crm", "name": "a" })) && shared(json!({ "schema": "crm", "name": "b", "kind": "Action" })));
+        assert!(!shared(json!({ "schema": "crm", "name": "a", "kind": "Action" })) && !shared(json!({ "schema": "crm", "name": "gone" })));
+    });
+
+    // Allowed for the project, nothing is asked. A production connection is never allowed so.
+    wb.update(cx, |wb, _| {
+        let sources = wb.agent_chat.active().sources.clone();
+        wb.set_agent_reads(&sources, true);
+    });
+    let free = send(&wb, &turn, read(json!([{ "schema": "crm", "name": "d" }])), cx);
+    respond(&host, "code", json!({ "items": [object("d", "View", "select 4")] }), cx);
+    assert!(free.try_recv().unwrap().contains("select 4"));
+}
+
+#[test]
+fn a_fragment_is_replaced_only_where_it_is_the_only_one() {
+    let edits = |edits: &[(&str, &str)]| edits.iter().map(|(old, new)| ((*old).to_owned(), (*new).to_owned())).collect::<Vec<_>>();
+    let run = |source: &str, list: &[(&str, &str)]| replaced(source, &edits(list));
+    assert_eq!(run("a b c", &[("c", "x"), ("a", "")]).unwrap(), " b x", "in any order");
+    assert_eq!(run("a b c", &[("a", "c"), ("c", "a")]).unwrap(), "c b a", "each is looked up in the source, not in the result of another");
+    for (list, reason) in [(&[("", "x")][..], "empty"), (&[("d", "x")], "not in the current source"), (&[("a b", "x"), ("b c", "y")], "overlap")] {
+        assert!(run("a b c", list).unwrap_err().contains(reason), "{reason}");
+    }
+    assert!(run("a a", &[("a", "b")]).unwrap_err().contains("more than once"));
+    // An agent writes \n. The other lines keep their ends.
+    assert_eq!(run("a\r\nb\r\nc", &[("a\nb", "a\nx\nb")]).unwrap(), "a\r\nx\r\nb\r\nc");
+    assert_eq!(run("a\r\nb\nc", &[("b\nc", "d\ne")]).unwrap(), "a\r\nd\ne", "lines that end in another way stay so");
+    assert_eq!(run("a\nb", &[("a\nb", "ы\n")]).unwrap(), "ы\n");
+}
+
+#[gpui::test]
+fn a_guest_is_named_as_the_one_who_gets_the_code(cx: &mut TestAppContext) {
+    let folder = Folder::new("agent-project-guest");
+    let (wb, _host, cx) = project(&folder, false, cx);
+    let turn = working(&wb, cx);
+    wb.update(cx, |wb, _| wb.agent_chat.active_mut().job.as_mut().unwrap().provider = Provider::Cursor);
+    let _code = send(&wb, &turn, read(json!([{ "schema": "crm", "name": "a" }])), cx);
+    wb.read_with(cx, |wb, _| {
+        let detail = wb.agent_chat.active().job.as_ref().unwrap().permission.as_ref().unwrap().detail.clone();
+        assert_eq!(detail.as_ref(), "Sends the code of crm.a to Cursor.");
     });
 }
