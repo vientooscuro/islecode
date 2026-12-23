@@ -124,9 +124,9 @@ impl Repo {
 
     #[cfg(unix)]
     fn hook(&self, name: &str, script: &str) {
-        use std::os::unix::fs::PermissionsExt;
-        self.write(&format!(".git/hooks/{name}"), format!("#!/bin/sh\n{script}\n"));
-        std::fs::set_permissions(self.path(&format!(".git/hooks/{name}")), std::fs::Permissions::from_mode(0o755)).unwrap();
+        let hook = self.path(&format!(".git/hooks/{name}"));
+        std::fs::create_dir_all(hook.parent().unwrap()).unwrap();
+        crate::write_program(&hook, &format!("#!/bin/sh\n{script}\n"));
     }
 }
 
@@ -267,11 +267,9 @@ fn a_different_submodule_revision_needs_a_new_review() {
 #[cfg(unix)]
 #[test]
 fn older_git_runs_the_original_hooks_alongside_the_commit_check() {
-    use std::os::unix::fs::PermissionsExt;
     let mut repo = Repo::with("fallback hooks", &[("a", "base"), ("b", "base")]);
     let program = repo.folder.join("older git");
-    std::fs::write(&program, "#!/bin/sh\nif test \"$1\" = hook && test \"$2\" = list; then exit 1; fi\nexec git \"$@\"\n").unwrap();
-    std::fs::set_permissions(&program, std::fs::Permissions::from_mode(0o755)).unwrap();
+    crate::write_program(&program, "#!/bin/sh\nif test \"$1\" = hook && test \"$2\" = list; then exit 1; fi\nexec git \"$@\"\n");
     repo.repository.git.program = program.to_str().unwrap().to_owned();
     repo.write("a", "checked");
     repo.write("b", "other");

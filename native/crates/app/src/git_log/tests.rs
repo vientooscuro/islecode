@@ -167,12 +167,10 @@ fn pages_continue_the_first_one_while_the_branch_moves() {
 #[cfg(unix)]
 #[test]
 fn an_action_counts_by_what_it_did() {
-    use std::os::unix::fs::PermissionsExt;
     let (test, ids) = line("hooks");
     // Stands in for the runner's error: a git that does its work and is then killed by a signal, without an exit code.
     let program = test.sibling("killed git");
-    std::fs::write(&program, "#!/bin/sh\ngit \"$@\" || exit $?\ncase \"$1\" in checkout|reset|commit|cherry-pick|push) kill -9 $$;; esac\n").unwrap();
-    std::fs::set_permissions(&program, std::fs::Permissions::from_mode(0o755)).unwrap();
+    crate::write_program(&program, "#!/bin/sh\ngit \"$@\" || exit $?\ncase \"$1\" in checkout|reset|commit|cherry-pick|push) kill -9 $$;; esac\n");
     let repository = Repository::open(GitRunner::new(program.to_string_lossy(), &test.root, Arc::default())).unwrap();
     repository.create_branch("side", ids[1], true, &[]).unwrap();
     assert_eq!(repository.cherry_pick(&[ids[3]]).unwrap(), Outcome::Done(None));
@@ -686,12 +684,10 @@ fn a_replay_does_not_bring_an_old_ignored_file_back() {
 #[cfg(unix)]
 #[test]
 fn a_hook_that_leaves_a_program_behind_does_not_fail_a_checkout() {
-    use std::os::unix::fs::PermissionsExt;
     let (test, ids) = line("hook");
     let hook = test.root.join(".git/hooks/post-checkout");
     std::fs::create_dir_all(hook.parent().unwrap()).unwrap();
-    std::fs::write(&hook, "#!/bin/sh\nsleep 4 &\n").unwrap();
-    std::fs::set_permissions(&hook, std::fs::Permissions::from_mode(0o755)).unwrap();
+    crate::write_program(&hook, "#!/bin/sh\nsleep 4 &\n");
     let repository = test.open();
     assert_eq!(repository.git.run(&GitCommand::new(["checkout", "-q", "--detach", "--"])).unwrap_err().code, None);
     repository.check_out_commit(ids[1], &[]).unwrap();

@@ -527,11 +527,8 @@ fn the_bridge_starts_a_zed_server_with_the_extension_s_options_and_configuration
 
     #[cfg(unix)]
     {
-        use std::os::unix::fs::PermissionsExt;
-
         let adapter = fixture.dir.join("adapter.js");
-        std::fs::write(&adapter, FAKE_ADAPTER).unwrap();
-        std::fs::set_permissions(&adapter, std::fs::Permissions::from_mode(0o755)).unwrap();
+        crate::write_program(&adapter, FAKE_ADAPTER);
         set(&workbench, cx, "fixture-debug.binary.path", json!(adapter));
         let resolved = call(&mut session, cx, "$resolveDebugConfigurationWithSubstitutedVariables", vec![Arg::Json(handle), Arg::Json(folder_uri.clone()), Arg::Json(json!({ "name": "Run", "request": "launch", "type": "fixture-debug" }))]);
         let debug_session = json!({ "configuration": resolved, "folderUri": folder_uri, "id": "fixture-session", "name": "Run", "type": "fixture-debug" });

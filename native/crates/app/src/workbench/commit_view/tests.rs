@@ -451,9 +451,11 @@ fn a_failing_hook_keeps_the_window_and_the_message(cx: &mut TestAppContext) {
     let mut fixture = fixture(&[("a.txt", Some("1\n"), Some("2\n"))], cx);
     let hook = fixture.root().join(".git/hooks/pre-commit");
     std::fs::create_dir_all(hook.parent().unwrap()).unwrap();
-    std::fs::write(&hook, "#!/bin/sh\necho no way >&2\nexit 1\n").unwrap();
+    let script = "#!/bin/sh\necho no way >&2\nexit 1\n";
     #[cfg(unix)]
-    std::fs::set_permissions(&hook, std::os::unix::fs::PermissionsExt::from_mode(0o755)).unwrap();
+    crate::write_program(&hook, script);
+    #[cfg(not(unix))]
+    std::fs::write(&hook, script).unwrap();
     fixture.run(OPEN);
     fixture.message("fix");
     fixture.run(COMMIT);

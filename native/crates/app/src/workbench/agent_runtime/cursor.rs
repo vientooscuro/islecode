@@ -385,12 +385,10 @@ mod tests {
     /// One request to a script in place of the CLI.
     #[cfg(unix)]
     fn answer(script: &str) -> (Result<Turn, String>, String, String) {
-        use std::os::unix::fs::PermissionsExt;
         let key = || exthost::main_thread_storage::generate_uuid().replace('-', "");
         let (scratch, tools) = (Scratch::new(&key()).unwrap(), Scratch::new(&key()).unwrap());
         let binary = tools.0.join("response.json");
-        std::fs::write(&binary, format!("#!/bin/sh\ncat > /dev/null\n{script}\n")).unwrap();
-        std::fs::set_permissions(&binary, std::fs::Permissions::from_mode(0o700)).unwrap();
+        crate::write_program(&binary, &format!("#!/bin/sh\ncat > /dev/null\n{script}\n"));
         let request = Request {
             cli: Default::default(),
             images: Vec::new(),

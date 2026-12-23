@@ -106,7 +106,6 @@ impl Workbench {
 #[cfg(all(test, unix))]
 mod tests {
     use super::*;
-    use std::os::unix::fs::PermissionsExt;
 
     #[test]
     fn a_picture_is_scaled_and_leaves_no_file() {
@@ -115,8 +114,7 @@ mod tests {
         image::DynamicImage::new_rgb8(1320, 2868).save(&source).unwrap();
         let tool = folder.0.join("xcrun");
         let script = |body: &str| {
-            std::fs::write(&tool, format!("#!/bin/sh\n{body}\n")).unwrap();
-            std::fs::set_permissions(&tool, std::fs::Permissions::from_mode(0o700)).unwrap();
+            crate::write_program(&tool, &format!("#!/bin/sh\n{body}\n"));
         };
         // `simctl io <udid> screenshot --type=png <file>`
         script(&format!("[ \"$1 $2 $3 $4\" = 'simctl io UDID screenshot' ] || exit 9\necho \"$6\" > {0}/where\ncp {1} \"$6\"", folder.0.display(), source.display()));

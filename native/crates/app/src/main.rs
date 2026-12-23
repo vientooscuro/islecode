@@ -1221,6 +1221,17 @@ fn test_name() -> String {
 }
 
 /// A folder of another scheme at `path`'s URI path, where a local folder could also be.
+/// Writes a script that a test starts. Another process writes it: a program that a parallel test starts can inherit
+/// a file open for writing here, and Linux then refuses to run the script ("Text file busy").
+#[cfg(all(test, unix))]
+fn write_program(path: &Path, text: &str) {
+    use std::io::Write;
+    use std::process::{Command, Stdio};
+    let mut writer = Command::new("/bin/sh").args(["-c", "cat > \"$0\" && chmod 755 \"$0\""]).arg(path).stdin(Stdio::piped()).spawn().unwrap();
+    writer.stdin.take().unwrap().write_all(text.as_bytes()).unwrap();
+    assert!(writer.wait().unwrap().success(), "{}", path.display());
+}
+
 #[cfg(test)]
 fn vfs(path: &Path) -> uri::Uri {
     uri::Uri::new("vscode-vfs", "github", &uri::Uri::file(&path.to_string_lossy()).path, "", "").unwrap()

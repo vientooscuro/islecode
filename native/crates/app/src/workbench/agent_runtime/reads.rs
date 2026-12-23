@@ -336,8 +336,7 @@ mod tests {
         let (folder, mut tools) = project();
         // Like ripgrep in a huge project: it runs on and prints nothing.
         let slow = folder.0.join("slow");
-        std::fs::write(&slow, "#!/bin/sh\nexec sleep 30\n").unwrap();
-        std::fs::set_permissions(&slow, std::os::unix::fs::PermissionsExt::from_mode(0o700)).unwrap();
+        crate::write_program(&slow, "#!/bin/sh\nexec sleep 30\n");
         tools.rg = slow;
         let (cancel, began) = (AtomicBool::new(false), Instant::now());
         thread::scope(|scope| {

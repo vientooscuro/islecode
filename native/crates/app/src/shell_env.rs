@@ -204,12 +204,10 @@ mod tests {
     }
 
     fn script_shell(name: &str, body: &str) -> String {
-        use std::os::unix::fs::PermissionsExt;
         let dir = std::env::temp_dir().join(format!("shell_env_test_{}_{name}", std::process::id()));
         std::fs::create_dir_all(&dir).unwrap();
         let path = dir.join(name);
-        std::fs::write(&path, format!("#!/bin/sh\n{body}\n")).unwrap();
-        std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o755)).unwrap();
+        crate::write_program(&path, &format!("#!/bin/sh\n{body}\n"));
         path.to_string_lossy().into_owned()
     }
 

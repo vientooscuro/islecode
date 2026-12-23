@@ -307,12 +307,10 @@ fn a_rebase_moves_no_other_branch() {
 #[cfg(unix)]
 #[test]
 fn a_failing_hook_does_not_lose_the_message() {
-    use std::os::unix::fs::PermissionsExt;
     let (test, ids) = line("hook message");
     let hook = test.root.join(".git/hooks/prepare-commit-msg");
     std::fs::create_dir_all(hook.parent().unwrap()).unwrap();
-    std::fs::write(&hook, "#!/bin/sh\nexit 1\n").unwrap();
-    std::fs::set_permissions(&hook, std::fs::Permissions::from_mode(0o755)).unwrap();
+    crate::write_program(&hook, "#!/bin/sh\nexit 1\n");
     let repository = test.open();
     // Neither the last commit nor one before it.
     undo_of(repository.edit_message(ids[3], "typed for four").unwrap());
@@ -426,10 +424,8 @@ fn a_merge_into_a_renamed_folder_keeps_the_ignored_file_there() {
 
 #[cfg(unix)]
 fn without_merge_tree(test: &TestRepository) -> Repository {
-    use std::os::unix::fs::PermissionsExt;
     let program = test.sibling("old git");
-    std::fs::write(&program, "#!/bin/sh\nif [ \"$1\" = merge-tree ]; then exit 129; fi\nexec git \"$@\"\n").unwrap();
-    std::fs::set_permissions(&program, std::fs::Permissions::from_mode(0o755)).unwrap();
+    crate::write_program(&program, "#!/bin/sh\nif [ \"$1\" = merge-tree ]; then exit 129; fi\nexec git \"$@\"\n");
     Repository::open(GitRunner::new(program.to_string_lossy(), &test.root, Arc::default())).unwrap()
 }
 
