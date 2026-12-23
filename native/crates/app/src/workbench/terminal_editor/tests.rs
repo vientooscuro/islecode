@@ -744,7 +744,7 @@ fn a_terminal_tab_changes_its_color_and_icon(cx: &mut TestAppContext) {
             .into_iter()
             .map(|action| if let MenuAction::Command { title, .. } = action { title } else { "-".into() })
             .collect();
-        assert_eq!(tab_titles, ["Split Terminal", "Move Terminal into Editor Area", "Move Terminal into New Window", "-", "Change Color...", "Change Icon...", "Rename...", "Toggle Size to Content Width", "-", "Kill Terminal"]);
+        assert_eq!(tab_titles, ["Split Terminal", "Move Terminal into Editor Area", "Move Terminal into New Window", "-", "Change Color...", "Change Icon...", "Rename...", "Toggle Size to Content Width", "-", "Send to Agent", "-", "Kill Terminal"]);
         workbench.execute_command("workbench.action.terminal.changeColorActiveTab", Vec::new(), window, cx);
         let picker = workbench.quick_inputs.find_id(is_color_picker).expect("the tab menu's Change Color opens the color picker");
         workbench.terminal_input_event(picker, Event::Hide, window, cx);

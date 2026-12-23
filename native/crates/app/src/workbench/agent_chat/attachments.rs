@@ -1,6 +1,7 @@
 //! Explicit snapshots, captured at the time of the pick. Sending a draft never
 //! consults the active editor, disk, diagnostics or terminal a second time.
 use super::super::{
+    agent_handover_sources::{command_name, output_tail},
     agent_tree::{attachment_path_allowed, git_diff, private_path},
     host_requests::uri_parts,
 };
@@ -150,20 +151,19 @@ impl Workbench {
             cx.notify();
             return;
         }
+        let selected = self.selected_command_name();
         let result = self
             .terminal_view
             .active_instance_mut()
             .filter(|instance| !instance.launch.extension_pty)
             .and_then(|instance| {
                 if selection {
-                    Some(("Terminal Selection".into(), instance.selection_text()?))
+                    let label = selected.map_or_else(|| "Terminal Selection".into(), |command| format!("Terminal Selection: {command}"));
+                    Some((label, output_tail(&instance.selection_text()?, MAX_CONTEXT - 64)))
                 } else {
                     let last = instance.commands.last()?;
-                    let label = last
-                        .exit_code
-                        .map(|code| format!("Terminal Output (exit {code})"))
-                        .unwrap_or_else(|| "Terminal Output".into());
-                    Some((label, tail(&last.output, MAX_LOG)))
+                    let label = format!("Terminal Output: {}", command_name(&last.command, last.exit_code));
+                    Some((label, output_tail(&last.output, MAX_LOG)))
                 }
             });
         let roots = self.workspace_folders();

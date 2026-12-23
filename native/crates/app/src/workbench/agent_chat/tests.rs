@@ -738,8 +738,8 @@ fn terminal_command_snapshots_the_selection_and_never_the_command_line(cx: &mut 
         terminal.process(b"selected text", &TerminalColors::new(&wb.theme));
         terminal.select_all();
         terminal.commands.push(FinishedCommand {
-            command: "private command".into(),
-            output: "output".into(),
+            command: "npm run build".into(),
+            output: "\u{1b}[31moutput\u{1b}[0m\r\n".into(),
             exit_code: Some(7),
             ..Default::default()
         });
@@ -755,7 +755,7 @@ fn terminal_command_snapshots_the_selection_and_never_the_command_line(cx: &mut 
         session.input.insert(None, "Explain");
         let question = session.question().unwrap();
         assert!(
-            question.contains("selected text") && question.contains("exit 7") && question.contains("output") && !question.contains("private command"),
+            question.contains("Terminal Selection\nselected text") && question.contains("Terminal Output: npm run build (exit 7)\noutput") && !question.contains('\u{1b}'),
             "{question}"
         );
         assert!(session.job.is_none());
