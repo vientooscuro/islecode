@@ -10,7 +10,7 @@ const MAX_PASTE = 2_000_000;
 // Ids, locales and keys come from files: `__proto__` and `constructor` must be plain names.
 const bare = () => Object.create(null);
 
-function copyMissing(catalogs, contextOf) {
+function copyMissing(catalogs, contextOf, most = MAX_ITEMS) {
 	const out = bare();
 	let count = 0;
 	let omitted = 0;
@@ -22,7 +22,7 @@ function copyMissing(catalogs, contextOf) {
 				continue;
 			}
 			for (const locale of missingLocales(catalog, row)) {
-				if (count >= MAX_ITEMS) {
+				if (count >= most) {
 					omitted++;
 					continue;
 				}

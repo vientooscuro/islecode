@@ -87,7 +87,7 @@ function fake(root) {
 			registerCodeActionsProvider: register('actions'),
 		},
 		env: { clipboard: { writeText: async text => void (state.clipboard = text), readText: async () => state.clipboard } },
-		commands: { registerCommand: (id, run) => (state.commands.set(id, run), disposable) },
+		commands: { registerCommand: (id, run) => (state.commands.set(id, run), disposable), executeCommand: async (...args) => void (state.sent = args) },
 		window: {
 			showInputBox: async options => state.input ?? options.value,
 			showInformationMessage: async (message, options, button) => (state.messages.push(message), button),
@@ -143,6 +143,12 @@ test('problems, extract into code and source locale, copy and paste', async t =>
 	await state.commands.get(action.command.command)(...action.command.arguments);
 	assert.match(read('src/Cart.tsx'), /<button>\{t\('cart\.payNow'\)\}<\/button>/);
 	assert.strictEqual(read('src/locales/en.json'), '{\n  "cart": {\n    "title": "Cart",\n    "payNow": "Pay now"\n  }\n}\n');
+
+	await state.commands.get('rscode.translations.sendToAgent')();
+	const [id, attached] = state.sent;
+	assert.deepStrictEqual([id, attached.label, state.clipboard], ['_isle.agents.attach', 'Missing Translations (2)', '']);
+	assert.match(attached.draft, /^Translate what is missing/);
+	assert.strictEqual(JSON.parse(attached.text).catalogs['src/locales/{locale}.json'].de['cart.title'].source, 'Cart');
 
 	await state.commands.get('rscode.translations.copyMissing')();
 	const copied = JSON.parse(state.clipboard);

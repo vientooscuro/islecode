@@ -44,6 +44,11 @@
 				"category": "Translations"
 			},
 			{
+				"command": "rscode.translations.sendToAgent",
+				"title": "Send to Agent",
+				"category": "Translations"
+			},
+			{
 				"command": "rscode.translations.copyMissing",
 				"title": "Copy Missing for an Agent",
 				"category": "Translations"

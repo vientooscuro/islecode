@@ -132,13 +132,18 @@ test('activate reports on the new declaration and offers its actions', async t =
 	assert.equal(diagnostic.message, 'Similar to formatPrice in src/money.ts (same code)');
 	assert.equal(diagnostic.severity, 2);
 	const actions = provider.provideCodeActions({ uri: uri(cart) }, diagnostic.range, { diagnostics: [diagnostic] });
-	assert.deepEqual(actions.map(a => a.title), ['Open Side by Side', 'Copy Request for an Agent', 'Ignore']);
+	assert.deepEqual(actions.map(a => a.title), ['Open Side by Side', 'Send to Agent', 'Copy Request for an Agent', 'Ignore']);
 	const invoke = action => commands.get(action.command.command)(...action.command.arguments);
 	await invoke(actions[0]);
 	assert.equal(calls.at(-1)[0], 'vscode.diff');
 	await invoke(actions[1]);
-	assert.match(clipboard, /Reuse `formatPrice` \(src\/money\.ts:1\)/);
+	const [id, attached] = calls.at(-1);
+	assert.deepEqual([id, attached.label, clipboard], ['_isle.agents.attach', 'Similar Code: formatPrice in src/money.ts', '']);
+	assert.match(attached.text, /Reuse `formatPrice` \(src\/money\.ts:1\)/);
+	assert.match(attached.draft, /^Should this reuse the code that exists\?/);
 	await invoke(actions[2]);
+	assert.match(clipboard, /Reuse `formatPrice` \(src\/money\.ts:1\)/);
+	await invoke(actions[3]);
 	assert.equal(published.has(cart), false);
 });
 

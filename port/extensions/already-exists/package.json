@@ -43,6 +43,11 @@
 				"category": "Already Exists"
 			},
 			{
+				"command": "rscode.alreadyExists.sendToAgent",
+				"title": "Send to Agent",
+				"category": "Already Exists"
+			},
+			{
 				"command": "rscode.alreadyExists.copyRequest",
 				"title": "Copy Request for an Agent",
 				"category": "Already Exists"
@@ -57,6 +62,10 @@
 			"commandPalette": [
 				{
 					"command": "rscode.alreadyExists.openSideBySide",
+					"when": "false"
+				},
+				{
+					"command": "rscode.alreadyExists.sendToAgent",
 					"when": "false"
 				},
 				{

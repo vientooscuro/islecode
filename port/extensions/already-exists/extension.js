@@ -171,6 +171,14 @@ exports.activate = (context, vscode = require('vscode'), { delay = DELAY } = {})
 		await vscode.commands.executeCommand('vscode.diff', existing, added, `${clean(other.name, 60)} (existing) ↔ ${clean(entry.name, 60)} (new)`);
 	}
 
+	async function sendToAgent(finding) {
+		await vscode.commands.executeCommand('_isle.agents.attach', {
+			label: `Similar Code: ${clean(finding.other.name, 80)} in ${clean(finding.other.path, 120)}`,
+			text: request(finding),
+			draft: 'Should this reuse the code that exists? Then point the callers at it and delete the copy.',
+		});
+	}
+
 	async function copyRequest(finding) {
 		await vscode.env.clipboard.writeText(request(finding));
 		vscode.window.setStatusBarMessage('Request copied.', 3000);
@@ -191,7 +199,7 @@ exports.activate = (context, vscode = require('vscode'), { delay = DELAY } = {})
 				if (!finding) {
 					continue;
 				}
-				for (const [title, command] of [['Open Side by Side', 'openSideBySide'], ['Copy Request for an Agent', 'copyRequest'], ['Ignore', 'ignore']]) {
+				for (const [title, command] of [['Open Side by Side', 'openSideBySide'], ['Send to Agent', 'sendToAgent'], ['Copy Request for an Agent', 'copyRequest'], ['Ignore', 'ignore']]) {
 					const action = new vscode.CodeAction(title, vscode.CodeActionKind.QuickFix);
 					action.diagnostics = [diagnostic];
 					action.command = { title, command: CMD(command), arguments: [finding] };
@@ -208,6 +216,7 @@ exports.activate = (context, vscode = require('vscode'), { delay = DELAY } = {})
 		vscode.workspace.registerTextDocumentContentProvider(SCHEME, { provideTextDocumentContent: uri => snippets.get(uri.toString()) ?? '' }),
 		vscode.commands.registerCommand(CMD('check'), checkCommand),
 		vscode.commands.registerCommand(CMD('openSideBySide'), openSideBySide),
+		vscode.commands.registerCommand(CMD('sendToAgent'), sendToAgent),
 		vscode.commands.registerCommand(CMD('copyRequest'), copyRequest),
 		vscode.commands.registerCommand(CMD('ignore'), ignore),
 		vscode.workspace.onDidOpenTextDocument(document => touched(document, false).catch(() => {})),

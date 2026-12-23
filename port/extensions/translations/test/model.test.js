@@ -82,6 +82,9 @@ test('copy for an agent, then paste with validation', () => {
 test('prototype names survive the round trip', () => {
 	const files = new Map([['locales/en.json', '{"__proto__":"A","constructor":"B","toString":"C"}'], ['locales/de.json', '{}']]);
 	const catalog = build(group([...files.keys()])[0], files, 'i18next');
+	const one = JSON.parse(copyMissing([catalog], undefined, 1).text);
+	assert.strictEqual(Object.values(one.catalogs).flatMap(locales => Object.values(locales)).flatMap(Object.keys).length, 1);
+	assert.ok(one.omitted > 0, 'the answer says that more is missing');
 	const data = JSON.parse(copyMissing([catalog]).text);
 	const de = data.catalogs[catalog.id].de;
 	assert.deepStrictEqual(Object.keys(de), ['__proto__', 'constructor', 'toString']);
