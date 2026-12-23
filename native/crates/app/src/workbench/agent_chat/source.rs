@@ -15,6 +15,8 @@ pub(super) const MAX_SOURCES: usize = 4;
 const MAX_DRAFT: usize = 16 * 1024;
 const SHARED: &str = "Shared chats cannot use a data source. Start a private chat with New Chat.";
 const BUSY: &str = "Stop the request before you change its data sources.";
+const ROUNDS: &str = "Stop Review Until Approved before you change the data sources of this chat.";
+const LOADING: &str = "Wait until this chat is ready before you change its data sources.";
 const UNTRUSTED: &str = "Trust the workspace before adding a data source.";
 
 #[derive(Clone, Debug, Default)]
@@ -74,13 +76,21 @@ impl Session {
         self.reconnect.as_ref().is_some_and(|offer| self.notice.as_ref() == Some(&offer.notice))
     }
 
+    /// What has to end before a source can change. The user agreed to what goes out by the sources as they are, also
+    /// while a message is only being made.
+    fn source_busy(&self) -> Option<&'static str> {
+        if self.rounds.is_some() {
+            Some(ROUNDS)
+        } else if self.job.is_some() {
+            Some(BUSY)
+        } else {
+            self.loading.then_some(LOADING)
+        }
+    }
+
     /// Why the source cannot change now.
     fn source_lock(&self) -> Option<&'static str> {
-        if self.shared.is_some() {
-            Some(SHARED)
-        } else {
-            self.job.is_some().then_some(BUSY)
-        }
+        if self.shared.is_some() { Some(SHARED) } else { self.source_busy() }
     }
 
     /// Adds a database, or takes the new login of one that is there. The reason why not, else.
@@ -179,8 +189,8 @@ impl Workbench {
 
     pub(super) fn remove_agent_source(&mut self, id: &str) {
         let session = self.agent_chat.active_mut();
-        if session.job.is_some() {
-            session.notice = Some(BUSY.into());
+        if let Some(reason) = session.source_busy() {
+            session.notice = Some(reason.into());
             return;
         }
         session.sources.retain(|source| source.id != id);
@@ -219,9 +229,6 @@ impl Workbench {
 
     pub(super) fn pick_agent_source(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let session = self.agent_chat.active();
-        if session.loading {
-            return;
-        }
         let full = format!("A chat holds up to {MAX_SOURCES} data sources. Remove one to add another.");
         let refusal = if !self.workspace_trust.is_trusted() {
             Some(UNTRUSTED)
@@ -432,8 +439,9 @@ impl Workbench {
             help.push_str("\nProduction. Rows are shared for one query at a time.");
             name.push_str(" · Production");
         }
-        let locked = self.agent_chat.active().job.is_some();
-        let hint = if locked { BUSY } else { "Remove Data Source" };
+        let busy = self.agent_chat.active().source_busy();
+        let locked = busy.is_some();
+        let hint = busy.unwrap_or("Remove Data Source");
         let part = |name: &str| SharedString::from(if index == 0 { name.to_owned() } else { format!("{name}-{index}") });
         let (chip, removed) = (part("agents-source"), source.id.clone());
         let revoked = source.clone();

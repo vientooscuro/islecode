@@ -30,11 +30,13 @@ mod restore;
 mod store;
 #[cfg(test)]
 mod tests;
+mod text;
 mod watch;
 
 use restore::{Plan, State, Step, Target, editable, step, text_edits};
 pub(super) use store::secret;
 use store::{Keep, Reason, Skipped, Snapshot, Store, Turn, Who, changed, nonce, now};
+pub(super) use text::turn_text;
 pub(super) use watch::{Seen, Watcher};
 
 pub(crate) const SCHEME: &str = "islecode-checkpoint";

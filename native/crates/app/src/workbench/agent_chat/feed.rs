@@ -659,6 +659,11 @@ impl Workbench {
             let row_id = ("agent-checkpoint", index);
             row = row.child(div().id(row_id).flex().flex_wrap().gap_2().children([changes, restore].map(|button| button.border_1().border_color(border))));
         }
+        if turn.reviews() && turn.complete && super::review::verdict(answer) != Some(super::review::Verdict::Approved) {
+            let review = turn.trail.id;
+            let fix = self.chip_button("agents-fix-review", "Fix by Review", false, cx, move |wb, window, cx| wb.fix_by_agent_review(review, window, cx));
+            row = row.child(div().id(("agents-fix", index)).flex().child(fix.border_1().border_color(self.agent_line())));
+        }
         if !turn.complete && !live {
             row = row.child(
                 div()
@@ -706,6 +711,14 @@ impl Workbench {
                 self.agent_tool(("open-agent-answer", index), "screen-full", "Show Full Answer")
                     .debug_selector(move || format!("agents-answer-{index}"))
                     .on_click(cx.listener(move |wb, _, _, cx| wb.show_agent_answer(index, cx))),
+            );
+        }
+        if written && turn.complete && !turn.reviews() {
+            let id = turn.trail.id;
+            tools = tools.child(
+                self.agent_tool(("agents-review-with", index), "comment-discussion", "Review With...")
+                    .debug_selector(move || format!("agents-review-with-{index}"))
+                    .on_click(cx.listener(move |wb, _, window, cx| wb.review_agent_answer(id, window, cx))),
             );
         }
         if turn.replacement.is_some() {

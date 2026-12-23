@@ -12,6 +12,15 @@ const EXACT: i64 = 1;
 /// The handle of the first model of the catalog.
 const FIRST: i64 = 2;
 
+/// The models of one agent as a menu.
+struct ModelMenu {
+    provider: Provider,
+    chosen: Option<String>,
+    has_history: bool,
+    title: Option<String>,
+    popover: Popover,
+}
+
 pub(super) fn effort_name(effort: &str) -> String {
     match effort {
         // Cursor's ID that names no level.
@@ -120,6 +129,15 @@ impl Workbench {
         known.map_or_else(|| model_name(id), |model| model.name.clone())
     }
 
+    /// The name of a guest's model.
+    pub(super) fn agent_guest_model(&self, provider: Provider, id: &str) -> String {
+        match self.agent_models(provider).iter().find(|model| model.holds(id)) {
+            Some(model) => model.name.clone(),
+            None if provider == Provider::Local => local_model_name(id).to_owned(),
+            None => model_name(id),
+        }
+    }
+
     /// The level to show after the name of the chat's model, where the user chose one.
     pub(super) fn agent_effort_label(&self, session: &Session) -> Option<String> {
         self.agent_effort(session).filter(|effort| !effort.is_empty()).map(effort_name)
@@ -149,39 +167,103 @@ impl Workbench {
             return;
         }
         let provider = session.provider;
-        let has_history = provider == Provider::Local && session.turns.iter().any(|turn| turn.complete);
-        let origin = session.generation.clone();
-        let cli = self.agent_cli(cx);
+        let menu = ModelMenu {
+            provider,
+            chosen: session.model.clone(),
+            has_history: provider == Provider::Local && session.turns.iter().any(|turn| turn.complete),
+            title: None,
+            popover: Popover {
+                look: Look::Models,
+                anchor: Some((BAR, "agents-model")),
+            },
+        };
+        self.agent_model_menu(menu, window, cx, move |wb, handle, window, cx| match handle {
+            DEFAULT => wb.change_agent_model(None),
+            EXACT => wb.ask_agent_model(provider, window, cx, |wb, model, _, _| wb.change_agent_model(Some(model))),
+            handle => {
+                if let Some(model) = wb.agent_model_at(provider, handle) {
+                    let same_level = wb.agent_effort(wb.agent_chat.active()).and_then(|level| model.variant(level));
+                    let id = same_level.unwrap_or(&model.id).to_owned();
+                    wb.change_agent_model(Some(id));
+                }
+            }
+        });
+    }
+
+    /// The model of an agent that is a guest here, the CLI's own choice first.
+    pub(super) fn pick_guest_model(
+        &mut self,
+        provider: Provider,
+        chosen: Option<String>,
+        title: String,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+        accept: impl FnOnce(&mut Self, Option<String>, &mut Window, &mut Context<Self>) + 'static,
+    ) {
+        let menu = ModelMenu {
+            provider,
+            chosen: chosen.clone(),
+            has_history: false,
+            title: Some(title),
+            popover: Popover { look: Look::Menu, anchor: None },
+        };
+        self.agent_model_menu(menu, window, cx, move |wb, handle, window, cx| match handle {
+            DEFAULT => accept(wb, None, window, cx),
+            EXACT => wb.ask_agent_model(provider, window, cx, move |wb, model, window, cx| accept(wb, Some(model), window, cx)),
+            handle => {
+                let model = wb.agent_model_at(provider, handle).map(|model| model.id.clone()).or(chosen);
+                accept(wb, model, window, cx);
+            }
+        });
+    }
+
+    fn agent_model_at(&self, provider: Provider, handle: i64) -> Option<&Model> {
+        self.agent_models(provider).get(usize::try_from(handle - FIRST).ok()?)
+    }
+
+    /// Asks for a model's ID. One of a wrong form is refused with a notice.
+    fn ask_agent_model(&mut self, provider: Provider, window: &mut Window, cx: &mut Context<Self>, accept: impl FnOnce(&mut Self, String, &mut Window, &mut Context<Self>) + 'static) {
+        let local = provider == Provider::Local;
+        self.agent_ask(if local { "Server Name/Model ID" } else { "Model ID" }, "", window, cx, move |wb, value, window, cx| {
+            let model = if local { agent_runtime::Server::entered_model(&wb.local_servers(), &value) } else { Some(value) };
+            match model.filter(|model| agent_runtime::valid_model_for(provider, model)) {
+                Some(model) => accept(wb, model, window, cx),
+                None => wb.agent_chat.active_mut().notice = Some(if local { "Enter a configured server name followed by / and the model ID." } else { "Invalid model ID." }.into()),
+            }
+        });
+    }
+
+    /// Opens at once, and the catalog fills it. `accept` gets the handle of a row.
+    fn agent_model_menu(&mut self, menu: ModelMenu, window: &mut Window, cx: &mut Context<Self>, accept: impl FnOnce(&mut Self, i64, &mut Window, &mut Context<Self>) + 'static) {
+        let ModelMenu { provider, chosen, has_history, title, popover } = menu;
+        let origin = self.agent_chat.active().generation.clone();
+        let cli = self.guest_cli(provider, cx);
         if !self.agent_chat.models[provider as usize].as_ref().is_some_and(|(source, _)| *source == cli) {
             self.agent_chat.models[provider as usize] = None;
         }
         let loaded = self.agent_chat.models[provider as usize].is_some();
         let mut input = QuickInput::new(0, Kind::QuickPick);
+        input.title = title;
         input.placeholder = Some("Search models".into());
         input.match_on_detail = true;
         input.busy = !loaded;
-        input.popover = Some(Popover {
-            look: Look::Models,
-            anchor: Some((BAR, "agents-model")),
-        });
-        input.set_items(entries(self.agent_models(provider), provider, self.agent_chat.active().model.as_deref(), has_history));
+        input.popover = Some(popover);
+        input.set_items(entries(self.agent_models(provider), provider, chosen.as_deref(), has_history));
         let picked = self.choose(input, window, cx);
         let id = self.quick_inputs.current().map(|input| input.id);
-        // The menu is there at once, and the catalog fills it.
         if !loaded {
             let (origin, source) = (origin.clone(), cli.clone());
             let models = cx.background_spawn(async move { agent_runtime::models(provider, source) });
             cx.spawn_in(window, async move |wb, cx| {
                 let models = models.await;
                 let _ = wb.update_in(cx, |wb, window, cx| {
-                    if !Arc::ptr_eq(&origin, &wb.agent_chat.active().generation) || cli != wb.agent_cli(cx) {
+                    if !Arc::ptr_eq(&origin, &wb.agent_chat.active().generation) || cli != wb.guest_cli(provider, cx) {
                         return;
                     }
                     match models {
                         Ok(models) => wb.agent_chat.models[provider as usize] = Some((cli, models)),
                         Err(error) => wb.agent_chat.active_mut().notice = Some(error),
                     }
-                    let chosen = wb.agent_chat.active().model.clone();
                     let items = entries(wb.agent_models(provider), provider, chosen.as_deref(), has_history);
                     if let Some(input) = wb.quick_inputs.current_mut().filter(|input| Some(input.id) == id) {
                         // The active row stays, so Enter never takes one that just came.
@@ -204,24 +286,7 @@ impl Workbench {
                 if !Self::owns_window_focus(window, cx) || !Arc::ptr_eq(&origin, &wb.agent_chat.active().generation) {
                     return;
                 }
-                match handle {
-                    DEFAULT => wb.change_agent_model(None),
-                    EXACT if provider == Provider::Local => wb.agent_ask("Server Name/Model ID", "", window, cx, |wb, value, _, _| {
-                        match agent_runtime::Server::entered_model(&wb.local_servers(), &value) {
-                            Some(id) => wb.change_agent_model(Some(id)),
-                            None => wb.agent_chat.active_mut().notice = Some("Enter a configured server name followed by / and the model ID.".into()),
-                        }
-                    }),
-                    EXACT => wb.agent_ask("Model ID", "", window, cx, |wb, value, _, _| wb.change_agent_model(Some(value))),
-                    handle => {
-                        let model = usize::try_from(handle - FIRST).ok().and_then(|index| wb.agent_models(provider).get(index));
-                        if let Some(model) = model {
-                            let same_level = wb.agent_effort(wb.agent_chat.active()).and_then(|level| model.variant(level));
-                            let id = same_level.unwrap_or(&model.id).to_owned();
-                            wb.change_agent_model(Some(id));
-                        }
-                    }
-                }
+                accept(wb, handle, window, cx);
                 cx.notify();
             });
         })

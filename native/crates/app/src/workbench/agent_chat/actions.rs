@@ -19,10 +19,13 @@ pub(crate) const COMMANDS: &[(&str, &str)] = &[
     ("islecode.agents.effort", "Select Reasoning Effort..."),
     ("islecode.agents.status", "Show Provider Status"),
     ("islecode.agents.transfer", "Copy Last Answer to Other Agent"),
+    ("islecode.agents.continue", "Continue With..."),
     ("islecode.agents.build", "Run Worktree Build..."),
     ("islecode.agents.test", "Run Worktree Tests..."),
     ("islecode.agents.task", "New Worktree Task..."),
     ("islecode.agents.review", "Review Worktree Changes"),
+    ("islecode.agents.reviewAnswer", "Review Last Answer..."),
+    ("islecode.agents.untilApproved", "Review Until Approved..."),
     ("islecode.agents.stop", "Stop Active Request"),
     ("islecode.agents.team", "Send to Both Agents..."),
     ("islecode.agents.auto", "Run Autonomously in Worktree..."),
@@ -32,6 +35,7 @@ pub(crate) const COMMANDS: &[(&str, &str)] = &[
 
 pub(super) enum Manage {
     Team(bool, bool),
+    Rounds,
     /// Ask again before an agent reads the project.
     AskReads,
     Sync,
@@ -48,6 +52,7 @@ pub(super) enum Manage {
     Status,
     SwitchCli,
     Transfer,
+    Continue,
     RestorePrompt,
     File(&'static str, bool),
     TaskInfo,
@@ -79,6 +84,7 @@ impl Manage {
         match self {
             Self::Team(_, true) => "rocket",
             Self::Team(..) => "comment-discussion",
+            Self::Rounds => "sync",
             Self::AskReads => "lock",
             Self::Sync => "sync",
             Self::Shared(_) => "add",
@@ -93,6 +99,7 @@ impl Manage {
             Self::Status => "pulse",
             Self::SwitchCli => "arrow-swap",
             Self::Transfer => "reply",
+            Self::Continue => "arrow-right",
             Self::File(_, true) => "list-selection",
             Self::File(..) => "file",
             Self::TaskInfo => "info",
@@ -106,8 +113,8 @@ impl Manage {
 
     fn section(&self) -> &'static str {
         match self {
-            Self::Team(..) => "Send",
-            Self::Rename | Self::Clear | Self::Forget | Self::History | Self::Transfer | Self::RestorePrompt | Self::AskReads => "Chat",
+            Self::Team(..) | Self::Rounds => "Send",
+            Self::Rename | Self::Clear | Self::Forget | Self::History | Self::Transfer | Self::Continue | Self::RestorePrompt | Self::AskReads => "Chat",
             Self::TaskInfo | Self::ForgetTask | Self::Remove | Self::Build | Self::Test | Self::Result => "Worktree",
             Self::Sync | Self::Shared(_) | Self::Reset | Self::CopyId | Self::CopyResume | Self::Status | Self::SwitchCli => "Provider",
             Self::Extension(_) | Self::Find(_) | Self::File(..) => "Extension",
@@ -180,6 +187,9 @@ impl Workbench {
                     "islecode.agents.effort" => wb.pick_agent_effort(window, cx),
                     "islecode.agents.task" => wb.new_agent_task(window, cx),
                     "islecode.agents.review" => wb.review_agent_task(window, cx),
+                    "islecode.agents.reviewAnswer" => wb.review_last_agent_answer(window, cx),
+                    "islecode.agents.continue" => wb.pick_agent_successor(window, cx),
+                    "islecode.agents.untilApproved" => wb.pick_agent_rounds(window, cx),
                     "islecode.agents.manage" => wb.manage_agent_chat(window, cx),
                     _ => {}
                 }
@@ -199,9 +209,12 @@ impl Workbench {
     }
 
     pub(super) fn stop_active_agent(&mut self, cx: &mut Context<Self>) {
-        if let Some(job) = &mut self.agent_chat.active_mut().job {
+        let session = self.agent_chat.active_mut();
+        if let Some(job) = &mut session.job {
             job.stop();
             cx.notify();
+        } else if session.rounds.is_some() {
+            self.stop_agent_rounds(cx);
         }
     }
 
@@ -523,6 +536,9 @@ impl Workbench {
             if provider.has_peer() {
                 add("Send to Both Agents...", "Draft, peer review and final response", Manage::Team(true, false));
             }
+            if !session.input.value.trim().is_empty() || session.turns.iter().any(|t| t.complete) {
+                add("Review Until Approved...", "Another agent reviews and this one fixes, 2 to 5 times", Manage::Rounds);
+            }
             if cfg!(unix) && session.root.is_some() {
                 add("Run Autonomously...", "Allow shell commands for this request", Manage::Team(false, true));
                 if provider.has_peer() {
@@ -548,10 +564,13 @@ impl Workbench {
                     Manage::SwitchCli,
                 );
             }
-            if session.turns.last().is_some_and(|t| t.complete) {
+            if provider != Provider::Local && session.turns.iter().any(|t| t.complete) {
+                add("Continue With...", "A new chat of another agent with the same messages", Manage::Continue);
+            }
+            if provider != Provider::Local && session.turns.last().is_some_and(|t| t.complete) {
                 add(&format!("Copy Last Answer to {}", provider_name(provider.other())), "Attach to a new draft without sending", Manage::Transfer);
             }
-            if session.turns.last().is_some_and(|t| !t.complete) && session.input.value.is_empty() && session.attachments.is_empty() {
+            if session.turns.last().is_some_and(|t| !t.complete && t.about.is_none()) && session.input.value.is_empty() && session.attachments.is_empty() {
                 add("Restore Last Prompt", "Return the interrupted request to the draft", Manage::RestorePrompt);
             }
             if session.root.is_some() {
@@ -661,6 +680,12 @@ impl Workbench {
 
     fn transfer_agent_answer(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let source = self.agent_chat.active();
+        let target = source.provider.other();
+        if let Some(reason) = self.agent_guest_refused(source.provider, target) {
+            self.agent_chat.active_mut().notice = Some(reason.into());
+            cx.notify();
+            return;
+        }
         let Some(answer) = source.turns.last().filter(|t| t.complete).and_then(|t| t.finished.clone()) else {
             self.agent_chat.active_mut().notice = Some("Finish a reply before copying it to a new chat.".into());
             cx.notify();
@@ -671,11 +696,14 @@ impl Workbench {
             cx.notify();
             return;
         }
-        let roots = source.context_roots.clone();
+        let (roots, databases) = (source.context_roots.clone(), source.databases());
         let label = format!("Answer from {}", provider_name(source.provider));
-        let target = source.provider.other();
         if self.agent_chat.add(target) {
             let dest = self.agent_chat.active_mut();
+            if let Some(databases) = databases {
+                dest.notice = Some(format!("The attached answer can hold rows and names from {}. Sending it shares the text with {}.", super::review::database_names(&databases), provider_name(target)));
+                dest.held = databases;
+            }
             dest.attachments.push(ContextItem {
                 path: None,
                 label,
@@ -752,6 +780,7 @@ impl Workbench {
     fn manage_agent_action(&mut self, action: Manage, window: &mut Window, cx: &mut Context<Self>) {
         match action {
             Manage::Team(team, auto) => self.confirm_agent_request(team, auto, window, cx),
+            Manage::Rounds => self.pick_agent_rounds(window, cx),
             Manage::Sync => self.toggle_agent_sync(window, cx),
             Manage::Shared(root) => {
                 let provider = self.agent_chat.active().provider;
@@ -783,19 +812,20 @@ impl Workbench {
                     );
                 }
             }
+            Manage::Continue => self.pick_agent_successor(window, cx),
             Manage::Transfer => self.transfer_agent_answer(window, cx),
             Manage::RestorePrompt => {
                 let s = self.agent_chat.active_mut();
                 if s.available()
                     && s.input.value.is_empty()
                     && s.attachments.is_empty()
-                    && let Some(turn) = s.turns.last().filter(|t| !t.complete)
+                    && let Some(turn) = s.turns.last().filter(|t| !t.complete && t.about.is_none())
                 {
                     if let Some((draft, items)) = s.retry.take() {
                         s.input.set_value(draft);
                         s.attachments = items;
                     } else {
-                        s.input.set_value(turn.question.to_string());
+                        s.input.set_value(turn.addressed());
                     }
                     s.draft_roots.insert(s.input.undo_depth(), s.context_roots.clone());
                     s.notice = None;
@@ -886,6 +916,10 @@ impl Workbench {
                             if session.input.value.is_empty() {
                                 session.input = InputBox::default();
                                 session.draft_roots.clear();
+                                // Copied rows can be in a draft, in its undo history, which is gone now, or attached.
+                                if session.attachments.is_empty() {
+                                    session.held.clear();
+                                }
                             }
                             session.detail = None;
                             session.notice = None;

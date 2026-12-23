@@ -17,6 +17,9 @@ impl Provider {
     }
 }
 
+/// What an agent that runs autonomously may do. Every confirmation of it says so.
+pub(super) const AUTONOMY: &str = "may read and edit files and run arbitrary shell commands without further approval. Commands start in the worktree, run with your user permissions and can affect files outside it. Command output is sent to the selected provider.";
+
 impl Workbench {
     pub(super) fn confirm_agent_request(&mut self, team: bool, auto: bool, window: &mut Window, cx: &mut Context<Self>) {
         let session = self.agent_chat.active();
@@ -53,7 +56,7 @@ impl Workbench {
             }
         }
         if auto {
-            text.push_str("For this request the selected agent may read and edit files and run arbitrary shell commands without further approval. Commands start in the worktree, run with your user permissions and can affect files outside it. Command output is sent to the selected provider.\n\n");
+            text.push_str(&format!("For this request the selected agent {AUTONOMY}\n\n"));
         }
         text.push_str(&format!("{} · {}", provider_name(session.provider), session.label()));
         let origin = session.generation.clone();
@@ -88,6 +91,97 @@ impl Workbench {
             });
         })
         .detach();
+    }
+}
+
+impl Turn {
+    /// The same words in a chat of `next`. Its steps, cards and checkpoint stay where they were made.
+    fn handed_on(&self, own: Provider, next: Provider) -> Self {
+        let guest = match self.guest {
+            None => Some(Guest { provider: own, role: Role::Answer }),
+            // It is the chat's own agent now.
+            Some(Guest { provider, role: Role::Answer }) if provider == next => None,
+            guest => guest,
+        };
+        Self {
+            question: self.question.clone(),
+            sending: self.sending.clone(),
+            finished: self.finished.clone(),
+            complete: true,
+            replacement: self.replacement.clone(),
+            model: self.model.clone(),
+            usage: self.usage,
+            thinking: self.thinking,
+            guest,
+            ..Default::default()
+        }
+    }
+}
+
+impl Workbench {
+    /// "Continue With...": the messages of this chat in a new one of another agent. This one stays as it is.
+    pub(super) fn pick_agent_successor(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if !self.agent_takes_request(cx) {
+            return;
+        }
+        let session = self.agent_chat.active();
+        let own = session.provider;
+        let reason = if own == Provider::Local {
+            Some("A chat with a local model never goes on to another provider.")
+        } else if !session.turns.iter().any(|turn| turn.complete) {
+            Some("There are no answers to continue from yet.")
+        } else {
+            session.history_status()
+        };
+        if let Some(reason) = reason {
+            let key = session.key.clone();
+            return self.set_agent_notice(&key, reason.into(), cx);
+        }
+        let rows = self.agent_guests().filter(|next| *next != own).map(|next| super::review::row(provider_name(next).into(), "A new chat with the same messages", super::answer::provider_icon(next), next)).collect();
+        self.agent_choice("Continue With".into(), rows, window, cx, |wb, next, window, cx| wb.confirm_agent_successor(next, window, cx));
+    }
+
+    /// Nothing is sent now, but the next message brings the chat along.
+    fn confirm_agent_successor(&mut self, next: Provider, window: &mut Window, cx: &mut Context<Self>) {
+        let session = self.agent_chat.active();
+        if let Some(reason) = self.agent_guest_refused(session.provider, next) {
+            let key = session.key.clone();
+            return self.set_agent_notice(&key, reason.into(), cx);
+        }
+        let Some(names) = session.databases() else { return self.continue_agent_chat(next, window, cx) };
+        let (own, name) = (provider_name(session.provider), provider_name(next));
+        let detail = format!("With your next message there {name} gets the messages of this chat. They can hold rows and names from {}, which {own} got for it. The data source itself stays with this chat.", super::review::database_names(&names));
+        self.agent_question_box(&format!("Share Data Results With {name}?"), &detail, &["Continue", "Cancel"], window, cx, move |wb, _, window, cx| {
+            let session = wb.agent_chat.active();
+            if session.databases_beyond(Some(&names)).is_some() {
+                let key = session.key.clone();
+                return wb.set_agent_notice(&key, super::review::DATA_CHANGED.into(), cx);
+            }
+            wb.continue_agent_chat(next, window, cx);
+        });
+    }
+
+    fn continue_agent_chat(&mut self, next: Provider, window: &mut Window, cx: &mut Context<Self>) {
+        let from = self.agent_chat.active();
+        let turns: Vec<_> = from.turns.iter().filter(|turn| turn.complete).map(|turn| turn.handed_on(from.provider, next)).collect();
+        let (title, roots, held) = (from.title.clone(), from.context_roots.clone(), from.databases().unwrap_or_default());
+        // Its folder, its lock and its checkpoints have the key of the chat that made them.
+        let task = from.root.is_some();
+        if !self.agent_chat.add(next) {
+            cx.notify();
+            return;
+        }
+        let session = self.agent_chat.active_mut();
+        (session.turns, session.title, session.context_roots) = (turns, title, roots);
+        // A new chat of a database project has its databases already.
+        session.sources.clear();
+        // The rows went along in the text, so the next agent to get it is asked about as the first one was.
+        session.held = held;
+        session.notice = task.then(|| "The worktree stays with the first chat.".into());
+        let key = session.key.clone();
+        self.agent_chat.reset_view();
+        self.store_agent_turns(&key);
+        self.selected_agent_changed(window, cx);
     }
 }
 
@@ -333,6 +427,59 @@ mod tests {
         }
         assert!(rows(Provider::Local, false).is_empty());
         assert_eq!(rows(Provider::Local, true), if auto { vec![AUTO] } else { vec![] });
+    }
+
+    #[gpui::test]
+    fn a_chat_goes_on_with_another_agent_and_stays(cx: &mut gpui::TestAppContext) {
+        use super::super::review::tests::{self as helpers, choose, done, rows};
+        const REVIEW: Guest = Guest { provider: Provider::Claude, role: Role::Review };
+        const ANSWER: Guest = Guest { provider: Provider::Claude, role: Role::Answer };
+        let folder = Folder::new("agent-continue");
+        let mut broken = done("Broken", "", None);
+        broken.complete = false;
+        let turns = vec![done("Name a color", "Teal", None), done("Review it", "Fine", Some(REVIEW)), done("Is it?", "It is", Some(ANSWER)), broken];
+        let (wb, cx) = helpers::chat(&folder, Provider::Codex, turns, cx);
+        wb.update(cx, |wb, _| {
+            wb.agent_chat.save = true;
+            let session = wb.agent_chat.active_mut();
+            session.title = Some("Colors".into());
+            session.input.set_value("My draft".into());
+            session.sources = vec![helpers::source("Shop")];
+            session.root = Some(folder.0.join("OzmaBot"));
+            session.context_roots = vec![folder.0.join("OzmaBot")];
+        });
+        run(&wb, "islecode.agents.continue", cx);
+        assert_eq!(rows(&wb, cx), ["Claude Code"]);
+        choose(&wb, "Claude Code", cx);
+        assert!(helpers::dialog(&wb, cx).expect("a question").contains("Shop"));
+        helpers::press(&wb, 0, cx);
+        wb.read_with(cx, |wb, _| {
+            let [new, old, ..] = &wb.agent_chat.chats[..] else { panic!("two chats") };
+            assert_eq!((new.provider, new.label().as_str(), new.input.value.as_str()), (Provider::Claude, "Colors", ""));
+            let authors: Vec<_> = new.turns.iter().map(|turn| (turn.text().to_owned(), turn.guest)).collect();
+            let codex = Guest { provider: Provider::Codex, role: Role::Answer };
+            assert_eq!(authors, [("Teal".to_owned(), Some(codex)), ("Fine".to_owned(), Some(REVIEW)), ("It is".to_owned(), None)]);
+            assert!(new.sources.is_empty() && new.root.is_none() && new.remote.is_none() && new.context_roots == old.context_roots);
+            assert!(new.notice.as_deref().is_some_and(|notice| notice.contains("worktree stays")));
+            assert!(old.turns.len() == 4 && old.root.is_some() && old.sources.len() == 1 && old.input.value == "My draft");
+            assert!(new.prompt("Next").contains("Assistant (Codex): Teal"));
+            // Another start of the app finds both.
+            assert!(wb.workspace_storage.lock().unwrap().get(&format!("islecode.agents.turns.{}", new.key)).is_some_and(|text| text.contains("Teal")));
+            assert!(wb.agent_chat.asked.as_ref().unwrap().is_empty(), "nothing was sent");
+        });
+    }
+
+    #[gpui::test]
+    fn a_local_chat_goes_on_with_nobody_else(cx: &mut gpui::TestAppContext) {
+        use super::super::review::tests::{self as helpers, done, notice, rows};
+        let folder = Folder::new("agent-continue-local");
+        let (wb, cx) = helpers::chat(&folder, Provider::Local, vec![done("Private", "Answer", None)], cx);
+        run(&wb, "islecode.agents.continue", cx);
+        assert!(rows(&wb, cx).is_empty() && notice(&wb, cx).contains("never goes on to another provider"));
+        wb.update_in(cx, |wb, window, cx| {
+            wb.confirm_agent_successor(Provider::Claude, window, cx);
+            assert_eq!(wb.agent_chat.chats.iter().filter(|chat| !chat.turns.is_empty()).count(), 1);
+        });
     }
 
     #[gpui::test]

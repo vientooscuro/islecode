@@ -539,6 +539,38 @@ mod tests {
         assert!(scan_dirs(&codex, &claude, &roots, refreshed, || false).is_empty());
     }
 
+    #[test]
+    fn a_shared_chat_keeps_what_its_guests_said() {
+        let log = |turns: &[(&str, &str)]| {
+            Arc::new(Snapshot {
+                id: "id".into(),
+                state: LogState::Ready,
+                path: PathBuf::new(),
+                root: "/work".into(),
+                modified: SystemTime::UNIX_EPOCH,
+                time: SystemTime::UNIX_EPOCH,
+                size: 0,
+                provider: Provider::Codex,
+                turns: turns.iter().map(|(question, answer)| LogTurn { question: (*question).into(), answer: (*answer).into(), images: Vec::new() }).collect(),
+            })
+        };
+        let mut session = Session::new(Provider::Codex);
+        session.share("/work".into());
+        session.remote = Some("id".into());
+        session.apply_log(log(&[("Write it", "Done")]));
+        let turn = |question: &str, answer: &str, guest: Option<Guest>| {
+            let mut turn = Turn { question: question.to_owned().into(), answer: answer.into(), guest, ..Default::default() };
+            turn.finish(true);
+            turn
+        };
+        session.turns.push(turn("Review it", "One bug", Some(Guest { provider: Provider::Claude, role: Role::Review })));
+        let sent = session.prompt("Fix it");
+        session.turns.push(turn("Fix it", "Fixed", None));
+        session.apply_log(log(&[("Write it", "Done"), (&sent, "Fixed"), ("Typed elsewhere", "Fine")]));
+        let shown: Vec<_> = session.turns.iter().map(|turn| (turn.question.as_str(), turn.text())).collect();
+        assert_eq!(shown, [("Write it", "Done"), ("Review it", "One bug"), ("Fix it", "Fixed"), ("Typed elsewhere", "Fine")]);
+    }
+
     // A chat started in an app target under the opened repository belongs to that project. A path that only
     // looks inside the root by its prefix, through `..`, a link or a longer sibling name, does not.
     #[test]
@@ -674,6 +706,12 @@ impl Shared {
     }
 }
 
+/// Whether the log has this turn. A message can have what guests said before it there.
+fn logged(turn: &Turn, log: &LogTurn) -> bool {
+    let question = turn.question.as_str();
+    turn.complete && turn.finished.as_deref() == Some(log.answer.as_str()) && (log.question == question || (log.question.starts_with(GUESTS_SAID) && log.question.ends_with(question)))
+}
+
 impl Session {
     /// Whether the chat holds anything to come back to.
     fn listed(&self) -> bool {
@@ -727,17 +765,14 @@ impl Session {
         self.provider == item.provider && self.remote.as_ref() == Some(&item.id) && self.shared.as_ref().is_some_and(|s| s.root == item.root)
     }
 
+    /// The log knows its provider's turns only. Guests stay after the answer they followed.
     fn apply_log(&mut self, item: Arc<Snapshot>) {
         if !self.matches_log(&item) || self.job.is_some() {
             return;
         }
         let shared = self.shared.as_mut().unwrap();
-        let same = self.turns.len() == item.turns.len()
-            && self
-                .turns
-                .iter()
-                .zip(&item.turns)
-                .all(|(t, log)| t.complete && t.question.as_str() == log.question && t.finished.as_deref() == Some(log.answer.as_str()));
+        let own = || self.turns.iter().filter(|turn| turn.guest.is_none());
+        let same = own().count() == item.turns.len() && own().zip(&item.turns).all(|(turn, log)| logged(turn, log));
         if !same && shared.last.as_ref().is_none_or(|old| old.turns != item.turns) {
             let interrupted = if self.turns.last().is_some_and(|t| !t.complete) {
                 self.turns.pop()
@@ -745,13 +780,15 @@ impl Session {
                 None
             };
             // A turn that ran here keeps its steps and cards, which the log does not give back.
-            let mut known = std::mem::take(&mut self.turns);
+            let (mut known, mut guests) = (Vec::with_capacity(self.turns.len()), Vec::new());
+            for turn in std::mem::take(&mut self.turns) {
+                if turn.guest.is_some() { guests.push((known.len(), turn)) } else { known.push(turn) }
+            }
             self.turns = item
                 .turns
                 .iter()
                 .map(|log| {
-                    let same = |t: &Turn| t.complete && t.question.as_str() == log.question && t.finished.as_deref() == Some(log.answer.as_str());
-                    if let Some(index) = known.iter().position(same) {
+                    if let Some(index) = known.iter().position(|turn| logged(turn, log)) {
                         return known.remove(index);
                     }
                     let mut t = Turn {
@@ -764,6 +801,9 @@ impl Session {
                     t
                 })
                 .collect();
+            for (at, guest) in guests.into_iter().rev() {
+                self.turns.insert(at.min(self.turns.len()), guest);
+            }
             self.turns.extend(interrupted);
         }
         if self.title.is_none() {
