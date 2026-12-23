@@ -2,7 +2,7 @@
 
 const { test } = require('node:test');
 const assert = require('node:assert/strict');
-const { checkStatement, checkFilter, refusal } = require('../readonly');
+const { checkStatement, checkFilter, refusal, measures, unexplainable, namedIn } = require('../readonly');
 
 const sql = ['postgres', 'mysql', 'mariadb', 'sqlite'];
 const allowed = (text, engines = sql) => {
@@ -56,6 +56,7 @@ test('writes, second statements and lock clauses are refused', () => {
 	]) refused(text);
 	refused('explain (analyze) delete from t', ['postgres']);
 	refused('explain analyze create table x as select 1', ['postgres']);
+	refused('explain (io, analyze) delete from t', ['postgres']);
 	refused('desc analyze delete from t', ['mysql']);
 	refused('replace into t values (1)', ['mysql', 'sqlite']);
 });
@@ -203,4 +204,40 @@ test('the read-only refusal covers every engine', () => {
 	assert.equal(refusal('{"a":1}', 'mongodb'), undefined);
 	assert.match(refusal('{"$where":"1"}', 'mongodb'), /\$where/);
 	assert.match(refusal('nope', 'mongodb'), /JSON object/);
+});
+
+test('an explanation that runs the query is told apart from one that does not', () => {
+	for (const [text, engines] of [
+		['explain analyze select 1', sql], ['EXPLAIN (ANALYZE, BUFFERS) select 1', ['postgres']], ['explain ("analyze") select 1', ['postgres']],
+		['explain (costs off, analyse true) select 1', ['postgres']], ['explain verbose analyze select 1', ['postgres']],
+		['explain (io, analyze) select 1', ['postgres']],
+		['/* a */ explain -- b\n analyze format=tree select 1', ['mysql']], ['desc analyze select 1', ['mysql']], ['describe analyze select 1', ['mysql']],
+		['analyze format=json select 1', ['mariadb']], ['analyze select 1', ['mariadb']], ['explain extended analyze select 1', ['mysql']],
+	]) for (const engine of engines) assert.equal(measures(text, engine), true, engine + ': ' + text);
+	for (const [text, engines] of [
+		['explain select 1', sql], ['explain (format json) select analyze from t', ['postgres']], ['explain query plan select 1', ['sqlite']],
+		['select analyze from explain', sql], ["select 'explain analyze'", sql], ['explain format=json select 1', ['mysql']], ["explain 'open", sql],
+		['with analyze as (select 1) select * from analyze', sql], ['{"analyze":1}', ['mongodb']], ['select 1', ['ozma']],
+	]) for (const engine of engines) assert.equal(measures(text, engine), false, engine + ': ' + text);
+});
+
+test('only a bare query can be explained', () => {
+	for (const text of ['select 1', '-- a\nwith a as (select 1) select * from a', '(select 1) union (select 2);', 'values (1)']) {
+		for (const engine of sql) assert.equal(unexplainable(text, engine), undefined, engine + ': ' + text);
+	}
+	for (const text of ['explain select 1', 'explain analyze select 1', 'show tables', 'describe t', 'delete from t', 'select 1; select 2',
+		'analyze select 1', 'select * from t for update', '']) {
+		for (const engine of sql) assert.equal(typeof unexplainable(text, engine), 'string', engine + ': ' + text);
+	}
+	assert.equal(unexplainable('select name from crm.people', 'ozma'), undefined);
+	assert.equal(unexplainable('{"total":{"$gt":1}}', 'mongodb'), undefined);
+	assert.match(unexplainable('{"$where":"1"}', 'mongodb'), /\$where/);
+});
+
+test('the tables of a query are found among the listed ones by their names', () => {
+	const items = ['Orders', 'people', 'secret'].map(name => ({ schema: 'crm', name }));
+	const named = (text, engine) => namedIn(text, engine, items).map(({ name }) => name);
+	assert.deepEqual(named('select * from orders o join crm."people" p on true', 'postgres'), ['Orders', 'people']);
+	assert.deepEqual(named("select 'secret' -- people\nfrom `ORDERS`", 'mysql'), ['Orders'], 'neither a string nor a comment names one');
+	assert.deepEqual(named("select 'open", 'sqlite'), []);
 });

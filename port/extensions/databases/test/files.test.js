@@ -365,3 +365,13 @@ test('a request after a cancelled slow one gets its own reply', async t => {
 		assert.equal(second.value.columns[0].name, 'mine');
 	}
 });
+
+test('a query over files has a plan, and only a bare query gets one', async t => {
+	const agent = agentHosts.create({ profile: profile([folder(t, { 'orders.csv': 'id,total\n1,5\n' })]), display: r => r });
+	t.after(() => agent.close());
+	const explain = text => agent.handle({ agentId: 1, request: { type: 'explain', text, tables: [{ name: 'orders' }] } });
+	const reply = await explain('select total from orders where id = 1');
+	assert.deepEqual([reply.plan, reply.tables], ['SCAN orders', [{ name: 'orders', indexes: [] }]]);
+	assert.match((await explain('explain select 1')).error, /without EXPLAIN/);
+	assert.match((await explain('drop table orders')).error, /Only a read query/);
+});

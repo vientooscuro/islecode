@@ -3,11 +3,28 @@
 // The extension host's side of _isle.databases.agent. Requests travel to the worker beside the
 // panel's single pending request, under their own ids and timers.
 
-const { randomUUID } = require('node:crypto');
-const { refusal } = require('./readonly');
+const { createHash, randomUUID } = require('node:crypto');
+const { refusal, unexplainable, namedIn } = require('./readonly');
 const { own, tooLong, dialectOf } = require('./shared');
 
 const timeout = 45000;
+// How many objects one request reads or changes.
+const maxObjects = 50;
+const codeKinds = ['View', 'Action', 'Trigger', 'Module'];
+const titleOf = ({ schema, name }) => (schema ? schema + '.' : '') + name;
+
+// The code object of an Ozma catalog that an agent names. An entity and its UserView share a name, and an
+// action and a module can, so a name that fits several is refused instead of guessed.
+function codeOf(items, wanted) {
+	const { schema, name, kind } = wanted ?? {};
+	const found = items.filter(i => codeKinds.includes(i.kind) && i.name === name && (!schema || i.schema === schema) && (!kind || i.kind === kind));
+	if (!found.length) throw own('Unknown object ' + titleOf({ schema, name }) + '. List the objects first.');
+	if (found.length > 1) throw own(titleOf({ schema, name }) + ' names several objects: ' + found.map(i => titleOf(i) + ' (' + i.kind + ')').join(', ') + '. Give the name and the kind as they stand here.');
+	return found[0];
+}
+
+// The revision of a source, as the worker counts it.
+const revisionOf = text => createHash('sha256').update(text).digest('hex');
 
 // One per session. `current` returns its connection once the catalog is loaded, else undefined.
 function create({ current, canDispatch }) {
@@ -74,8 +91,45 @@ function create({ current, canDispatch }) {
 				if (!item) return { error: 'Choose a collection first.' };
 				object(items, item);
 			}
-			const error = refusal(text, engine);
+			const error = (request.explain === true ? unexplainable : refusal)(text, engine);
 			return error ? { error } : {};
+		}
+		if (type === 'explain') {
+			const { text, id } = request;
+			const tables = request.tables === true;
+			// A stored UserView has its name in place of a text.
+			if (engine === 'ozma' && request.item) {
+				const { schema, name } = codeOf(session.items, { ...request.item, kind: 'View' });
+				return dispatch(worker, { type, item: { schema, name }, tables: tables ? [] : undefined }, id);
+			}
+			if (typeof text !== 'string' || !text.trim()) return { error: 'Enter a query.' };
+			if (tooLong(text)) return { error: tooLong(text) };
+			const error = unexplainable(text, engine);
+			if (error) return { error };
+			if (engine === 'mongodb' && !request.item) return { error: 'Choose a collection first.' };
+			return dispatch(worker, { type, text, item: engine === 'mongodb' ? object(items, request.item) : undefined,
+				tables: tables ? namedIn(text, engine, items).slice(0, 20).map(({ schema, name }) => ({ schema, name })) : undefined }, id);
+		}
+		if (['find', 'code', 'review'].includes(type)) {
+			if (engine !== 'ozma') return { error: 'Only OzmaDB has code to read.' };
+			if (type === 'find') {
+				const { text, regex, kinds } = request;
+				if (typeof text !== 'string' || !text.trim() || text.length > 200) return { error: 'Search for 1 to 200 characters.' };
+				return dispatch(worker, { type, text, regex: regex === true, kinds: codeKinds.filter(kind => !kinds?.length || kinds.includes(kind)) });
+			}
+			const wanted = type === 'code' ? request.items : request.edits;
+			if (!Array.isArray(wanted) || !wanted.length || wanted.length > maxObjects) return { error: 'Name 1 to ' + maxObjects + ' objects.' };
+			if (type === 'review') return dispatch(worker, { type, edits: wanted.map(({ item, text }) => ({ item: codeOf(session.items, item), text: String(text) })) });
+			// One unknown name must not cost the others their code.
+			const found = wanted.map(item => { try { return codeOf(session.items, item); } catch (error) { return error; } });
+			const known = found.filter(item => !(item instanceof Error));
+			const reply = known.length ? await dispatch(worker, { type, items: known }) : { items: [] };
+			if (reply.error) return reply;
+			return { items: found.map((item, i) => {
+				if (item instanceof Error) return { ...wanted[i], error: item.message };
+				const { schema, name, kind } = item, text = reply.items[known.indexOf(item)];
+				return typeof text === 'string' ? { schema, name, kind, text, revision: revisionOf(text) } : { schema, name, kind, error: 'It is not on the server any more. Refresh the list.' };
+			}) };
 		}
 		// `rows` is a combine input: the same query, without the display limits.
 		if (type === 'query' || type === 'rows') {
@@ -115,4 +169,4 @@ function create({ current, canDispatch }) {
 	};
 }
 
-module.exports = { create };
+module.exports = { create, codeOf };

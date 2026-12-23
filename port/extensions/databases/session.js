@@ -103,6 +103,10 @@ function create(host, { profile, password, name }) {
 		if (data.published) {
 			host.sources?.published(session.profile, session.catalog[task.index], task.revision, data.revision, task.text);
 		}
+		data.refactored?.forEach(({ state, revision }, i) => {
+			const edit = task.edits[i];
+			if (state === 'published') host.sources?.published(session.profile, session.catalog[edit.index], edit.revision, revision, edit.text);
+		});
 		if (data.items) {
 			// Without a profile to add, the catalog is set in this same turn.
 			const saving = task.connecting && host.save(session, task.save);

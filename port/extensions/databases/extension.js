@@ -9,7 +9,8 @@ const path = require('node:path');
 const { URL } = require('node:url');
 
 const { scrub, sourceName, dialectOf } = require(path.join(__dirname, 'shared.js'));
-const { refusal, statementAt } = require(path.join(__dirname, 'readonly.js'));
+const { refusal, measures, statementAt } = require(path.join(__dirname, 'readonly.js'));
+const { codeOf } = require(path.join(__dirname, 'agent-host.js'));
 const sessionsOf = require(path.join(__dirname, 'session.js'));
 const combines = require(path.join(__dirname, 'combine.js'));
 const projects = require(path.join(__dirname, 'project.js'));
@@ -670,6 +671,11 @@ function activate(context, standalone = false) {
 			};
 		}
 		if (type === 'connect') return connectSaved(request.saved);
+		// A person may measure a query of their own. An agent sees the plan, which does not run a slow query again.
+		const measured = ({ source, text }) => sessions.has(source) && typeof text === 'string' && measures(text, dialectOf(sessions.get(source).profile.engine));
+		if (['query', 'check', 'combine'].includes(type) && [request, ...Array.isArray(request.inputs) ? request.inputs : []].some(part => part && measured(part))) {
+			return failure('EXPLAIN ANALYZE and ANALYZE run the query again. Use explain with the query alone.');
+		}
 		if (type === 'combine') return combine.run(request);
 		if (work && ['open', 'save', 'source', 'change'].includes(type)) return work(request).catch(error => failure(error.message));
 		if (type === 'check' && request.inputs !== undefined) return combine.check(request);
@@ -874,6 +880,12 @@ function activate(context, standalone = false) {
 		if (await askable && panelId === owner) send({ type: 'askable' });
 	}
 
+	// A draft about a UserView from its page, which knows its connection by the profile.
+	async function askView({ connection, text } = {}) {
+		const session = await ozmaSession(String(connection));
+		if (session) await askAgent(session, text);
+	}
+
 	async function askAgent(session, text) {
 		if (!session.loaded || typeof text !== 'string') return;
 		// Driver messages inside the draft can name the server and the account.
@@ -973,7 +985,15 @@ function activate(context, standalone = false) {
 			if (!session?.loaded) return failure('This data source is no longer connected. Add it again.');
 			session.touch();
 			const { item: wanted, text } = change ?? request;
-			const item = wanted && findObject(session, wanted);
+			if (change?.type === 'refactor') {
+				const edits = change.edits.map(({ item, text, revision }) => ({ index: session.catalog.indexOf(codeOf(session.catalog, item)), text, revision }));
+				const reply = await once(session, { type: 'refactor', edits });
+				// A session that ended meanwhile took the answer of the server with it.
+				if (reply.error) return session.stopped ? { items: edits.map(() => ({ state: 'unknown' })) } : reply;
+				return { items: reply.refactored.map(({ state }) => ({ state })) };
+			}
+			const code = request.type === 'source' || change?.type === 'publish';
+			const item = wanted && (code ? codeOf(session.catalog, wanted) : findObject(session, wanted));
 			if (wanted && !item) return failure('Unknown object ' + objectTabs.nameOf(wanted) + '. List the objects first.');
 			if (request.type === 'open') {
 				if (item) await openObject(session, item);
@@ -1128,6 +1148,7 @@ function activate(context, standalone = false) {
 	if (ozma) register('rscode.databases.openMain', connection => openMain(connection));
 	if (ozma) register('rscode.databases.editSource', editSource);
 	if (ozma) register('rscode.databases.openView', openView);
+	if (ozma) register('_isle.databases.askView', askView);
 	if (project) {
 		openProject();
 		offerMain();

@@ -418,3 +418,128 @@ test('PostgreSQL money becomes a number when the server\'s own format can be rea
 	const indian = await run('₹ 12,34,567.25', '-₹ 12,34,567.25', ['₹ 1,00,000.00']);
 	assert.deepEqual([indian.columns[0].type, indian.rows], ['money (text)', [['₹ 1,00,000.00']]]);
 });
+
+test('SQLite explains a query without running it, with the indexes of its tables on request', async t => {
+	const file = fixture(t);
+	const { DatabaseSync } = require('node:sqlite');
+	const db = new DatabaseSync(file);
+	db.exec('create index by_customer on orders (customer_id); create unique index by_name on customers (name, note); analyze');
+	db.close();
+	const { agent } = await extension(t, file);
+	const { sources: [{ id: source }] } = await agent({ type: 'sources' });
+	const text = "select c.name from customers c join orders o on o.customer_id = c.id where c.note = 'x' order by o.total";
+	const { plan, tables } = await agent({ type: 'explain', source, text });
+	assert.match(plan, /^S\w+ [co]\b.*\nS\w+ [co]\b.*\nUSE TEMP B-TREE FOR ORDER BY$/);
+	assert.equal(tables, undefined);
+	assert.match((await agent({ type: 'explain', source, text: 'select (select count(*) from orders) from customers where id = 1' })).plan,
+		/^SEARCH customers USING INTEGER PRIMARY KEY.*\nSCALAR SUBQUERY \d+\n  SCAN orders/, 'an inner step is indented');
+	const sized = await agent({ type: 'explain', source, text, tables: true });
+	assert.deepEqual(sized.tables, [
+		{ name: 'customers', rows: 2, indexes: ['by_name (name, note) unique'] },
+		{ name: 'orders', rows: 2, indexes: ['by_customer (customer_id)'] },
+	]);
+	// An endless query has a plan at once.
+	assert.ok((await agent({ type: 'explain', source, text: endless })).plan);
+
+	for (const refused of ['explain ' + text, 'explain query plan ' + text, 'delete from orders', 'pragma table_info(orders)', 'select 1; select 2', '']) {
+		const reply = await agent({ type: 'explain', source, text: refused });
+		assert.ok(reply.error && reply.hint === reply.error, refused);
+		assert.ok((await agent({ type: 'check', source, text: refused, explain: true })).error, refused);
+	}
+	assert.deepEqual(await agent({ type: 'check', source, text, explain: true }), {});
+	assert.match((await agent({ type: 'explain', source, text: 'select nope from orders' })).hint, /no such column: nope/);
+});
+
+test('an agent cannot measure a query, which would run it again, but a plain plan is a query like others', async t => {
+	const { agent } = await extension(t, fixture(t));
+	const { sources: [{ id: source }] } = await agent({ type: 'sources' });
+	const text = 'explain analyze select 1';
+	for (const request of [{ type: 'query', source, text }, { type: 'check', source, text },
+		{ type: 'combine', text: 'select 1', inputs: [{ name: 'a', source, text: 'select 1' }, { name: 'b', source, text }] }]) {
+		assert.match((await agent(request)).error, /Use explain with the query alone/, request.type);
+	}
+	assert.ok((await agent({ type: 'query', source, text: 'explain query plan select * from orders' })).rows.length);
+});
+
+test('PostgreSQL plans the query in a read-only transaction and reads the sizes from the catalog alone', async () => {
+	const log = [];
+	const plan = [{ Plan: { 'Node Type': 'Hash Join', 'Parallel Aware': false, Plans: [{ 'Relation Name': 'orders', Filter: "(status = 'open')" }, { 'Relation Name': 'people' }] } }];
+	let fail;
+	class Client {
+		on() {}
+		async connect() {}
+		async end() {}
+		async query(query, values) {
+			const text = query.text ?? query;
+			log.push([text, query.queryMode, values]);
+			if (fail && /^(EXPLAIN|PREPARE)/.test(text)) throw Object.assign(Error(fail), { code: '42703' });
+			if (text.startsWith('EXPLAIN')) return { rows: [[plan]] };
+			return { rows: values ? [{ schema: 'public', name: 'orders', rows: 1200, bytes: '81920', indexes: ['CREATE INDEX a ON orders (b)'] }, { schema: 'public', name: 'people', rows: null, bytes: '0', indexes: [] }] : [] };
+		}
+	}
+	const load = id => id === 'pg' ? { Client } : class {};
+	const explain = request => ask({ engine: 'postgres' }, load, { type: 'explain', ...request });
+	const reply = await explain({ text: 'select * from open_orders', tables: [{ schema: 'public', name: 'open_orders' }] });
+	assert.deepEqual(reply.plan, [{ Plan: { 'Node Type': 'Hash Join', Plans: plan[0].Plan.Plans } }]);
+	assert.deepEqual(reply.tables, [
+		{ schema: 'public', name: 'orders', rows: 1200, bytes: 81920, indexes: ['CREATE INDEX a ON orders (b)'] },
+		{ schema: 'public', name: 'people', rows: undefined, bytes: 0, indexes: [] },
+	]);
+	assert.deepEqual(log.map(([text]) => text.split(' ').slice(0, 3).join(' ')), ['set standard_conforming_strings =', 'BEGIN READ ONLY', 'EXPLAIN (FORMAT JSON)', 'select n.nspname as', 'ROLLBACK']);
+	assert.deepEqual(log[2], ['EXPLAIN (FORMAT JSON) select * from open_orders', 'extended', undefined]);
+	assert.deepEqual(log[3][2], [['open_orders', 'orders', 'people']], 'the tables behind a view are in its plan');
+	assert.ok(!log.some(([text]) => /pg_stat|analyze/i.test(text)));
+
+	log.length = 0;
+	assert.equal((await explain({ text: 'select 1' })).tables, undefined);
+	assert.equal(log.length, 4);
+	fail = 'column "nope" does not exist';
+	assert.equal((await explain({ text: 'select nope' })).hint, fail);
+	assert.equal(log.at(-1)[0], 'PREPARE isle_check AS select nope', 'the bare query is what PREPARE takes');
+	const sent = log.length;
+	assert.match((await explain({ text: 'explain analyze select 1' })).error, /without EXPLAIN/);
+	assert.equal(log.length, sent);
+});
+
+test('MySQL plans the query without the limit of the last one and names no histogram', async () => {
+	const log = [];
+	const createConnection = () => ({ on() {}, destroy() {}, promise: () => ({ async query(sql, values) {
+		log.push(sql);
+		if (sql.startsWith('EXPLAIN')) return [[{ EXPLAIN: '{"query_block":{"select_id":1}}' }]];
+		if (sql.includes('information_schema.tables')) {
+			assert.deepEqual(values, [[['shop', 'orders']]]);
+			return [[{ db: 'shop', name: 'orders', total: '1200', bytes: '16384' }]];
+		}
+		if (sql.includes('information_schema.statistics')) return [[{ db: 'shop', name: 'orders', idx: 'PRIMARY', dup: '0', cols: 'id' }, { db: 'shop', name: 'orders', idx: 'by_day', dup: '1', cols: 'day, id' }]];
+		return [[{ mode: '' }]];
+	} }) });
+	const reply = await ask({ engine: 'mysql' }, () => ({ createConnection }), { type: 'explain', text: 'select * from orders', tables: [{ schema: 'shop', name: 'orders' }] });
+	assert.deepEqual(reply.plan, { query_block: { select_id: 1 } });
+	assert.deepEqual(reply.tables, [{ schema: 'shop', name: 'orders', rows: 1200, bytes: 16384, indexes: ['PRIMARY (id) unique', 'by_day (day, id)'] }]);
+	assert.deepEqual(log.slice(3, 6), ['SET SESSION sql_select_limit = DEFAULT', 'START TRANSACTION READ ONLY', 'EXPLAIN FORMAT=JSON select * from orders']);
+	assert.equal(log.at(-1), 'ROLLBACK');
+	assert.ok(!log.some(sql => /column_statistics|analyze/i.test(sql)));
+});
+
+test('a MongoDB plan loses the names of the servers, in each shard too', async () => {
+	const verbosity = [];
+	const queryPlanner = { parsedQuery: { active: { $eq: false }, gone: { $eq: null } }, winningPlan: { stage: 'SHARD_MERGE', shards: [
+		{ shardName: 's0', connectionString: 's0/db.internal:27018', serverInfo: { host: 'db.internal' }, winningPlan: { stage: 'COLLSCAN' } }] } };
+	class MongoClient {
+		db() {
+			return { command: async command => command.collStats ? Promise.reject(Error('not allowed')) : {}, collection: () => ({
+				find: () => ({ explain: async mode => { verbosity.push(mode); return { queryPlanner, serverInfo: { host: 'db.internal' }, command: { $db: 'shop' } }; } }),
+				estimatedDocumentCount: async () => 7, indexes: async () => [{ v: 2, key: { _id: 1 }, name: '_id_' }, { key: { mail: 1 }, name: 'mail_1', unique: true, partialFilterExpression: { mail: 'secret' } }],
+			}) };
+		}
+		async close() {}
+	}
+	const BSON = { EJSON: { parse: JSON.parse, stringify: value => JSON.stringify(value) } };
+	const load = () => ({ MongoClient, BSON });
+	const reply = await ask({ engine: 'mongodb' }, load, { type: 'explain', text: '{"active":false}', item: { name: 'people' }, tables: [] });
+	assert.deepEqual(verbosity, ['queryPlanner']);
+	assert.ok(!JSON.stringify(reply).includes('internal') && !JSON.stringify(reply).includes('secret'));
+	assert.deepEqual(reply.plan, { parsedQuery: queryPlanner.parsedQuery, winningPlan: { stage: 'SHARD_MERGE', shards: [{ shardName: 's0', winningPlan: { stage: 'COLLSCAN' } }] } });
+	assert.deepEqual(reply.tables, [{ name: 'people', rows: 7, bytes: undefined, indexes: ['_id_ {"_id":1}', 'mail_1 {"mail":1} unique'] }]);
+	assert.match((await ask({ engine: 'mongodb' }, load, { type: 'explain', text: '{"$where":"1"}', item: { name: 'people' } })).error, /\$where/);
+});

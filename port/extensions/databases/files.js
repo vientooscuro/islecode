@@ -497,7 +497,7 @@ function serve() {
 	}
 
 	function run({ paths, method, argument }) {
-		if (method === 'query') {
+		if (method === 'query' || method === 'explain') {
 			try { checkStatement(argument.text, 'sqlite'); } catch (error) {
 				throw own('Files are read only. ' + error.message);
 			}
@@ -620,6 +620,7 @@ function connect({ id, paths }) {
 			catalog: () => call('catalog'),
 			describe: item => call('describe', item),
 			query: request => call('query', request),
+			explain: request => call('explain', request),
 			cancel,
 			// The last one to leave ends the process.
 			close() {
