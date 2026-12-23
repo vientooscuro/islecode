@@ -1,6 +1,6 @@
 'use strict';
 
-const { relative } = require('node:path');
+const { join, relative } = require('node:path');
 const { cancelled, failure, until, EDIT_SCHEME } = require('./errors');
 const projects = require('./projects');
 const tools = require('./tools');
@@ -8,6 +8,8 @@ const { runTask, TYPE } = require('./tasks');
 
 const BUILDING = 'rscode.projects.building';
 const PROJECT = 'project';
+
+const quoted = word => /^[\w@%+=:,./-]+$/.test(word) ? word : `'${word.replaceAll("'", `'\\''`)}'`;
 
 function createRunner(vscode, context, deps = {}) {
 	const fs = deps.fs ?? require('./fs');
@@ -166,6 +168,27 @@ function createRunner(vscode, context, deps = {}) {
 				if (!controller.signal.aborted) report(error);
 				return false;
 			}
+		},
+
+		/**
+		 * The build of the project in `folder`, a copy of the workspace folder `of`, as one command line. Undefined without
+		 * a build, and where there is something to choose: nobody is asked here.
+		 */
+		async command({ folder, of }) {
+			if (!vscode.workspace.isTrusted || platform === 'win32') return undefined;
+			const known = state.get(PROJECT);
+			const remembered = known && projects.inside(of, known) ? join(folder, relative(of, known)) : undefined;
+			const project = await projects.select(fs, { roots: [folder], remembered, ask: () => undefined });
+			if (!project) return undefined;
+			// A recipe may prepare the folder for its build. Here the build is not decided yet.
+			const reading = { list: fs.list, read: fs.read, stat: fs.stat, write: async () => {} };
+			const context = { ...kindContext(project, new AbortController().signal), fs: reading, file: undefined, pick: async (_key, items) => items.length < 2 ? items[0] : undefined };
+			const steps = await kindOf(project).build(context);
+			const lines = steps.map(step => {
+				const line = [step.command, ...step.args].map(quoted).join(' ');
+				return step.cwd === folder ? line : `(cd ${quoted(relative(folder, step.cwd))} && ${line})`;
+			});
+			return lines.length ? lines.join(' && ') : undefined;
 		},
 
 		/** Build, then the program in the terminal. Resolves with its exit code. */

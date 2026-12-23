@@ -226,3 +226,22 @@ test('other types pass through and an untrusted workspace does nothing', async (
 	expect(await f.runner.build()).toBe(false);
 	expect(f.state.ran).toEqual([]);
 });
+
+test('a build as one command line for a copy of the folder asks nothing and writes nothing', async () => {
+	const command = (files: Record<string, string>, options = {}) => {
+		const f = fixture(files, options);
+		return f.runner.command({ folder: '/copy', of: '/w' }).then((line: string) => ({ line, f }));
+	};
+	expect((await command({ '/copy/Cargo.toml': '' })).line).toBe('cargo build');
+	expect((await command({ '/copy/my app/go.mod': '' })).line).toBe("(cd 'my app' && go build ./...)");
+	const { line, f } = await command({ '/copy/CMakeLists.txt': '' });
+	expect(line).toBe('cmake -S /copy -B /copy/build -DCMAKE_BUILD_TYPE=Debug && cmake --build /copy/build --config Debug');
+	expect([...f.fs.all.keys()]).toEqual(['/copy/CMakeLists.txt']);
+	expect((await command({ '/copy/readme.md': '' })).line).toBeUndefined();
+	expect((await command({ '/copy/a/go.mod': '', '/copy/b/go.mod': '' })).line).toBeUndefined();
+	expect((await command({ '/copy/Cargo.toml': '' }, { trusted: false })).line).toBeUndefined();
+	const several = fixture({ '/copy/a/go.mod': '', '/copy/b/go.mod': '' });
+	several.state.memory.set('project', '/w/b');
+	expect(await several.runner.command({ folder: '/copy', of: '/w' })).toBe('(cd b && go build ./...)');
+	expect(several.state.picks).toEqual([]);
+});

@@ -10,6 +10,7 @@
 	"activationEvents": [
 		"onCommand:rscode.projects.build",
 		"onCommand:rscode.projects.stop",
+		"onCommand:_isle.projects.buildCommand",
 		"onDebugResolve:rscode-project"
 	],
 	"capabilities": { "untrustedWorkspaces": { "supported": false }, "virtualWorkspaces": false },
