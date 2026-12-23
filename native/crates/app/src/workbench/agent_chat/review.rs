@@ -88,7 +88,7 @@ pub(super) struct Database {
 }
 
 impl Database {
-    fn of(source: &agent_runtime::Source) -> Self {
+    pub(super) fn of(source: &agent_runtime::Source) -> Self {
         Self { id: source.id.clone(), name: source.name.clone() }
     }
 

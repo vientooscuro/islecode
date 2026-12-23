@@ -5,6 +5,7 @@ use gpui::{AnyElement, Context, Window, div, prelude::*, px};
 use serde_json::{Value, json};
 
 use super::Workbench;
+use super::agent_handover_sources::{TESTS_COMMAND, tests_argument};
 use super::peek_view::{PeekKind, PeekLayout};
 use super::testing_results::{InspectSubject, message_text};
 use crate::commands::Outcome;
@@ -102,7 +103,12 @@ impl Workbench {
     pub(super) fn testing_peek_widget(&self, editor: &OpenEditor, content_left: f32, char_width: f32, cx: &mut Context<Self>) -> Option<AnyElement> {
         let (label, description, text) = self.testing_peek_message()?;
         let title = self.peek_title_parts(div().id("testing-peek-title"), label, description, String::new());
-        let actions = vec![self.peek_action("close", "Close", "editor.closeTestPeek", cx).into_any_element()];
+        let send = self.agent_button("testing-peek-agent", cx, |workbench, window, cx| {
+            if let Some(InspectSubject::Message { result, task, test, message }) = workbench.testing_peek.as_ref().map(|peek| peek.subject.clone()) {
+                drop(workbench.execute_command(TESTS_COMMAND, tests_argument(&result, Some(task), Some(&test), Some(message)), window, cx));
+            }
+        });
+        let actions = vec![send.into_any_element(), self.peek_action("close", "Close", "editor.closeTestPeek", cx).into_any_element()];
         let head = self.peek_head(title, actions).bg(self.color("editor.background")).child(div().absolute().inset_0().bg(self.color("testing.peekHeaderBackground")));
         let lines: Vec<_> = text.lines().map(|line| div().whitespace_nowrap().child(line.to_owned())).collect();
         self.peek_zone(PeekKind::Testing, editor, content_left, char_width, head.relative(), |_, _, _| {

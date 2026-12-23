@@ -53,7 +53,7 @@ Your messages are at the right with their files and pictures above the text; the
 | Affected Tests, Project Setup | Nothing by themselves. The tests and the commands you run can use the network |
 | Review Map, Plans, Worktrees, Running Services, Permissions, Instructions, Agent Activity, Turn Checkpoints, Why This Line, the facts of Pull Request Brief, Migration Safety, Secret Guard, Already Exists, API Contract, Translations, Readable Logs | Nothing. Check Table Size in Migration Safety asks a database you connected |
 
-A button named Copy puts text on the clipboard. It goes to an agent only when you paste and send it.
+A button named Copy puts text on the clipboard. It goes to an agent only when you paste and send it. **Send to Agent** attaches text to a chat, and it goes with your next message.
 
 ## Chats
 
@@ -90,6 +90,24 @@ The problem: an agent says that it is done, and the build says otherwise. Or a p
 Example: ask a worktree task to rename a type and to build until nothing fails. Read the command, press Allow Once, and look at the steps of the turn.
 
 Limits: a build or a test run ends after 20 minutes. Its time does not count for the agent's 10 minutes. The build runs code of the worktree with your permissions: a worktree keeps your files apart, it does not lock the build in. Tests of an Xcode project need a simulator or My Mac that nothing else uses. A project file that a tool makes and Git ignores is not in the worktree, so the task needs a command of its own. The picture shows the app as you last ran it, not the changes of the worktree, and Local models take none. Known forms of passwords and keys are taken out of what is sent, and values whose names look secret are hidden, but look before you allow it: a value can be private without looking so. macOS and Linux only, and the simulator only on macOS.
+
+### Send to Agent
+
+The problem: a test fails, and you copy its message, the file and the line into the chat by hand.
+
+**Send to Agent** attaches what a panel shows to a chat and writes a short question, such as "Why does this test fail? Suggest a fix." It sends nothing: read the attachment, change the question and press Enter. A question you began stays as it is. While the active chat works, a new one opens. The button is a speech bubble, and the Command Palette has the same as **Problems: Send to Agent** and so on.
+
+| Where | What goes |
+|---|---|
+| Test Results: a row on hover, its menu, the title. The Test Explorer's menu, the peek of a failed test | The message, the expected and the actual value, the place, the stack and the end of the output. The title sends every failure of the last run, up to 20 in full and the rest by name |
+| Problems: a row on hover, the title for all that the filter shows. The hover and the menu of an underlined line | The message, its source and code and the lines around it, errors first |
+| The title bar after a failed build, the notification of a failed project build, the menu of a terminal and of its tab | The task with its exit code, the problems it found and the end of its terminal |
+| Output: the title and the menu | What you selected, else the end of the channel through its filter |
+| An exception in the debugger: the button beside Copy | Its name, description, stack and line |
+| A command in the terminal: the mark at its left | The command, its folder, exit code and output |
+| CI Status, Readable Logs, Plans, Translations and Already Exists | What their Copy commands put on the clipboard |
+
+Limits: an attachment holds up to 48 KB. A longer one keeps the facts and the end of the output and says what is left out. Colors and values that look like secrets are taken out, but a mask can miss a secret, so look at the attachment. Problems of hidden and private files, such as `.env`, stay out. The workspace has to be trusted.
 
 ### Cursor
 
@@ -283,7 +301,7 @@ The problem: agents leave Markdown plans, and nobody remembers which one is acti
 
 The view lists Markdown files with `- [ ]` items as In Progress, Not Started, Done and Stale. A checkbox in the view changes the file.
 
-Example: run **Plans: Copy Next Step for an Agent** and paste the text into any agent. It names the file, the line and the section.
+Example: run **Plans: Send to Agent** to attach the next step to a chat, or **Plans: Copy Next Step for an Agent** to paste it into any agent. It names the file, the line and the section.
 
 Limits: files that Git ignores are not listed, nor are files over 1 MB. A plan nobody touched for 30 days is Stale.
 
@@ -472,7 +490,7 @@ The problem: a check is red, and the reason is somewhere in a log of ten thousan
 
 Run **CI Status: Show CI Failure**. It reads the log of the failed step, lists the errors and opens the file and line. The errors of the commit you have checked out also appear in Problems. CI Runs, in Source Control, lists the runs.
 
-Example: choose Send to Agents. It copies a summary and opens Agents, where you paste it.
+Example: choose Send to Agent. It attaches a summary to a chat with a question. Values that look like secrets are masked, also in Copy Failure Summary.
 
 Limits: GitHub Actions only, with the GitHub CLI installed and signed in. The log is read when you ask for it.
 
@@ -482,7 +500,7 @@ The problem: a JSON log has one useful line in a thousand.
 
 Run **Readable Log: Open as Readable Log** on a file, or open the clipboard or a terminal selection the same way. Each event becomes one line. Filter with Cmd+Alt+L on macOS or Ctrl+Alt+F elsewhere, for example `level>=warn -path:/health`.
 
-Example: **Readable Log: Copy for an Agent** asks for a size, merges repeated events and masks values that look like secrets. Read the text before you send it, because a mask can miss a secret.
+Example: **Readable Log: Send to Agent** attaches the events on screen to a chat. It merges repeated events and masks values that look like secrets. **Copy for an Agent** asks for a size and puts the same on the clipboard. Read the text before you send it, because a mask can miss a secret.
 
 Limits: the last 50,000 matching events, or 10,000 while the view follows a file. Compressed files are not read.
 
@@ -540,7 +558,7 @@ Limits: commits made in a terminal or by an agent are not stopped. Commit messag
 
 The problem: an agent writes a helper that the project already has.
 
-A new function, constant or type that repeats existing code gets a note, for example "Similar to formatPrice in src/lib/money.ts (same code)", also when every name differs. Its quick fixes open both side by side or copy a request to use the existing one. **Check for Existing Code** checks the whole change. It reads TypeScript, JavaScript, Python, Rust, Go, Swift, Kotlin and Java.
+A new function, constant or type that repeats existing code gets a note, for example "Similar to formatPrice in src/lib/money.ts (same code)", also when every name differs. Its quick fixes open both side by side, send a request to use the existing one to a chat or copy it. **Check for Existing Code** checks the whole change. It reads TypeScript, JavaScript, Python, Rust, Go, Swift, Kotlin and Java.
 
 ### API Contract
 
@@ -554,4 +572,4 @@ Limits: OpenAPI 3.0 and 3.1 and Swagger 2. GraphQL is not read.
 
 The problem: people see `checkout.title` instead of a text.
 
-Keys that no language has, languages that lack a key, and placeholders that differ are marked. Point at a key to see every translation. **Translations: Copy Missing for an Agent** copies what is missing, and **Translations: Paste Translations** checks the answer before it adds anything. It reads JSON, ARB, `.xcstrings`, `.strings`, Android `strings.xml`, `.po` and simple YAML.
+Keys that no language has, languages that lack a key, and placeholders that differ are marked. Point at a key to see every translation. **Translations: Send to Agent** attaches what is missing to a chat, **Translations: Copy Missing for an Agent** copies it, and **Translations: Paste Translations** checks the answer before it adds anything. It reads JSON, ARB, `.xcstrings`, `.strings`, Android `strings.xml`, `.po` and simple YAML.

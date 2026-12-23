@@ -5,6 +5,7 @@ use gpui::{AnyElement, Bounds, ClipboardItem, MouseButton, MouseDownEvent, prelu
 use serde_json::{Value, json};
 
 use super::Workbench;
+use super::agent_handover_sources::{LABEL, TERMINAL_COMMAND};
 use super::hover::{HoverContent, HoverOptions};
 use super::terminal_view::grid;
 use crate::commands::Outcome;
@@ -162,6 +163,9 @@ impl Workbench {
                 action("terminal.copyOutput", &crate::nls::localize_key(Some("vs/workbench/contrib/terminal/browser/xterm/decorationAddon#terminal.copyOutput"), "Copy Output")),
                 action("terminal.copyOutputAsHtml", &crate::nls::localize_key(Some("vs/workbench/contrib/terminal/browser/xterm/decorationAddon#terminal.copyOutputAsHtml"), "Copy Output as HTML")),
             ]);
+        }
+        if has_command || has_output {
+            actions.push(action(TERMINAL_COMMAND, LABEL));
         }
         if !actions.is_empty() {
             actions.push(MenuAction::Separator);
@@ -427,5 +431,24 @@ mod tests {
             assert_eq!(workbench.read_with(cx, |workbench, _| workbench.setting("terminal.integrated.shellIntegration.decorationsEnabled")), json!(expected), "after {command}");
         }
         std::fs::remove_dir_all(user).unwrap();
+    }
+
+    /// The mark of a finished command offers it to an agent, with its place in the terminal as the arguments.
+    #[gpui::test]
+    fn the_menu_of_a_command_sends_it_to_an_agent(cx: &mut gpui::TestAppContext) {
+        use crate::workbench::islands::tests::{Folder, window};
+        let folder = Folder::new("decoration-agent");
+        let (workbench, cx) = window(&folder, "islands", cx);
+        workbench.update_in(cx, |workbench, window, cx| {
+            let launch = crate::terminal::ShellLaunchConfig { extension_pty: true, cwd: std::env::temp_dir(), ..Default::default() };
+            let id = workbench.add_terminal(launch, None, window, cx);
+            workbench.terminal_data(id, b"\x1b]633;A\x07$ \x1b]633;B\x07make\r\n\x1b]633;E;make\x07\x1b]633;C\x07no rule\r\n\x1b]633;D;2\x07", window, cx);
+            workbench.show_decoration_menu(id, 0, false, Default::default(), window, cx);
+            let menu = workbench.context_menu.as_ref().unwrap();
+            assert!(menu.levels[0].actions.iter().any(|action| matches!(action, MenuAction::Command { id, title, .. } if id == TERMINAL_COMMAND && title == LABEL)));
+            let args = menu.args.clone();
+            drop(workbench.execute_command(TERMINAL_COMMAND, args, window, cx));
+            assert_eq!(workbench.handed_over().0[0].0, "Terminal: make (exit 2)");
+        });
     }
 }

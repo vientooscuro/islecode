@@ -35,7 +35,7 @@ function lensProvider(vscode, planOf) {
 						command: 'rscode.plans.revealLine',
 						arguments: [document.uri, next.line],
 					}),
-					new vscode.CodeLens(range, { title: 'Copy Next Step', command: 'rscode.plans.copyNextStep', arguments: [{ uri: document.uri, line: section.line }] }),
+					new vscode.CodeLens(range, { title: 'Send to Agent', command: 'rscode.plans.sendNextStep', arguments: [{ uri: document.uri, line: section.line }] }),
 				];
 			});
 		},

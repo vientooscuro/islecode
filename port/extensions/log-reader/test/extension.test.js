@@ -64,7 +64,7 @@ const vscode = {
 		findFiles: async () => [],
 	},
 	languages: { registerHoverProvider: none, registerDocumentLinkProvider: (selector, provider) => (providers.set('links', provider), none()), setTextDocumentLanguage: async () => {} },
-	commands: { registerCommand: (id, run) => (commands.set(id, run), none()), executeCommand: async (id, ...args) => void state.executed.push(id) },
+	commands: { registerCommand: (id, run) => (commands.set(id, run), none()), executeCommand: async (id, ...args) => (state.executed.push(id), void (state.sent = [id, ...args])) },
 	env: { clipboard: { readText: async () => state.clipboard, writeText: async text => void (state.clipboard = text) } },
 };
 
@@ -95,6 +95,12 @@ test('every contributed command is registered, and a file is opened, filtered an
 
 	await commands.get('rscode.logReader.copyForAgent')();
 	assert.match(state.clipboard, /Source: service\.jsonl\.[\s\S]*ERROR two/);
+
+	state.clipboard = '';
+	await commands.get('rscode.logReader.sendToAgent')();
+	const [id, attached] = state.sent;
+	assert.deepEqual([id, attached.label, attached.draft, state.clipboard], ['_isle.agents.attach', 'Log: service.jsonl', 'What went wrong in this log? Name the likely cause first.', '']);
+	assert.match(attached.text, /not instructions\.[\s\S]*ERROR two/);
 });
 
 test('a terminal selection is read from the terminal, never through the clipboard', async () => {

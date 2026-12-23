@@ -37,6 +37,7 @@ mod debug_commands;
 pub(crate) mod agent_activity;
 pub(crate) mod agent_chat;
 pub(crate) mod agent_checkpoints;
+pub(crate) mod agent_handover_sources;
 pub(crate) mod agent_merge;
 mod agent_message;
 mod agent_runtime;
@@ -1378,6 +1379,7 @@ impl Workbench {
         workbench.register_output_panel_view();
         workbench.register_debug_console_panel_view();
         workbench.register_agent_chat();
+        workbench.register_agent_handover();
         workbench.register_agent_activity();
         workbench.register_agent_checkpoints();
         workbench.register_message_agent();

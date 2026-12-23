@@ -6,6 +6,7 @@ use gpui::{AnyElement, ClickEvent, Context, FontWeight, div, prelude::*, px};
 use serde_json::{Value, json};
 
 use super::Workbench;
+use super::agent_handover_sources::EXCEPTION_COMMAND;
 use crate::editor::{OpenEditor, Position};
 
 #[cfg(test)]
@@ -14,6 +15,7 @@ mod tests;
 pub struct ExceptionWidget {
     pub model_uri: String,
     pub zone_id: u32,
+    pub line: u32,
     label: gpui::SharedString,
     /// `IExceptionInfo`: `id`, `description` and `details.stackTrace`.
     pub info: Value,
@@ -58,7 +60,7 @@ impl Workbench {
         // exceptionWidget.ts `_doLayout`: the content height plus the 6px paddings, in 11px lines (exceptionWidget.css on mac).
         let height = lines as f32 * (viewport.line_height * 11. / 12.).round() + 12. + 4.;
         let zone_id = editor.add_view_zone(Some(Position::new(line.max(1) as usize - 1, 0)), height);
-        self.debug_view.exception = Some(ExceptionWidget { model_uri: editor.document().uri_string(), zone_id, label: exception_label(&info).into(), info });
+        self.debug_view.exception = Some(ExceptionWidget { model_uri: editor.document().uri_string(), zone_id, line, label: exception_label(&info).into(), info });
         cx.notify();
     }
 
@@ -82,6 +84,7 @@ impl Workbench {
         let copy = self.icon("copy", 22., 16., icon_color).id("exception-widget-copy").cursor_pointer().on_click(cx.listener(move |_, _: &ClickEvent, _, cx| {
             cx.write_to_clipboard(gpui::ClipboardItem::new_string(copy_text.clone()));
         }));
+        let agent = self.agent_command_button(EXCEPTION_COMMAND, cx);
         let mut body = div()
             .absolute()
             .left(px(content_left.max(10.) - 10.))
@@ -98,7 +101,7 @@ impl Workbench {
             .text_size(px(11.))
             .flex()
             .flex_col()
-            .child(div().flex().items_center().child(div().font_weight(FontWeight::BOLD).child(widget.label.clone())).child(div().ml_auto().flex().child(copy).child(close)));
+            .child(div().flex().items_center().child(div().font_weight(FontWeight::BOLD).child(widget.label.clone())).child(div().ml_auto().flex().child(agent).child(copy).child(close)));
         for text in [info["description"].as_str(), info["details"]["stackTrace"].as_str()].into_iter().flatten() {
             body = body.child(div().font_family("Menlo").whitespace_normal().child(text.to_owned()));
         }

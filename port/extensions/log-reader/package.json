@@ -114,6 +114,12 @@
 				"icon": "$(group-by-ref-type)"
 			},
 			{
+				"command": "rscode.logReader.sendToAgent",
+				"title": "Send to Agent",
+				"category": "Readable Log",
+				"icon": "$(comment-discussion)"
+			},
+			{
 				"command": "rscode.logReader.copyForAgent",
 				"title": "Copy for an Agent",
 				"category": "Readable Log",
@@ -177,6 +183,10 @@
 				},
 				{
 					"command": "rscode.logReader.groupSimilar",
+					"when": "resourceScheme == rscode-log"
+				},
+				{
+					"command": "rscode.logReader.sendToAgent",
 					"when": "resourceScheme == rscode-log"
 				},
 				{
@@ -258,7 +268,7 @@
 					"group": "navigation@5"
 				},
 				{
-					"command": "rscode.logReader.copyForAgent",
+					"command": "rscode.logReader.sendToAgent",
 					"when": "resourceScheme == rscode-log",
 					"group": "navigation@6"
 				}
@@ -290,9 +300,14 @@
 					"group": "2_log@3"
 				},
 				{
-					"command": "rscode.logReader.copyForAgent",
+					"command": "rscode.logReader.sendToAgent",
 					"when": "resourceScheme == rscode-log",
 					"group": "3_log@1"
+				},
+				{
+					"command": "rscode.logReader.copyForAgent",
+					"when": "resourceScheme == rscode-log",
+					"group": "3_log@2"
 				}
 			],
 			"explorer/context": [

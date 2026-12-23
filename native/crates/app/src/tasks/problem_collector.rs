@@ -93,6 +93,11 @@ impl ProblemCollector {
         collector
     }
 
+    /// Whose markers it reports.
+    pub fn owners(&self) -> Vec<String> {
+        self.apply_to_by_owner.keys().cloned().collect()
+    }
+
     pub fn is_watching(&self) -> bool {
         self.matchers.iter().any(|matcher| matcher.matcher.watching.is_some())
     }

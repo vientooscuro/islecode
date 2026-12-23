@@ -317,6 +317,34 @@ exports.activate = (context, vscode = require('vscode')) => {
 		}
 	}
 
+	function excerpt(view, tokens) {
+		const header = [`Source: ${view.specs.map(spec => spec.name).join(', ')}.`];
+		if (view.filter) {
+			header.push(`Filter: ${view.filter}`);
+		}
+		if (view.window.truncated) {
+			header.push(`Only the newest ${count(view.window.events.length)} matching events were read.`);
+		}
+		return forAgent(view.window.events, { tokens, header });
+	}
+
+	async function sendToAgent() {
+		const current = active();
+		if (!current) {
+			return;
+		}
+		const { view } = current;
+		// A chat takes 48 KiB and cuts more at the top, where the notes are. Not every letter is one byte.
+		let tokens = 8000;
+		let { text } = excerpt(view, tokens);
+		while (Buffer.byteLength(text) > 44 * 1024) {
+			tokens /= 2;
+			({ text } = excerpt(view, tokens));
+		}
+		const names = view.specs.map(spec => spec.name).join(', ');
+		await vscode.commands.executeCommand('_isle.agents.attach', { label: `Log: ${clip(clean(names), 100)}`, text, draft: 'What went wrong in this log? Name the likely cause first.' });
+	}
+
 	async function copyForAgent() {
 		const current = active();
 		if (!current) {
@@ -333,14 +361,7 @@ exports.activate = (context, vscode = require('vscode')) => {
 		if (!tokens) {
 			return;
 		}
-		const header = [`Source: ${view.specs.map(spec => spec.name).join(', ')}.`];
-		if (view.filter) {
-			header.push(`Filter: ${view.filter}`);
-		}
-		if (view.window.truncated) {
-			header.push(`Only the newest ${count(view.window.events.length)} matching events were read.`);
-		}
-		const result = forAgent(view.window.events, { tokens, header });
+		const result = excerpt(view, tokens);
 		await vscode.env.clipboard.writeText(result.text);
 		vscode.window.setStatusBarMessage(`Copied ${count(result.shown)} events, about ${count(Math.ceil(result.text.length / 4))} tokens${result.omitted ? `, ${count(result.omitted)} left out` : ''}.`, 6000);
 	}
@@ -590,6 +611,7 @@ exports.activate = (context, vscode = require('vscode')) => {
 		vscode.commands.registerCommand(CMD('goToLine'), goToLine),
 		vscode.commands.registerCommand(CMD('groupSimilar'), groupSimilar),
 		vscode.commands.registerCommand(CMD('copyForAgent'), copyForAgent),
+		vscode.commands.registerCommand(CMD('sendToAgent'), sendToAgent),
 		vscode.commands.registerCommand(CMD('follow'), () => setFollow(true)),
 		vscode.commands.registerCommand(CMD('stopFollow'), () => setFollow(false)),
 		vscode.commands.registerCommand(CMD('relativeTime'), () => setRelative(true)),

@@ -15,6 +15,7 @@ use serde_json::{Value, json};
 use self::build_progress::BuildProgress;
 pub(crate) use self::shell_command_line::shell_command_line;
 use super::Workbench;
+use super::agent_handover_sources::Ended;
 use super::problems_view::MARKERS_VIEW_ID;
 use crate::commands::Outcome;
 use crate::tasks::configuration::{Task, USER_TASKS_GROUP_KEY, parse_tasks_json};
@@ -130,9 +131,44 @@ impl TaskService {
 struct TaskTerminal {
     group: Option<String>,
     wait_on_exit: WaitOnExit,
+    ended: Option<EndedTask>,
+}
+
+/// How the last task of a terminal ended, for "Send to Agent".
+struct EndedTask {
+    label: String,
+    exit_code: Option<i32>,
+    build: bool,
+    failed: bool,
+    /// Whose markers its problem matchers report.
+    owners: Vec<String>,
+    at: std::time::Instant,
+}
+
+impl ActiveTask {
+    fn is_build(&self) -> bool {
+        self.build.is_some() || super::task_quick_pick::in_group(&self.task, "build")
+    }
 }
 
 impl TaskService {
+    /// The terminal of the last task that failed, or with `build` that of the last build, if it failed.
+    pub(super) fn last_failed(&self, build: bool) -> Option<u32> {
+        let ended = self.terminals.iter().filter_map(|(id, terminal)| Some((*id, terminal.ended.as_ref()?)));
+        let (id, last) = ended.filter(|(_, ended)| if build { ended.build } else { ended.failed }).max_by_key(|(_, ended)| ended.at)?;
+        last.failed.then_some(id)
+    }
+
+    /// The task that runs in a terminal or ended there last, and whose markers are its problems.
+    pub(super) fn task_in(&self, terminal: u32) -> Option<(Ended<'_>, Vec<String>)> {
+        if let Some(active) = self.active.iter().find(|active| active.terminal == terminal) {
+            let owners = active.collector.as_ref().map(ProblemCollector::owners).unwrap_or_default();
+            return Some((Ended { label: &active.task.label, exit_code: None, build: active.is_build(), failed: false }, owners));
+        }
+        let ended = self.terminals.get(&terminal)?.ended.as_ref()?;
+        Some((Ended { label: &ended.label, exit_code: ended.exit_code, build: ended.build, failed: ended.failed }, ended.owners.clone()))
+    }
+
     /// `_createTerminal`: a `dedicated` task takes its own ended terminal back; a `shared` one its own idle terminal,
     /// else the latest idle one created for the same group.
     fn take_terminal_to_reuse(&mut self, key: &str, panel: u64, group: Option<&str>) -> Option<u32> {
@@ -767,12 +803,13 @@ impl Workbench {
                         instance.process(initial_text.as_bytes(), &colors);
                     }
                 }
-                self.tasks.terminals.insert(terminal, TaskTerminal { group, wait_on_exit });
+                self.tasks.terminals.insert(terminal, TaskTerminal { group, wait_on_exit, ended: None });
                 terminal
             }
         };
         if let Some(data) = self.tasks.terminals.get_mut(&terminal) {
             data.wait_on_exit = wait_on_exit;
+            data.ended = None;
         }
         // `revealProblems: always` opens Problems; else `focus` or `reveal: always` shows the terminal, focused with `focus`.
         if presentation["revealProblems"].as_u64() == Some(REVEAL_PROBLEMS_ALWAYS) {
@@ -1109,6 +1146,8 @@ impl Workbench {
         let execution = json!({ "id": active.task.id, "task": active.task.to_dto() });
         let mut max_severity = None;
         let mut number_of_matches = 0;
+        let build = active.is_build();
+        let owners = active.collector.as_ref().map(ProblemCollector::owners).unwrap_or_default();
         if let Some(mut collector) = active.collector.take() {
             let mut changes = Vec::new();
             collector.done(&WorkbenchMarkers(self), &mut changes);
@@ -1125,6 +1164,12 @@ impl Workbench {
             self.show_task_terminal_silently(active.terminal, cx);
         }
         self.task_status_end(active.terminal, code, active.task.is_background, max_severity);
+        if let Some(data) = self.tasks.terminals.get_mut(&active.terminal) {
+            // Without an exit code it was stopped.
+            let failed = code.is_some_and(|code| code != 0 || max_severity == Some(SEVERITY_ERROR));
+            data.ended = Some(EndedTask { label: active.task.label.clone(), exit_code: code, build, failed, owners, at: std::time::Instant::now() });
+            cx.notify();
+        }
         let mut end = vec![execution];
         if let Some(id) = active.start_id {
             end.push(Value::String(id));
@@ -1342,6 +1387,9 @@ mod tests {
             assert_eq!(workbench.terminal_view.active_instance_id(), Some(other));
 
             workbench.terminal_process_exited(other, Some(1), window, cx);
+            assert_eq!((workbench.tasks.last_failed(true), workbench.tasks.last_failed(false)), (Some(other), Some(other)));
+            let (ended, _) = workbench.tasks.task_in(other).unwrap();
+            assert_eq!((ended.label, ended.exit_code, ended.build, ended.failed), ("Native", Some(1), true, true));
             let end = host.try_iter().find(|message| message.method == "$OnDidEndTask").unwrap();
             assert_eq!(end.args[1], "reserved-run");
             assert_eq!(end.args[0]["id"], "Native");
@@ -1349,6 +1397,8 @@ mod tests {
             assert_eq!((remaining.terminal, remaining.counts), (terminal, Some((3, 12))));
             workbench.launch_task(task("Other"), None, oneshot::channel().0, window, cx);
             assert_eq!(workbench.tasks.active.last().unwrap().terminal, other);
+            assert_eq!(workbench.tasks.last_failed(false), None, "the next task took its terminal");
+            assert_eq!(workbench.tasks.task_in(other).unwrap().0.label, "Other");
             workbench.terminal_data(other, b"[2/8] Some text", window, cx);
             workbench.reveal_build_task(terminal, window, cx);
             workbench.reveal_build_task(other, window, cx);
@@ -1360,6 +1410,7 @@ mod tests {
             assert_eq!(end.args.len(), 1);
             assert_eq!(end.args[0]["id"], swift.id);
             assert!(workbench.tasks.build_progress().is_none());
+            assert_eq!(workbench.tasks.last_failed(true), None, "a stopped build did not fail");
             workbench.launch_task(swift.clone(), None, oneshot::channel().0, window, cx);
             let fresh = workbench.tasks.build_progress().unwrap();
             assert_eq!((fresh.terminal, fresh.counts), (terminal, None));
@@ -1382,6 +1433,37 @@ mod tests {
         });
     }
 
+    /// The title bar offers a failed build until the next one, with its problems and the end of its terminal.
+    #[gpui::test]
+    fn a_failed_build_goes_to_an_agent_from_the_title_bar(cx: &mut gpui::TestAppContext) {
+        use crate::workbench::islands::tests::{Folder, click, shown, window};
+        const BUTTON: &str = "send-build-to-agent";
+        let folder = Folder::new("send-build");
+        let (workbench, cx) = window(&folder, "islands", cx);
+        let build = Task { id: "b".into(), name: "make".into(), label: "make".into(), group: Some(json!({ "_id": "build" })), execution: Some(json!({ "customExecution": "customExecution" })), presentation: json!({ "reveal": REVEAL_NEVER }), ..Task::default() };
+        let terminal = workbench.update_in(cx, |workbench, window, cx| {
+            workbench.launch_task(build.clone(), None, oneshot::channel().0, window, cx);
+            let terminal = workbench.tasks.active.last().unwrap().terminal;
+            workbench.terminal_data(terminal, b"cc main.c\r\n\x1b[31mmain.c:1: error: no semicolon\x1b[0m\r\n", window, cx);
+            terminal
+        });
+        cx.run_until_parked();
+        assert!(shown(cx, BUTTON).is_none(), "it still builds");
+        workbench.update_in(cx, |workbench, window, cx| workbench.terminal_process_exited(terminal, Some(2), window, cx));
+        cx.run_until_parked();
+        click(BUTTON, cx);
+        let (items, draft) = workbench.read_with(cx, |workbench, _| workbench.handed_over());
+        assert_eq!((items[0].0.as_str(), draft.as_str()), ("Failed Build: make (exit 2)", "Why did this build fail? Suggest a fix."));
+        assert!(items[0].1.contains("Exit code: 2") && items[0].1.contains("main.c:1: error: no semicolon"), "{}", items[0].1);
+        workbench.update_in(cx, |workbench, window, cx| {
+            workbench.launch_task(build, None, oneshot::channel().0, window, cx);
+            let terminal = workbench.tasks.active.last().unwrap().terminal;
+            workbench.terminal_process_exited(terminal, Some(0), window, cx);
+        });
+        cx.run_until_parked();
+        assert!(shown(cx, BUTTON).is_none(), "the last build passed");
+    }
+
     #[test]
     fn wait_on_exit_follows_get_wait_on_exit_value() {
         let reuse = WaitOnExit::Message { key: "vs/workbench/contrib/tasks/browser/terminalTaskSystem#reuseTerminal", english: "Terminal will be reused by tasks, press any key to close it." };
@@ -1397,7 +1479,7 @@ mod tests {
     fn a_task_takes_back_its_own_terminal_then_one_of_its_group() {
         let mut tasks = TaskService::default();
         for (terminal, group) in [(1, None), (2, Some("build".to_owned())), (3, None)] {
-            tasks.terminals.insert(terminal, TaskTerminal { group, wait_on_exit: WaitOnExit::Wait });
+            tasks.terminals.insert(terminal, TaskTerminal { group, wait_on_exit: WaitOnExit::Wait, ended: None });
         }
         tasks.keep_terminal("a|0".into(), 1, PANEL_SHARED);
         tasks.keep_terminal("b|0".into(), 2, PANEL_SHARED);

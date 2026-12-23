@@ -360,7 +360,11 @@ impl Workbench {
             title: super::tree_view::static_id(&crate::nls::localize_key(Some("vs/workbench/contrib/testing/browser/testing.contribution#testResultsPanelName"), "Test Results")),
             open: |workbench, _, cx| workbench.open_panel_view(TEST_RESULTS_VIEW_ID, cx),
             render: |workbench, window, cx| workbench.test_results_body(window, cx).into_any_element(),
-            actions: |_, _, _| gpui::Empty.into_any_element(),
+            actions: |workbench, _, cx| {
+                // A run that is gone through once a frame, as its tree is.
+                let failed = workbench.testing.results.iter().find(|result| !result.tasks.is_empty()).is_some_and(super::agent_handover_sources::has_failures);
+                div().flex().when(failed, |actions| actions.child(workbench.agent_command_button(super::agent_handover_sources::TESTS_COMMAND, cx).mr(px(4.)))).into_any_element()
+            },
             visible: |workbench| !workbench.testing.results.is_empty(),
             badge: |_| None,
         });

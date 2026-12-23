@@ -403,15 +403,16 @@ exports.activate = (context, vscode = require('vscode')) => {
 		return (await vscode.window.showQuickPick(projects.map(project => ({ label: path.basename(project.root), project })), { placeHolder: 'Which folder?' }))?.project;
 	}
 
-	async function copyMissing() {
+	/** `{ text, count }` for an agent in at most `bytes`, undefined when there is nothing to do. */
+	async function findMissing(bytes = Infinity) {
 		if (!await fresh()) {
-			return;
+			return undefined;
 		}
 		const project = await choose();
 		if (!project) {
-			return;
+			return undefined;
 		}
-		const { text, count } = agent.copyMissing(project.catalogs, (catalog, key) => {
+		const contextOf = (catalog, key) => {
 			const full = catalog.namespace ? `${catalog.namespace}:${key}` : key;
 			for (const [file, found] of project.scans) {
 				const use = found.uses.find(item => (item.key === key || item.key === full) && item.kinds.includes(catalog.kind));
@@ -420,13 +421,36 @@ exports.activate = (context, vscode = require('vscode')) => {
 				}
 			}
 			return undefined;
-		});
-		if (!count) {
-			void notify(vscode.window, 'Information', 'Nothing is missing.');
-			return;
+		};
+		let found = agent.copyMissing(project.catalogs, contextOf);
+		while (found.count > 1 && Buffer.byteLength(found.text) > bytes) {
+			found = agent.copyMissing(project.catalogs, contextOf, found.count >> 1);
 		}
-		await vscode.env.clipboard.writeText(text);
-		void notify(vscode.window, 'Information', `Copied ${count} missing translations. Give them to an agent, then run Paste Translations on its answer.`);
+		if (!found.count) {
+			void notify(vscode.window, 'Information', 'Nothing is missing.');
+			return undefined;
+		}
+		return found;
+	}
+
+	async function copyMissing() {
+		const found = await findMissing();
+		if (found) {
+			await vscode.env.clipboard.writeText(found.text);
+			void notify(vscode.window, 'Information', `Copied ${found.count} missing translations. Give them to an agent, then run Paste Translations on its answer.`);
+		}
+	}
+
+	async function sendToAgent() {
+		// A chat takes 48 KiB and cuts more at the top, which would break the JSON.
+		const found = await findMissing(44 * 1024);
+		if (found) {
+			await vscode.commands.executeCommand('_isle.agents.attach', {
+				label: `Missing Translations (${found.count})`,
+				text: found.text,
+				draft: 'Translate what is missing in the attached JSON. Answer with the same JSON only, so that I can run Paste Translations on it.',
+			});
+		}
 	}
 
 	async function paste() {
@@ -491,6 +515,7 @@ exports.activate = (context, vscode = require('vscode')) => {
 			return;
 		}
 		const head = [
+			{ label: '$(comment-discussion) Send to Agent', alwaysShow: true, command: sendToAgent },
 			{ label: '$(copy) Copy Missing for an Agent', alwaysShow: true, command: copyMissing },
 			{ label: '$(clippy) Paste Translations', alwaysShow: true, command: paste },
 			{ label: '', kind: vscode.QuickPickItemKind.Separator },
@@ -506,6 +531,7 @@ exports.activate = (context, vscode = require('vscode')) => {
 
 	context.subscriptions.push(diagnostics, changed, { dispose: () => clearTimeout(timer) },
 		vscode.commands.registerCommand('rscode.translations.showMissing', showMissing),
+		vscode.commands.registerCommand('rscode.translations.sendToAgent', sendToAgent),
 		vscode.commands.registerCommand('rscode.translations.copyMissing', copyMissing),
 		vscode.commands.registerCommand('rscode.translations.paste', paste),
 		vscode.commands.registerCommand('rscode.translations.extract', extractAt),

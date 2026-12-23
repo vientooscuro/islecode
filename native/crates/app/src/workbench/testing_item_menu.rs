@@ -6,6 +6,7 @@ use gpui::{Bounds, Context, Pixels, Task, Window};
 use serde_json::{Value, json};
 
 use super::Workbench;
+use super::agent_handover_sources::{LABEL, TESTS_COMMAND};
 use crate::commands::Outcome;
 use crate::contextkey::Expr;
 use crate::main_thread_quick_open::Owner;
@@ -115,6 +116,7 @@ impl Workbench {
         add("testing.continuousRunUsingForTest", &crate::nls::localize_key(Some("vs/workbench/contrib/testing/browser/testExplorerActions#testing.startContinuousRunUsing"), "Start Continuous Run Using..."), "builtin@2", 14., "testing.supportsContinuousRun && !testing.isContinuousModeOn", None, None);
         add("testing.runUsing", &crate::nls::localize_key(Some("vs/workbench/contrib/testing/browser/testExplorerActions#testing.runUsing"), "Execute Using Profile..."), "builtin@2", 15., "testing.hasNonDefaultProfile", None, None);
         add("testing.editFocusedTest", &crate::nls::localize_key(Some("vs/workbench/contrib/testing/browser/testExplorerActions#testing.editFocusedTest"), "Go to Test"), "builtin@1", 20., "testing.testItemHasUri", None, None);
+        add(TESTS_COMMAND, LABEL, "builtin@1", 30., "testResultState == 'failed' || testResultState == 'errored'", None, None);
         add("testing.hideTest", &crate::nls::localize_key(Some("vs/workbench/contrib/testing/browser/testExplorerActions#hideTest"), "Hide Test"), "builtin@2", 0., "testing.testItemIsHidden == false", None, None);
         add("testing.unhideTest", &crate::nls::localize_key(Some("vs/workbench/contrib/testing/browser/testExplorerActions#unhideTest"), "Unhide Test"), "", 21., "testing.testItemIsHidden == true", None, None);
         items.extend(self.menus.iter().filter(|item| item.menu == MenuId::TestItem).cloned());

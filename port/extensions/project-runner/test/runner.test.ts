@@ -90,7 +90,9 @@ test('a failed build says so; a project without a build step offers Edit Scheme'
 	const f = fixture();
 	f.state.exit = () => 101;
 	expect(await f.runner.build()).toBe(false);
+	await settle();
 	expect(f.state.errors[0]).toContain('exit code 101');
+	expect(f.state.commands).toEqual([['islecode.agents.sendTask']]);
 	const bare = fixture({ '/w/package.json': JSON.stringify({ scripts: { start: 'node .' } }) });
 	expect(await bare.runner.build()).toBe(false);
 	await settle();

@@ -1,9 +1,10 @@
 'use strict';
 // The failure in the editor: a cause opens its line, the current commit's causes show in Problems, and the summary
-// goes to the clipboard or to Agents. lib/failures.js reads the logs.
+// goes to the clipboard or to an agent's chat. lib/failures.js reads the logs.
 const vscode = require('vscode');
 const { FailureStore } = require('./failures');
 const { createLocator } = require('./locate');
+const { maskText } = require('./mask');
 const { failureSummary } = require('./summary');
 const { latestPerWorkflow } = require('./model');
 const { causePlace, causeIcon } = require('./view');
@@ -177,7 +178,7 @@ function createExplain({ gh, git, folder, controller, settings, head, ready, ope
 			list.push(result);
 			runs.set(result.run.id, list);
 		}
-		return [...runs.values()].map(jobs => failureSummary({ repo: controller.repo, run: jobs[0].run, jobs })).join('\n');
+		return maskText([...runs.values()].map(jobs => failureSummary({ repo: controller.repo, run: jobs[0].run, jobs })).join('\n'));
 	}
 
 	async function copySummary(node, found) {
@@ -195,9 +196,13 @@ function createExplain({ gh, git, folder, controller, settings, head, ready, ope
 		if (!data || !(await hasAgents())) {
 			return;
 		}
-		await vscode.env.clipboard.writeText(markdown(data.results));
-		await vscode.commands.executeCommand(AGENTS);
-		void vscode.window.showInformationMessage('The failure summary is on the clipboard. Paste it into the chat.');
+		const [{ run, job }] = data.results;
+		const more = data.results.length > 1 ? ` and ${data.results.length - 1} more` : '';
+		await vscode.commands.executeCommand('_isle.agents.attach', {
+			label: `CI: ${run.workflow} #${run.number} · ${job.name}${more}`.slice(0, 120),
+			text: markdown(data.results),
+			draft: 'Why did this CI run fail? Suggest a fix.',
+		});
 	}
 
 	async function showFailure() {
@@ -219,10 +224,10 @@ function createExplain({ gh, git, folder, controller, settings, head, ready, ope
 			}
 		}
 		separator('Actions');
-		items.push({ label: 'Copy Failure Summary', iconPath: new vscode.ThemeIcon('copy'), run: () => copySummary(undefined, data) });
 		if (await hasAgents()) {
-			items.push({ label: 'Send to Agents', iconPath: new vscode.ThemeIcon('comment-discussion'), run: () => sendToAgents(undefined, data) });
+			items.push({ label: 'Send to Agent', iconPath: new vscode.ThemeIcon('comment-discussion'), run: () => sendToAgents(undefined, data) });
 		}
+		items.push({ label: 'Copy Failure Summary', iconPath: new vscode.ThemeIcon('copy'), run: () => copySummary(undefined, data) });
 		const first = data.results[0];
 		items.push({ label: 'Open Full Log', iconPath: new vscode.ThemeIcon('output'), run: () => openLog({ run: first.run, job: first.job }) });
 		const commit = data.stale ? ` (commit ${first.run.sha.slice(0, 7)}, not the checked-out one)` : '';

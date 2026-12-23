@@ -138,6 +138,11 @@ test('the tree lists a plan, a tick changes one character and a step is copied',
 		await state.commands.get('rscode.plans.copyNextStep')(plan);
 		assert.match(state.clipboard, /`PLAN\.md` \(line 6\)[\s\S]*Section: Plan > One\n\nContext\.\n\n- \[ \] b\n {2}detail$/);
 
+		state.clipboard = '';
+		await state.commands.get('rscode.plans.sendNextStep')(plan);
+		const attach = { label: 'Plan: PLAN.md:6', text: 'Section: Plan > One\n\nContext.\n\n- [ ] b\n  detail', draft: 'Do the next step of the plan in `PLAN.md` (line 6). Tick its box when it is done.' };
+		assert.deepStrictEqual([state.executed.at(-1), state.clipboard], [['_isle.agents.attach', attach], '']);
+
 		// The second of two equal tasks.
 		await state.tick({ items: [[tasks[2], 1]] });
 		assert.strictEqual(fs.readFileSync(file, 'utf8'), before.replace(/- \[ \] b\r\n$/, '- [x] b\r\n'));
