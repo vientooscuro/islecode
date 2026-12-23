@@ -24,11 +24,11 @@
 
 All paths under `native/crates/app/src/workbench/`.
 
-- `agent_chat.rs::Call { collaborate, autonomous, guest: Option<Guest>, model, effort, prepared: Option<Prepared>, share_chat }` and `Workbench::start_agent_call(call, cx) -> bool`. `Guest { provider, role: Role::{Answer, Review} }`. `Prepared { question, sending, images }` goes out in place of the draft. A `Role::Review` guest gets the worktree for reading only. `Turn::provider(own)`, `Turn::reviews()`, `Session::speaker(turn)`.
-- `agent_runtime.rs::Tools { folders, rg, host }` in every `Request`. Folders: the actions `list`, `read` and `search` (`agent_runtime/reads.rs`), in a chat that still streams (`agent_runtime/free.rs`). The user allows a read once, for the turn or for the project.
-- `agent_runtime/host.rs::HostTool::{Build, Test, Screenshot, Stack, Variables}`, `Event::Host { call, reply }`, answered in `agent_chat/host.rs::agent_host_request`; `agent_host_tools(session)` says which a chat offers.
-- `agent_chat/quick.rs::ask_quick(prompt, images, cx) -> Result<QuickRun, String>`: one question outside of a chat. `QuickRun::events` gives `QuickEvent::{Writing, Done}`, `answer().await` the whole. Dropping it stops the request. `quick_agent_name()` says who answers.
-- `agent_chat/handover.rs::hand_to_agent(Handover { label, text, draft, roots, image }, window, cx) -> Result<(), String>`; extensions use the command `_isle.agents.attach` with `{label, text, draft}`.
+- `app/src/workbench/agent_chat.rs::Call { collaborate, autonomous, guest: Option<Guest>, model, effort, prepared: Option<Prepared>, share_chat }` and `Workbench::start_agent_call(call, cx) -> bool`. `Guest { provider, role: Role::{Answer, Review} }`. `Prepared { question, sending, images }` goes out in place of the draft. A `Role::Review` guest gets the worktree for reading only. `Turn::provider(own)`, `Turn::reviews()`, `Session::speaker(turn)`.
+- `app/src/workbench/agent_runtime.rs::Tools { folders, rg, host }` in every `Request`. Folders: the actions `list`, `read` and `search` (`app/src/workbench/agent_runtime/reads.rs`), in a chat that still streams (`app/src/workbench/agent_runtime/free.rs`). The user allows a read once, for the turn or for the project.
+- `app/src/workbench/agent_runtime/host.rs::HostTool::{Build, Test, Screenshot, Stack, Variables}`, `Event::Host { call, reply }`, answered in `app/src/workbench/agent_chat/host.rs::agent_host_request`; `agent_host_tools(session)` says which a chat offers.
+- `app/src/workbench/agent_chat/quick.rs::ask_quick(prompt, images, cx) -> Result<QuickRun, String>`: one question outside of a chat. `QuickRun::events` gives `QuickEvent::{Writing, Done}`, `answer().await` the whole. Dropping it stops the request. `quick_agent_name()` says who answers.
+- `app/src/workbench/agent_chat/handover.rs::hand_to_agent(Handover { label, text, draft, roots, image }, window, cx) -> Result<(), String>`; extensions use the command `_isle.agents.attach` with `{label, text, draft}`.
 - `crate::secret_text::mask(text)`.
 - Settings `rscode.agents.readProject` and `rscode.agents.quickAgent`.
 
@@ -43,7 +43,7 @@ All paths under `native/crates/app/src/workbench/`.
 ## Tasks
 
 ### Task 1: Review, fix, mention, continue, loop (`ai-review`)
-Files: create `agent_chat/review.rs`, `agent_chat/mention.rs` and their tests; modify `agent_chat/feed.rs` (tools under an answer), `agent_chat/view.rs` (composer), `agent_chat/actions.rs`, `agent_chat/teamwork.rs`.
+Files: create `app/src/workbench/agent_chat/review.rs`, `app/src/workbench/agent_chat/mention.rs` and their tests; modify `app/src/workbench/agent_chat/feed.rs` (tools under an answer), `app/src/workbench/agent_chat/view.rs` (composer), `app/src/workbench/agent_chat/actions.rs`, `app/src/workbench/agent_chat/teamwork.rs`.
 - "Review with…" under an answer: a menu of agents and, for each, its model. The reviewer gets the question, the answer and, in a worktree task, the diff of the turn from its checkpoint. A checkbox row "Include the Whole Chat" is off. With data sources or cards in the reviewed turn the dialog says that results may be in the text.
 - "Fix by Review" under a review: a prepared message to the chat's own agent with the review as untrusted advice.
 - `@claude`, `@codex`, `@cursor`, `@local` at the start of a message: that agent answers this turn as a guest with the chat so far. Completion in the message field.
@@ -51,29 +51,29 @@ Files: create `agent_chat/review.rs`, `agent_chat/mention.rs` and their tests; m
 - "Review Until Approved…": writer and reviewer in turns, up to a chosen number of rounds (2, 3, 5), ends at the reviewer's verdict, at Stop, or when nothing changed.
 
 ### Task 2: Ask several agents (`ai-compare`)
-Files: create `agent_chat/compare.rs`, `agent_chat/compare_view.rs` and tests; modify `agent_chat/actions.rs` (one menu row), `agent_chat/tab.rs` if the answers open in an editor tab.
+Files: create `app/src/workbench/agent_chat/compare.rs`, `app/src/workbench/agent_chat/compare_view.rs` and tests; modify `app/src/workbench/agent_chat/actions.rs` (one menu row), `app/src/workbench/agent_chat/tab.rs` if the answers open in an editor tab.
 - "Ask Several Agents…": two or three agents answer one question at the same time, side by side where there is room and one under the other where not. "Continue This Answer" makes one of them the chat's turn. The others are dropped or kept as a tab.
 
 ### Task 3: Send to Agent from the panels (`ai-panels`)
 Files: testing results and tree, `problems_view.rs`, `output_view.rs`, `exception_widget.rs`, call stack and variables menus, `terminal_decorations.rs`, hover of a problem, `port/extensions/ci-status`, `port/extensions/log-reader`, `port/extensions/plans`.
 
 ### Task 4: Commit message and pull request draft (`ai-commit`)
-Files: create `workbench/agent_message.rs`; modify `commit_view`, `git_log_view/working`, `scm_view.rs`; `port/extensions/pull-request-brief`.
+Files: create `app/src/workbench/agent_message.rs`; modify `commit_view`, `git_log_view/working`, `scm_view.rs`; `port/extensions/pull-request-brief`.
 
 ### Task 5: Conflicts (`ai-conflicts`)
-Files: create `workbench/agent_merge.rs`; modify `merge_editor.rs`, `editor_view/merge_editor_view.rs`, the list of conflicts in `commit_view`.
+Files: create `app/src/workbench/agent_merge.rs`; modify `merge_editor.rs`, `app/src/workbench/editor_view/merge_editor_view.rs`, the list of conflicts in `commit_view`.
 
 ### Task 6: Edit the selection in place (`ai-edit`)
-Files: create `workbench/agent_edit.rs`; modify `editor_view`, `input_box_view.rs`, keybindings of a built-in extension.
+Files: create `app/src/workbench/agent_edit.rs`; modify `editor_view`, `input_box_view.rs`, keybindings of a built-in extension.
 
 ### Task 7: Build loop, screenshot, debugger (`ai-xcode`)
-Files: `agent_chat/host.rs`, create `agent_chat/host/`; `port/extensions/xcode`; a menu row "Explain This Stop".
+Files: `app/src/workbench/agent_chat/host.rs`, create `agent_chat/host/`; `port/extensions/xcode`; a menu row "Explain This Stop".
 
 ### Task 8: Databases and Ozma (`ai-data`)
-Files: `agent_runtime/data.rs`, `agent_chat/data.rs`, `agent_chat/project.rs`, `agent_chat/card*.rs`, `database_page`, `workbench/ozma`, `port/extensions/databases`, `port/extensions/ozma`.
+Files: `app/src/workbench/agent_runtime/data.rs`, `app/src/workbench/agent_chat/data.rs`, `app/src/workbench/agent_chat/project.rs`, `agent_chat/card*.rs`, `database_page`, `workbench/ozma`, `port/extensions/databases`, `port/extensions/ozma`.
 
 ### Task 9: IsleCode as an MCP server (`ai-mcp`)
 Files: create `native/crates/app/src/mcp.rs`, `mcp/`; modify `cli.rs`, `argv.rs`, `config/src/registry.rs`, `port/extensions/mcp-servers`.
 
 ### Task 10: Integration
-Merge the branches, remove the temporary `allow` attributes of `agent_chat.rs` and `quick.rs`, run the whole suite, the live checks with the installed CLIs, a review of the whole diff for security, and push.
+Merge the branches, remove the temporary `allow` attributes of `app/src/workbench/agent_chat.rs` and `quick.rs`, run the whole suite, the live checks with the installed CLIs, a review of the whole diff for security, and push.
