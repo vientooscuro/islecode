@@ -54,6 +54,7 @@ impl Workbench {
         // The icon stands for the agent where there is no room for its name and its model.
         let words = match &model {
             Some(model) if !roomy => model.clone(),
+            None if !roomy && provider == Provider::Claude => "Claude".into(),
             _ => name.to_owned(),
         };
         self.action_bar_item(

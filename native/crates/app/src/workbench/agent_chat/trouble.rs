@@ -56,6 +56,11 @@ impl Workbench {
         let session = self.agent_chat.active();
         let key = session.key.clone();
         let Some((turn, asked)) = session.turns.last().filter(|turn| turn.trail.id == id).zip(session.asked.clone()) else { return };
+        // The chat can have another agent now. It gets the message only as any other of the chat.
+        let target = asked.guest.map_or(session.provider, |guest| guest.provider);
+        if !turn.goes_to(target, session.provider, self.agent_local_shared()) {
+            return self.set_agent_notice(&key, super::review::STAYS_LOCAL.into(), cx);
+        }
         let (question, sending) = (turn.question.to_string(), turn.sending.clone());
         let call = Call { guest: asked.guest, model: asked.model, effort: asked.effort, share_chat: asked.share_chat, about: asked.about, follows: asked.follows, ..Default::default() };
         let images = asked.images;
@@ -90,7 +95,15 @@ impl Workbench {
                 _ => {}
             }
             if session.asked.is_some() {
-                buttons.push(self.agent_answer_button("agents-retry", "Try Again", false, cx, move |wb, _, cx| wb.retry_agent_turn(id, false, cx)));
+                // Of the chat's own agent now, where the user chose another one meanwhile.
+                let label = match session.asked.as_ref().and_then(|asked| asked.guest).map_or(session.provider, |guest| guest.provider) {
+                    target if target == provider => "Try Again",
+                    Provider::Codex => "Try Again With Codex",
+                    Provider::Claude => "Try Again With Claude Code",
+                    Provider::Cursor => "Try Again With Cursor",
+                    Provider::Local => "Try Again With Local",
+                };
+                buttons.push(self.agent_answer_button("agents-retry", label, false, cx, move |wb, _, cx| wb.retry_agent_turn(id, false, cx)));
             }
             if !turn.reviews() {
                 buttons.push(self.agent_answer_button("agents-ask-other", "Ask Another Agent...", false, cx, move |wb, window, cx| wb.ask_other_agent(id, window, cx)));
@@ -188,5 +201,26 @@ mod tests {
         });
         assert_eq!(asked(&wb, cx), 3);
         assert!(shown(cx, "agents-trouble").is_none());
+    }
+
+    #[gpui::test]
+    fn another_try_after_a_switch_goes_to_the_new_agent_but_not_what_a_local_model_was_asked(cx: &mut gpui::TestAppContext) {
+        let folder = Folder::new("agent-retry-switched");
+        for (first, count) in [(Provider::Local, 1), (Provider::Codex, 2)] {
+            let (wb, cx) = chat(&folder, first, Vec::new(), cx);
+            wb.update_in(cx, |wb, window, cx| {
+                wb.agent_chat.found = Some(agent_runtime::Found { installed: vec![Provider::Codex, Provider::Claude], servers: agent_runtime::usual_servers() });
+                wb.agent_chat.edit_input(|input| input.set_value("My salary?".into()));
+                wb.submit_agent_draft(window, cx);
+            });
+            answer(&wb, Vec::new(), Err("no"), cx);
+            wb.update_in(cx, |wb, window, cx| wb.switch_agent(Provider::Claude, window, cx));
+            cx.run_until_parked();
+            click("agents-retry", cx);
+            assert_eq!(asked(&wb, cx), count, "{first:?}");
+            if count == 2 {
+                last(&wb, cx, |request| assert_eq!(request.provider, Provider::Claude));
+            }
+        }
     }
 }

@@ -321,7 +321,7 @@ impl Workbench {
         let label: SharedString = match refused {
             Some(reason) => reason.into(),
             None if helps => format!("{own} May Ask {names} for Help").into(),
-            None if agents.len() > 1 => format!("{names} Answer One After the Other").into(),
+            None if agents.len() > 1 => agents.iter().map(|agent| provider_name(*agent)).collect::<Vec<_>>().join(", Then ").into(),
             None => format!("{names} Answers This Message").into(),
         };
         let help = match refused {

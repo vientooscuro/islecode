@@ -28,9 +28,8 @@ pub(super) async fn plan(wb: &WeakEntity<Workbench>, cx: &mut AsyncApp, caller: 
         let session = caller.session(wb).ok_or(GONE)?;
         let turn = session.turns.last().ok_or(GONE)?;
         let asks = turn.provider(session.provider);
-        // The text can repeat what the user keeps from others, so a name in the message is not enough there.
-        let private = asks == Provider::Local || turn.quotes_local || session.databases().is_some();
         let named = mention::named(turn.own());
+        let data = asks == Provider::Local || turn.quotes_local || session.databases().is_some();
         let (own, key) = (turn.own().clone(), session.key.clone());
         let session = wb.agent_chat.find(&key).ok_or(GONE)?;
         let known = helpers(wb, session, asks, &own);
@@ -39,6 +38,10 @@ pub(super) async fn plan(wb: &WeakEntity<Workbench>, cx: &mut AsyncApp, caller: 
             return Err(format!("There is no agent of this name. Put one of these into path: {}.", names.join(", ")));
         };
         let reads = wb.agent_project_reads().contains(&helper);
+        // The text can repeat what the user keeps from others, so a name in the message is not enough there: rows, and
+        // whatever the agent that asks got of a chat that the helper would not.
+        let share_local = wb.agent_local_shared();
+        let private = data || session.turns.iter().any(|turn| turn.goes_to(asks, session.provider, share_local) && !turn.goes_to(helper, session.provider, share_local));
         Ok::<_, String>((asks, helper, reads, named.contains(&helper) && !private))
     });
     let (asks, helper, reads, free) = plan.map_err(|_| GONE)??;
@@ -177,6 +180,13 @@ mod tests {
         answer(&wb, Vec::new(), Err("Claude Code: no"), cx);
         let reply = wait(&named, cx);
         assert!(reply.failed && reply.text == "Claude Code could not help: Claude Code: no");
+        // Nor in one where the chat's agent knows words of a local model.
+        wb.update(cx, |wb, _| {
+            let earlier = Turn { quotes_local: true, complete: true, finished: Some("Fixed".into()), ..Default::default() };
+            wb.agent_chat.active_mut().turns.insert(0, earlier);
+        });
+        assert!(ask(&wb, ("claude", "Which one?"), None, cx).try_recv().unwrap().ask.is_some());
+        wb.update(cx, |wb, _| drop(wb.agent_chat.active_mut().turns.remove(0)));
         wb.update(cx, |wb, _| wb.agent_chat.active_mut().sources = vec![source("Shop")]);
         assert!(ask(&wb, ("claude", "Which one?"), None, cx).try_recv().unwrap().ask.is_some());
         assert_eq!(asked(&wb, cx), 3);

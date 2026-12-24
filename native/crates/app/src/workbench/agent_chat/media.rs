@@ -19,6 +19,7 @@ const PREVIEW_BYTES: usize = 1024 * 1024;
 const PIXELS: u64 = 1024 * 1024 * 1024;
 const LOGGED: usize = 12 * 1024 * 1024;
 const UNSUITABLE_IMAGE: &str = "Select a regular image in a trusted workspace folder without links or private paths.";
+const DAMAGED: &str = "This picture is damaged. Save it anew, for example as a PNG.";
 const BAD_IMAGE: &str = "This is no picture that can be sent. Choose a PNG, JPEG, GIF or WebP file.";
 
 /// The files the picker offers and a drop attaches as pictures.
@@ -58,7 +59,15 @@ pub(super) fn read(bytes: Vec<u8>) -> Result<Picture, &'static str> {
     if width == 0 || height == 0 {
         return Err(BAD_IMAGE);
     }
-    let full = Arc::new(gpui::Image::from_bytes(native, clean::without_metadata(format, bytes)));
+    let Some(clean) = clean::without_metadata(format, &bytes) else {
+        // The file does not add up, so its notes cannot be found. The pixels alone go, where they can be read.
+        let (picture, _) = pixels(&bytes).ok_or(DAMAGED)?;
+        let mut png = Cursor::new(Vec::new());
+        picture.write_to(&mut png, image::ImageFormat::Png).map_err(|_| DAMAGED)?;
+        return read(png.into_inner());
+    };
+    drop(bytes);
+    let full = Arc::new(gpui::Image::from_bytes(native, clean));
     let small = width.max(height) <= PREVIEW && full.bytes.len() <= PREVIEW_BYTES;
     let preview = match pixels(&full.bytes) {
         Some((_, false)) if small => Some(full.clone()),
@@ -440,10 +449,9 @@ mod tests {
     }
 
     #[test]
-    fn a_broken_picture_goes_out_without_a_preview() {
+    fn a_damaged_picture_is_refused_and_a_huge_one_goes_out_without_a_preview() {
         let whole = encoded(400, 300, image::ImageFormat::Png, true);
-        let cut = read(whole[..3000].to_vec()).unwrap();
-        assert!(cut.preview.is_none() && smaller(&cut.full).is_none());
+        assert_eq!(read(whole[..3000].to_vec()).err(), Some(DAMAGED));
         // A header that promises 60000 x 60000 pixels costs no memory.
         let mut lie = whole;
         lie[16..24].copy_from_slice(&[0, 0, 0xEA, 0x60, 0, 0, 0xEA, 0x60]);
