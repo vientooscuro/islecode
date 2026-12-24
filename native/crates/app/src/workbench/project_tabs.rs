@@ -108,6 +108,9 @@ impl Workbench {
         self.hide_project_webviews();
         self.host.send("ExtHostWindow", "$onDidChangeWindowFocus", vec![false.into()]);
         window.set_root_view(next.clone());
+        if !closing {
+            self.schedule_host_sleep(window, cx);
+        }
         next.update(cx, |workbench, cx| {
             workbench.project_tabs = tabs;
             // These caches describe the physical window, whose title still belongs to the previous tab.
@@ -117,6 +120,7 @@ impl Workbench {
             workbench.host.send("ExtHostWindow", "$onDidChangeWindowFocus", vec![window.is_window_active().into()]);
             workbench.window_activated(None, cx);
             window.focus(focus.as_ref().unwrap_or(&workbench.editor_focus), cx);
+            workbench.wake_host(window, cx);
             cx.notify();
         });
     }

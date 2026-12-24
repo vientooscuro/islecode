@@ -118,6 +118,7 @@ mod extension_locks;
 mod user_data_profile;
 mod profiles_editor_view;
 mod project_mark;
+mod project_sleep;
 pub(crate) mod project_tabs;
 mod database_page;
 mod database_project;
@@ -764,6 +765,7 @@ pub struct Workbench {
     /// The folder is a database project. Read when it opens, never while drawing.
     database_project: bool,
     project_tabs: project_tabs::ProjectTabs,
+    host_sleep: project_sleep::HostSleep,
     avatars: avatars::Avatars,
     lifecycle: lifecycle::Lifecycle,
     text_file_editor_tracker: text_file_editor_tracker::TextFileEditorTracker,
@@ -1234,6 +1236,7 @@ impl Workbench {
             commit_checks: Vec::new(),
             database_project,
             project_tabs: Default::default(),
+            host_sleep: Default::default(),
             avatars: Default::default(),
             lifecycle: Default::default(),
             text_file_editor_tracker: Default::default(),

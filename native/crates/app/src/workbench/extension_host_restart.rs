@@ -385,6 +385,6 @@ pub fn serve_main_thread_requests(mut requests: UnboundedReceiver<HostRequest>, 
 }
 
 #[cfg(test)]
-mod tests;
+pub(super) mod tests;
 
 

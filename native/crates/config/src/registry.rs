@@ -297,6 +297,16 @@ impl Registry {
             "section": { "id": "rscode.agentActivity", "title": "Agent Activity" },
         });
         registry.insert("rscode.agentActivity.prices".into(), Property { scope: Scope::Application, restricted: false, default: Value::Null, default_default: Some(json!({})), source: None, schema: Arc::new(schema) });
+        let schema = json!({
+            "type": "integer",
+            "default": 30,
+            "minimum": 0,
+            "maximum": 1440,
+            "scope": 1,
+            "markdownDescription": "The minutes a project tab stays in the background before its extensions and their language servers stop, which frees their memory. They start again when the tab shows. A tab with a running task, build, test run, debug session or agent, or an open extension page, keeps them. 0 keeps every tab's.",
+            "section": { "id": "rscode.projectTabs", "title": "Project Tabs" },
+        });
+        registry.insert("rscode.projectTabs.suspendAfter".into(), Property { scope: Scope::Application, restricted: false, default: Value::Null, default_default: Some(schema["default"].clone()), source: None, schema: Arc::new(schema) });
         for (key, mut schema) in [
             ("rscode.agentCheckpoints.enabled", json!({
                 "type": "boolean",

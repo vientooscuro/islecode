@@ -297,6 +297,10 @@ pub struct Pages {
 }
 
 impl Pages {
+    pub(super) fn is_empty(&self) -> bool {
+        self.pages.is_empty()
+    }
+
     pub(super) fn get(&self, id: PageId) -> Option<&Page> {
         self.pages.iter().find(|page| page.id == id)
     }
