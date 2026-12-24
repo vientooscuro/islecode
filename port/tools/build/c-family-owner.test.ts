@@ -66,7 +66,7 @@ function window(files: ReturnType<typeof tree>, { extensions = [clangdId, swiftI
 	const on = { open: emitter(), close: emitter(), config: emitter(), folders: emitter(), editor: emitter(), extensions: emitter(), create: emitter(), remove: emitter() };
 	const commands: string[] = [], activated: string[] = [], providers = new Set<any>(), docs: any[] = [], log: string[] = [];
 	const defaults: Record<string, unknown> = { 'clangd.enable': true, 'swift.sourcekit-lsp.disable': false, 'swift.sourcekit-lsp.supported-languages': ['swift', 'c', 'objective-c'], 'sourcekit-lsp.support-c-cpp': 'cpptools-inactive' };
-	const isSwiftActive = { value: true }, legends: any[] = [];
+	const isSwiftActive = { value: true }, legends: any[] = [], definitions: any[] = [];
 	const api = {
 		RelativePattern: class { constructor(public base: any, public pattern: string) { } },
 		Uri: { file: (path: string) => ({ scheme: 'file', fsPath: path }) },
@@ -82,6 +82,8 @@ function window(files: ReturnType<typeof tree>, { extensions = [clangdId, swiftI
 		languages: {
 			match: (selector: any[], doc: any) => selector.some(f => f.language === doc.languageId && f.scheme === doc.uri.scheme) ? 10 : 0,
 			registerDocumentSemanticTokensProvider: (_selector: any, provider: string, legend: any) => { legends.push([provider, legend.tokenTypes[2]]); return { dispose() { } }; },
+			registerDefinitionProvider: (_selector: any, provider: any) => { definitions.push(provider); return { dispose() { } }; },
+			registerTypeDefinitionProvider: (_selector: any, provider: any) => { definitions.push(provider); return { dispose() { } }; },
 			registerHoverProvider: (selector: any, provider: string) => { const entry = { selector, provider }; providers.add(entry); return { dispose: () => providers.delete(entry) }; },
 		},
 	};
@@ -100,7 +102,7 @@ function window(files: ReturnType<typeof tree>, { extensions = [clangdId, swiftI
 	start(shared);
 	const doc = (path: string, languageId: string) => ({ uri: { scheme: 'file', fsPath: path }, languageId });
 	return {
-		api, on, values, commands, activated, log, isSwiftActive, shared, legends, client: (side: string) => attach(api, side, shared, files),
+		api, on, values, commands, activated, log, isSwiftActive, shared, legends, definitions, client: (side: string) => attach(api, side, shared, files),
 		open(path: string, languageId = 'c') { const d = doc(path, languageId); docs.push(d); api.window.activeTextEditor = { document: d }; api.window.visibleTextEditors = [api.window.activeTextEditor]; on.open.fire(d); return d; },
 		close(d: any) { docs.splice(docs.indexOf(d), 1); on.close.fire(d); },
 		/** The sides whose hover provider is registered for a file of `dir` in `language`. */
@@ -155,6 +157,35 @@ test("sourcekit-lsp's C-family tokens are read with its own legend, not the clan
 	w.client('sourcekit').languages.registerDocumentSemanticTokensProvider([{ language: 'swift' }], 'swift', own);
 	w.client('clangd').languages.registerDocumentSemanticTokensProvider([{ language: 'json' }], 'clangd', clangd);
 	expect(w.legends).toEqual([['c family', 'class'], ['swift', 'other'], ['clangd', 'parameter']]);
+});
+
+test('sourcekit-lsp gets one definition or type definition request at a time', async () => {
+	const w = window(tree('/w/Package.swift'));
+	const log: string[] = [], ends: ((error?: Error) => void)[] = [];
+	const ask = (name: string) => () => new Promise((resolve, reject) => { log.push(name); ends.push(error => error ? reject(error) : resolve(name)); });
+	const { languages } = w.client('sourcekit');
+	languages.registerDefinitionProvider([{ language: 'swift' }], { provideDefinition: ask('definition') });
+	languages.registerTypeDefinitionProvider([{ language: 'swift' }], { provideTypeDefinition: ask('type') });
+	const [definition, type] = w.definitions;
+	const token = { isCancellationRequested: false }, cancelled = { isCancellationRequested: false };
+	const answers = [definition.provideDefinition({}, {}, token), type.provideTypeDefinition({}, {}, token), definition.provideDefinition({}, {}, cancelled), definition.provideDefinition({}, {}, token)];
+	const failure = answers[0].catch((error: Error) => error.message);
+	await Bun.sleep(0);
+	expect(log).toEqual(['definition']);
+	cancelled.isCancellationRequested = true;
+	// A failed request does not hold up the next one, and a cancelled one is never sent.
+	ends.shift()!(new Error('no AST'));
+	await Bun.sleep(0);
+	expect(log).toEqual(['definition', 'type']);
+	ends.shift()!();
+	await Bun.sleep(0);
+	expect(log).toEqual(['definition', 'type', 'definition']);
+	ends.shift()!();
+	expect([await failure, ...await Promise.all(answers.slice(1))]).toEqual(['no AST', 'type', undefined, 'definition']);
+
+	const provider = { provideDefinition: ask('clangd') };
+	w.client('clangd').languages.registerDefinitionProvider([{ language: 'json' }], provider);
+	expect(w.definitions.at(-1)).toBe(provider);
 });
 
 test('clangd starts with its first document and stops when the last one moves to sourcekit-lsp', async () => {

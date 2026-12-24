@@ -228,6 +228,22 @@ function shared(event, listeners) {
 	};
 }
 
+/**
+ * Wraps the providers whose requests make sourcekit-lsp generate a Swift interface, so that it gets one at a time. Two
+ * at once, as from Cmd held over a word and Cmd+B, both open the interface, and until it closes the server (Xcode 26.6
+ * and 27.3) answers the later one's place in it with 0:0.
+ */
+function oneInterfaceAtATime() {
+	let last = Promise.resolve();
+	return (provider, method) => ({
+		[method](document, position, token) {
+			const answer = last.then(() => token?.isCancellationRequested ? undefined : provider[method](document, position, token));
+			last = answer.then(() => { }, () => { });
+			return answer;
+		},
+	});
+}
+
 const KEY = Symbol.for('rscode.cFamilyOwner');
 
 /** The `vscode` of one of the two extensions: its language client sees the C-family documents of `side` only. */
@@ -280,6 +296,13 @@ function attach(vscode, side, scope = globalThis, files = disk) {
 		const semanticTokens = languages.registerDocumentSemanticTokensProvider;
 		Object.defineProperty(languages, 'registerDocumentSemanticTokensProvider', {
 			value: (selector, provider, legend) => semanticTokens(selector, provider, tokenLegend(legend)),
+		});
+		const queued = oneInterfaceAtATime();
+		['Definition', 'TypeDefinition'].forEach(kind => {
+			const original = languages[`register${kind}Provider`];
+			Object.defineProperty(languages, `register${kind}Provider`, {
+				value: (selector, provider) => original(selector, queued(provider, `provide${kind}`)),
+			});
 		});
 	}
 	Object.defineProperty(languages, 'match', {
