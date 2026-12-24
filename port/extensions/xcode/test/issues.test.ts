@@ -19,6 +19,7 @@ function replace(object: any, key: string, value: any) {
 const tree = () => state.treeViews.get('rscode.xcode.issues').treeDataProvider;
 const roots = () => tree().getChildren();
 const children = (item: any) => tree().getChildren(item);
+const rows = (group: any) => children(group).flatMap((item: any) => item.children ?? [item]);
 const click = (item: any) => state.registered.get(item.command.command)!(...item.command.arguments);
 const counts = () => state.contextKeys.get(owner);
 const marker = (message: string, severity: number, line: number, source = 'Swift') =>
@@ -62,12 +63,12 @@ test('duplicate markers from different owners are deduplicated and distinct mess
 	expect(counts()).toEqual({ errors: 2, warnings: 1 });
 	expect(roots().map((group: any) => group.item.label)).toEqual(['App › Kit', 'App']);
 	expect(roots().map((group: any) => group.item.description)).toEqual(['1 Error', '1 Error, 1 Warning']);
-	expect(children(roots()[1]).map((child: any) => child.item.label)).toEqual(['missing.', 'unused']);
+	expect(rows(roots()[1]).map((child: any) => child.item.label)).toEqual(['missing.', 'unused']);
 	const before = state.executed.length;
 	state.pick = (items: any[]) => items.find(i => i.label === 'Errors Only');
 	await state.registered.get('rscode.xcode.filterIssues')!();
 	expect(roots()[0].item.label).toBe('Errors Only');
-	expect(children(roots()[2]).map((child: any) => child.item.label)).toEqual(['missing.']);
+	expect(rows(roots()[2]).map((child: any) => child.item.label)).toEqual(['missing.']);
 	expect(state.executed).toHaveLength(before);
 	const changed = Promise.withResolvers<void>();
 	tree().onDidChangeTreeData(() => changed.resolve());
@@ -94,8 +95,9 @@ test('checked diagnostics reach the editor, clicks preserve coordinates and rech
 	const { uri, items } = await published.promise;
 	expect(uri.fsPath).toBe(source);
 	expect(items).toMatchObject([{ message: 'missing name', source: 'Xcode Build', severity: 0, range: { startLine: 0, startCharacter: 5 } }]);
-	const item = children(roots()[0])[0].item;
-	expect(item.description).toBe('File.swift:1:6');
+	const item = rows(roots()[0])[0].item;
+	expect(item.description).toBe('1:6');
+	expect(item.tooltip).toBe('missing name · File.swift:1:6');
 	expect(JSON.stringify(item)).not.toContain(root);
 	await click(item);
 	expect(show).toHaveBeenCalledWith(expect.objectContaining({ fsPath: source }), { selection: new vscode.Range(0, 5, 0, 5) });
@@ -136,13 +138,13 @@ test('the navigator checks a pending click against the current build without dis
 	const first = env.reports.start({ action: 'build' });
 	first.line(`${source}:1:1: error: previous`);
 	first.finish({ code: 1 });
-	const pending = click(children(roots()[0])[0].item);
+	const pending = click(rows(roots()[0])[0].item);
 	const second = env.reports.start({ action: 'build' });
 	await pending;
 	expect(state.opened).toEqual([]);
 	second.line(`${source}:1:4: error: current`);
 	second.finish({ code: 1 });
-	const fresh = click(children(roots()[0])[0].item);
+	const fresh = click(rows(roots()[0])[0].item);
 	env.refreshReports();
 	await fresh;
 	expect(state.opened).toEqual([source]);
@@ -162,7 +164,7 @@ test('a shared source has one issue per target and a single editor marker in eit
 	for (const [label, size] of [['Editor Issues', 1], ['Build Issues', 2]]) {
 		state.pick = (items: any[]) => items.find(i => i.label === label);
 		await state.registered.get('rscode.xcode.filterIssues')!();
-		expect(roots().flatMap((item: any) => children(item))).toHaveLength(size);
+		expect(roots().flatMap((item: any) => rows(item))).toHaveLength(size);
 	}
 });
 
@@ -173,5 +175,35 @@ test('an empty report excludes stale SweetPad markers but retains incoming edito
 	diagnostics[0][1].push(marker('new warning', 1, 0, 'SweetPad'));
 	env.refreshReports();
 	expect(counts()).toEqual({ errors: 0, warnings: 1 });
-	expect(children(roots()[0])[0].item.label).toBe('new warning');
+	expect(rows(roots()[0])[0].item.label).toBe('new warning');
+});
+
+test('issues sit under their file and files of one name are told apart by their folder', () => {
+	const file = (...parts: string[]) => {
+		mkdirSync(join(root, ...parts.slice(0, -1)), { recursive: true });
+		writeFileSync(join(root, ...parts), '');
+		return vscode.Uri.file(join(root, ...parts));
+	};
+	diagnostics = [
+		[file('App', 'sv.lproj', 'Localizable.strings'), [marker('first', 1, 1), marker('second', 1, 4)]],
+		[file('App', 'uk.lproj', 'Localizable.strings'), [marker('third', 1, 2)]],
+		[file('Kit', 'uk.lproj', 'Localizable.strings'), [marker('fourth', 1, 2)]],
+		[vscode.Uri.file(source), [marker('late', 1, 0), marker('broken', 0, 8)]],
+	];
+	disposables = register(env);
+	env.reports.start({ action: 'build' }).line("error: no source (in target 'App' from project 'App')");
+	env.refreshReports();
+	const [group] = roots();
+	expect(group.item.description).toBe('2 Errors, 5 Warnings');
+	const files = children(group);
+	expect(files.map((item: any) => [item.item.label, item.item.description])).toEqual([
+		['no source', ''],
+		['File.swift', '1 Error, 1 Warning'],
+		['Localizable.strings', 'App/sv.lproj · 2 Warnings'],
+		['Localizable.strings', 'App/uk.lproj · 1 Warning'],
+		['Localizable.strings', 'Kit/uk.lproj · 1 Warning'],
+	]);
+	expect(children(files[1]).map((item: any) => item.item.label)).toEqual(['broken', 'late']);
+	expect(new Set(files.map((item: any) => item.item.id)).size).toBe(5);
+	expect(JSON.stringify(files)).not.toContain(root);
 });

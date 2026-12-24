@@ -1,7 +1,8 @@
 'use strict';
 const vscode = require('vscode');
 const { absolutePath } = require('./lib/safe');
-const { location } = require('./lib/report-log');
+const path = require('node:path');
+const { location, text } = require('./lib/report-log');
 const { createTitle } = require('./lib/build-progress');
 const { createEditor } = require('./lib/report-editor');
 const { createHistory, projectName } = require('./lib/report-history');
@@ -79,6 +80,33 @@ function reportNodes(entries) {
 	return [...groups.values()];
 }
 
+function tally(errors, warnings) {
+	return [errors ? `${errors} Error${errors === 1 ? '' : 's'}` : '', warnings ? `${warnings} Warning${warnings === 1 ? '' : 's'}` : ''].filter(Boolean).join(', ');
+}
+
+// Files of one name, as the Localizable.strings of each language, need the
+// shortest parent path that tells them apart.
+function nameFolders(files) {
+	const names = new Map();
+	for (const file of files) {
+		file.folder = '';
+		const name = path.basename(file.source.relative);
+		if (names.has(name)) names.get(name).push(file);
+		else names.set(name, [file]);
+	}
+	for (const same of names.values()) {
+		if (same.length === 1) continue;
+		const parents = same.map(file => path.dirname(file.source.relative).split(path.sep).filter(part => part !== '.').map(part => text(part, 100)));
+		const deepest = Math.max(...parents.map(parts => parts.length));
+		let folders, depth = 0;
+		do {
+			depth++;
+			folders = parents.map(parts => parts.slice(-depth).join('/'));
+		} while (depth < deepest && new Set(folders).size < same.length);
+		same.forEach((file, index) => { file.folder = folders[index]; });
+	}
+}
+
 function issueNodes(issues, filter, running) {
 	const nodes = [];
 	if (filter !== FILTERS[0]) nodes.push(filterButton(filter.label));
@@ -86,17 +114,36 @@ function issueNodes(issues, filter, running) {
 	for (const [id, issue] of issues) {
 		if (filter.severity && issue.severity !== filter.severity || filter.owner && !issue[filter.owner]) continue;
 		const key = JSON.stringify([issue.project, issue.target === issue.project ? undefined : issue.target]);
-		if (!groups.has(key)) groups.set(key, { issue, errors: 0, warnings: 0, children: [] });
+		if (!groups.has(key)) groups.set(key, { issue, errors: 0, warnings: 0, files: new Map(), children: [] });
 		const group = groups.get(key);
-		if (issue.severity === 'error') group.errors++;
-		else group.warnings++;
-		group.children.push(node(`issue-${id}`, issue.message, location(issue.source), issue.severity, 'xcodeIssue.' + issue.severity,
-			command('openIssue', issue.source ? 'Go to Source' : 'Show in Build Report', id)));
+		const { source } = issue;
+		const row = node(`issue-${id}`, issue.message, source ? `${source.line}:${source.column}` : '', issue.severity, 'xcodeIssue.' + issue.severity,
+			command('openIssue', source ? 'Go to Source' : 'Show in Build Report', id));
+		const count = issue.severity === 'error' ? 'errors' : 'warnings';
+		group[count]++;
+		if (!source) {
+			group.children.push(row);
+			continue;
+		}
+		row.item.tooltip = `${issue.message} · ${location(source)}`;
+		const fileKey = JSON.stringify([source.root, source.relative]);
+		let file = group.files.get(fileKey);
+		if (!file) {
+			group.files.set(fileKey, file = { source, errors: 0, warnings: 0, children: [] });
+			group.children.push(file);
+		}
+		file[count]++;
+		file.children.push(row);
 	}
-	for (const [key, { issue, errors, warnings, children }] of groups) {
+	for (const [key, { issue, errors, warnings, files, children }] of groups) {
+		nameFolders(files.values());
+		for (const [fileKey, file] of files) {
+			const detail = [file.folder, tally(file.errors, file.warnings)].filter(Boolean).join(' · ');
+			const label = text(path.basename(file.source.relative), 100);
+			Object.assign(file, node(`file-${key}-${fileKey}`, label, detail, 'file', 'xcodeIssueFile', undefined, file.children));
+		}
 		const label = issue.project === issue.target ? issue.project : [issue.project, issue.target].filter(Boolean).join(' › ');
-		const counts = [errors ? `${errors} Error${errors === 1 ? '' : 's'}` : '', warnings ? `${warnings} Warning${warnings === 1 ? '' : 's'}` : ''].filter(Boolean);
-		nodes.push(node('target-' + key, label, counts.join(', '), 'project', 'xcodeIssueGroup.' + (errors ? 'error' : 'warning'), undefined, children));
+		nodes.push(node('target-' + key, label, tally(errors, warnings), 'project', 'xcodeIssueGroup.' + (errors ? 'error' : 'warning'), undefined, children));
 	}
 	if (!groups.size) {
 		if (issues.size) nodes.push(node('empty', 'No Matching Issues', '', 'search'));

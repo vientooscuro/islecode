@@ -159,7 +159,7 @@ Shell detection requires a trusted command from the integrated shell. It skips p
 
 Open Build Reports for local history. Select a build, clean, archive, package resolution or test operation to inspect recognized steps while they arrive. Recent limits the display to the last 100 messages. Filter by severity or text, expand a target, jump to a file, or export a sanitized summary. The Xcode output channel carries the detailed process output. History retains 20 operations in this window and resets when the workspace folders change.
 
-Select the issue counts in the title bar or open Issues to see the latest build diagnostics together with editor warnings and errors. The filter can isolate a severity or a source. Select a message to open its source position when available. The Breakpoints page groups stops by file and distinguishes conditions, hit counts, logpoints and disabled breakpoints. See [Xcode tests](test-explorer.md#xcode-tests) for discovery and reruns.
+Select the issue counts in the title bar or open Issues to see the latest build diagnostics together with editor warnings and errors, grouped by target and file. The filter can isolate a severity or a source. Select a message to open its source position when available. The Breakpoints page groups stops by file and distinguishes conditions, hit counts, logpoints and disabled breakpoints. See [Xcode tests](test-explorer.md#xcode-tests) for discovery and reruns.
 
 ## Debug an Apple app
 

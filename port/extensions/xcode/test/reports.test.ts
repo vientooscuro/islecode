@@ -350,8 +350,9 @@ test('both report and issue links resolve relative diagnostics in the build root
 		await panel.receive({ type: 'source', id: report.id, row: rows[0].id });
 		const issues = state.treeViews.get('rscode.xcode.issues').treeDataProvider.getChildren();
 		expect(issues[0].item.iconPath.color.id).toBe('charts.blue');
-		expect(issues[0].children[0].item.iconPath.color.id).toBe('problemsErrorIcon.foreground');
-		await command('openIssue', ...issues[0].children[0].item.command.arguments);
+		const issue = issues[0].children[0].children[0].item;
+		expect(issue.iconPath.color.id).toBe('problemsErrorIcon.foreground');
+		await command('openIssue', ...issue.command.arguments);
 		expect(state.opened.splice(0)).toEqual([join(second, 'Main.swift'), join(second, 'Main.swift')]);
 	}
 });

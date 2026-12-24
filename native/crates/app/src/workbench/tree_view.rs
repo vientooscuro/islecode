@@ -537,8 +537,8 @@ impl Workbench {
                 }
                 let mut checked = Vec::new();
                 for (key, mut items) in keys.iter().zip(children) {
-                    if key.is_none() && xcode::is_history(&id) {
-                        xcode::preserve_collapsed(tree, &mut items);
+                    if xcode::is_history(&id) {
+                        xcode::preserve_collapsed(tree, key.as_deref(), &mut items);
                     }
                     checked.extend(tree.set_children(key.as_deref(), items));
                 }

@@ -94,6 +94,8 @@ pub struct CustomTree {
     pub has_roots: bool,
     pub children: HashMap<String, Vec<String>>,
     pub expanded: HashSet<String>,
+    /// The Xcode lists: each collapsed nested item and its parent, kept while a refresh replaces the roots.
+    pub collapsed: HashMap<String, String>,
     pub selection: Vec<String>,
     pub focus: Option<String>,
     /// `TreeView.message`: a string, or an `IMarkdownString`.

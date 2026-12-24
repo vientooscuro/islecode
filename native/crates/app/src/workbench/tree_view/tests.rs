@@ -570,6 +570,64 @@ fn xcode_navigation_issues_reveal_offscreen_rows_and_collapse_from_keyboard(cx: 
     assert!(shown(cx, "tree-row-issue-0").is_some());
 }
 
+/// The files of the Issues list keep an explicit collapse through refreshes, also when the next one comes before the
+/// children of the last.
+#[test]
+fn xcode_issue_files_stay_collapsed_across_refreshes() {
+    use super::xcode::preserve_collapsed;
+    let mut tree = crate::custom_tree::CustomTree::default();
+    let refresh = |tree: &mut crate::custom_tree::CustomTree, parent: Option<&str>, mut items: Vec<Value>| {
+        preserve_collapsed(tree, parent, &mut items);
+        tree.set_children(parent, items);
+    };
+    let files = || vec![item("a", Some("app"), 2), item("b", Some("app"), 2)];
+    refresh(&mut tree, None, vec![item("app", None, 2)]);
+    refresh(&mut tree, Some("app"), files());
+    assert!(tree.expanded.contains("a") && tree.expanded.contains("b"));
+    tree.expanded.remove("a");
+    refresh(&mut tree, None, vec![item("app", None, 2)]);
+    refresh(&mut tree, None, vec![item("app", None, 2)]);
+    refresh(&mut tree, Some("app"), files());
+    assert!(!tree.expanded.contains("a") && tree.expanded.contains("b"));
+    tree.expanded.insert("a".into());
+    refresh(&mut tree, None, vec![item("app", None, 2)]);
+    refresh(&mut tree, Some("app"), files());
+    assert!(tree.expanded.contains("a"));
+    tree.expanded.remove("a");
+    refresh(&mut tree, None, vec![item("other", None, 2)]);
+    assert!(tree.collapsed.is_empty());
+}
+
+#[gpui::test]
+fn xcode_navigation_issue_files_nest_and_move_from_keyboard(cx: &mut TestAppContext) {
+    use crate::workbench::islands::tests::{Folder, click, shown, xcode_project};
+    let folder = Folder::new("xcode-issue-files");
+    let (wb, cx) = xcode_project(&folder, cx);
+    let id = "rscode.xcode.issues";
+    wb.update(cx, |wb, _| {
+        let tree = wb.tree_views.trees.entry(id.into()).or_default();
+        tree.has_provider = true;
+        let row = |handle: &str, state: u64, context: &str| json!({"handle": handle, "label": {"label": handle}, "collapsibleState": state, "contextValue": context});
+        tree.set_children(None, vec![row("app", 2, "xcodeIssueGroup.warning")]);
+        tree.set_children(Some("app"), vec![row("A.swift", 2, "xcodeIssueFile"), row("B.swift", 2, "xcodeIssueFile")]);
+        tree.set_children(Some("A.swift"), vec![row("a1", 0, "xcodeIssue.warning")]);
+        tree.set_children(Some("B.swift"), vec![row("b1", 0, "xcodeIssue.warning")]);
+    });
+    click("xcode-tab-issues", cx);
+    assert!(shown(cx, "tree-row-a1").is_some());
+    let mut press = |keys: &str| {
+        cx.simulate_keystrokes(keys);
+        cx.run_until_parked();
+        wb.read_with(cx, |wb, _| (wb.tree_views.trees[id].focus.clone().unwrap(), wb.tree_views.trees[id].indexed_rows().len()))
+    };
+    assert_eq!(press("end"), ("b1".into(), 5));
+    assert_eq!(press("left"), ("B.swift".into(), 5));
+    assert_eq!(press("left"), ("B.swift".into(), 4));
+    assert_eq!(press("left"), ("app".into(), 4));
+    assert_eq!(press("right"), ("A.swift".into(), 4));
+    assert_eq!(press("right"), ("a1".into(), 4));
+}
+
 /// A full refresh drops what the expanded items hold: the new roots ask for the children of those among them, level by
 /// level, without another event, and the rows draw.
 #[gpui::test]

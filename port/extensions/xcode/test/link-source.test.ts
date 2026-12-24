@@ -109,7 +109,10 @@ test('Problems gets the use of the symbol, and the project file when no source a
 	expect(published.get(source)![0].message).toStartWith('Undefined symbol: missing_c, used by run in Tally.o.');
 	expect(published.get(project)![0].message).toStartWith('Undefined symbol: elsewhere');
 	const tree = state.treeViews.get('rscode.xcode.issues').treeDataProvider;
-	expect(tree.getChildren(tree.getChildren()[0]).map((item: any) => item.item.description)).toEqual(['', 'Tally.m:1:18']);
+	const [unknown, file] = tree.getChildren(tree.getChildren()[0]);
+	expect(unknown.item.description).toBe('');
+	expect(file.item.label).toBe('Tally.m');
+	expect(tree.getChildren(file).map((item: any) => item.item.description)).toEqual(['1:18']);
 });
 
 test('an answer that arrives after a new build began is dropped', async () => {

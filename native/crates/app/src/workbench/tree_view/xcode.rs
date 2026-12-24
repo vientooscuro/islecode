@@ -17,18 +17,45 @@ pub(super) fn is_history(id: &str) -> bool {
 }
 
 // Live progress replaces a batch of roots. Keep explicit collapses, allow a new
-// project to start open and discard old handles once a report leaves the history.
-pub(super) fn preserve_collapsed(tree: &mut CustomTree, roots: &mut [Value]) {
-    for dto in roots {
+// project or file to start open and discard old handles once their root leaves.
+pub(super) fn preserve_collapsed(tree: &mut CustomTree, parent: Option<&str>, items: &mut [Value]) {
+    if parent.is_none() {
+        // A second refresh can arrive before the children of the first, so a
+        // parent without its children keeps what was known about them.
+        let children = &tree.children;
+        tree.collapsed
+            .retain(|_, parent| !children.contains_key(parent));
+        for (parent, handles) in children {
+            for handle in handles {
+                let group = tree
+                    .items
+                    .get(handle)
+                    .is_some_and(|item| item.collapsible != Collapsible::None);
+                if group && !tree.expanded.contains(handle) {
+                    tree.collapsed.insert(handle.clone(), parent.clone());
+                }
+            }
+        }
+        tree.collapsed.retain(|_, parent| {
+            items
+                .iter()
+                .any(|dto| dto["handle"].as_str() == Some(parent.as_str()))
+        });
+    }
+    for dto in items {
         if let Some(id) = dto["handle"].as_str()
             && dto["collapsibleState"] == 2
-            && tree.items.contains_key(id)
-            && !tree.expanded.contains(id)
+            && match parent {
+                None => tree.items.contains_key(id) && !tree.expanded.contains(id),
+                Some(_) => tree.collapsed.contains_key(id),
+            }
         {
             dto["collapsibleState"] = json!(1);
         }
     }
-    tree.expanded.clear();
+    if parent.is_none() {
+        tree.expanded.clear();
+    }
 }
 
 impl Workbench {
@@ -160,7 +187,9 @@ impl Workbench {
                         .min_w_0()
                         .ml(px(2.))
                         .truncate()
-                        .when(group, |name| name.font_weight(FontWeight::SEMIBOLD))
+                        .when(group && *depth == 0, |name| {
+                            name.font_weight(FontWeight::SEMIBOLD)
+                        })
                         .child(label),
                 );
             if let Some(detail) = detail.filter(|_| group || id != ISSUE_VIEW || show_location) {
@@ -211,6 +240,19 @@ impl Workbench {
                 .child(icons::symbol("hammer", 14., rgb(0xffffff))),
             "xcodeReport.failed" | "xcodeIssue.error" => self.xcode_issue_icon(true, 16.),
             "xcodeIssue.warning" => self.xcode_issue_icon(false, 16.),
+            "xcodeIssueFile" => {
+                let label = item.label();
+                let path = std::path::Path::new(&label);
+                let language = self.languages.language_of(path, "").to_string();
+                let foreground = self.foreground_or("foreground");
+                let file = self.file_icons.as_ref().and_then(|icons| {
+                    icons.file_icon(path, &language, self.theme.kind, 13., 16., foreground)
+                });
+                match file {
+                    Some(file) => frame.child(file),
+                    None => self.icon("file", 16., 15., muted),
+                }
+            }
             "xcodeReport.running" if !self.is_motion_reduced() => self.spinning_icon(
                 "loading",
                 16.,
@@ -247,7 +289,7 @@ impl Workbench {
             .iter()
             .position(|(handle, _)| Some(handle) == tree.focus.as_ref());
         let index = cursor.unwrap_or_default();
-        let handle = &rows[index].0;
+        let (handle, level) = (&rows[index].0, rows[index].1);
         let group = tree.items[handle].collapsible != Collapsible::None;
         let expanded = tree.expanded.contains(handle);
         let key = event.keystroke.key.as_str();
@@ -256,14 +298,14 @@ impl Workbench {
             "end" => last,
             "up" => index.saturating_sub(1),
             "down" => cursor.map_or(0, |i| (i + 1).min(last)),
-            "left" if !group => rows[..index]
+            "left" if level > 0 && !(group && expanded) => rows[..index]
                 .iter()
-                .rposition(|(_, depth)| *depth == 0)
+                .rposition(|(_, depth)| *depth < level)
                 .unwrap_or(index),
             "right"
                 if group
                     && expanded
-                    && rows.get(index + 1).is_some_and(|(_, depth)| *depth > 0) =>
+                    && rows.get(index + 1).is_some_and(|(_, depth)| *depth > level) =>
             {
                 index + 1
             }
