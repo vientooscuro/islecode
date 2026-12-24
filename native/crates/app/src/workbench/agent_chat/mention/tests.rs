@@ -1,5 +1,5 @@
-use super::super::super::islands::tests::{Folder, click, run, set, shown};
-use super::super::review::tests::{answer, asked, chat, dialog, done, last, notice, press, says, source};
+use super::super::super::islands::tests::{Folder, click, run, shown};
+use super::super::review::tests::{answer, asked, chat, choose, dialog, done, last, notice, press, says, source};
 use super::*;
 use gpui::{Entity, TestAppContext, VisualTestContext};
 
@@ -23,7 +23,7 @@ fn only_a_known_name_at_the_start_is_a_mention() {
         ("  @Codex, look\nhere", Provider::Codex, "look\nhere"),
         ("@cursor:\nfix it", Provider::Cursor, "fix it"),
         ("@local\r\nfix it", Provider::Local, "fix it"),
-        ("@claude @codex is wrong", Provider::Claude, "@codex is wrong"),
+        ("@claude: is @codex wrong", Provider::Claude, "is @codex wrong"),
         ("@claude", Provider::Claude, ""),
     ] {
         assert_eq!(read(text), Some((provider, rest)), "{text}");
@@ -31,6 +31,86 @@ fn only_a_known_name_at_the_start_is_a_mention() {
     for text in ["", "@", "@gemini hi", "@claude/sdk is a package", "@claude.md", "@claude's view", "ask @claude", "claude hi", "@ claude", "@клод привет"] {
         assert_eq!((read(text), words(text)), (None, text), "{text}");
     }
+}
+
+#[test]
+fn several_names_lead_a_message_and_a_name_elsewhere_calls_for_help() {
+    assert_eq!(addressed("@claude, @codex @claude: why?"), (vec![Provider::Claude, Provider::Codex], "@claude, @codex @claude: ".len()));
+    assert_eq!(words("@claude @codex why?"), "why?");
+    assert_eq!(addressed("why @claude?"), (Vec::new(), 0));
+    assert_eq!(named("Fix it, ask @codex (or @Claude) and @cursor."), [Provider::Codex, Provider::Claude, Provider::Cursor]);
+    assert_eq!(named("@codex's view"), [Provider::Codex]);
+    for text in ["@claude/sdk", "me@codex.dev", "@codex.dev", "@claude-code", "@claudette", "@"] {
+        assert!(named(text).is_empty(), "{text}");
+    }
+}
+
+/// The agents of this computer, as the search would find them.
+fn install(wb: &Entity<Workbench>, cx: &mut VisualTestContext) {
+    wb.update(cx, |wb, cx| {
+        wb.agent_chat.found = Some(agent_runtime::Found { installed: vec![Provider::Codex, Provider::Claude, Provider::Cursor], servers: Vec::new() });
+        cx.notify();
+    });
+}
+
+#[gpui::test]
+fn two_named_agents_answer_one_after_the_other(cx: &mut TestAppContext) {
+    let folder = Folder::new("agent-relay");
+    let (wb, cx) = chat(&folder, Provider::Codex, vec![done("Name a color", "Teal", None)], cx);
+    install(&wb, cx);
+    write(&wb, "@claude @codex Is it warm?", cx);
+    cx.simulate_keystrokes("enter");
+    cx.run_until_parked();
+    last(&wb, cx, |request| assert!(request.provider == Provider::Claude && request.prompt.ends_with("User: Is it warm?")));
+    assert!(shown(cx, "agents-relay").is_some());
+    answer(&wb, says("Cold"), Ok(()), cx);
+    last(&wb, cx, |request| {
+        assert_eq!(request.provider, Provider::Codex);
+        assert!(request.prompt.contains("Assistant (Claude Code): Cold") && request.prompt.contains("Give your own view"), "{}", request.prompt);
+    });
+    assert!(shown(cx, "agents-relay").is_none(), "nobody follows");
+    answer(&wb, says("Rather cool"), Ok(()), cx);
+    wb.read_with(cx, |wb, _| {
+        let turns = &wb.agent_chat.active().turns;
+        assert_eq!(turns.iter().map(|turn| (turn.own().as_ref(), turn.guest.is_some(), turn.follows)).collect::<Vec<_>>(), [("Name a color", false, false), ("Is it warm?", true, false), ("Is it warm?", false, true)]);
+    });
+    assert_eq!(asked(&wb, cx), 2);
+    // A stop ends the row, a failure keeps it for another try.
+    for (end, kept) in [("Stopped", false), ("Claude Code: no", true)] {
+        write(&wb, "@claude @cursor Again?", cx);
+        cx.simulate_keystrokes("enter");
+        cx.run_until_parked();
+        answer(&wb, Vec::new(), Err(end), cx);
+        assert_eq!(wb.read_with(cx, |wb, _| wb.agent_chat.active().relay.is_some()), kept, "{end}");
+    }
+    click("agents-retry", cx);
+    answer(&wb, says("Yes"), Ok(()), cx);
+    last(&wb, cx, |request| assert_eq!(request.provider, Provider::Cursor));
+}
+
+#[gpui::test]
+fn another_agent_answers_the_same_message(cx: &mut TestAppContext) {
+    let folder = Folder::new("agent-ask-other");
+    let (wb, cx) = chat(&folder, Provider::Codex, vec![done("Name a color", "Teal", None)], cx);
+    install(&wb, cx);
+    click("agents-ask-other-0", cx);
+    choose(&wb, "Claude Code", cx);
+    last(&wb, cx, |request| assert!(request.provider == Provider::Claude && request.prompt.contains("Teal") && request.prompt.contains("Give your own view")));
+    answer(&wb, says("Red"), Ok(()), cx);
+    // Where there is no answer, the other one takes its place.
+    write(&wb, "And a number?", cx);
+    cx.simulate_keystrokes("enter");
+    cx.run_until_parked();
+    answer(&wb, Vec::new(), Err("Codex: You have hit your limit"), cx);
+    click("agents-ask-other", cx);
+    choose(&wb, "Cursor", cx);
+    last(&wb, cx, |request| assert!(request.provider == Provider::Cursor && request.prompt.ends_with("User: And a number?"), "{}", request.prompt));
+    answer(&wb, says("Seven"), Ok(()), cx);
+    wb.read_with(cx, |wb, _| {
+        let session = wb.agent_chat.active();
+        assert_eq!(session.turns.iter().map(Turn::text).collect::<Vec<_>>(), ["Teal", "Red", "Seven"]);
+        assert_eq!(session.provider, Provider::Codex, "the chat keeps its agent");
+    });
 }
 
 #[gpui::test]
@@ -69,19 +149,13 @@ fn a_named_agent_answers_with_the_chat_so_far(cx: &mut TestAppContext) {
 fn a_mention_that_cannot_be_answered_says_why(cx: &mut TestAppContext) {
     let folder = Folder::new("agent-mention-refused");
     let (wb, cx) = chat(&folder, Provider::Codex, Vec::new(), cx);
-    for (draft, reason) in [("@cursor hi", "Cursor is off"), ("@local hi", "There is no server"), ("@claude  ", "Type a message")] {
+    for (draft, reason) in [("@cursor hi", "Cursor is not ready"), ("@local hi", "No local server"), ("@claude  ", "Type a message")] {
         write(&wb, draft, cx);
         cx.simulate_keystrokes("enter");
         cx.run_until_parked();
         assert!(notice(&wb, cx).starts_with(reason), "{draft}: {}", notice(&wb, cx));
         assert_eq!((asked(&wb, cx), typed(&wb, cx).as_str()), (0, draft), "the draft stays");
     }
-    wb.update(cx, |wb, _| wb.agent_chat.active_mut().provider = Provider::Local);
-    write(&wb, "@claude hi", cx);
-    assert!(shown(cx, "agents-answers").is_some(), "the reason shows before it is sent");
-    cx.simulate_keystrokes("enter");
-    cx.run_until_parked();
-    assert!(asked(&wb, cx) == 0 && notice(&wb, cx).contains("never goes on to another provider"));
 }
 
 #[gpui::test]
@@ -111,7 +185,7 @@ fn a_chat_with_data_asks_before_a_guest_gets_it(cx: &mut TestAppContext) {
 fn names_complete_by_keyboard_and_mouse(cx: &mut TestAppContext) {
     let folder = Folder::new("agent-mention-list");
     let (wb, cx) = chat(&folder, Provider::Codex, Vec::new(), cx);
-    set(&wb, CURSOR, serde_json::json!(true), cx);
+    install(&wb, cx);
     run(&wb, "islecode.agents.focus", cx);
     cx.simulate_input("@");
     cx.run_until_parked();
@@ -137,4 +211,17 @@ fn names_complete_by_keyboard_and_mouse(cx: &mut TestAppContext) {
     assert!(shown(cx, "agents-mentions").is_some(), "another text opens it again");
     write(&wb, "@x", cx);
     assert!(shown(cx, "agents-mentions").is_none());
+    // A second name, also the chat's own agent, and a name between words.
+    write(&wb, "@claude ", cx);
+    cx.simulate_input("@co");
+    cx.simulate_keystrokes("tab");
+    cx.run_until_parked();
+    assert_eq!(typed(&wb, cx), "@claude @codex ");
+    write(&wb, "Fix it with", cx);
+    click("agents-call", cx);
+    assert!(shown(cx, "agents-mention-1").is_some() && shown(cx, "agents-mention-2").is_none(), "the chat's own agent does not help itself");
+    cx.simulate_keystrokes("enter");
+    cx.run_until_parked();
+    assert_eq!((typed(&wb, cx).as_str(), asked(&wb, cx)), ("Fix it with @claude ", 0));
+    assert!(shown(cx, "agents-answers").is_some());
 }

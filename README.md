@@ -45,7 +45,8 @@ Use the buttons on the left or the default macOS shortcuts. **Project** (Cmd+1) 
 
 The [guide to agents and data](docs/agent-workspace.md) covers each tool with an example, its limits and what leaves your computer. They need IsleCode 2.0.0 or later.
 
-- **Agents** (Cmd+8) answers questions about PostgreSQL, MySQL, MariaDB, MongoDB, SQLite and Ozma. You approve each query and choose whether the provider gets the rows. A question can join several databases on your computer. Open a result in a tab or pin it to a board that you can keep in Git.
+- **Agents** (Cmd+8) is one chat for Claude Code, Codex, Cursor and local models. Switch between them in the middle of a conversation, name one with `@` to call it for help, and attach pictures of any size.
+- **Agents** also answers questions about PostgreSQL, MySQL, MariaDB, MongoDB, SQLite and Ozma. You approve each query and choose whether the provider gets the rows. A question can join several databases on your computer. Open a result in a tab or pin it to a board that you can keep in Git.
 - **Agent Workspace** orders a change for review, tracks Markdown plans, and shows which worktrees are safe to remove and which would conflict. It also lists running services, setup problems, new dependencies and each agent's permissions, MCP servers and instructions.
 - **Agents: Show Agent Activity** lists the Claude Code and Codex sessions of the project, those that wait for you first. **Why This Line?** finds the request behind a line.
 - Run the tests a change affects, check SQL migrations for locks and data loss, open a GitHub Actions failure at its line, read JSON logs and send `.http` requests from the editor. Secret Guard warns before a key is committed or pushed, API Contract marks changes that break clients, and Already Exists finds code that an agent wrote twice.

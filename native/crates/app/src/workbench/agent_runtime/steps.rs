@@ -63,6 +63,10 @@ pub(super) fn run(launch: &Launch<'_>, cancel: &AtomicBool, emit: &mut impl FnMu
             if !request.sources.is_empty() && data::handles(&action.action) {
                 return data::execute(action, &request.sources, request.project.is_some(), launch.started.get(), cancel, emit);
             }
+            // Before the tools of the worktree, which refuse every name they do not know.
+            if let Some(tool) = HostTool::of(&action.action).filter(|tool| request.tools.host.contains(tool)) {
+                return host::execute(tool, action, launch, cancel, emit);
+            }
             #[cfg(unix)]
             if let Some((path, root)) = &worktree {
                 return tools::execute(action, root, request.autonomous.then_some(*path), launch.started.get(), cancel, emit);
@@ -70,9 +74,6 @@ pub(super) fn run(launch: &Launch<'_>, cancel: &AtomicBool, emit: &mut impl FnMu
             #[cfg(unix)]
             if worktree.is_none() && !request.tools.folders.is_empty() && reads::handles(&action.action) {
                 return reads::execute(action, &request.tools, &launch.started, cancel, emit);
-            }
-            if let Some(tool) = HostTool::of(&action.action).filter(|tool| request.tools.host.contains(tool)) {
-                return host::execute(tool, action, launch, cancel, emit);
             }
             Ok("Unknown action. Use one of the listed actions or a nonempty answer.".into())
         },
@@ -102,7 +103,7 @@ fn instructions(request: &Request) -> String {
     }
     if !request.tools.host.is_empty() {
         text.push('\n');
-        text.push_str(&host::instructions(&request.tools.host));
+        text.push_str(&host::instructions(&request.tools));
     }
     text
 }

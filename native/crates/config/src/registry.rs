@@ -241,8 +241,13 @@ impl Registry {
         for (key, mut schema) in [
             ("rscode.agents.cursor.enabled", json!({
                 "type": "boolean",
-                "default": false,
-                "markdownDescription": "Show Cursor in the Agents panel, next to Codex and Claude Code. It needs the Cursor CLI: install `cursor-agent` in `~/.local/bin` and run `cursor-agent login` in a terminal. Cursor answers questions and never runs tools of its own there.",
+                "default": true,
+                "markdownDescription": "Offer Cursor in the Agents panel when its CLI is installed. Choose Cursor in the agent menu of a chat to install it and to sign in. Cursor answers questions and never runs tools of its own there.",
+            })),
+            ("rscode.agents.detectLocalServers", json!({
+                "type": "boolean",
+                "default": true,
+                "markdownDescription": "Look for Ollama and LM Studio on their usual ports of this computer and offer their models in the Agents panel. Servers elsewhere go into `#rscode.agents.localServers#`.",
             })),
             ("rscode.agents.readProject", json!({
                 "type": "boolean",

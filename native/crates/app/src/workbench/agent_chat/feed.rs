@@ -610,7 +610,6 @@ impl Workbench {
         };
         #[cfg(test)]
         self.agent_chat.drawn.set(self.agent_chat.drawn.get() + 1);
-        let muted = self.foreground_or("descriptionForeground");
         let live = turn.finished.is_none();
         let mut children = 2;
         let mut row = div()
@@ -622,7 +621,8 @@ impl Workbench {
             .flex()
             .flex_col()
             .gap(px(GAP))
-            .child(self.agent_question(index, turn, window, cx))
+            // The message stands over the first answer to it.
+            .child(if turn.follows { div() } else { self.agent_question(index, turn, window, cx) })
             .child(self.agent_heading(turn));
         if let Some(trail) = self.agent_trail(index, turn, window, cx) {
             row = row.child(trail);
@@ -681,17 +681,7 @@ impl Workbench {
             row = row.child(div().id(("agents-fix", index)).flex().child(fix.border_1().border_color(self.agent_line())));
         }
         if !turn.complete && !live {
-            row = row.child(
-                div()
-                    .flex()
-                    .items_center()
-                    .gap(px(6.))
-                    .text_color(muted)
-                    .text_size(px(12.))
-                    .line_height(px(16.))
-                    .child(self.icon("circle-slash", 16., 13., muted))
-                    .child(div().min_w_0().child("Incomplete · Excluded From Follow-Ups")),
-            );
+            row = row.child(self.agent_trouble(turn, index + 1 == session.turns.len(), cx));
         }
         if !live {
             row = row.children(self.agent_answer_tools(index, turn, cx));
@@ -753,6 +743,11 @@ impl Workbench {
                 self.agent_tool(("agents-review-with", index), "comment-discussion", "Review With...")
                     .debug_selector(move || format!("agents-review-with-{index}"))
                     .on_click(cx.listener(move |wb, _, window, cx| wb.review_agent_answer(id, window, cx))),
+            );
+            tools = tools.child(
+                self.agent_tool(("agents-ask-other", index), "mention", "Ask Another Agent...")
+                    .debug_selector(move || format!("agents-ask-other-{index}"))
+                    .on_click(cx.listener(move |wb, _, window, cx| wb.ask_other_agent(id, window, cx))),
             );
         }
         if turn.replacement.is_some() {

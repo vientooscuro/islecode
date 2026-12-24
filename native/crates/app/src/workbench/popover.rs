@@ -33,6 +33,8 @@ const FOLDER_HEIGHT: f32 = 28.;
 /// The reasoning effort under the models, with the space over it.
 pub(super) const EFFORT_HEIGHT: f32 = 62.;
 const EFFORT_GAP: f32 = 6.;
+/// The agents over their models, with the space under them.
+pub(super) const AGENTS_HEIGHT: f32 = 56.;
 /// The border, the padding and the progress bar.
 const FRAME_HEIGHT: f32 = 19.;
 const FIELD_HEIGHT: f32 = 38.;
@@ -93,9 +95,9 @@ fn single_line(look: Look, row: &Row) -> bool {
     }
 }
 
-/// What stands under the list.
-fn foot_height(look: Look) -> f32 {
-    if look == Look::Models { EFFORT_HEIGHT + EFFORT_GAP } else { 0. }
+/// What stands over the field and under the list.
+fn around_height(look: Look) -> f32 {
+    if look == Look::Models { AGENTS_HEIGHT + EFFORT_HEIGHT + EFFORT_GAP } else { 0. }
 }
 
 fn item_height(look: Look, centered: bool, row: &Row) -> f32 {
@@ -333,7 +335,7 @@ impl Workbench {
         let field = self.popover_field_kind(input, look, centered);
         let width = self.popover_width(input, look, field, centered).min((f32::from(viewport.width) - 2. * EDGE).max(1.));
         let place = anchor.map(|(control, beside)| placement::beside_or_below(control, beside, width, viewport));
-        let mut rest = FRAME_HEIGHT + foot_height(look) + if input.open_ref_folder().is_some() { FOLDER_HEIGHT } else { 0. };
+        let mut rest = FRAME_HEIGHT + around_height(look) + if input.open_ref_folder().is_some() { FOLDER_HEIGHT } else { 0. };
         rest += match field {
             Field::Hidden => 0.,
             Field::Large => LARGE_FIELD_HEIGHT,
@@ -459,12 +461,13 @@ impl Workbench {
                 let text = text.trim_end_matches([':', '.']).to_owned();
                 div().debug_selector(|| "popover-caption".into()).h(px(CAPTION_HEIGHT)).px(px(LIST_INSET + ROW_INSET)).pt(px(3.)).truncate().text_size(px(12.)).font_weight(FontWeight::MEDIUM).text_color(muted).child(text)
             }))
+            .when(look == Look::Models, |frame| frame.child(self.agent_bar(cx)))
             .when(input.kind != Kind::Widget, |frame| frame.child(head))
             .children(message.map(|message| self.popover_message_line(input, message.to_owned())))
             .when(input.kind != Kind::Widget, |frame| frame.child(self.quick_input_progress(input)))
             .children(self.branch_folder_title(input, cx))
             .children(list)
-            .children((look == Look::Models).then(|| self.agent_effort_bar(cx)))
+            .children((look == Look::Models).then(|| self.agent_effort_bar(cx)).flatten())
             .when(input.kind == Kind::Widget, |frame| frame.track_focus(&self.quick_inputs.focus).children(self.icon_picker_quick_widget(width, window, cx)))
             .into_any_element()
     }

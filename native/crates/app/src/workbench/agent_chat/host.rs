@@ -15,6 +15,7 @@ use std::{collections::HashMap, sync::mpsc::Sender, time::Duration};
 
 mod build;
 mod debugger;
+mod helper;
 mod picture;
 #[cfg(test)]
 mod tests;
@@ -153,6 +154,14 @@ impl Workbench {
         tools
     }
 
+    /// The names of the agents that may help the one that answers `question` here.
+    pub(super) fn agent_helpers(&self, session: &Session, asks: Provider, question: &str) -> Vec<&'static str> {
+        if !self.workspace_trust.is_trusted() {
+            return Vec::new();
+        }
+        helper::helpers(self, session, asks, question).into_iter().map(mention::name).collect()
+    }
+
     pub(in crate::workbench) fn forget_agent_tasks(&mut self) {
         self.agent_chat.host.test_roots = None;
     }
@@ -236,6 +245,8 @@ impl Workbench {
                 (HostTool::Stack | HostTool::Variables, None) => debugger::plan(&wb, cx, &caller),
                 (HostTool::Stack, Some(Plan::Debugger)) => debugger::stack(&wb, cx, &caller).await,
                 (HostTool::Variables, Some(Plan::Debugger)) => debugger::variables(&wb, cx, &caller, &call).await,
+                (HostTool::Ask, None) => helper::plan(&wb, cx, &caller, &call).await,
+                (HostTool::Ask, Some(Plan::Agent(agent))) => helper::run(&wb, cx, &caller, &call, agent, true).await,
                 _ => Err("Unknown action.".into()),
             };
             let _ = reply.send(result.unwrap_or_else(|error| HostReply::failed(outgoing(&error))));

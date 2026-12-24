@@ -98,7 +98,7 @@ fn two_or_three_agents_are_asked_and_remembered(cx: &mut TestAppContext) {
     let (wb, cx) = chat(&folder, Provider::Codex, Vec::new(), cx);
     run(&wb, SEVERAL, cx);
     assert!(rows(&wb, cx).is_empty() && notice(&wb, cx).starts_with("Type a message"));
-    set(&wb, CURSOR, serde_json::json!(true), cx);
+    wb.update(cx, |wb, _| wb.agent_chat.found = Some(agent_runtime::Found { installed: vec![Provider::Codex, Provider::Claude, Provider::Cursor], servers: Vec::new() }));
     set(&wb, LOCAL_SERVERS, serde_json::json!({ "Home": "http://localhost:1" }), cx);
     draft(&wb, "Name a color", cx);
     run(&wb, SEVERAL, cx);
@@ -227,7 +227,7 @@ fn a_worktree_task_is_read_and_never_written(cx: &mut TestAppContext) {
     wb.update(cx, |wb, _| {
         let session = wb.agent_chat.active_mut();
         session.root = Some(folder.0.join("OzmaBot"));
-        session.attachments.push(ContextItem { image: Some(image.clone()), path: None, label: "Clipboard".into(), text: "[image]".into(), roots: Vec::new() });
+        session.attachments.push(ContextItem { image: Some(image.clone().into()), path: None, label: "Clipboard".into(), text: "[image]".into(), roots: Vec::new() });
     });
     draft(&wb, "What does it do?", cx);
     run(&wb, SEVERAL, cx);
@@ -245,7 +245,7 @@ fn a_worktree_task_is_read_and_never_written(cx: &mut TestAppContext) {
     wb.update(cx, |wb, _| {
         let session = wb.agent_chat.active_mut();
         let before = session.several_draft().unwrap().0;
-        session.attachments[0].image = Some(Arc::new(gpui::Image::from_bytes(gpui::ImageFormat::Png, vec![2])));
+        session.attachments[0].image = Some(Arc::new(gpui::Image::from_bytes(gpui::ImageFormat::Png, vec![2])).into());
         assert_ne!(session.several_draft().unwrap().0, before);
     });
 }
@@ -496,25 +496,21 @@ fn a_shared_chat_hears_of_the_answer_as_of_a_guest_s(cx: &mut TestAppContext) {
 }
 
 #[gpui::test]
-fn a_local_chat_asks_nobody_else(cx: &mut TestAppContext) {
+fn a_local_chat_asks_others_and_keeps_its_earlier_messages(cx: &mut TestAppContext) {
     let folder = Folder::new("agent-several-local");
     let (wb, cx) = chat(&folder, Provider::Local, vec![done("Private", "Answer", None)], cx);
-    draft(&wb, "Private too", cx);
-    run(&wb, SEVERAL, cx);
-    assert!(rows(&wb, cx).is_empty() && notice(&wb, cx).contains("never goes on to another provider"));
-    run(&wb, "islecode.agents.manage", cx);
-    assert!(!rows(&wb, cx).iter().any(|row| row == "Ask Several Agents..."));
-    cx.simulate_keystrokes("escape");
-    // A press that comes too late starts nothing either.
+    draft(&wb, "Name a color", cx);
     wb.update_in(cx, |wb, window, cx| {
         let choices = [Provider::Codex, Provider::Claude].map(|provider| Choice { provider, model: Model::Chat });
         wb.confirm_several_agents(choices.into(), true, window, cx);
     });
     cx.run_until_parked();
-    assert!(dialog(&wb, cx).is_none() && asked(&wb, cx) == 0);
-    wb.update(cx, |wb, _| *wb.agent_chat.active_mut() = Session::new(Provider::Codex));
-    run(&wb, "islecode.agents.manage", cx);
-    assert!(rows(&wb, cx).iter().any(|row| row == "Ask Several Agents..."));
+    assert!(dialog(&wb, cx).expect("a confirmation").contains("What a local model was asked or said goes to no other agent."));
+    press(&wb, 0, cx);
+    wb.read_with(cx, |wb, _| {
+        let requests = wb.agent_chat.asked.as_ref().unwrap();
+        assert!(requests.len() == 2 && requests.iter().all(|(request, _)| request.prompt == "Name a color"));
+    });
 }
 
 #[gpui::test]

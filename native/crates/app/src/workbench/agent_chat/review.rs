@@ -310,10 +310,7 @@ pub(super) fn listed(names: &[&str]) -> String {
 impl Workbench {
     /// The agents that can be a guest in the active chat.
     pub(super) fn agent_guests(&self) -> impl Iterator<Item = Provider> {
-        let own = self.agent_chat.active().provider;
-        super::AGENTS
-            .into_iter()
-            .filter(move |guest| (own != Provider::Local || *guest == Provider::Local) && self.provider_enabled(*guest))
+        super::AGENTS.into_iter().filter(|guest| self.provider_enabled(*guest))
     }
 
     fn agent_reviewer(&self) -> Option<Reviewer> {
@@ -545,7 +542,7 @@ impl Workbench {
     }
 
     /// Makes the message off the main thread, then starts the request in the chat it is for, also when the user left it.
-    fn prepare_agent_call(&mut self, key: &str, call: Call, run: Option<u64>, make: impl FnOnce() -> Prepared + Send + 'static, cx: &mut Context<Self>) -> bool {
+    pub(super) fn prepare_agent_call(&mut self, key: &str, call: Call, run: Option<u64>, make: impl FnOnce() -> Prepared + Send + 'static, cx: &mut Context<Self>) -> bool {
         let Some(session) = self.agent_chat.find_mut(key) else { return false };
         if !session.available() {
             self.set_agent_notice(key, BUSY.into(), cx);

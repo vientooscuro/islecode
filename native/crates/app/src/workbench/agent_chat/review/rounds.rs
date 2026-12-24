@@ -63,7 +63,7 @@ impl Rounds {
         let Some(turn) = session.turns.last() else { return Step::End(format!("{NAME} ended.")) };
         let id = turn.trail.id;
         if !turn.complete {
-            return Step::End(format!("{NAME} ended: {}", session.notice.as_deref().unwrap_or("Stopped")));
+            return Step::End(format!("{NAME} ended: {}", turn.trouble.as_deref().unwrap_or("Stopped")));
         }
         let (own, name) = (provider_name(session.provider), provider_name(self.reviewer.provider));
         if turn.reviews() {
@@ -94,7 +94,7 @@ impl Workbench {
         }
         let session = self.agent_chat.active();
         let drafted = !session.input.value.trim().is_empty();
-        let reason = if session.mentions().is_some() {
+        let reason = if !session.addressees().is_empty() {
             Some("The chat's own agent writes in Review Until Approved. Remove the name at the start of the message.")
         } else if !drafted && session.last_answer().is_none() {
             Some("Write a request first, or wait for an answer to review.")
@@ -114,7 +114,7 @@ impl Workbench {
     fn confirm_agent_rounds(&mut self, reviewer: Reviewer, limit: u8, window: &mut Window, cx: &mut Context<Self>) {
         self.remember_agent_reviewer(&reviewer);
         let session = self.agent_chat.active();
-        if let Some(reason) = self.agent_guest_refused(session.provider, reviewer.provider) {
+        if let Some(reason) = self.agent_guest_refused(reviewer.provider) {
             let key = session.key.clone();
             return self.set_agent_notice(&key, reason.into(), cx);
         }

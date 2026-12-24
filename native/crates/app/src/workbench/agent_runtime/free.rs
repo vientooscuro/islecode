@@ -22,7 +22,7 @@ fn instructions(tools: &Tools) -> String {
             text.push_str(".\n");
         }
     }
-    text.push_str(&host::instructions(&tools.host));
+    text.push_str(&host::instructions(tools));
     text
 }
 
@@ -300,7 +300,7 @@ mod tests {
                     tools: Tools {
                         folders: vec![Folder { name: "app".into(), path: folder.clone() }],
                         rg: search::ripgrep::rg_path(std::path::Path::new(env!("VSCODE_SRC"))),
-                        host: Vec::new(),
+                        ..Default::default()
                     },
                     ..request(false)
                 };

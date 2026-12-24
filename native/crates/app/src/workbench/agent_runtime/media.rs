@@ -86,6 +86,16 @@ pub(super) fn claude_stdin(prompt: &str, images: &[ImageAttachment]) -> String {
     line
 }
 
+/// A message with its pictures as a chat completions API takes them.
+pub(super) fn parts(prompt: &str, images: &[ImageAttachment]) -> Value {
+    if images.is_empty() {
+        return prompt.into();
+    }
+    let text = std::iter::once(json!({"type":"text","text":prompt}));
+    let pictures = images.iter().map(|image| json!({"type":"image_url","image_url":{"url":format!("data:{};base64,{}", image.format.mime_type(), STANDARD.encode(&image.bytes))}}));
+    text.chain(pictures).collect()
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -110,5 +120,7 @@ mod tests {
             json!({"type":"base64","media_type":"image/png","data":"AAEC"})
         );
         assert_eq!(v["message"]["content"][1]["text"], "one\ntwo");
+        assert_eq!(parts("one", &[]), json!("one"));
+        assert_eq!(parts("one", &images), json!([{"type":"text","text":"one"}, {"type":"image_url","image_url":{"url":"data:image/png;base64,AAEC"}}]));
     }
 }

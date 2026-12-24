@@ -74,7 +74,7 @@ pub(in crate::workbench::agent_chat) fn choose(wb: &Entity<Workbench>, label: &s
 }
 
 pub(in crate::workbench::agent_chat) fn notice(wb: &Entity<Workbench>, cx: &mut VisualTestContext) -> String {
-    wb.read_with(cx, |wb, _| wb.agent_chat.active().notice.clone().unwrap_or_default())
+    wb.read_with(cx, |wb, _| wb.agent_chat.active().notice.clone().or_else(|| Some(wb.agent_chat.active().turns.last()?.trouble.as_ref()?.to_string())).unwrap_or_default())
 }
 
 pub(in crate::workbench::agent_chat) fn dialog(wb: &Entity<Workbench>, cx: &mut VisualTestContext) -> Option<String> {
@@ -367,7 +367,7 @@ fn an_answer_of_a_local_model_is_not_copied_to_another_provider(cx: &mut TestApp
     let folder = Folder::new("agent-copy-local");
     let (wb, cx) = chat(&folder, Provider::Local, vec![done("Private", "Answer", None)], cx);
     run(&wb, "islecode.agents.transfer", cx);
-    assert!(notice(&wb, cx).contains("never goes on to another provider"));
+    assert!(notice(&wb, cx).contains("stays with it"));
     wb.read_with(cx, |wb, _| assert!(wb.agent_chat.active().turns.len() == 1 && wb.agent_chat.chats.iter().all(|chat| chat.attachments.is_empty())));
 }
 
@@ -491,14 +491,14 @@ fn a_local_chat_is_reviewed_by_a_local_model_only(cx: &mut TestAppContext) {
     let (wb, cx) = chat(&folder, Provider::Local, vec![done("Private", "Answer", None)], cx);
     set(&wb, LOCAL_SERVERS, serde_json::json!({ "Ollama": "http://localhost:11434" }), cx);
     click("agents-review-with-0", cx);
-    assert_eq!(rows(&wb, cx), ["Local", "Include the Whole Chat"]);
+    assert_eq!(rows(&wb, cx), ["Codex", "Claude Code", "Local", "Include the Whole Chat"]);
     wb.update_in(cx, |wb, window, cx| {
         let id = wb.agent_chat.active().turns[0].trail.id;
         wb.confirm_agent_review(id, Reviewer { provider: Provider::Claude, model: None }, false, window, cx);
     });
     cx.run_until_parked();
     assert_eq!(asked(&wb, cx), 0);
-    assert!(notice(&wb, cx).contains("never goes on to another provider"));
+    assert!(notice(&wb, cx).contains("stays with it"));
 }
 
 #[gpui::test]

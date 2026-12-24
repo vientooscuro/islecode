@@ -1,54 +1,113 @@
-//! Explicit, bounded snapshots. Decoding and metadata removal run off the UI thread.
+//! Pictures of a message. They go out as they are but for their metadata, whatever their size: the provider knows what it
+//! takes. The window draws a small copy. Reading, cleaning and scaling run off the UI thread.
 use super::*;
 use agent_runtime::ImageAttachment;
+use image::ImageDecoder;
 use std::io::{Cursor, Read};
 
-const SOURCE_LIMIT: usize = 12 * 1024 * 1024;
-const IMAGE_LIMIT: usize = 4 * 1024 * 1024;
-const UNSUITABLE_IMAGE: &str = "Select a regular image in a trusted workspace folder without links or private paths.";
-const BAD_IMAGE: &str = "Choose a PNG or JPEG up to 12 MiB and 24 megapixels.";
+mod clean;
 
-pub(super) fn decode(bytes: Vec<u8>) -> Result<ImageAttachment, &'static str> {
-    if bytes.len() > SOURCE_LIMIT {
-        return Err(BAD_IMAGE);
+/// The pictures of one message.
+pub(super) const MOST: usize = 20;
+/// The pixels of a provider log's picture and of a copy scaled for a provider.
+const SCALED: u32 = 2048;
+const SCALED_BYTES: usize = 4 * 1024 * 1024;
+/// A picture up to this size is its own preview.
+const PREVIEW: u32 = 1600;
+const PREVIEW_BYTES: usize = 1024 * 1024;
+/// The memory for the pixels of a picture that is scaled. A larger one goes out without a preview.
+const PIXELS: u64 = 1024 * 1024 * 1024;
+const LOGGED: usize = 12 * 1024 * 1024;
+const UNSUITABLE_IMAGE: &str = "Select a regular image in a trusted workspace folder without links or private paths.";
+const BAD_IMAGE: &str = "This is no picture that can be sent. Choose a PNG, JPEG, GIF or WebP file.";
+
+/// The files the picker offers and a drop attaches as pictures.
+pub(super) const EXTENSIONS: [&str; 8] = ["png", "jpg", "jpeg", "gif", "webp", "bmp", "tif", "tiff"];
+
+/// A picture as it goes to the provider, and the copy the window draws.
+#[derive(Clone)]
+pub(in crate::workbench) struct Picture {
+    pub full: ImageAttachment,
+    /// None where the pixels cannot be read here, which does not say that the provider cannot.
+    pub preview: Option<ImageAttachment>,
+}
+
+#[cfg(test)]
+impl From<ImageAttachment> for Picture {
+    fn from(image: ImageAttachment) -> Self {
+        Self { full: image.clone(), preview: Some(image) }
     }
+}
+
+/// Reads a picture of any size. The formats the providers know keep their bytes, others become PNG.
+pub(super) fn read(bytes: Vec<u8>) -> Result<Picture, &'static str> {
     let format = image::guess_format(&bytes).map_err(|_| BAD_IMAGE)?;
-    if !matches!(format, image::ImageFormat::Png | image::ImageFormat::Jpeg) {
+    let native = match format {
+        image::ImageFormat::Png => gpui::ImageFormat::Png,
+        image::ImageFormat::Jpeg => gpui::ImageFormat::Jpeg,
+        image::ImageFormat::Gif => gpui::ImageFormat::Gif,
+        image::ImageFormat::WebP => gpui::ImageFormat::Webp,
+        _ => {
+            let (picture, _) = pixels(&bytes).ok_or(BAD_IMAGE)?;
+            let mut png = Cursor::new(Vec::new());
+            picture.write_to(&mut png, image::ImageFormat::Png).map_err(|_| BAD_IMAGE)?;
+            return read(png.into_inner());
+        }
+    };
+    let (width, height) = image::ImageReader::with_format(Cursor::new(&bytes), format).into_dimensions().map_err(|_| BAD_IMAGE)?;
+    if width == 0 || height == 0 {
         return Err(BAD_IMAGE);
     }
-    let (w, h) = image::ImageReader::with_format(Cursor::new(&bytes), format)
-        .into_dimensions()
-        .map_err(|_| BAD_IMAGE)?;
-    if w == 0 || h == 0 || w.max(h) > 16384 || w.saturating_mul(h) > 24_000_000 {
-        return Err(BAD_IMAGE);
-    }
-    let mut reader = image::ImageReader::with_format(Cursor::new(bytes), format);
+    let full = Arc::new(gpui::Image::from_bytes(native, clean::without_metadata(format, bytes)));
+    let small = width.max(height) <= PREVIEW && full.bytes.len() <= PREVIEW_BYTES;
+    let preview = match pixels(&full.bytes) {
+        Some((_, false)) if small => Some(full.clone()),
+        Some((picture, _)) => scaled(&picture, PREVIEW, PREVIEW_BYTES, true),
+        None => None,
+    };
+    Ok(Picture { full, preview })
+}
+
+/// The picture as it stands, and whether its bytes hold it turned.
+fn pixels(bytes: &[u8]) -> Option<(image::DynamicImage, bool)> {
+    let mut reader = image::ImageReader::new(Cursor::new(bytes)).with_guessed_format().ok()?;
     let mut limits = image::Limits::default();
-    limits.max_alloc = Some(192 * 1024 * 1024);
+    limits.max_alloc = Some(PIXELS);
     reader.limits(limits);
-    let decoded = reader.decode().map_err(|_| BAD_IMAGE)?;
-    let scaled = if w.max(h) > 2048 { decoded.thumbnail(2048, 2048) } else { decoded };
-    let mut output = Cursor::new(Vec::new());
-    if format == image::ImageFormat::Png {
-        scaled.write_to(&mut output, format).map_err(|_| BAD_IMAGE)?;
-        if output.position() <= IMAGE_LIMIT as u64 {
-            return Ok(Arc::new(gpui::Image::from_bytes(gpui::ImageFormat::Png, output.into_inner())));
+    let mut decoder = reader.into_decoder().ok()?;
+    let orientation = decoder.orientation().unwrap_or(image::metadata::Orientation::NoTransforms);
+    let mut picture = image::DynamicImage::from_decoder(decoder).ok()?;
+    picture.apply_orientation(orientation);
+    Some((picture, orientation != image::metadata::Orientation::NoTransforms))
+}
+
+/// A copy of at most `side` pixels, as PNG where that is wanted and fits in `limit` bytes, else as JPEG.
+fn scaled(picture: &image::DynamicImage, side: u32, limit: usize, png: bool) -> Option<ImageAttachment> {
+    let scaled = if picture.width().max(picture.height()) > side { &picture.thumbnail(side, side) } else { picture };
+    if png {
+        let mut bytes = Cursor::new(Vec::new());
+        scaled.write_to(&mut bytes, image::ImageFormat::Png).ok()?;
+        if bytes.position() <= limit as u64 {
+            return Some(Arc::new(gpui::Image::from_bytes(gpui::ImageFormat::Png, bytes.into_inner())));
         }
     }
-    let mut jpeg = Vec::new();
-    image::codecs::jpeg::JpegEncoder::new_with_quality(&mut jpeg, 90)
-        .encode_image(&scaled.to_rgb8())
-        .map_err(|_| BAD_IMAGE)?;
-    if jpeg.len() > IMAGE_LIMIT {
-        return Err("Choose a smaller image.");
-    }
-    Ok(Arc::new(gpui::Image::from_bytes(gpui::ImageFormat::Jpeg, jpeg)))
+    let rgb = scaled.to_rgb8();
+    [90, 70, 45].into_iter().find_map(|quality| {
+        let mut bytes = Vec::new();
+        image::codecs::jpeg::JpegEncoder::new_with_quality(&mut bytes, quality).encode_image(&rgb).ok()?;
+        (bytes.len() <= limit).then(|| Arc::new(gpui::Image::from_bytes(gpui::ImageFormat::Jpeg, bytes)))
+    })
+}
+
+/// The copy for a provider that refused the picture as it is.
+pub(super) fn smaller(image: &ImageAttachment) -> Option<ImageAttachment> {
+    scaled(&pixels(&image.bytes)?.0, SCALED, SCALED_BYTES, image.format != gpui::ImageFormat::Jpeg)
 }
 
 /// An image of a provider log, still encoded. Its header is checked before anything decodes it.
 pub(super) fn logged(data: &str) -> Option<ImageAttachment> {
     use base64::{Engine, engine::general_purpose::STANDARD};
-    if data.len() > SOURCE_LIMIT {
+    if data.len() > LOGGED {
         return None;
     }
     let bytes = STANDARD.decode(data).ok()?;
@@ -81,27 +140,28 @@ pub(super) fn thumbnail(source: &gpui::Image, size: (u32, u32)) -> Option<Arc<gp
     Some(Arc::new(gpui::RenderImage::new([image::Frame::new(pixels)])))
 }
 
-/// An image the person dropped from outside the workspace: any regular file but a link, which hides what it names.
-fn read_dropped(path: &Path) -> Result<ImageAttachment, &'static str> {
-    // Before the open, which would wait for a writer on a named pipe.
-    if !std::fs::symlink_metadata(path).is_ok_and(|metadata| metadata.is_file() && metadata.len() <= SOURCE_LIMIT as u64) {
-        return Err(BAD_IMAGE);
-    }
+/// The whole of a file that starts as a picture does. Another one is refused by its first bytes.
+fn load(mut file: std::fs::File) -> Result<Picture, &'static str> {
     let mut bytes = Vec::new();
-    std::fs::File::open(path).and_then(|file| file.take(SOURCE_LIMIT as u64 + 1).read_to_end(&mut bytes)).map_err(|_| BAD_IMAGE)?;
-    decode(bytes)
+    file.by_ref().take(64).read_to_end(&mut bytes).map_err(|_| BAD_IMAGE)?;
+    image::guess_format(&bytes).map_err(|_| BAD_IMAGE)?;
+    bytes.reserve(file.metadata().map_or(0, |metadata| metadata.len() as usize));
+    file.read_to_end(&mut bytes).map_err(|_| BAD_IMAGE)?;
+    read(bytes)
 }
 
-fn read_image(root: &Path, path: &Path) -> Result<ImageAttachment, &'static str> {
-    let error = UNSUITABLE_IMAGE;
-    let relative = path.strip_prefix(root).map_err(|_| error)?;
-    let file = super::super::agent_tree::checked_file(root, relative).ok().flatten().ok_or(error)?;
-    if file.metadata().map_err(|_| error)?.len() > SOURCE_LIMIT as u64 {
+/// An image the person dropped from outside the workspace: any regular file but a link, which hides what it names.
+fn read_dropped(path: &Path) -> Result<Picture, &'static str> {
+    // Before the open, which would wait for a writer on a named pipe.
+    if !std::fs::symlink_metadata(path).is_ok_and(|metadata| metadata.is_file()) {
         return Err(BAD_IMAGE);
     }
-    let mut bytes = Vec::new();
-    file.take(SOURCE_LIMIT as u64 + 1).read_to_end(&mut bytes).map_err(|_| error)?;
-    decode(bytes)
+    load(std::fs::File::open(path).map_err(|_| BAD_IMAGE)?)
+}
+
+fn read_image(root: &Path, path: &Path) -> Result<Picture, &'static str> {
+    let relative = path.strip_prefix(root).map_err(|_| UNSUITABLE_IMAGE)?;
+    load(super::super::agent_tree::checked_file(root, relative).ok().flatten().ok_or(UNSUITABLE_IMAGE)?)
 }
 
 impl Workbench {
@@ -109,21 +169,14 @@ impl Workbench {
         self.agent_pick(
             "Attach Image",
             vec![
-                ("Workspace Image...".into(), "PNG or JPEG".into(), false),
-                ("Image From Clipboard".into(), "PNG or JPEG".into(), true),
+                ("Workspace Image...".into(), "PNG, JPEG, GIF or WebP of any size".into(), false),
+                ("Image From Clipboard".into(), "The picture you copied".into(), true),
             ],
             window,
             cx,
-            |wb, clipboard, _, cx| {
+            |wb, clipboard, window, cx| {
                 if clipboard {
-                    if let Some(bytes) = cx.read_from_clipboard().and_then(|item| {
-                        item.into_entries().find_map(|entry| match entry {
-                            gpui::ClipboardEntry::Image(image) => Some(image.bytes),
-                            _ => None,
-                        })
-                    }) {
-                        wb.attach_agent_clipboard_image(bytes, cx);
-                    } else {
+                    if !cx.read_from_clipboard().is_some_and(|item| wb.paste_agent_files(&item, window, cx)) {
                         wb.agent_chat.active_mut().notice = Some("Copy an image to the clipboard first.".into());
                     }
                     return;
@@ -132,7 +185,7 @@ impl Workbench {
                 let dialog = wb.show_open_dialog(
                     crate::file_dialog::FileDialog {
                         title: Some("Attach Workspace Image".into()),
-                        filters: vec![("Images".into(), vec!["png".into(), "jpg".into(), "jpeg".into()])],
+                        filters: vec![("Images".into(), EXTENSIONS.map(str::to_owned).into())],
                         files: true,
                         default_path: wb.workspace_folders().into_iter().next(),
                         ..Default::default()
@@ -161,8 +214,29 @@ impl Workbench {
         );
     }
 
-    pub(in crate::workbench) fn attach_agent_clipboard_image(&mut self, bytes: Vec<u8>, cx: &mut Context<Self>) {
-        self.collect_agent_image("Clipboard Image".into(), self.workspace_folders(), move || decode(bytes), cx);
+    fn attach_agent_clipboard_images(&mut self, images: Vec<Vec<u8>>, cx: &mut Context<Self>) {
+        let (count, roots) = (images.len(), self.workspace_folders());
+        self.collect_agent_images(count, roots, move || images.into_iter().map(|bytes| ("Clipboard Image".to_owned(), read(bytes))).collect(), cx);
+    }
+
+    /// Pictures and files of the clipboard, as a drop on the chat attaches them. False where it holds only text.
+    pub(in crate::workbench) fn paste_agent_files(&mut self, item: &gpui::ClipboardItem, window: &mut Window, cx: &mut Context<Self>) -> bool {
+        // The file manager adds the names of the files as text and sometimes their icon as a picture.
+        let files: Vec<PathBuf> = item.entries().iter().filter_map(|entry| if let gpui::ClipboardEntry::ExternalPaths(paths) = entry { Some(paths.paths()) } else { None }).flatten().cloned().collect();
+        if !files.is_empty() {
+            self.attach_dropped_paths(&files, window, cx);
+            return true;
+        }
+        // An office program adds a picture of the text it copies. The words are what is meant.
+        if item.text().is_some_and(|text| !text.trim().is_empty()) {
+            return false;
+        }
+        let images: Vec<Vec<u8>> = item.entries().iter().filter_map(|entry| if let gpui::ClipboardEntry::Image(image) = entry { Some(image.bytes.clone()) } else { None }).collect();
+        if images.is_empty() {
+            return false;
+        }
+        self.attach_agent_clipboard_images(images, cx);
+        true
     }
 
     pub(super) fn attach_dropped_images(&mut self, paths: Vec<PathBuf>, cx: &mut Context<Self>) {
@@ -202,7 +276,7 @@ impl Workbench {
         &mut self,
         label: String,
         roots: Vec<PathBuf>,
-        read: impl FnOnce() -> Result<ImageAttachment, &'static str> + Send + 'static,
+        read: impl FnOnce() -> Result<Picture, &'static str> + Send + 'static,
         cx: &mut Context<Self>,
     ) {
         self.collect_agent_images(1, roots, move || vec![(label, read())], cx);
@@ -213,7 +287,7 @@ impl Workbench {
         &mut self,
         count: usize,
         roots: Vec<PathBuf>,
-        read: impl FnOnce() -> Vec<(String, Result<ImageAttachment, &'static str>)> + Send + 'static,
+        read: impl FnOnce() -> Vec<(String, Result<Picture, &'static str>)> + Send + 'static,
         cx: &mut Context<Self>,
     ) {
         let trusted = self.workspace_trust.is_trusted() && roots.iter().all(|r| self.agent_root_trusted(r));
@@ -221,10 +295,10 @@ impl Workbench {
         if !session.available() {
             return;
         }
-        if !trusted || session.attachments.iter().filter(|a| a.image.is_some()).count() + count > 4 {
+        if !trusted || session.attachments.iter().filter(|a| a.image.is_some()).count() + count > MOST {
             session.notice = Some(
                 if trusted {
-                    "Attach at most four images per message."
+                    "Attach at most 20 images per message."
                 } else {
                     "Trust the workspace before attaching images."
                 }
@@ -250,15 +324,10 @@ impl Workbench {
                         Ok(image) if trusted => {
                             let text = format!(
                                 "[{} · {} bytes · image attached to this message only]",
-                                image.format.mime_type(),
-                                image.bytes.len()
+                                image.full.format.mime_type(),
+                                image.full.bytes.len()
                             );
-                            let count = session.attachments.len();
-                            session.attach(label, text, roots.clone());
-                            match session.attachments.get_mut(count) {
-                                Some(item) => item.image = Some(image),
-                                None => failed = session.notice.take(),
-                            }
+                            session.attach_picture(label, text, image, roots.clone());
                         }
                         Ok(_) => failed = Some("Workspace trust changed. Image discarded.".into()),
                         Err(error) => failed = Some(error.into()),
@@ -328,17 +397,62 @@ fn start_dictation(menu: &objc2_app_kit::NSMenu) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
+    fn encoded(width: u32, height: u32, format: image::ImageFormat, noise: bool) -> Vec<u8> {
+        let mut seed = 1u32;
+        let mut next = || {
+            seed = seed.wrapping_mul(1_664_525).wrapping_add(1_013_904_223);
+            if noise { (seed >> 24) as u8 } else { 200 }
+        };
+        let picture = image::RgbImage::from_fn(width, height, |_, _| image::Rgb([next(), next(), next()]));
+        let mut bytes = Cursor::new(Vec::new());
+        image::DynamicImage::ImageRgb8(picture).write_to(&mut bytes, format).unwrap();
+        bytes.into_inner()
+    }
+
+    fn size(image: &ImageAttachment) -> (u32, u32) {
+        let picture = image::load_from_memory(&image.bytes).unwrap();
+        (picture.width(), picture.height())
+    }
+
     #[test]
-    fn image_snapshot_validates_and_scales_pixels() {
-        assert!(decode(b"ordinary text".to_vec()).is_err());
-        let source = image::DynamicImage::new_rgb8(2200, 100);
-        for format in [image::ImageFormat::Png, image::ImageFormat::Jpeg] {
-            let mut bytes = Cursor::new(Vec::new());
-            source.write_to(&mut bytes, format).unwrap();
-            let attachment = decode(bytes.into_inner()).unwrap();
-            let decoded = image::load_from_memory(&attachment.bytes).unwrap();
-            assert_eq!(decoded.width(), 2048);
-            assert!(decoded.height() > 0);
+    fn a_picture_of_any_size_keeps_its_bytes_and_has_a_small_preview() {
+        // Over the 12 MiB of earlier versions.
+        let source = encoded(3000, 1600, image::ImageFormat::Png, true);
+        assert!(source.len() > 12 * 1024 * 1024);
+        let picture = read(source.clone()).unwrap();
+        assert!(picture.full.bytes == source);
+        let preview = picture.preview.unwrap();
+        assert!(preview.bytes.len() <= PREVIEW_BYTES && size(&preview).0 == PREVIEW);
+        let copy = smaller(&picture.full).unwrap();
+        assert!(copy.bytes.len() <= SCALED_BYTES && size(&copy).0 == SCALED);
+        // A small one is its own preview.
+        let small = read(encoded(40, 30, image::ImageFormat::WebP, false)).unwrap();
+        assert!(Arc::ptr_eq(&small.full, small.preview.as_ref().unwrap()));
+    }
+
+    #[test]
+    fn other_formats_become_png_and_what_is_no_picture_is_refused() {
+        for format in [image::ImageFormat::Bmp, image::ImageFormat::Tiff] {
+            let picture = read(encoded(40, 30, format, true)).unwrap();
+            assert_eq!((picture.full.format, size(&picture.full)), (gpui::ImageFormat::Png, (40, 30)));
         }
+        assert!(read(b"ordinary text".to_vec()).is_err() && read(Vec::new()).is_err());
+    }
+
+    #[test]
+    fn a_broken_picture_goes_out_without_a_preview() {
+        let whole = encoded(400, 300, image::ImageFormat::Png, true);
+        let cut = read(whole[..3000].to_vec()).unwrap();
+        assert!(cut.preview.is_none() && smaller(&cut.full).is_none());
+        // A header that promises 60000 x 60000 pixels costs no memory.
+        let mut lie = whole;
+        lie[16..24].copy_from_slice(&[0, 0, 0xEA, 0x60, 0, 0, 0xEA, 0x60]);
+        let checksum = crc(&lie[12..29]);
+        lie[29..33].copy_from_slice(&checksum.to_be_bytes());
+        assert!(read(lie).unwrap().preview.is_none());
+    }
+
+    fn crc(bytes: &[u8]) -> u32 {
+        !bytes.iter().fold(!0u32, |crc, byte| (0..8).fold(crc ^ u32::from(*byte), |crc, _| if crc & 1 == 1 { crc >> 1 ^ 0xEDB8_8320 } else { crc >> 1 }))
     }
 }

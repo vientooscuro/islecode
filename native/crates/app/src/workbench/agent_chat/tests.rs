@@ -125,7 +125,10 @@ fn switch_chat_keeps_drafts_and_renders_only_visible_turns(cx: &mut gpui::TestAp
     let (wb, cx) = window(&folder, "islands", cx);
     run(&wb, "islecode.agents.focus", cx);
     cx.simulate_input("codex draft");
-    click("agents-claude", cx);
+    wb.update_in(cx, |wb, window, cx| {
+        wb.agent_chat.add(Provider::Claude);
+        wb.selected_agent_changed(window, cx);
+    });
     cx.simulate_input("claude draft");
     wb.update(cx, |wb, cx| {
         assert_eq!(wb.agent_chat.active().provider, Provider::Claude);
@@ -146,31 +149,59 @@ fn switch_chat_keeps_drafts_and_renders_only_visible_turns(cx: &mut gpui::TestAp
     cx.simulate_keystrokes("enter");
     cx.run_until_parked();
     assert_eq!(wb.read_with(cx, |wb, _| wb.agent_chat.input().value.clone()), "claude draft");
-    click("agents-codex", cx);
+    wb.update(cx, |wb, _| wb.select_agent_provider(Provider::Codex));
     assert_eq!(wb.read_with(cx, |wb, _| wb.agent_chat.input().value.clone()), "codex draft");
 }
 
+/// A press in the menu gives this chat to another agent, whose models then show in it.
 #[gpui::test]
-fn cursor_and_local_servers_show_when_the_settings_name_them(cx: &mut gpui::TestAppContext) {
+fn the_menu_switches_the_agent_of_the_chat_and_sets_one_up(cx: &mut gpui::TestAppContext) {
     use super::super::islands::tests::{click, set, shown};
+    use agent_runtime::{Found, Generation, Model};
     let folder = Folder::new("agent-providers");
     let (wb, cx) = window(&folder, "islands", cx);
     run(&wb, "islecode.agents.focus", cx);
-    let there = |id: &str, cx: &mut gpui::VisualTestContext| shown(cx, id).is_some();
-    assert!(there("agents-codex", cx) && !there("agents-cursor", cx) && !there("agents-local", cx));
-    set(&wb, CURSOR, serde_json::json!(true), cx);
-    set(&wb, LOCAL_SERVERS, serde_json::json!({ "Ollama": "http://localhost:11434" }), cx);
-    click("agents-local", cx);
-    assert_eq!(wb.read_with(cx, |wb, _| (wb.agent_chat.active().provider, wb.agent_efforts().len())), (Provider::Local, 0));
-    click("agents-cursor", cx);
-    set(&wb, CURSOR, serde_json::json!(false), cx);
-    assert!(there("agents-cursor", cx), "the open chat keeps its agent");
     cx.simulate_input("question");
+    let model = |id: &str| Model { id: id.into(), name: id.to_uppercase(), description: String::new(), generation: Generation::Latest, efforts: Vec::new(), variants: Vec::new() };
     wb.update(cx, |wb, cx| {
-        wb.send_agent_message(cx);
-        assert!(wb.agent_chat.active().job.is_none());
-        assert!(wb.agent_chat.active().notice.as_deref().is_some_and(|notice| notice.contains("Turn on Cursor")));
+        wb.workspace_trust.enabled = false;
+        wb.agent_chat.active_mut().turns.push(exchange("Name a color".into(), "Teal"));
+        wb.agent_chat.found = Some(Found { installed: vec![Provider::Codex, Provider::Claude], servers: Vec::new() });
+        for (provider, id) in [(Provider::Codex, "wide"), (Provider::Claude, "opus")] {
+            wb.agent_chat.models[provider as usize] = Some((wb.guest_cli(provider, cx), vec![model(id)]));
+        }
+        cx.notify();
     });
+    cx.run_until_parked();
+    let rows = |cx: &mut gpui::VisualTestContext| super::review::tests::rows(&wb, cx);
+    let chat = |cx: &mut gpui::VisualTestContext| wb.read_with(cx, |wb, _| (wb.agent_chat.active().provider, wb.agent_chat.chats.len(), wb.agent_chat.input().value.clone()));
+    let chats = chat(cx).1;
+    click("agents-model", cx);
+    assert!(rows(cx).contains(&"WIDE".to_owned()) && shown(cx, "agents-effort-0").is_some());
+    click("agents-claude", cx);
+    assert_eq!(chat(cx), (Provider::Claude, chats, "question".into()));
+    assert!(rows(cx).contains(&"OPUS".to_owned()) && !rows(cx).contains(&"WIDE".to_owned()), "{:?}", rows(cx));
+    // An agent that is not there shows the way to it, and the chat stays.
+    click("agents-cursor", cx);
+    assert_eq!(rows(cx), ["Install Cursor...", "Sign In..."]);
+    assert!(chat(cx).0 == Provider::Claude && shown(cx, "agents-effort-0").is_none());
+    click("agents-local", cx);
+    assert_eq!(rows(cx), ["Get Ollama", "Get LM Studio", "Add a Server..."]);
+    click("agents-codex", cx);
+    super::review::tests::choose(&wb, "WIDE", cx);
+    wb.read_with(cx, |wb, _| {
+        assert!(wb.quick_inputs.current().is_none());
+        let session = wb.agent_chat.active();
+        assert_eq!((session.provider, session.model.as_deref()), (Provider::Codex, Some("wide")));
+    });
+    run(&wb, "islecode.agents.agent", cx);
+    assert_eq!(rows(cx), ["Codex", "Claude Code", "Cursor", "Local"]);
+    super::review::tests::choose(&wb, "Claude Code", cx);
+    assert_eq!(chat(cx).0, Provider::Claude);
+    set(&wb, CURSOR, serde_json::json!(false), cx);
+    run(&wb, "islecode.agents.agent", cx);
+    super::review::tests::choose(&wb, "Cursor", cx);
+    assert_eq!(rows(cx), ["Turn On Cursor"]);
 }
 
 fn history(wb: &Workbench) -> Vec<String> {
@@ -467,7 +498,10 @@ fn approvals_stay_with_their_worker_and_only_reads_can_be_remembered(cx: &mut gp
     assert!(edit.try_recv().is_err());
     click("agents-deny", cx);
     assert!(!edit.try_recv().unwrap());
-    click("agents-claude", cx);
+    wb.update(cx, |wb, cx| {
+        wb.select_agent_provider(Provider::Claude);
+        cx.notify();
+    });
     let pending = ask(false, cx);
     wb.update(cx, |wb, cx| {
         assert!(wb.agent_chat.active().job.is_none());
@@ -970,7 +1004,7 @@ fn live_team_and_image_transport(cx: &mut gpui::TestAppContext) {
     image::DynamicImage::ImageRgb8(image::RgbImage::from_pixel(120, 120, image::Rgb([0, 0, 255])))
         .write_to(&mut png, image::ImageFormat::Png)
         .unwrap();
-    let image = media::decode(png.into_inner()).unwrap();
+    let image = media::read(png.into_inner()).unwrap();
     for provider in [Provider::Codex, Provider::Claude] {
         let team = provider == Provider::Codex;
         wb.update(cx, |wb, cx| {
@@ -1152,7 +1186,7 @@ fn the_transcript_puts_the_user_at_the_right_with_what_was_sent(cx: &mut gpui::T
     run(&wb, "islecode.agents.focus", cx);
     let mut png = std::io::Cursor::new(Vec::new());
     image::DynamicImage::new_rgb8(720, 360).write_to(&mut png, image::ImageFormat::Png).unwrap();
-    let picture = media::decode(png.into_inner()).unwrap();
+    let picture = media::read(png.into_inner()).unwrap();
     wb.update(cx, |wb, cx| {
         let session = wb.agent_chat.active_mut();
         session.input.set_value("Look".into());

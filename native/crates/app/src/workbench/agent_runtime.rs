@@ -27,6 +27,9 @@ mod step;
 pub(super) use step::{Finished, Outcome as StepOutcome, Step, StepKind, Usage, patch};
 mod steps;
 mod free;
+mod failure;
+mod found;
+pub(super) use found::{Found, join as join_servers, look, usual_servers};
 mod host;
 pub(super) use host::{HostCall, HostReply, HostTool, Plan, Question};
 #[cfg(unix)]
@@ -187,6 +190,8 @@ pub(super) struct Tools {
     pub folders: Vec<Folder>,
     pub rg: PathBuf,
     pub host: Vec<HostTool>,
+    /// The names `ask` takes.
+    pub helpers: Vec<&'static str>,
 }
 
 impl Tools {
@@ -208,9 +213,6 @@ impl Request {
         }
         if self.shared_root.is_some() {
             return Err("This provider keeps no chats to share.".into());
-        }
-        if !self.images.is_empty() && self.provider == Provider::Local {
-            return Err("This provider takes no images here. Remove them and send again.".into());
         }
         self.persist = false;
         self.resume_origin = None;
@@ -435,6 +437,7 @@ fn command(launch: &Launch<'_>, resume: Option<&str>, images: bool) -> Result<Co
         return Err("The CLI changed during this request. Reconnect to continue.".into());
     }
     let mut cmd = cli_command(&launch.binary);
+    cmd.stderr(Stdio::piped());
     cmd.current_dir(request.shared_root.as_ref().unwrap_or(&scratch.0));
     let schema = scratch.0.join("response.json");
     match request.provider {
@@ -694,9 +697,15 @@ fn turn(launch: &Launch<'_>, prompt: String, resume: Option<&str>, cancel: &Atom
     let mut bytes = 0;
     let mut thought = 0;
     let tick = Duration::from_millis(50);
-    let failed = || match provider {
-        Provider::Cursor => errors.as_ref().and_then(cursor::Errors::message).unwrap_or_else(|| "Cursor request failed. Check the CLI with Provider Status.".into()),
-        _ => format!("{provider:?} request failed. Check the CLI version and sign-in status."),
+    // The last reason is the final one: Codex names each failed attempt.
+    let mut reason = None;
+    let failed = |reason: Option<String>| {
+        let name = failure::name(provider);
+        let printed = || match provider {
+            Provider::Cursor => errors.as_ref().and_then(cursor::Errors::message),
+            _ => errors.as_ref().and_then(cursor::Errors::text).and_then(|text| failure::printed(&text)).map(|text| format!("{name}: {text}")),
+        };
+        reason.map(|text| format!("{name}: {text}")).or_else(printed).unwrap_or_else(|| format!("{name} ended without an answer. Provider Status in the chat's menu checks the CLI and the sign-in."))
     };
     loop {
         if cancel.load(Ordering::Relaxed) {
@@ -714,6 +723,9 @@ fn turn(launch: &Launch<'_>, prompt: String, resume: Option<&str>, cancel: &Atom
                 }
                 let event: Value = serde_json::from_str(&line).map_err(|_| format!("Unexpected {provider:?} CLI output."))?;
                 let kind = event["type"].as_str().unwrap_or_default();
+                if let Some(text) = failure::said(provider, &event) {
+                    reason = Some(text);
+                }
                 let init = request.shared_root.is_some()
                     && provider == Provider::Claude
                     && kind == "system"
@@ -723,7 +735,7 @@ fn turn(launch: &Launch<'_>, prompt: String, resume: Option<&str>, cancel: &Atom
                     let id = event[if provider == Provider::Codex { "thread_id" } else { "session_id" }]
                         .as_str()
                         .filter(|id| valid_id(id))
-                        .ok_or_else(failed)?;
+                        .ok_or_else(|| failed(reason.take()))?;
                     if resume.is_some_and(|old| old != id) || turn.session.as_deref().is_some_and(|old| old != id) {
                         return Err("The provider resumed a different chat.".into());
                     }
@@ -772,7 +784,7 @@ fn turn(launch: &Launch<'_>, prompt: String, resume: Option<&str>, cancel: &Atom
                 let new = if provider == Provider::Cursor { stream.text(&event).map(Cow::Owned) } else { None };
                 let text = match new {
                     Some(text) => Some(text),
-                    None => delta(provider, &event, bytes > 0).map_err(|_| failed())?.map(Cow::Borrowed),
+                    None => delta(provider, &event, bytes > 0).map_err(|_| failed(reason.take()))?.map(Cow::Borrowed),
                 };
                 if let Some(text) = text.filter(|s| !s.is_empty()) {
                     bytes += text.len();
@@ -796,11 +808,11 @@ fn turn(launch: &Launch<'_>, prompt: String, resume: Option<&str>, cancel: &Atom
                 // Cursor's CLI leaves a worker running for minutes. The drop of the child, not yet waited for, stops both.
                 if completed && provider == Provider::Cursor {
                     let answered = if structured { !turn.reply.is_empty() } else { bytes > 0 };
-                    return if answered { Ok(turn) } else { Err(failed()) };
+                    return if answered { Ok(turn) } else { Err(failed(reason)) };
                 }
             }
             Err(mpsc::RecvTimeoutError::Timeout) => (),
-            Err(mpsc::RecvTimeoutError::Disconnected) if provider == Provider::Cursor => return Err(failed()),
+            Err(mpsc::RecvTimeoutError::Disconnected) if provider == Provider::Cursor => return Err(failed(reason)),
             Err(mpsc::RecvTimeoutError::Disconnected) => match child.0.try_wait().map_err(|e| e.to_string())? {
                 Some(status) => {
                     child.1 = true;
@@ -811,7 +823,7 @@ fn turn(launch: &Launch<'_>, prompt: String, resume: Option<&str>, cancel: &Atom
                     {
                         Ok(turn)
                     } else {
-                        Err(failed())
+                        Err(failed(reason))
                     };
                 }
                 None => thread::sleep(tick),

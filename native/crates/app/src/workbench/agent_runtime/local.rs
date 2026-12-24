@@ -21,6 +21,23 @@ pub(in crate::workbench) struct Server {
     key: Option<String>,
 }
 
+/// What a request sends. curl takes no line of its configuration over 10 MB, so one with pictures is a file in the
+/// request's own folder, which nobody else can read.
+#[derive(Clone, Copy)]
+enum Body<'a> {
+    Text(&'a str),
+    File(&'a std::path::Path),
+}
+
+/// The file of a request with pictures, for as long as curl may read it.
+struct Staged(PathBuf);
+
+impl Drop for Staged {
+    fn drop(&mut self) {
+        let _ = std::fs::remove_file(&self.0);
+    }
+}
+
 /// The servers of the setting: a name with an address, or with an address and the variable of its key.
 pub(in crate::workbench) fn servers(setting: &Value) -> Vec<Server> {
     let mut servers: Vec<Server> = Vec::new();
@@ -64,6 +81,21 @@ impl Server {
         format!("{}/{model}", self.id)
     }
 
+    /// Whether a model's ID is one of this server.
+    pub(in crate::workbench) fn has(&self, model: &str) -> bool {
+        model.split_once('/').is_some_and(|(id, _)| id == self.id)
+    }
+
+    /// The names of this computer are one.
+    pub(super) fn same_address(&self, other: &Self) -> bool {
+        let plain = |server: &Self| server.url.replacen("//127.0.0.1", "//localhost", 1).replacen("//[::1]", "//localhost", 1);
+        plain(self) == plain(other)
+    }
+
+    pub(super) fn port(&self) -> Option<u16> {
+        self.url.split_once("://")?.1.split('/').next()?.rsplit_once(':')?.1.parse().ok()
+    }
+
     pub(in crate::workbench) fn entered_model(servers: &[Server], value: &str) -> Option<String> {
         let mut matches = servers.iter().filter_map(|server| {
             let model = value.strip_prefix(&server.name)?.strip_prefix('/')?;
@@ -74,7 +106,7 @@ impl Server {
     }
 
     /// What curl reads from its stdin.
-    fn config(&self, path: &str, body: Option<&Value>) -> Result<String, String> {
+    fn config(&self, path: &str, body: Option<Body<'_>>) -> Result<String, String> {
         let quote = |text: &str| text.replace('\\', "\\\\").replace('"', "\\\"");
         let mut config = format!("url = \"{}{path}\"\nproto = \"=http,https\"\nsilent\nno-buffer\nconnect-timeout = 10\n", quote(&self.url));
         // A proxy for the internet does not know this computer.
@@ -89,7 +121,10 @@ impl Server {
         if let Some(body) = body {
             // JSON has no line breaks of its own, so the body is one line of the configuration.
             config.push_str("header = \"Content-Type: application/json\"\nheader = \"Expect:\"\n");
-            config.push_str(&format!("data-raw = \"{}\"\n", quote(&body.to_string())));
+            match body {
+                Body::Text(text) => config.push_str(&format!("data-raw = \"{}\"\n", quote(text))),
+                Body::File(path) => config.push_str(&format!("data-binary = \"@{}\"\n", quote(&path.to_string_lossy()))),
+            }
         }
         Ok(config)
     }
@@ -103,7 +138,7 @@ impl Server {
         }
     }
 
-    fn models(&self) -> Result<Vec<String>, String> {
+    pub(super) fn models(&self) -> Result<Vec<String>, String> {
         let mut cmd = Command::new(curl().ok_or("curl not found.")?);
         cmd.args(["-q", "--config", "-"]);
         crate::git_command::prepare(&mut cmd);
@@ -167,7 +202,7 @@ pub(super) fn models(servers: &[Server]) -> Result<Vec<Model>, String> {
     }
 }
 
-const NO_SERVERS: &str = "Add a server in Settings under Agents: Local Servers.";
+const NO_SERVERS: &str = "No local server runs. Start Ollama or LM Studio, or add a server in the agent menu.";
 
 /// The server and its own name of the chat's model, the first one it lists unless the chat chose one.
 pub(super) fn choose(servers: &[Server], model: Option<&str>) -> Result<(Server, String), String> {
@@ -180,7 +215,7 @@ pub(super) fn choose(servers: &[Server], model: Option<&str>) -> Result<(Server,
         }
     };
     let found = id.split_once('/').filter(|(_, model)| !model.is_empty()).and_then(|(server, model)| Some((servers.iter().find(|known| known.id == server)?, model)));
-    let (server, model) = found.ok_or("The server of this model is not in Settings. Select another model.")?;
+    let (server, model) = found.ok_or("The server of this model is not in Settings and does not run here. Select another model.")?;
     Ok((server.clone(), model.to_owned()))
 }
 
@@ -196,10 +231,10 @@ pub(super) fn status(servers: &[Server]) -> Result<String, String> {
     Ok(lines.collect::<Vec<_>>().join("\n\n"))
 }
 
-fn body(request: &Request, model: &str, prompt: &str) -> Value {
+fn body(request: &Request, model: &str, prompt: &str, images: &[ImageAttachment]) -> Value {
     let mut body = json!({
         "model": model,
-        "messages": [{ "role": "user", "content": prompt }],
+        "messages": [{ "role": "user", "content": media::parts(prompt, images) }],
         "stream": true,
         "stream_options": { "include_usage": true },
     });
@@ -217,7 +252,14 @@ pub(super) fn turn(launch: &Launch<'_>, prompt: String, cancel: &AtomicBool, emi
     let request = launch.request;
     let (server, model) = launch.server.as_ref().ok_or("Missing server.")?;
     let structured = request.structured();
-    let config = server.config("/chat/completions", Some(&body(request, model, &if structured { unaided(&prompt, request) } else { prompt })))?;
+    let images = launch.media.images(request);
+    let text = body(request, model, &if structured { unaided(&prompt, request) } else { prompt }, &images).to_string();
+    let staged = (!images.is_empty()).then(|| Staged(launch.scratch.0.join("request.json")));
+    if let Some(Staged(path)) = &staged {
+        std::fs::write(path, &text).map_err(|_| "Could not stage the images.")?;
+    }
+    let body = staged.as_ref().map_or(Body::Text(&text), |Staged(path)| Body::File(path));
+    let config = server.config("/chat/completions", Some(body))?;
     let mut cmd = cli_command(&launch.binary);
     cmd.args(["-q", "--config", "-"]).current_dir(&launch.scratch.0);
     let mut child = Running(cmd.spawn().map_err(|e| format!("Could not start curl: {e}"))?, false);

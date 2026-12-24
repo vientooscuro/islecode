@@ -7,6 +7,7 @@ use std::cell::{Cell, RefCell};
 /// Builds and test runs of one turn.
 const MAX_RUNS: usize = 8;
 const MAX_PICTURES: usize = 4;
+const MAX_QUESTIONS: usize = 4;
 /// Over the window's own limits, so it ends only a question nobody answers.
 pub(super) const LIMIT: Duration = Duration::from_secs(45 * 60);
 const DENIED: &str = "Denied by the user. Do not retry. Answer without it.";
@@ -19,10 +20,12 @@ pub(in crate::workbench) enum HostTool {
     Screenshot,
     Stack,
     Variables,
+    /// Another agent helps.
+    Ask,
 }
 
 impl HostTool {
-    const ALL: [Self; 5] = [Self::Build, Self::Test, Self::Screenshot, Self::Stack, Self::Variables];
+    const ALL: [Self; 6] = [Self::Build, Self::Test, Self::Screenshot, Self::Stack, Self::Variables, Self::Ask];
 
     pub(super) fn name(self) -> &'static str {
         match self {
@@ -31,6 +34,7 @@ impl HostTool {
             Self::Screenshot => "screenshot",
             Self::Stack => "stack",
             Self::Variables => "variables",
+            Self::Ask => "ask",
         }
     }
 
@@ -50,17 +54,21 @@ impl HostTool {
             Self::Screenshot => "screenshot: gives a picture of the running app in the simulator. Leave the other fields empty.",
             Self::Stack => "stack: gives the call stack of the paused program and its exception. Leave the other fields empty.",
             Self::Variables => "variables: gives the variables of a frame. path is the frame's number from stack, text an optional variable to open, its parts joined by dots. No expression is evaluated.",
+            Self::Ask => "ask: asks another coding agent for help and gives its answer. path is its name. text is the whole question with the facts it needs: it sees nothing of this conversation. Use it when the user asks for another agent or names one with @, or when you are stuck or need a second opinion on a hard decision.",
         }
     }
 }
 
-pub(super) fn instructions(tools: &[HostTool]) -> String {
+pub(super) fn instructions(tools: &Tools) -> String {
     let mut text = String::new();
-    for tool in tools {
+    for tool in &tools.host {
         text.push_str(tool.instructions());
         text.push('\n');
     }
-    if tools.iter().any(|tool| tool.runs()) {
+    if tools.host.contains(&HostTool::Ask) {
+        text.push_str(&format!("The names for ask: {}. One request has {MAX_QUESTIONS} questions.\n", tools.helpers.join(", ")));
+    }
+    if tools.host.iter().any(|tool| tool.runs()) {
         text.push_str(&format!("One request has {MAX_RUNS} builds and test runs in all.\n"));
     }
     text
@@ -77,6 +85,8 @@ pub(in crate::workbench) enum Plan {
     Simulator(String),
     /// The program the debugger holds.
     Debugger,
+    /// The agent that helps.
+    Agent(Provider),
 }
 
 pub(in crate::workbench) struct HostCall {
@@ -125,12 +135,14 @@ pub(super) struct Used {
     granted: RefCell<Vec<String>>,
     runs: Cell<usize>,
     pictures: Cell<usize>,
+    questions: Cell<usize>,
 }
 
 impl Used {
     fn refusal(&self, tool: HostTool) -> Option<String> {
         match tool {
             HostTool::Screenshot if self.pictures.get() >= MAX_PICTURES => Some(format!("This request has used its {MAX_PICTURES} pictures. Answer now.")),
+            HostTool::Ask if self.questions.get() >= MAX_QUESTIONS => Some(format!("This request has asked {MAX_QUESTIONS} questions. Go on with what you know.")),
             tool if tool.runs() && self.runs.get() >= MAX_RUNS => Some(format!("This request has used its {MAX_RUNS} builds and test runs. Answer now and say what still fails.")),
             _ => None,
         }
@@ -139,6 +151,7 @@ impl Used {
     fn count(&self, tool: HostTool) {
         let counter = match tool {
             HostTool::Screenshot => &self.pictures,
+            HostTool::Ask => &self.questions,
             tool if tool.runs() => &self.runs,
             _ => return,
         };
@@ -163,6 +176,7 @@ fn run(tool: HostTool, action: &Action, launch: &Launch<'_>, cancel: &AtomicBool
         (HostTool::Stack, _) => "Call Stack".into(),
         (HostTool::Variables, "") => "Variables".into(),
         (HostTool::Variables, name) => format!("Variable {name}"),
+        (HostTool::Ask, _) => format!("Ask {}", helper_name(&action.path)),
     };
     let step = Step::new(StepKind::Host, title.clone());
     if let Some(reason) = launch.host.refusal(tool) {
@@ -174,6 +188,10 @@ fn run(tool: HostTool, action: &Action, launch: &Launch<'_>, cancel: &AtomicBool
     let mut command = String::new();
     let result = match first.ask {
         None => {
+            // An agent the user named answers without a question.
+            if tool == HostTool::Ask {
+                launch.host.count(tool);
+            }
             emit(Event::Step(step));
             first
         }
@@ -202,6 +220,10 @@ fn run(tool: HostTool, action: &Action, launch: &Launch<'_>, cancel: &AtomicBool
     };
     let output = if tool.runs() || result.failed { command + &result.text } else { String::new() };
     emit(Event::StepDone(Finished { outcome: if result.failed { StepOutcome::Failed } else { StepOutcome::Done }, note: result.note, output }));
+    if tool == HostTool::Ask && !result.failed {
+        let answer = result.text.split_once('\n').map_or("", |(_, answer)| answer);
+        emit(Event::Step(Step::new(StepKind::Peer, format!("Answer From {}", helper_name(&action.path))).detail(format!("**Question**\n\n{}\n\n**Answer**\n\n{answer}", action.text.trim()))));
+    }
     if result.images.is_empty() {
         return Ok(result.text);
     }
@@ -210,6 +232,17 @@ fn run(tool: HostTool, action: &Action, launch: &Launch<'_>, cancel: &AtomicBool
     }
     launch.media.add(result.images)?;
     Ok(result.text)
+}
+
+/// The name of an agent as people read it, from the one the action uses.
+fn helper_name(name: &str) -> String {
+    match name.trim().trim_start_matches('@').to_ascii_lowercase().as_str() {
+        "codex" => failure::name(Provider::Codex).into(),
+        "claude" => failure::name(Provider::Claude).into(),
+        "cursor" => failure::name(Provider::Cursor).into(),
+        "local" => "the Local Model".into(),
+        _ => "Another Agent".into(),
+    }
 }
 
 fn ask_window(tool: HostTool, action: &Action, plan: Option<Plan>, cancel: &AtomicBool, emit: &mut impl FnMut(Event)) -> Result<HostReply, String> {

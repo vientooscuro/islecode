@@ -154,6 +154,22 @@ fn what_went_wrong_names_the_server() {
 }
 
 #[test]
+fn a_picture_over_the_line_limit_of_curl_goes_along_and_leaves_no_file() {
+    let whole = json!({ "choices": [{ "message": { "content": "Gray" }, "finish_reason": "stop" }] }).to_string();
+    let (url, asked) = serve(vec![answer("200 OK", &whole)]);
+    let picture = vec![7; 11 * 1024 * 1024];
+    let request = Request { images: vec![Arc::new(gpui::Image::from_bytes(gpui::ImageFormat::Webp, picture.clone()))], ..request(&url) };
+    let folder = std::env::temp_dir().join(format!("islecode-chat-{}", request.session_key));
+    let (result, text, ..) = ask(request);
+    assert_eq!((result, text.as_str()), (Ok(None), "Gray"));
+    assert!(!folder.exists());
+    let body: Value = serde_json::from_str(&asked.join().unwrap()[0].1).unwrap();
+    let sent = body["messages"][0]["content"][1]["image_url"]["url"].as_str().unwrap();
+    let sent = sent.strip_prefix("data:image/webp;base64,").unwrap();
+    assert!(base64::Engine::decode(&base64::engine::general_purpose::STANDARD, sent).unwrap() == picture);
+}
+
+#[test]
 fn actions_ask_for_the_schema_and_read_the_json_of_the_reply() {
     let reply = json!({ "choices": [{ "message": { "content": "```json\n{\"action\":\"answer\",\"path\":\"\",\"text\":\"Done\",\"replacement\":\"\"}\n```" }, "finish_reason": "stop" }] });
     let (url, asked) = serve(vec![answer("200 OK", &reply.to_string())]);

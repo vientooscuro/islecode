@@ -200,12 +200,12 @@ fn a_screenshot_is_offered_with_a_booted_simulator_and_not_to_a_local_model(cx: 
     let image = || Arc::new(gpui::Image::from_bytes(gpui::ImageFormat::Png, vec![1]));
     wb.update_in(cx, |wb, window, cx| {
         wb.agent_chat.active_mut().job = None;
-        for _ in 0..4 {
-            wb.attach_screenshot("iPhone Air", image(), window, cx).unwrap();
+        for _ in 0..media::MOST {
+            wb.attach_screenshot("iPhone Air", image().into(), window, cx).unwrap();
         }
-        assert!(wb.attach_screenshot("iPhone Air", image(), window, cx).is_err());
+        assert!(wb.attach_screenshot("iPhone Air", image().into(), window, cx).is_err());
         let session = wb.agent_chat.active();
-        assert!(session.attachments.len() == 4 && session.attachments[0].label == "Simulator · iPhone Air" && session.job.is_none());
+        assert!(session.attachments.len() == media::MOST && session.attachments[0].label == "Simulator · iPhone Air" && session.job.is_none());
     });
 }
 

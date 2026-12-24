@@ -8,7 +8,8 @@ Names in bold, such as **Agents: Open Agents**, are commands. Run them from the 
 
 | You want to | Use |
 |---|---|
-| Choose a model and follow what an agent does | [Chats](#chats) |
+| Choose an agent and a model and follow what it does | [Chats](#chats) |
+| Switch between agents in one chat, or call one for help | [Several agents in one chat](#several-agents-in-one-chat) |
 | Compare the answers of two or three agents | [Chats](#chats) |
 | Change a few lines without leaving the editor | [Edit with Agent](#edit-with-agent) |
 | Ask a question about a database | [Questions to databases](#questions-to-databases) |
@@ -34,13 +35,13 @@ Names in bold, such as **Agents: Open Agents**, are commands. Run them from the 
 
 ## Chats in Agents
 
-Your messages are at the right with their files and pictures above the text; the agent's answers are at the left. Click a picture to see it larger. The history lists all chats of this project from Claude Code and Codex, also those started in a terminal or another app, by the time of the last message. A chat restored after a restart shows the names of its pictures, not the pictures.
+Your messages are at the right with their files and pictures above the text; the agent's answers are at the left. Click a picture to see it larger. Pictures go out as they are, whatever their size, up to 20 with a message: PNG, JPEG, GIF and WebP keep their pixels, other formats become PNG, and the place, the camera and other notes in a file are taken out first. Paste them, drop them or press the picture button. The agent decides what it can take. When it refuses one, its reason stands in the chat with **Send Smaller Pictures**. The history lists all chats of this project from Claude Code and Codex, also those started in a terminal or another app, by the time of the last message. A chat restored after a restart shows the names of its pictures, not the pictures.
 
 ## What leaves your computer
 
 | Tool | What is sent, and to whom |
 |---|---|
-| Agents | Your messages and attachments, and the project files you let the agent read, to the provider of the chat through its own CLI. After your yes also build errors, pictures of the simulator and the variables of a paused program. In a Local chat, to the address of the server you added. Another agent gets what you send it: an answer to review, a message you ask several agents, or the chat |
+| Agents | Your messages and attachments, and the project files you let the agent read, to the provider of the chat through its own CLI. After your yes also build errors, pictures of the simulator and the variables of a paused program. In a Local chat, to the address of the server you added or that runs on your computer. Another agent gets what you send it: an answer to review, a message you ask several agents, a question the chat's agent asks it with your permission, or the chat |
 | Edit with Agent | Your instruction, the selected lines, up to 40 lines on each side, the language and the path in the project, to the agent named in the field |
 | Merge Conflicts | When you press Resolve with Agent: both sides of the conflict and the common version, up to 20 lines above and below, the path of the file in the project, the names of the branches and the titles of the commits behind the conflict. To the agent for quick questions |
 | Generate Commit Message | Nothing until you press the button. Then the diff of that commit, the subjects of the last ten commits, what you typed and the part about commits of `AGENTS.md`, `CLAUDE.md` or `CONTRIBUTING.md`, to the agent of `rscode.agents.quickAgent`. See [below](#commit-messages) |
@@ -61,17 +62,20 @@ A button named Copy puts text on the clipboard. It goes to an agent only when yo
 
 The problem: an agent works for a minute, and you want to see what it does without reading a log.
 
-Open Agents with Cmd+8 on macOS or Alt+8 on Linux and Windows, choose Codex or Claude Code and write a message. Enter sends it, Shift+Enter starts a new line.
+Open Agents with Cmd+8 on macOS or Alt+8 on Linux and Windows and write a message. Enter sends it, Shift+Enter starts a new line. While the agent works, Enter keeps your next message and sends it when the answer is there. A change of its words takes that back, and after a failure or a stop it waits for you.
 
-- **The model.** Press the model's name, or run **Agents: Select Model...**. The menu says what each model is for. At its foot is the reasoning effort: Auto leaves it to the provider, higher levels think longer and use more tokens. **Agents: Select Reasoning Effort...** does the same from the keyboard. A chat remembers both.
+- **The agent and the model.** The button beside Send says who answers. Its menu has the agents on top, their models below and the reasoning effort at the foot: Auto leaves it to the provider, higher levels think longer and use more tokens. A press on another agent gives it this chat, see [below](#several-agents-in-one-chat). **Agents: Switch Agent...**, **Agents: Select Model...** and **Agents: Select Reasoning Effort...** do the same from the keyboard. A chat remembers its choice.
+- **An agent that is not there yet** shows in the menu too, with the steps to it: install its CLI, sign in, or add a server. A command goes into a terminal and waits for your Enter.
+- **When no answer comes**, the reason stands in the chat in the provider's words, with **Try Again**, **Ask Another Agent...** and what fits the reason: smaller pictures, a sign-in or another model.
 - **The work.** While the agent works you see its thoughts, the files it reads, its edits, commands and queries, grouped by kind. When the answer is there, the work folds to one line. Press the line to open it, and a group to see the patch or the output.
 - **Your project.** An agent can list, search and read the files of the project when it needs them. It asks before the first look: Allow Once, Allow Reads This Turn, Always in This Project or Always for All Agents. Always in This Project holds for that agent only, Always for All Agents for every agent in this project. **Let All Agents Read the Project** in the chat's menu does the same before anyone asks, and **Ask Before Reading the Project** takes it all back. Hidden and private files, such as `.env` and keys, and what Git ignores stay out. Secrets of a known form in the other files are hidden. It cannot change anything there: for that, start a worktree task. To send only what you attach, turn off `rscode.agents.readProject`. macOS and Linux only.
 - **The answer.** Code blocks have Copy and Insert at Cursor. Insert at Cursor replaces the selection of the active editor, and Undo takes it back. Show Full Answer opens the answer on its own page, where you can select text.
 - **A second opinion.** Press Review With... under an answer, then choose an agent and its model. The last reviewer stands first. It gets your message, the answer and, in a worktree task, a patch of what that turn changed. Hidden and private files and secrets of a known form stay out, and a long text is cut with a note. **Include the Whole Chat** sends the earlier messages too. The review is a turn of the chat and ends with a verdict. A reviewer can ask to read the files and never changes them. **Agents: Review Last Answer...** does the same from the keyboard. Only a local model can review an answer of a local model, unless you share those.
 - **Fix by Review.** The button under a review sends it to the chat's own agent as advice: it fixes what is right and says why where it disagrees. Edits ask for permission as always. If the reviewed request ran autonomously, IsleCode asks whether the fix may too.
-- **Another agent for one message.** Start a message with `@claude`, `@codex`, `@cursor` or `@local`, and that agent answers it with the chat so far. A label over the field says who answers. Type `@` for the list: the arrows choose, Enter or Tab completes, Escape closes it. Your next message goes to the chat's own agent, which gets to know what was said. What you ask `@local` and its answer stay with the local model: no other agent gets them, unless you press Fix by Review or Continue This Answer. To let all agents have them, choose **Share @local Answers With All Agents...** in the chat's menu. It counts for this project, also for what `@local` was asked before, until you choose **Keep @local Answers Local**. That does not take back what was sent. Any other name is an ordinary part of the message.
+- **Another agent for one message.** Press `@` under the message field, or start a message with `@claude`, `@codex`, `@cursor` or `@local`, and that agent answers it with the chat so far. A label over the field says who answers. Type `@` for the list: the arrows choose, Enter or Tab completes, Escape closes it. Your next message goes to the chat's own agent, which gets to know what was said. What you ask `@local` and its answer stay with the local model: no other agent gets them, unless you press Fix by Review or Continue This Answer. To let all agents have them, choose **Share @local Answers With All Agents...** in the chat's menu. It counts for this project, also for what `@local` was asked before, until you choose **Keep @local Answers Local**. That does not take back what was sent. Any other name is an ordinary part of the message. Two or more names, as in `@claude @codex`, answer one after the other, and each sees what was said before it.
+- **The same message for another agent.** **Ask Another Agent...** under an answer sends your message to the agent you choose, with the chat so far.
 - **Ask Several Agents...** in the chat's menu sends your draft with its attachments to two or three agents at the same time. Mark them in the list; the marks and models are remembered. Each answers with the model of its newest chat, or choose others with **Choose Other Models...**. Before anything goes out, IsleCode says who gets the message and how many requests that makes. The earlier messages stay in the chat unless you mark **Include the Chat So Far**. Secrets of a known form are hidden. The agents can ask to read the project, change nothing and get no database.
-- **Several answers.** They open in an editor tab, side by side where each has room, else under a row of tabs. A question to read names its agent, and Allow Reads This Turn counts for all of them. Stop ends one answer, Stop All ends all, and one that fails leaves the others alone. Under each stand its tokens and time. **Continue This Answer** makes your message and that answer a turn of the chat, and your next message goes on from there. **Compare Differences...** shows two of them as a diff. The answers are in memory only: closing the tab ends what still runs and lets them go, so copy what you want to keep. Closing or clearing the chat ends the requests too. A chat with a local model never asks other agents.
+- **Several answers.** They open in an editor tab, side by side where each has room, else under a row of tabs. A question to read names its agent, and Allow Reads This Turn counts for all of them. Stop ends one answer, Stop All ends all, and one that fails leaves the others alone. Under each stand its tokens and time. **Continue This Answer** makes your message and that answer a turn of the chat, and your next message goes on from there. **Compare Differences...** shows two of them as a diff. The answers are in memory only: closing the tab ends what still runs and lets them go, so copy what you want to keep. Closing or clearing the chat ends the requests too.
 - **Continue With...** in the chat's menu opens a new chat of another agent with the same messages. The first chat stays, with its worktree, its data sources and the steps of its answers.
 - **Review Until Approved...** in the chat's menu: choose a reviewer and up to 2, 3 or 5 rounds. The chat's agent answers your draft, or the last answer is taken as it is. Then the other agent reviews and the chat's agent fixes, until the reviewer approves, a fix changes nothing or the rounds are used up. Before the start you see how many requests it takes at most. Every step is a turn of the chat, and a line over the message field has a button that stops it. In a worktree task edits ask for permission unless you choose Start Autonomously.
 - **Another agent and your data.** Once a chat could ask a database, IsleCode names the databases and asks before another agent gets its text, be it for a review, a message, rounds or Continue With.... The other agent gets the text only, not the database. A saved chat remembers the names of its databases for this question. For one saved by an earlier version, IsleCode asks without a name if the project has a connection. **Copy Last Answer** sends nothing, so there a notice in the new chat names the databases.
@@ -80,6 +84,19 @@ Open Agents with Cmd+8 on macOS or Alt+8 on Linux and Windows, choose Codex or C
 Example: start a worktree task with the branch button, ask for a change, and open Edited in the finished turn to read the patch.
 
 Limits: at most four requests run at once in all chats, and each of several answers counts. How much of its thinking a model shows is up to its provider. Codex often sends only the size. Thoughts and steps are not saved: after a restart a saved chat has its messages and answers.
+
+### Several agents in one chat
+
+The problem: one agent is stuck or out of quota, and the other one knows nothing of the conversation.
+
+- **Switch.** Press the agent's button in the message field and choose another one. The chat stays with its messages, draft, worktree and databases, and the next answer is from the new agent. Its first message takes the chat along. Switch back whenever you like: each agent has its own model.
+- **Call for help.** Name an agent anywhere in a message, as in "Fix the parser, ask @claude if a regex is enough". The chat's agent can then ask it and goes on with its advice. You see the question and the answer among the steps. Without a name the agent can still ask for help, but IsleCode shows you the whole question first. A helper sees that question and nothing of the chat, and never changes a file. It reads the project if you allowed that agent to, or said yes to the question.
+- **A local model.** What a local model was asked and said stays on your computer when another agent takes the chat. A line over the message field says so, and **Share...** lets the other agents have it. A local model can ask another agent only when you name that agent in your message, and you still see the text first.
+- **Data.** A chat that can hold rows of a database names the database and asks before another agent gets it. There a helper is always asked with a question to you.
+
+Example: ask Claude Code for a plan, switch to Codex, write "Do it", and switch back for a review.
+
+Limits: a shared chat, whose history belongs to the provider's CLI, goes on in a new chat instead. A request has up to four questions to helpers. The agent cannot change while a request or rounds of review run.
 
 ### Builds, the simulator and the debugger
 
@@ -113,7 +130,7 @@ Limits: an attachment holds up to 48 KB. A longer one keeps the facts and the en
 
 ### Cursor
 
-Cursor is off by default. Install its CLI, run `cursor-agent login` in a terminal and turn on `rscode.agents.cursor.enabled` in Settings under Agents. Cursor then stands next to Codex and Claude Code, with the models of your Cursor account.
+Choose Cursor in the agent menu. If its CLI is not installed, the menu has **Install Cursor...** and **Sign In...**. After that Cursor answers with the models of your Cursor account. To hide it, turn off `rscode.agents.cursor.enabled` in Settings under Agents.
 
 In this chat Cursor answers from your message, the attachments and the project files it asked for and you allowed, as [in any chat](#chats). It runs in its read-only mode with every tool of its own denied: it answers without them, and a tool that runs all the same ends the request. A worktree task and a data source work as with the other agents: IsleCode runs each step and asks you. **Run Autonomously** in a worktree task lets IsleCode run the steps without asking. Cursor's own tools stay denied.
 
@@ -129,7 +146,7 @@ Limits: no shared chats, and chats you had in Cursor itself do not show in the h
 
 The problem: the code must not leave your network, or you already pay for a computer with a good graphics card.
 
-Add your servers to `rscode.agents.localServers` in Settings under Agents, a name and an address each:
+Ollama and LM Studio on this computer show up by themselves once they run: choose Local in the agent menu and one of their models. To stop IsleCode from looking for them, turn off `rscode.agents.detectLocalServers`. For another server press **Add a Server...** there, or add it to `rscode.agents.localServers` in Settings under Agents, a name and an address each:
 
 ```json
 "rscode.agents.localServers": {
@@ -138,9 +155,9 @@ Add your servers to `rscode.agents.localServers` in Settings under Agents, a nam
 }
 ```
 
-Local appears in Agents, and the model menu lists what every server offers. Choose a model or enter `Server Name/model-id`. **First Available** picks a server and model for a new chat and keeps that choice for subsequent messages. If you rename the server or change its address, select a model again to continue. Ollama, LM Studio, llama.cpp and vLLM work, as does any server with the chat completions API. An address without a path gets `/v1`. For a server with an API key, name the environment variable that holds it, never the key itself. **Provider Status** in the chat's menu says which servers answer.
+The model menu lists what every server offers. Choose a model or enter `Server Name/model-id`. **First Available** picks a server and model for a new chat and keeps that choice for subsequent messages. If you rename the server or change its address, select a model again to continue. Ollama, LM Studio, llama.cpp and vLLM work, as does any server with the chat completions API. An address without a path gets `/v1`. For a server with an API key, name the environment variable that holds it, never the key itself. **Provider Status** in the chat's menu says which servers answer.
 
-Limits: no images. Worktree tasks and data sources need a model that can answer in a given JSON form, and small ones often fail at it. Ollama gives a model a short context by default: raise it on the server when long chats lose their start. An address with `http://` sends your messages unencrypted, so use `https://` outside of your own network.
+Limits: a picture needs a model that can see, and the server says so when it cannot. Worktree tasks and data sources need a model that can answer in a given JSON form, and small ones often fail at it. Ollama gives a model a short context by default: raise it on the server when long chats lose their start. An address with `http://` sends your messages unencrypted, so use `https://` outside of your own network.
 
 ## Edit with Agent
 

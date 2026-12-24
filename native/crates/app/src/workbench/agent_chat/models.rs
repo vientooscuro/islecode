@@ -1,6 +1,7 @@
-//! The menu of the models, under its button: what each one is for, and how long it thinks.
-use super::actions::{BAR, Pick};
+//! The menu under the agent's button: the agents, the models of the chosen one and how long it thinks.
+use super::actions::{Pick, TOOLS};
 use super::agent_runtime::{Generation, Model, model_name};
+use super::super::{HoverContent, HoverOptions};
 use super::*;
 use crate::quick_input::{Entry, Item, Kind, Look, Popover, QuickInput};
 use gpui::{Div, FontWeight, Role};
@@ -12,13 +13,19 @@ const EXACT: i64 = 1;
 /// The handle of the first model of the catalog.
 const FIRST: i64 = 2;
 
-/// The models of one agent as a menu.
-struct ModelMenu {
+/// The button in the message field that says who answers.
+pub(super) const BUTTON: (&str, &str) = (TOOLS, "agents-model");
+
+/// The menu of models that shows now, to fill it when a catalog arrives.
+pub(super) struct OpenMenu {
+    /// The quick input it is.
+    input: i64,
+    /// The agent whose models it lists.
     provider: Provider,
     chosen: Option<String>,
     has_history: bool,
-    title: Option<String>,
-    popover: Popover,
+    /// It chooses for the chat, with the agents on top.
+    own: bool,
 }
 
 pub(super) fn effort_name(effort: &str) -> String {
@@ -96,6 +103,15 @@ fn entries(models: &[Model], provider: Provider, chosen: Option<&str>, has_histo
     entries
 }
 
+fn agent_selector(agent: Provider) -> &'static str {
+    match agent {
+        Provider::Codex => "agents-codex",
+        Provider::Claude => "agents-claude",
+        Provider::Cursor => "agents-cursor",
+        Provider::Local => "agents-local",
+    }
+}
+
 fn local_model_name(id: &str) -> &str {
     id.split_once('/').map_or(id, |(_, name)| name)
 }
@@ -166,27 +182,55 @@ impl Workbench {
         if !session.available() {
             return;
         }
-        let provider = session.provider;
-        let menu = ModelMenu {
-            provider,
-            chosen: session.model.clone(),
-            has_history: provider == Provider::Local && session.turns.iter().any(|turn| turn.complete),
-            title: None,
-            popover: Popover {
-                look: Look::Models,
-                anchor: Some((BAR, "agents-model")),
-            },
-        };
-        self.agent_model_menu(menu, window, cx, move |wb, handle, window, cx| match handle {
-            DEFAULT => wb.change_agent_model(None),
-            EXACT => wb.ask_agent_model(provider, window, cx, |wb, model, _, _| wb.change_agent_model(Some(model))),
-            handle => {
-                if let Some(model) = wb.agent_model_at(provider, handle) {
-                    let same_level = wb.agent_effort(wb.agent_chat.active()).and_then(|level| model.variant(level));
-                    let id = same_level.unwrap_or(&model.id).to_owned();
-                    wb.change_agent_model(Some(id));
+        self.look_for_agents(false, cx);
+        let provider = self.agent_chat.active().provider;
+        let popover = Popover { look: Look::Models, anchor: Some(BUTTON) };
+        self.agent_model_menu(provider, None, true, None, popover, window, cx, move |wb, handle, window, cx| {
+            // The agent can be another one than when the menu opened.
+            let provider = wb.agent_chat.menu.take().map_or(provider, |menu| menu.provider);
+            if let Some(step) = super::setup::Step::of(handle) {
+                return wb.run_agent_setup(step, provider, window, cx);
+            }
+            if provider != wb.agent_chat.active().provider {
+                return;
+            }
+            match handle {
+                DEFAULT => wb.change_agent_model(None),
+                EXACT => wb.ask_agent_model(provider, window, cx, |wb, model, _, _| wb.change_agent_model(Some(model))),
+                handle => {
+                    if let Some(model) = wb.agent_model_at(provider, handle) {
+                        let same_level = wb.agent_effort(wb.agent_chat.active()).and_then(|level| model.variant(level));
+                        let id = same_level.unwrap_or(&model.id).to_owned();
+                        wb.change_agent_model(Some(id));
+                    }
                 }
             }
+        });
+    }
+
+    /// The agents as a list of their own, for the keyboard.
+    pub(super) fn pick_chat_agent(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.look_for_agents(false, cx);
+        let own = self.agent_chat.active().provider;
+        let rows = super::AGENTS.map(|agent| {
+            let detail = if agent == own { "Answers in this chat" } else if self.agent_ready(agent) { "Goes on with this chat" } else { "Not set up yet" };
+            (provider_name(agent).to_owned(), detail.to_owned(), agent)
+        });
+        let pick = Pick {
+            title: "Switch Agent".into(),
+            placeholder: "Select an agent",
+            loading: false,
+            decorate: |agent: &Provider, item| item.icon = Some(super::answer::provider_icon(*agent).into()),
+            section: |_| None,
+            anchor: Some(BUTTON),
+            question: true,
+        };
+        self.agent_pick_with(pick, rows.into(), std::future::ready(Vec::new()), window, cx, |wb, agent, window, cx| {
+            if wb.agent_ready(agent) {
+                return wb.switch_agent(agent, window, cx);
+            }
+            wb.pick_agent_model(window, cx);
+            wb.press_agent_segment(agent, window, cx);
         });
     }
 
@@ -200,14 +244,8 @@ impl Workbench {
         cx: &mut Context<Self>,
         accept: impl FnOnce(&mut Self, Option<String>, &mut Window, &mut Context<Self>) + 'static,
     ) {
-        let menu = ModelMenu {
-            provider,
-            chosen: chosen.clone(),
-            has_history: false,
-            title: Some(title),
-            popover: Popover { look: Look::Menu, anchor: None },
-        };
-        self.agent_model_menu(menu, window, cx, move |wb, handle, window, cx| match handle {
+        let popover = Popover { look: Look::Menu, anchor: None };
+        self.agent_model_menu(provider, chosen.clone(), false, Some(title), popover, window, cx, move |wb, handle, window, cx| match handle {
             DEFAULT => accept(wb, None, window, cx),
             EXACT => wb.ask_agent_model(provider, window, cx, move |wb, model, window, cx| accept(wb, Some(model), window, cx)),
             handle => {
@@ -233,53 +271,20 @@ impl Workbench {
         });
     }
 
-    /// Opens at once, and the catalog fills it. `accept` gets the handle of a row.
-    fn agent_model_menu(&mut self, menu: ModelMenu, window: &mut Window, cx: &mut Context<Self>, accept: impl FnOnce(&mut Self, i64, &mut Window, &mut Context<Self>) + 'static) {
-        let ModelMenu { provider, chosen, has_history, title, popover } = menu;
+    /// Opens at once, and the catalog fills it. `accept` gets the handle of a row. `own` is the menu of the chat's agent.
+    #[allow(clippy::too_many_arguments, reason = "what the menu shows and where")]
+    fn agent_model_menu(&mut self, provider: Provider, chosen: Option<String>, own: bool, title: Option<String>, popover: Popover, window: &mut Window, cx: &mut Context<Self>, accept: impl FnOnce(&mut Self, i64, &mut Window, &mut Context<Self>) + 'static) {
         let origin = self.agent_chat.active().generation.clone();
-        let cli = self.guest_cli(provider, cx);
-        if !self.agent_chat.models[provider as usize].as_ref().is_some_and(|(source, _)| *source == cli) {
-            self.agent_chat.models[provider as usize] = None;
-        }
-        let loaded = self.agent_chat.models[provider as usize].is_some();
         let mut input = QuickInput::new(0, Kind::QuickPick);
         input.title = title;
         input.placeholder = Some("Search models".into());
         input.match_on_detail = true;
-        input.busy = !loaded;
         input.popover = Some(popover);
-        input.set_items(entries(self.agent_models(provider), provider, chosen.as_deref(), has_history));
         let picked = self.choose(input, window, cx);
-        let id = self.quick_inputs.current().map(|input| input.id);
-        if !loaded {
-            let (origin, source) = (origin.clone(), cli.clone());
-            let models = cx.background_spawn(async move { agent_runtime::models(provider, source) });
-            cx.spawn_in(window, async move |wb, cx| {
-                let models = models.await;
-                let _ = wb.update_in(cx, |wb, window, cx| {
-                    if !Arc::ptr_eq(&origin, &wb.agent_chat.active().generation) || cli != wb.guest_cli(provider, cx) {
-                        return;
-                    }
-                    match models {
-                        Ok(models) => wb.agent_chat.models[provider as usize] = Some((cli, models)),
-                        Err(error) => wb.agent_chat.active_mut().notice = Some(error),
-                    }
-                    let items = entries(wb.agent_models(provider), provider, chosen.as_deref(), has_history);
-                    if let Some(input) = wb.quick_inputs.current_mut().filter(|input| Some(input.id) == id) {
-                        // The active row stays, so Enter never takes one that just came.
-                        let active = input.active_handles();
-                        input.busy = false;
-                        input.set_items(items);
-                        if !active.is_empty() {
-                            input.set_active_items(&active);
-                        }
-                        wb.flush_quick_input_events(window, cx);
-                    }
-                    cx.notify();
-                });
-            })
-            .detach();
+        if let Some(input) = self.quick_inputs.current().map(|input| input.id) {
+            self.agent_chat.menu = Some(OpenMenu { input, provider, chosen, has_history: false, own });
         }
+        self.load_agent_models(provider, window, cx);
         cx.spawn_in(window, async move |wb, cx| {
             let Some(handle) = picked.await.ok().and_then(Result::ok).and_then(|value| value.as_i64()) else { return };
             let _ = wb.update_in(cx, |wb, window, cx| {
@@ -291,6 +296,163 @@ impl Workbench {
             });
         })
         .detach();
+    }
+
+    /// Reads the catalog of an agent unless it is there, and fills the menu that shows it.
+    pub(super) fn load_agent_models(&mut self, provider: Provider, window: &mut Window, cx: &mut Context<Self>) {
+        let cli = self.guest_cli(provider, cx);
+        self.agent_chat.models[provider as usize].take_if(|(source, _)| *source != cli);
+        if let Some(menu) = &mut self.agent_chat.menu
+            && menu.own
+        {
+            menu.provider = provider;
+        }
+        self.refresh_agent_menu(cx);
+        // Without a menu nobody looks at the list, and Cursor asks its server for it.
+        if self.agent_chat.models[provider as usize].is_some() || !self.agent_ready(provider) || self.agent_menu_input().is_none() {
+            return;
+        }
+        let source = cli.clone();
+        let models = cx.background_spawn(async move { agent_runtime::models(provider, source) });
+        cx.spawn_in(window, async move |wb, cx| {
+            let models = models.await;
+            let _ = wb.update_in(cx, |wb, window, cx| {
+                if cli != wb.guest_cli(provider, cx) {
+                    return;
+                }
+                match models {
+                    Ok(models) => wb.agent_chat.models[provider as usize] = Some((cli, models)),
+                    Err(error) => {
+                        // The menu shows it instead of waiting for ever.
+                        wb.agent_chat.models[provider as usize] = Some((cli, Vec::new()));
+                        wb.agent_chat.active_mut().notice = Some(error);
+                    }
+                }
+                wb.refresh_agent_menu(cx);
+                wb.flush_quick_input_events(window, cx);
+                cx.notify();
+            });
+        })
+        .detach();
+    }
+
+    /// The menu, while it is the quick input that shows.
+    fn agent_menu_input(&self) -> Option<&OpenMenu> {
+        self.agent_chat.menu.as_ref().filter(|menu| self.quick_inputs.current().is_some_and(|input| input.id == menu.input))
+    }
+
+    /// Fills the open menu with what is known now.
+    pub(super) fn refresh_agent_menu(&mut self, cx: &mut Context<Self>) {
+        let Some(menu) = self.agent_menu_input() else { return };
+        let (provider, own, id) = (menu.provider, menu.own, menu.input);
+        let session = self.agent_chat.active();
+        let (chosen, has_history) = match own && session.provider == provider {
+            true => (session.model.clone(), provider == Provider::Local && session.turns.iter().any(|turn| turn.complete && turn.guest.is_none())),
+            false => (menu.chosen.clone(), menu.has_history),
+        };
+        let loaded = self.agent_chat.models[provider as usize].is_some();
+        let ready = self.agent_ready(provider);
+        let items = if ready { entries(self.agent_models(provider), provider, chosen.as_deref(), has_history) } else { self.agent_setup_rows(provider) };
+        if let Some(input) = self.quick_inputs.current_mut().filter(|input| input.id == id) {
+            // The active row stays, so Enter never takes one that just came.
+            let active = input.active_handles();
+            input.busy = ready && !loaded;
+            input.set_items(items);
+            if !active.is_empty() {
+                input.set_active_items(&active);
+            }
+        }
+        self.redraw_quick_input(cx);
+    }
+
+    /// A press on an agent in the menu: the chat goes to it and its models show. One that is not ready shows its setup.
+    fn press_agent_segment(&mut self, agent: Provider, window: &mut Window, cx: &mut Context<Self>) {
+        if !self.agent_ready(agent) {
+            if let Some(menu) = &mut self.agent_chat.menu {
+                menu.provider = agent;
+            }
+            return self.refresh_agent_menu(cx);
+        }
+        if agent == self.agent_chat.active().provider {
+            return self.load_agent_models(agent, window, cx);
+        }
+        self.switch_agent(agent, window, cx);
+        // A question, or a reason why not, stands behind the menu.
+        if self.agent_chat.active().provider != agent {
+            drop(self.execute_command("workbench.action.closeQuickOpen", Vec::new(), window, cx));
+        }
+    }
+
+    /// Alt with an arrow goes to the agent beside the one the menu shows.
+    pub(in crate::workbench) fn agent_menu_key(&mut self, keystroke: &gpui::Keystroke, window: &mut Window, cx: &mut Context<Self>) -> bool {
+        let alt = gpui::Modifiers { alt: true, ..Default::default() };
+        let step = match keystroke.key.as_str() {
+            "left" => super::AGENTS.len() - 1,
+            "right" => 1,
+            _ => return false,
+        };
+        let Some(shown) = self.agent_menu_input().filter(|menu| menu.own && keystroke.modifiers == alt).map(|menu| menu.provider) else { return false };
+        let at = super::AGENTS.iter().position(|agent| *agent == shown).unwrap_or_default();
+        self.press_agent_segment(super::AGENTS[(at + step) % super::AGENTS.len()], window, cx);
+        true
+    }
+
+    /// The agents over the models. The filled one has the models below.
+    pub(in crate::workbench) fn agent_bar(&self, cx: &mut Context<Self>) -> gpui::Stateful<Div> {
+        let shown = self.agent_menu_input().map_or(self.agent_chat.active().provider, |menu| menu.provider);
+        let foreground = self.foreground_or("quickInput.foreground");
+        let muted = self.foreground_or("descriptionForeground");
+        let surface = self.color("quickInput.background");
+        let segments = super::AGENTS.map(|agent| {
+            let (selected, ready) = (agent == shown, self.agent_ready(agent));
+            let id = agent_selector(agent);
+            let (on, ink) = (self.color("quickInputList.focusBackground"), self.foreground_or("quickInputList.focusForeground"));
+            let tint = if selected { ink } else if ready { self.agent_tint(agent) } else { muted };
+            let label = if ready { provider_name(agent).to_owned() } else { format!("{} · Not Set Up", provider_name(agent)) };
+            div()
+                .id(id)
+                .debug_selector(move || id.into())
+                .role(Role::Tab)
+                .aria_label(label.clone())
+                .aria_selected(selected)
+                .relative()
+                .flex_1()
+                .min_w_0()
+                .h(px(44.))
+                .flex()
+                .flex_col()
+                .items_center()
+                .justify_center()
+                .gap(px(2.))
+                .rounded(px(8.))
+                .cursor_pointer()
+                .text_size(px(11.5))
+                .line_height(px(14.))
+                .text_color(if selected { ink } else if ready { foreground } else { muted })
+                .map(|segment| if selected { segment.bg(on).font_weight(FontWeight::MEDIUM) } else { segment.hover(move |segment| segment.bg(crate::theme::color_mix(foreground, 0.08, surface))) })
+                .child(self.icon(super::answer::provider_icon(agent), 18., 16., tint).when(!ready, |icon| icon.opacity(0.6)))
+                .child(div().max_w_full().truncate().child(provider_name(agent)))
+                .when(!ready, |segment| segment.child(self.hover_target(id, HoverContent::Text(label), HoverOptions::quick_input())))
+                .on_mouse_down(gpui::MouseButton::Left, |_, window, _| window.prevent_default())
+                .on_click(cx.listener(move |wb, _, window, cx| {
+                    wb.press_agent_segment(agent, window, cx);
+                    wb.redraw_quick_input(cx);
+                }))
+        });
+        div()
+            .id("agents-providers")
+            .flex_none()
+            .h(px(super::super::popover::AGENTS_HEIGHT - 8.))
+            .mx(px(8.))
+            .mb(px(8.))
+            .p(px(2.))
+            .gap(px(2.))
+            .flex()
+            .rounded(px(10.))
+            .role(Role::TabList)
+            .aria_label("Agent")
+            .bg(crate::theme::color_mix(foreground, 0.05, surface))
+            .children(segments)
     }
 
     pub(super) fn change_agent_model(&mut self, model: Option<String>) {
@@ -359,15 +521,19 @@ impl Workbench {
             loading: false,
             decorate: |(_, picked): &(Option<String>, bool), item| item.picked = *picked,
             section: |_| None,
-            anchor: Some((BAR, "agents-model")),
+            anchor: Some(BUTTON),
             question: true,
         };
         self.agent_pick_with(pick, rows, std::future::ready(Vec::new()), window, cx, |wb, (effort, _), _, cx| wb.change_agent_effort(effort, cx));
     }
 
-    /// The reasoning effort at the foot of the menu. A press keeps the menu open, so a model can follow.
-    pub(in crate::workbench) fn agent_effort_bar(&self, cx: &mut Context<Self>) -> Div {
+    /// The reasoning effort at the foot of the menu. A press keeps the menu open, so a model can follow. None under the
+    /// setup of an agent that is not ready.
+    pub(in crate::workbench) fn agent_effort_bar(&self, cx: &mut Context<Self>) -> Option<Div> {
         let session = self.agent_chat.active();
+        if self.agent_menu_input().is_some_and(|menu| menu.provider != session.provider) {
+            return None;
+        }
         let foreground = self.foreground_or("quickInput.foreground");
         let muted = self.foreground_or("descriptionForeground");
         let surface = self.color("quickInput.background");
@@ -410,7 +576,7 @@ impl Workbench {
                     wb.redraw_quick_input(cx);
                 }))
         });
-        div()
+        Some(div()
             .flex_none()
             .h(px(super::super::popover::EFFORT_HEIGHT))
             .mt(px(6.))
@@ -433,7 +599,7 @@ impl Workbench {
                     .rounded(px(9.))
                     .bg(crate::theme::color_mix(foreground, 0.07, surface))
                     .children(segments),
-            )
+            ))
     }
 }
 

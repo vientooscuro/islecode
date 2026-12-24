@@ -144,7 +144,7 @@ fn local_answers_go_to_the_others_once_the_user_shares_them(cx: &mut gpui::TestA
     for (button, shared) in [(1, false), (0, true)] {
         assert!(sharing(&wb, cx).contains(&share.to_owned()));
         choose(&wb, share, cx);
-        assert!(dialog(&wb, cx).expect("a question").contains("Those of before can go along too"));
+        assert!(dialog(&wb, cx).expect("a question").contains("Those of before go along too"));
         press(&wb, button, cx);
         assert_eq!(wb.read_with(cx, |wb, _| wb.agent_local_shared()), shared);
         assert_eq!(copied(cx), shared);
@@ -227,6 +227,6 @@ fn a_quick_question_for_a_local_model_never_goes_elsewhere(cx: &mut gpui::TestAp
     wb.update(cx, |wb, cx| {
         wb.workspace_trust.enabled = false;
         assert_eq!(wb.quick_agent_name(), "Local");
-        assert!(wb.ask_quick("Hello", Vec::new(), cx).is_err_and(|error| error.starts_with("There is no server")));
+        assert!(wb.ask_quick("Hello", Vec::new(), cx).is_err_and(|error| error.starts_with("No local server")));
     });
 }

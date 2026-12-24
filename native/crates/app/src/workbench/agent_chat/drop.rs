@@ -4,9 +4,8 @@ use super::super::explorer_actions::DraggedItems;
 use super::*;
 use gpui::{Div, ExternalPaths, Rgba, Stateful};
 
-/// The formats `media::decode` takes.
 fn is_image(path: &Path) -> bool {
-    path.extension().is_some_and(|extension| ["png", "jpg", "jpeg"].iter().any(|image| extension.eq_ignore_ascii_case(image)))
+    path.extension().is_some_and(|extension| super::media::EXTENSIONS.iter().any(|image| extension.eq_ignore_ascii_case(image)))
 }
 
 /// `paths` as typed at the caret of `input`: apart from the words around it, a path with a space in double quotes.

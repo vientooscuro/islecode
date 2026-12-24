@@ -69,6 +69,8 @@ struct Exchange {
     guest: Option<Guest>,
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     quotes_local: bool,
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    follows: bool,
 }
 
 impl Provider {
@@ -135,6 +137,7 @@ impl Session {
                 sent: turn.sending.sent.clone(),
                 guest: turn.guest,
                 quotes_local: turn.quotes_local,
+                follows: turn.follows,
             });
             remaining -= size;
         }
@@ -221,6 +224,7 @@ impl Workbench {
                             usage: turn.usage,
                             guest: turn.guest,
                             quotes_local: turn.quotes_local,
+                            follows: turn.follows,
                             ..Default::default()
                         };
                         row.finish(true);

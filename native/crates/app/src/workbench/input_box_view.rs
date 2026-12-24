@@ -1145,8 +1145,7 @@ impl Workbench {
         }
         let lldb_paste = command == "editor.action.clipboardPasteAction" && id == InputId::DebugConsole && self.lldb_input_active();
         let clipboard = (command == "editor.action.clipboardPasteAction").then(|| cx.read_from_clipboard()).flatten();
-        if id == InputId::AgentChat && let Some([gpui::ClipboardEntry::Image(image)]) = clipboard.as_ref().map(|i| i.entries()) {
-            self.attach_agent_clipboard_image(image.bytes.clone(), cx);
+        if id == InputId::AgentChat && clipboard.as_ref().is_some_and(|item| self.paste_agent_files(item, window, cx)) {
             return Some(Outcome::done());
         }
         let mut pasted = clipboard.as_ref().and_then(|item| item.text()).unwrap_or_default();
@@ -1223,6 +1222,10 @@ impl Workbench {
             return;
         }
         if id == InputId::AgentHistory && self.agent_history_key(keystroke, window, cx) {
+            cx.stop_propagation();
+            return;
+        }
+        if id == InputId::QuickInput && self.agent_menu_key(keystroke, window, cx) {
             cx.stop_propagation();
             return;
         }

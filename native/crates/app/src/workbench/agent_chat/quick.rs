@@ -62,7 +62,7 @@ impl Workbench {
         }
         let (provider, model, effort) = self.quick_agent();
         // Never another one in its place: the text may be meant for a local model only.
-        if let Some(reason) = self.agent_guest_refused(provider, provider) {
+        if let Some(reason) = self.agent_guest_refused(provider) {
             return Err(reason.into());
         }
         // An extension's CLI belongs to a chat, which watches that the extension stays.
@@ -86,6 +86,34 @@ impl Workbench {
             project: None,
             tools: Default::default(),
         };
+        start_quick(request, None)
+    }
+
+    /// Asks an agent that helps another one. With `tree` it can read that worktree.
+    pub(super) fn ask_helper(&mut self, request: Request, tree: Option<(PathBuf, String)>) -> Result<QuickRun, String> {
+        #[cfg(test)]
+        if let Some(asked) = &mut self.agent_chat.asked {
+            let (tx, mut messages) = mpsc::unbounded();
+            let (events, rx) = mpsc::unbounded();
+            asked.push((request, tx));
+            std::thread::spawn(move || {
+                let mut text = String::new();
+                while let Some(message) = futures::executor::block_on(messages.next()) {
+                    match message {
+                        Message::Event(Event::Text(part)) => text.push_str(&part),
+                        Message::Event(_) => {}
+                        Message::Done(result) => return drop(events.unbounded_send(QuickEvent::Done(result.map(|_| text)))),
+                    }
+                }
+            });
+            return Ok(QuickRun { cancel: Arc::default(), events: rx });
+        }
+        start_quick(request, tree)
+    }
+}
+
+/// It may read the folders of the request: the user let it. Anything else is refused, as nobody is there to ask.
+fn start_quick(mut request: Request, tree: Option<(PathBuf, String)>) -> Result<QuickRun, String> {
         let (tx, events) = mpsc::unbounded();
         let run = QuickRun { cancel: Arc::default(), events };
         let cancel = run.cancel.clone();
@@ -93,7 +121,14 @@ impl Workbench {
             .name("agent-quick".into())
             .spawn(move || {
                 let mut text = String::new();
+                if let Some((root, key)) = tree {
+                    match Tree::recover(&root, &key) {
+                        Ok(tree) => request.tools.folders = vec![agent_runtime::Folder { name: "worktree".into(), path: tree.path }],
+                        Err(error) => return drop(tx.unbounded_send(QuickEvent::Done(Err(error)))),
+                    }
+                }
                 let result = agent_runtime::run(request, cancel, |event| match event {
+                    Event::Approval { read_only, reply, .. } => drop(reply.send(read_only)),
                     Event::Text(part) => {
                         if text.is_empty() {
                             let _ = tx.unbounded_send(QuickEvent::Writing);
@@ -107,5 +142,4 @@ impl Workbench {
             })
             .map_err(|error| error.to_string())?;
         Ok(run)
-    }
 }

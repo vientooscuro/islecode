@@ -185,7 +185,7 @@ impl Session {
     /// The draft and what of it the chat shows, as `compose` gives it.
     fn several_draft(&self) -> Result<(Draft, Sending), String> {
         let (question, sending) = self.compose()?;
-        let images = self.attachments.iter().filter_map(|item| item.image.as_ref().map(|image| image.id)).collect();
+        let images = self.attachments.iter().filter_map(|item| item.image.as_ref().map(|image| image.full.id)).collect();
         Ok((Draft { question, images }, sending))
     }
 }
@@ -281,9 +281,7 @@ impl Workbench {
     /// Why the active chat cannot ask several agents now.
     fn several_refused(&self) -> Option<String> {
         let session = self.agent_chat.active();
-        let reason = if session.provider == Provider::Local {
-            "A chat with a local model never goes on to another provider."
-        } else if !self.workspace_trust.is_trusted() {
+        let reason = if !self.workspace_trust.is_trusted() {
             "Trust the workspace before other agents get this message."
         } else if session.shared.is_some() && !self.agent_sync_enabled() {
             "Enable Provider History Sync to continue this shared chat."
@@ -394,7 +392,7 @@ impl Workbench {
     fn confirm_several_agents(&mut self, choices: Vec<Choice>, share: bool, window: &mut Window, cx: &mut Context<Self>) {
         let session = self.agent_chat.active();
         let key = session.key.clone();
-        let refused = self.several_refused().or_else(|| choices.iter().find_map(|choice| self.agent_guest_refused(session.provider, choice.provider)).map(Into::into)).or_else(|| self.several_crowded(choices.len()));
+        let refused = self.several_refused().or_else(|| choices.iter().find_map(|choice| self.agent_guest_refused(choice.provider)).map(Into::into)).or_else(|| self.several_crowded(choices.len()));
         let draft = match (refused, session.several_draft()) {
             (Some(error), _) | (None, Err(error)) => return self.set_agent_notice(&key, error, cx),
             (None, Ok((draft, _))) => draft,
@@ -415,6 +413,10 @@ impl Workbench {
             (_, false) => "\n\nThe earlier messages of this chat stay here.",
             (_, true) => "\n\nThe chat so far goes along: the earlier messages and their answers, the newest first as far as they fit.",
         });
+        let withheld = |choice: &Choice| session.turns.iter().any(|turn| turn.complete && !turn.goes_to(choice.provider, session.provider, self.agent_local_shared()));
+        if share && choices.iter().any(withheld) {
+            detail.push_str(" What a local model was asked or said goes to no other agent.");
+        }
         let names = session.databases();
         if let Some(names) = &names {
             let what = if share && earlier > 0 { "This text" } else { "The message" };
@@ -440,7 +442,7 @@ impl Workbench {
         let refused = if session.databases_beyond(agreed.as_deref()).is_some() {
             Some(DATA_CHANGED.into())
         } else {
-            self.several_refused().or_else(|| asked.iter().find_map(|asked| self.agent_guest_refused(session.provider, asked.provider)).map(Into::into)).or_else(|| self.several_crowded(asked.len()))
+            self.several_refused().or_else(|| asked.iter().find_map(|asked| self.agent_guest_refused(asked.provider)).map(Into::into)).or_else(|| self.several_crowded(asked.len()))
         };
         let sending = match (refused, session.several_draft()) {
             (Some(error), _) | (None, Err(error)) => return self.set_agent_notice(&key, error, cx),
@@ -450,7 +452,7 @@ impl Workbench {
         let (question, sending) = masked(&draft.question, &sending);
         let share_local = self.agent_local_shared();
         let prompts: Vec<_> = asked.iter().map(|asked| if share { mask(&session.replay(&question, asked.provider, share_local)).into_owned() } else { question.clone() }).collect();
-        let images: Vec<_> = session.attachments.iter().filter_map(|item| item.image.clone()).collect();
+        let images: Vec<_> = session.attachments.iter().filter_map(|item| item.image.as_ref().map(|image| image.full.clone())).collect();
         let databases = session.databases().unwrap_or_default();
         let mut roots = if share { session.context_roots.clone() } else { Vec::new() };
         add_roots(&mut roots, session.root.as_slice());
@@ -490,7 +492,7 @@ impl Workbench {
                 replay: None,
                 sources: Vec::new(),
                 project: None,
-                tools: Tools { folders: folders.clone(), rg: search::ripgrep::rg_path(&self.app_root), host: Vec::new() },
+                tools: Tools { folders: folders.clone(), rg: search::ripgrep::rg_path(&self.app_root), ..Default::default() },
             };
             let trouble = self.start_several_worker(request, &job, root.clone().map(|root| (root, key.clone())), cx).err();
             if trouble.is_some() {

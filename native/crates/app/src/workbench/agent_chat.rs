@@ -34,6 +34,7 @@ mod card;
 mod card_view;
 mod compare;
 mod compare_view;
+mod composer;
 mod data;
 mod drop;
 mod feed;
@@ -47,6 +48,7 @@ mod history;
 mod host;
 mod import;
 mod quick;
+mod relay;
 mod review;
 pub(in crate::workbench) use quick::QuickEvent;
 mod media;
@@ -62,10 +64,13 @@ mod tab;
 pub(super) use tab::{ANSWERS_SCHEME, BOARD_SCHEME, RESULT_SCHEME, page_scheme};
 mod teamwork;
 mod trail;
+mod trouble;
 pub(super) use history::private_storage_key;
 mod selection;
+mod setup;
 mod source;
 mod start;
+mod switch;
 mod tasks;
 #[cfg(test)]
 mod tests;
@@ -74,6 +79,8 @@ mod view;
 pub(super) const PANEL: &str = "islecode.panel.agents";
 const CURSOR: &str = "rscode.agents.cursor.enabled";
 const LOCAL_SERVERS: &str = "rscode.agents.localServers";
+/// Whether Ollama and LM Studio are looked for on this computer.
+const DETECT_SERVERS: &str = "rscode.agents.detectLocalServers";
 /// Whether a chat offers the agent to read the project. It still asks before the first look.
 const READ_PROJECT: &str = "rscode.agents.readProject";
 /// The agents that may read this project without being asked. Kept with the workspace, outside of the project.
@@ -140,6 +147,10 @@ struct Call {
     share_chat: bool,
     /// The turn it is about, by its trail: the reviewed answer, or the review that is answered.
     about: Option<u64>,
+    /// The turn without an answer whose place it takes.
+    replaces: Option<u64>,
+    /// It answers the message of the turn before it.
+    follows: bool,
 }
 
 #[derive(Default)]
@@ -150,6 +161,8 @@ struct Turn {
     answer: String,
     finished: Option<SharedString>,
     complete: bool,
+    /// Why there is no whole answer. In memory only, as such a turn is.
+    trouble: Option<SharedString>,
     replacement: Option<std::ops::Range<usize>>,
     /// The blocks of the answer as far as they are read, by its length.
     markdown: RefCell<Option<(usize, std::rc::Rc<Vec<crate::markdown::Block>>)>>,
@@ -167,6 +180,8 @@ struct Turn {
     about: Option<u64>,
     /// Commands and edits ran without being asked for. In memory only.
     autonomous: bool,
+    /// It answers the message of the turn before it, which is not shown twice.
+    follows: bool,
     /// It goes back to words of a local model, which the user sent to the chat's own agent and no other.
     quotes_local: bool,
     /// In memory only: `history.rs` stores the question and the answer.
@@ -174,14 +189,15 @@ struct Turn {
 }
 
 impl Turn {
-    /// What a local model was asked or said, until the user goes on with it.
-    fn local(&self) -> bool {
-        self.guest.is_some_and(|guest| guest.provider == Provider::Local && guest.role != Role::Continued)
+    /// What a local model was asked or said in a chat of `own`, until the user goes on with it.
+    fn local(&self, own: Provider) -> bool {
+        self.provider(own) == Provider::Local && self.guest.is_none_or(|guest| guest.role != Role::Continued)
     }
     /// Whether `provider` may get the turn with a chat of `own`. What a local model was asked goes on only where the
     /// user shares it, which `share_local` says.
     fn goes_to(&self, provider: Provider, own: Provider, share_local: bool) -> bool {
-        share_local || provider == Provider::Local || !self.local() && (provider == own || !self.quotes_local)
+        // Words that go back to a local model are known to the agent that got them and to no third one.
+        share_local || provider == Provider::Local || !self.local(own) && (!self.quotes_local || provider == self.provider(own))
     }
     /// Who gave the answer in a chat of `own`.
     fn provider(&self, own: Provider) -> Provider {
@@ -351,7 +367,7 @@ enum PathKind {
 }
 
 struct ContextItem {
-    image: Option<agent_runtime::ImageAttachment>,
+    image: Option<media::Picture>,
     path: Option<PathKind>,
     label: String,
     text: SharedString,
@@ -380,6 +396,8 @@ struct Session {
     title: Option<String>,
     model: Option<String>,
     effort: Option<String>,
+    /// The model and effort of the agents that had the chat before. In memory only.
+    chosen: Vec<(Provider, Option<String>, Option<String>)>,
     prefer_extension: bool,
     approved_extension: Option<PathBuf>,
     shared: Option<import::Shared>,
@@ -405,10 +423,16 @@ struct Session {
     reconnect: Option<source::Reconnect>,
     suggested: Option<start::Suggested>,
     retry: Option<(String, Vec<ContextItem>)>,
+    /// The last request with its pictures, until it is answered.
+    asked: Option<trouble::Asked>,
     draft_roots: std::collections::BTreeMap<usize, Vec<PathBuf>>,
     job: Option<Job>,
     /// "Review Until Approved" while it goes on.
     rounds: Option<review::Rounds>,
+    /// The agents that answer the last message after the one that does now.
+    relay: Option<relay::Relay>,
+    /// The draft goes out by itself once the agent has answered.
+    waits: bool,
     notice: Option<String>,
     unread: bool,
     report: Option<tasks::Report>,
@@ -441,6 +465,7 @@ impl Session {
             title: None,
             model: None,
             effort: None,
+            chosen: Vec::new(),
             prefer_extension: false,
             approved_extension: None,
             shared: None,
@@ -459,9 +484,12 @@ impl Session {
             reconnect: None,
             suggested: None,
             retry: None,
+            asked: None,
             draft_roots: Default::default(),
             job: None,
             rounds: None,
+            relay: None,
+            waits: false,
             notice: None,
             unread: false,
             report: None,
@@ -610,7 +638,7 @@ impl Session {
         }
         match result {
             Ok(remote) => {
-                self.retry = None;
+                (self.retry, self.asked) = (None, None);
                 if !guest {
                     self.remote = remote;
                 }
@@ -620,7 +648,11 @@ impl Session {
                 if self.shared.is_none() && !guest {
                     self.remote = None;
                 }
-                self.notice = Some(error);
+                // The turn says it, with what can be done.
+                match self.turns.last_mut() {
+                    Some(turn) => turn.trouble = Some(error.into()),
+                    None => self.notice = Some(error),
+                }
             }
         }
     }
@@ -637,6 +669,11 @@ pub(super) struct AgentChat {
     imports: import::Imports,
     detail_page: Option<(String, u64)>,
     models: [Option<(Cli, Vec<agent_runtime::Model>)>; 4],
+    /// What this computer has, None until the first look.
+    found: Option<agent_runtime::Found>,
+    looked: Option<std::time::Instant>,
+    /// The open menu of agents and models.
+    menu: Option<models::OpenMenu>,
     host: host::Known,
     codes: answer::Codes,
     folds: std::collections::HashMap<(u64, feed::Fold), bool>,
@@ -688,6 +725,9 @@ impl AgentChat {
             imports: Default::default(),
             detail_page: None,
             models: Default::default(),
+            found: None,
+            looked: None,
+            menu: None,
             host: Default::default(),
             codes: Default::default(),
             folds: Default::default(),
@@ -743,6 +783,8 @@ impl AgentChat {
     pub(super) fn edit_input(&mut self, edit: impl FnOnce(&mut InputBox)) {
         self.completion.row = 0;
         let s = self.active_mut();
+        // What waits to be sent is what the user saw then.
+        s.waits = false;
         if s.draft_roots.is_empty() {
             edit(&mut s.input);
             return;
@@ -880,6 +922,8 @@ impl Workbench {
         self.register_agent_actions();
     }
 
+    /// The newest chat of an agent, or a new one.
+    #[cfg(test)]
     fn select_agent_provider(&mut self, provider: Provider) {
         let key = self
             .agent_chat
@@ -911,6 +955,7 @@ impl Workbench {
     fn open_agent_chat(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         self.load_agent_history();
         self.open_panel_view(PANEL, cx);
+        self.look_for_agents(false, cx);
         self.watch_shared_chat(cx);
         self.agent_chat.active_mut().unread = false;
         self.focus_agent_chat(window, cx);
@@ -952,6 +997,8 @@ impl Workbench {
                 job.stop();
             }
             session.rounds = None;
+            session.relay = None;
+            session.waits = false;
             session.detail = None;
             session.connecting = None;
             session.review = Default::default();
@@ -1014,25 +1061,21 @@ impl Workbench {
         }
     }
 
+    /// The servers of the settings, those found on this computer, and the usual ones a chat already went to.
     fn local_servers(&self) -> Vec<agent_runtime::Server> {
-        agent_runtime::servers(&self.setting(LOCAL_SERVERS))
+        let found = self.agent_chat.found.iter().flat_map(|found| found.servers.iter().cloned());
+        let named = |server: &agent_runtime::Server| self.agent_chat.chats.iter().filter(|chat| chat.provider == Provider::Local).filter_map(|chat| chat.model.as_deref()).any(|model| server.has(model));
+        let known = if self.agent_chat.chats.iter().any(|chat| chat.provider == Provider::Local && chat.model.is_some()) { agent_runtime::usual_servers() } else { Vec::new() };
+        agent_runtime::join_servers(agent_runtime::servers(&self.setting(LOCAL_SERVERS)), found.chain(known.into_iter().filter(named)))
     }
 
-    /// Whether the settings offer the provider. Codex and Claude Code are always there.
+    /// Whether the provider is offered. Codex and Claude Code always are: their errors say what is missing.
     fn provider_enabled(&self, provider: Provider) -> bool {
         match provider {
             Provider::Codex | Provider::Claude => true,
-            Provider::Cursor => self.setting(CURSOR) == serde_json::json!(true),
+            Provider::Cursor => self.setting(CURSOR) != serde_json::json!(false) && self.agent_chat.found.as_ref().is_some_and(|found| found.installed.contains(&provider)),
             Provider::Local => !self.local_servers().is_empty(),
         }
-    }
-
-    /// The agents to choose from. A chat that is open keeps its own among them.
-    fn agent_providers(&self) -> impl Iterator<Item = Provider> {
-        let active = self.agent_chat.active().provider;
-        AGENTS
-            .into_iter()
-            .filter(move |provider| *provider == active || self.provider_enabled(*provider))
     }
 
     fn agent_can_run(&self, session: &Session) -> bool {
@@ -1129,14 +1172,16 @@ impl Workbench {
         let (collaborate, autonomous) = (call.collaborate, call.autonomous);
         let provider = call.guest.map_or(session.provider, |guest| guest.provider);
         let review = call.guest.is_some_and(|guest| guest.role == Role::Review);
-        let refused = call.guest.and_then(|guest| self.agent_guest_refused(session.provider, guest.provider));
+        let refused = call.guest.and_then(|guest| self.agent_guest_refused(guest.provider));
         let error = if refused.is_some() {
             refused
         } else if session.shared.is_some() && !self.agent_sync_enabled() {
             Some("Enable Provider History Sync to continue this shared chat.")
-        } else if !self.provider_enabled(provider) {
-            Some(if provider == Provider::Cursor { "Turn on Cursor in Settings under Agents to continue this chat." } else { "Add a server in Settings under Agents: Local Servers to continue this chat." })
-        } else if call.guest.is_none() && session.provider == Provider::Local && session.model.is_none() && session.turns.iter().any(|turn| turn.complete) {
+        } else if provider == Provider::Cursor && self.setting(CURSOR) == serde_json::json!(false) {
+            Some("Turn on Cursor in the agent menu to continue this chat.")
+        } else if provider == Provider::Local && self.local_servers().is_empty() {
+            Some("No local server runs. Start Ollama or LM Studio, or add a server in the agent menu.")
+        } else if call.guest.is_none() && session.provider == Provider::Local && session.model.is_none() && session.turns.iter().any(|turn| turn.complete && turn.guest.is_none()) {
             Some("Select a server and model before continuing this chat.")
         } else if let Some(reason) = session.history_status() {
             Some(reason)
@@ -1157,7 +1202,8 @@ impl Workbench {
             self.set_agent_notice(key, error.into(), cx);
             return false;
         }
-        let prepared = match call.prepared.map_or_else(|| session.compose().map(|(question, sending)| Prepared { question, sending, images: session.attachments.iter().filter_map(|a| a.image.clone()).collect() }), Ok) {
+        let mut call = call;
+        let prepared = match call.prepared.take().map_or_else(|| session.compose().map(|(question, sending)| Prepared { question, sending, images: session.attachments.iter().filter_map(|a| a.image.as_ref().map(|image| image.full.clone())).collect() }), Ok) {
             Ok(prepared) => prepared,
             Err(e) => {
                 self.set_agent_notice(key, e, cx);
@@ -1165,6 +1211,7 @@ impl Workbench {
             }
         };
         let Prepared { question, sending, images } = prepared;
+        let asked = trouble::Asked::of(&call, &images);
         let key = session.key.clone();
         let mut job = Job::new(provider, "Starting");
         let own = call.guest.is_none();
@@ -1186,7 +1233,12 @@ impl Workbench {
             folders: if session.root.is_none() { self.agent_folders(session) } else { Vec::new() },
             rg: search::ripgrep::rg_path(&self.app_root),
             host: if review { Vec::new() } else { self.agent_host_tools(session) },
+            helpers: if review { Vec::new() } else { self.agent_helpers(session, provider, &question) },
         };
+        let mut tools = tools;
+        if !tools.helpers.is_empty() {
+            tools.host.push(agent_runtime::HostTool::Ask);
+        }
         job.reads = session.root.is_some() || !tools.folders.is_empty();
         job.folders = tools.folders.iter().map(|folder| folder.path.clone()).collect();
         let project = self.database_project && !sources.is_empty();
@@ -1297,7 +1349,15 @@ impl Workbench {
             session.input = InputBox::default();
             session.suggested = None;
         }
-        let quotes_local = call.about.and_then(|id| session.turn(id)).is_some_and(|turn| turn.local() || turn.quotes_local);
+        let quotes_local = call.about.and_then(|id| session.turn(id)).is_some_and(|turn| turn.local(session.provider) || turn.quotes_local);
+        session.asked = Some(asked);
+        // One that wrote files keeps its place: its changes can be looked at and taken back there.
+        // Another message is another row of agents.
+        if drafted {
+            session.relay = None;
+        }
+        session.waits = false;
+        let replaced = session.turns.pop_if(|turn| Some(turn.trail.id) == call.replaces && !turn.complete && turn.checkpoint.is_none());
         let gone = session.push_turn(Turn {
             question: question.into(),
             quotes_local,
@@ -1305,11 +1365,12 @@ impl Workbench {
             model: if own { session.model.clone() } else { call.model }.filter(|_| provider != Provider::Local),
             guest: call.guest,
             about: call.about,
+            follows: call.follows,
             autonomous,
             ..Default::default()
         });
-        self.agent_chat.folds.retain(|(turn, _), _| !gone.contains(turn));
-        if drafted {
+        self.agent_chat.folds.retain(|(turn, _), _| !gone.contains(turn) && replaced.as_ref().is_none_or(|old| old.trail.id != *turn));
+        if drafted && shown {
             self.agent_chat.reset_view();
         } else if shown {
             // The caret and a composition in the message field stay.
@@ -1399,6 +1460,8 @@ impl Workbench {
                 self.store_agent_turns(key);
                 self.store_agent_sessions();
                 self.advance_agent_rounds(key, cx);
+                self.advance_agent_relay(key, cx);
+                self.send_waiting_draft(key, cx);
             }
             Message::Event(event) => {
                 if job.cancel.load(Ordering::Acquire) && !matches!(event, Event::SharedId(_) | Event::Checkpoint(_)) {

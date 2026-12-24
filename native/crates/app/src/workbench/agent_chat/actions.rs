@@ -18,6 +18,7 @@ pub(crate) const COMMANDS: &[(&str, &str)] = &[
     ("islecode.agents.terminal", "Add Terminal Selection to Chat"),
     ("islecode.agents.screenshot", "Add Simulator Screenshot to Agent Chat"),
     ("islecode.agents.explainStop", "Explain This Stop"),
+    ("islecode.agents.agent", "Switch Agent..."),
     ("islecode.agents.model", "Select Model..."),
     ("islecode.agents.effort", "Select Reasoning Effort..."),
     ("islecode.agents.status", "Show Provider Status"),
@@ -210,6 +211,7 @@ impl Workbench {
                     "islecode.agents.transfer" => wb.transfer_agent_answer(window, cx),
                     "islecode.agents.build" => wb.choose_agent_check(false, window, cx),
                     "islecode.agents.test" => wb.choose_agent_check(true, window, cx),
+                    "islecode.agents.agent" => wb.pick_chat_agent(window, cx),
                     "islecode.agents.model" => wb.pick_agent_model(window, cx),
                     "islecode.agents.effort" => wb.pick_agent_effort(window, cx),
                     "islecode.agents.task" => wb.new_agent_task(window, cx),
@@ -420,7 +422,7 @@ impl Workbench {
         input.input_box.select_all();
         input.popover = Some(Popover {
             look: Look::Menu,
-            anchor: Some((BAR, if title == "Model ID" { "agents-model" } else { "agents-manage" })),
+            anchor: Some(if title == "Model ID" { super::models::BUTTON } else { (BAR, "agents-manage") }),
         });
         let reply = self.ask_input(input, window, cx);
         cx.spawn_in(window, async move |wb, cx| {
@@ -563,8 +565,8 @@ impl Workbench {
         if session.available() && session.history_status().is_none() {
             if provider.has_peer() {
                 add("Send to Both Agents...", "Draft, peer review and final response", Manage::Team(true, false));
-                add("Ask Several Agents...", "Two or three answers to one message, side by side", Manage::Several);
             }
+            add("Ask Several Agents...", "Two or three answers to one message, side by side", Manage::Several);
             if !session.input.value.trim().is_empty() || session.turns.iter().any(|t| t.complete) {
                 add("Review Until Approved...", "Another agent reviews and this one fixes, 2 to 5 times", Manage::Rounds);
             }
@@ -592,7 +594,7 @@ impl Workbench {
         }
         if self.agent_local_shared() {
             add("Keep @local Answers Local", "The other agents get them now", Manage::ShareLocal(false));
-        } else if self.provider_enabled(Provider::Local) || session.turns.iter().any(|turn| turn.local() || turn.quotes_local) {
+        } else if self.provider_enabled(Provider::Local) || session.turns.iter().any(|turn| turn.local(provider) || turn.quotes_local) {
             add("Share @local Answers With All Agents...", "What you ask @local stays with it now", Manage::ShareLocal(true));
         }
         if session.available() {
@@ -605,7 +607,7 @@ impl Workbench {
                     Manage::SwitchCli,
                 );
             }
-            if provider != Provider::Local && session.turns.iter().any(|t| t.complete) {
+            if session.turns.iter().any(|t| t.complete) {
                 add("Continue With...", "A new chat of another agent with the same messages", Manage::Continue);
             }
             if provider != Provider::Local && session.turns.last().is_some_and(|t| t.complete) {
@@ -726,7 +728,7 @@ impl Workbench {
     pub(super) fn transfer_agent_answer(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let source = self.agent_chat.active();
         let target = source.provider.other();
-        if let Some(reason) = self.agent_guest_refused(source.provider, target) {
+        if let Some(reason) = self.agent_guest_refused(target) {
             self.agent_chat.active_mut().notice = Some(reason.into());
             cx.notify();
             return;
@@ -897,10 +899,7 @@ impl Workbench {
             Manage::AskReads => self.forget_agent_project_reads(),
             Manage::AllReads => self.allow_agent_project_reads(&super::AGENTS),
             Manage::ShareLocal(false) => self.set_agent_local_shared(false),
-            Manage::ShareLocal(true) => {
-                let detail = "In this project, your messages to @local and its answers go to the other agents of a chat as any other message does, with your next message. Those of before can go along too. A chat of the local model itself still goes to nobody else.";
-                self.agent_question_box("Share @local Answers With All Agents?", detail, &["Share", "Cancel"], window, cx, |wb, _, _, _| wb.set_agent_local_shared(true));
-            }
+            Manage::ShareLocal(true) => self.share_local_answers(window, cx),
             Manage::Rename => {
                 let title = self.agent_chat.active().label();
                 self.agent_ask("Rename Chat", &title, window, cx, |wb, title, _, _| {
@@ -1007,7 +1006,7 @@ fn failed_image_request_restores_the_snapshot_without_regranting_tools(cx: &mut 
     let (wb, cx) = window(&folder, "islands", cx);
     let mut png = std::io::Cursor::new(Vec::new());
     image::DynamicImage::new_rgb8(32, 32).write_to(&mut png, image::ImageFormat::Png).unwrap();
-    let image = super::media::decode(png.into_inner()).unwrap();
+    let image = super::media::read(png.into_inner()).unwrap();
     wb.update_in(cx, |wb, window, cx| {
         wb.open_agent_chat(window, cx);
         let s = wb.agent_chat.active_mut();
@@ -1030,7 +1029,7 @@ fn failed_image_request_restores_the_snapshot_without_regranting_tools(cx: &mut 
         wb.manage_agent_action(Manage::RestorePrompt, window, cx);
         let s = wb.agent_chat.active();
         assert_eq!(s.question().unwrap(), question);
-        assert!(Arc::ptr_eq(s.attachments[0].image.as_ref().unwrap(), &image));
+        assert!(Arc::ptr_eq(&s.attachments[0].image.as_ref().unwrap().full, &image.full));
         assert!(s.job.is_none() && s.retry.is_none());
     });
     cx.run_until_parked();

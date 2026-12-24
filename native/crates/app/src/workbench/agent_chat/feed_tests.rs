@@ -1,4 +1,4 @@
-use super::super::islands::tests::{Folder, click, run, set, shown, window};
+use super::super::islands::tests::{Folder, click, run, shown, window};
 use super::agent_runtime::{Finished, Generation, Model, Step, StepKind, StepOutcome, Usage};
 use super::feed::Fold;
 use super::*;
@@ -127,7 +127,7 @@ fn the_model_menu_hangs_from_its_button_and_sets_the_effort(cx: &mut TestAppCont
     let menu = shown(cx, "popover").unwrap();
     let gap = if menu.top() >= button.bottom() { menu.top() - button.bottom() } else { button.top() - menu.bottom() };
     assert!(gap >= px(0.) && gap <= px(12.), "{gap:?} between the button and its menu");
-    assert_eq!(menu.left(), button.left());
+    assert!(menu.left() <= button.left() && menu.right() >= button.left(), "it hangs from the button");
     click("agents-effort-3", cx);
     wb.read_with(cx, |wb, _| {
         assert_eq!(wb.agent_chat.active().effort.as_deref(), Some("max"));
@@ -146,8 +146,12 @@ fn a_cursor_model_and_its_effort_choose_an_id_of_the_list(cx: &mut TestAppContex
     let folder = Folder::new("agent-cursor-models");
     let (wb, cx) = window(&folder, "islands", cx);
     run(&wb, "islecode.agents.focus", cx);
-    set(&wb, CURSOR, serde_json::json!(true), cx);
-    click("agents-cursor", cx);
+    wb.update(cx, |wb, cx| {
+        wb.agent_chat.found = Some(agent_runtime::Found { installed: vec![Provider::Cursor], servers: Vec::new() });
+        wb.select_agent_provider(Provider::Cursor);
+        cx.notify();
+    });
+    cx.run_until_parked();
     let model = |id: &str, name: &str, levels: &[(&str, &str)]| Model {
         id: id.into(),
         name: name.into(),

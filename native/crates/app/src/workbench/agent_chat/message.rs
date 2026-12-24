@@ -199,7 +199,7 @@ impl Session {
                 (None, Some(_)) => Kind::Image,
                 (None, None) => Kind::Text,
             };
-            sent.push(Sent { kind, label: attachment.label.clone(), text: start..text.len(), image: attachment.image.clone() });
+            sent.push(Sent { kind, label: attachment.label.clone(), text: start..text.len(), image: attachment.image.as_ref().and_then(|image| image.preview.clone()) });
         }
         if text.len() > LIMIT {
             return Err("Shorten the message or remove context to fit 64 KiB.".into());

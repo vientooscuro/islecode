@@ -54,7 +54,7 @@ search = { path = "../search" }
 textmate = { path = "../textmate" }
 treesitter = { path = "../treesitter" }
 zed_extensions = { path = "../zed_extensions" }
-image = { version = "0.25", default-features = false, features = ["png", "jpeg", "gif", "webp"] }
+image = { version = "0.25", default-features = false, features = ["png", "jpeg", "gif", "webp", "bmp", "tiff"] }
 url = "2"
 
 [target.'cfg(unix)'.dependencies]

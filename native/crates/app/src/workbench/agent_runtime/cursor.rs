@@ -203,12 +203,16 @@ impl Errors {
     }
 
     pub(super) fn message(&self) -> Option<String> {
+        explain(&self.text()?)
+    }
+
+    pub(super) fn text(&self) -> Option<String> {
         let mut bytes = Vec::new();
         // A child of the CLI may hold the pipe open.
         while let Ok(part) = self.0.recv_timeout(Duration::from_millis(200)) {
             bytes.extend(part);
         }
-        explain(&String::from_utf8_lossy(&bytes))
+        (!bytes.is_empty()).then(|| String::from_utf8_lossy(&bytes).into_owned())
     }
 }
 

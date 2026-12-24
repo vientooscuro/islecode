@@ -26,7 +26,7 @@ impl Workbench {
         if !session.available() {
             return;
         }
-        if session.mentions().is_some() {
+        if !session.addressees().is_empty() {
             self.agent_chat.active_mut().notice = Some("The chat's own agent does this. Remove the name at the start of the message.".into());
             cx.notify();
             return;
@@ -50,7 +50,7 @@ impl Workbench {
             return;
         }
         let root = session.root.clone();
-        let images = |s: &Session| s.attachments.iter().filter_map(|a| a.image.as_ref().map(|image| image.id)).collect::<Vec<_>>();
+        let images = |s: &Session| s.attachments.iter().filter_map(|a| a.image.as_ref().map(|image| image.full.id)).collect::<Vec<_>>();
         let snapshot = images(session);
         let mut text = String::new();
         if team {
@@ -111,12 +111,7 @@ impl Workbench {
 impl Turn {
     /// The same words in a chat of `next`. Its steps, cards and checkpoint stay where they were made.
     fn handed_on(&self, own: Provider, next: Provider) -> Self {
-        let guest = match self.guest {
-            None => Some(Guest { provider: own, role: Role::Answer }),
-            // It is the chat's own agent now.
-            Some(Guest { provider, role: Role::Answer }) if provider == next => None,
-            guest => guest,
-        };
+        let guest = super::switch::handed(self.guest, own, next);
         Self {
             question: self.question.clone(),
             sending: self.sending.clone(),
@@ -127,6 +122,7 @@ impl Turn {
             usage: self.usage,
             thinking: self.thinking,
             quotes_local: self.quotes_local,
+            follows: self.follows,
             guest,
             ..Default::default()
         }
@@ -141,9 +137,7 @@ impl Workbench {
         }
         let session = self.agent_chat.active();
         let own = session.provider;
-        let reason = if own == Provider::Local {
-            Some("A chat with a local model never goes on to another provider.")
-        } else if !session.turns.iter().any(|turn| turn.complete) {
+        let reason = if !session.turns.iter().any(|turn| turn.complete) {
             Some("There are no answers to continue from yet.")
         } else {
             session.history_status()
@@ -157,9 +151,9 @@ impl Workbench {
     }
 
     /// Nothing is sent now, but the next message brings the chat along.
-    fn confirm_agent_successor(&mut self, next: Provider, window: &mut Window, cx: &mut Context<Self>) {
+    pub(super) fn confirm_agent_successor(&mut self, next: Provider, window: &mut Window, cx: &mut Context<Self>) {
         let session = self.agent_chat.active();
-        if let Some(reason) = self.agent_guest_refused(session.provider, next) {
+        if let Some(reason) = self.agent_guest_refused(next) {
             let key = session.key.clone();
             return self.set_agent_notice(&key, reason.into(), cx);
         }
@@ -486,15 +480,16 @@ mod tests {
     }
 
     #[gpui::test]
-    fn a_local_chat_goes_on_with_nobody_else(cx: &mut gpui::TestAppContext) {
-        use super::super::review::tests::{self as helpers, done, notice, rows};
+    fn a_local_chat_goes_on_elsewhere_without_its_messages(cx: &mut gpui::TestAppContext) {
+        use super::super::review::tests::{self as helpers, choose, done};
         let folder = Folder::new("agent-continue-local");
-        let (wb, cx) = helpers::chat(&folder, Provider::Local, vec![done("Private", "Answer", None)], cx);
+        let claude = Some(Guest { provider: Provider::Claude, role: Role::Answer });
+        let (wb, cx) = helpers::chat(&folder, Provider::Local, vec![done("Private", "Answer", None), done("Name a color", "Teal", claude)], cx);
         run(&wb, "islecode.agents.continue", cx);
-        assert!(rows(&wb, cx).is_empty() && notice(&wb, cx).contains("never goes on to another provider"));
-        wb.update_in(cx, |wb, window, cx| {
-            wb.confirm_agent_successor(Provider::Claude, window, cx);
-            assert_eq!(wb.agent_chat.chats.iter().filter(|chat| !chat.turns.is_empty()).count(), 1);
+        choose(&wb, "Claude Code", cx);
+        wb.read_with(cx, |wb, _| {
+            let session = wb.agent_chat.active();
+            assert_eq!((session.provider, session.turns.len(), session.turns[0].text()), (Provider::Claude, 1, "Teal"));
         });
     }
 

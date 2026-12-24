@@ -1,12 +1,10 @@
 //! A picture of the simulator, for an agent or for the message field.
-use super::super::media::decode;
+use super::super::media::{MOST, Picture, read};
 use super::*;
 use crate::git_command::run_to_end;
-use std::{io::Read, process::Command};
+use std::process::Command;
 
 const LIMIT: Duration = Duration::from_secs(20);
-const MAX_BYTES: u64 = 12 * 1024 * 1024;
-const MAX_IMAGES: usize = 4;
 const NONE: &str = "No simulator that runs is chosen as the destination. The user has to run the app in the simulator first.";
 
 /// The folder of one picture. Nobody else can read it, and it goes with the picture.
@@ -29,16 +27,13 @@ impl Drop for Private {
     }
 }
 
-fn shoot(xcrun: &Path, udid: &str) -> Result<agent_runtime::ImageAttachment, String> {
+fn shoot(xcrun: &Path, udid: &str) -> Result<Picture, String> {
     let folder = Private::new()?;
     let file = folder.0.join("screen.png");
     let mut command = Command::new(xcrun);
     command.args(["simctl", "io", udid, "screenshot", "--type=png"]).arg(&file);
     run_to_end(command, "simctl", Vec::new(), Some(LIMIT), 64 * 1024).map_err(|error| format!("The simulator gave no picture: {}", one_line(&error.message, 300)))?;
-    let mut bytes = Vec::new();
-    let read = std::fs::File::open(&file).and_then(|file| file.take(MAX_BYTES + 1).read_to_end(&mut bytes));
-    read.map_err(|_| "The simulator gave no picture.")?;
-    decode(bytes).map_err(str::to_owned)
+    read(std::fs::read(&file).map_err(|_| "The simulator gave no picture.")?).map_err(str::to_owned)
 }
 
 async fn chosen(state: impl Future<Output = Result<Value, String>>) -> Result<Simulator, String> {
@@ -66,7 +61,7 @@ pub(super) async fn run(wb: &WeakEntity<Workbench>, cx: &mut AsyncApp, caller: &
         true => " A build in this worktree installs nothing, so your changes are not in the picture until the user applies them and runs the app.",
         false => " Changes since then are not in the picture until the user runs the app again.",
     });
-    Ok(HostReply { text, images: vec![image], ..Default::default() })
+    Ok(HostReply { text, images: vec![image.full], ..Default::default() })
 }
 
 impl Workbench {
@@ -92,12 +87,12 @@ impl Workbench {
         Outcome::done()
     }
 
-    pub(super) fn attach_screenshot(&mut self, name: &str, image: agent_runtime::ImageAttachment, window: &mut Window, cx: &mut Context<Self>) -> Result<(), String> {
+    pub(super) fn attach_screenshot(&mut self, name: &str, image: Picture, window: &mut Window, cx: &mut Context<Self>) -> Result<(), String> {
         let session = self.agent_chat.active();
-        if session.available() && session.attachments.iter().filter(|item| item.image.is_some()).count() >= MAX_IMAGES {
-            return Err("Attach at most four images per message.".into());
+        if session.available() && session.attachments.iter().filter(|item| item.image.is_some()).count() >= MOST {
+            return Err("Attach at most 20 images per message.".into());
         }
-        let text = format!("[{} · {} bytes · picture of the simulator, attached to this message only]", image.format.mime_type(), image.bytes.len());
+        let text = format!("[{} · {} bytes · picture of the simulator, attached to this message only]", image.full.format.mime_type(), image.full.bytes.len());
         let item = Handover { label: format!("Simulator · {name}"), text, draft: String::new(), roots: self.workspace_folders(), image: Some(image) };
         self.hand_to_agent(item, window, cx)
     }
@@ -108,7 +103,7 @@ mod tests {
     use super::*;
 
     #[test]
-    fn a_picture_is_scaled_and_leaves_no_file() {
+    fn a_picture_comes_whole_and_leaves_no_file() {
         let folder = Private::new().unwrap();
         let source = folder.0.join("source.png");
         image::DynamicImage::new_rgb8(1320, 2868).save(&source).unwrap();
@@ -119,8 +114,8 @@ mod tests {
         // `simctl io <udid> screenshot --type=png <file>`
         script(&format!("[ \"$1 $2 $3 $4\" = 'simctl io UDID screenshot' ] || exit 9\necho \"$6\" > {0}/where\ncp {1} \"$6\"", folder.0.display(), source.display()));
         let picture = shoot(&tool, "UDID").unwrap();
-        let decoded = image::load_from_memory(&picture.bytes).unwrap();
-        assert_eq!(decoded.height(), 2048);
+        let decoded = image::load_from_memory(&picture.full.bytes).unwrap();
+        assert_eq!(decoded.height(), 2868);
         let file = PathBuf::from(std::fs::read_to_string(folder.0.join("where")).unwrap().trim());
         assert!(!file.exists() && !file.parent().unwrap().exists());
         script("echo 'No devices are booted.' >&2; exit 149");

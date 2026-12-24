@@ -210,7 +210,7 @@ mod tests {
             std::fs::write(file, text).unwrap();
         }
         assert!(Command::new("git").args(["init", "-q"]).current_dir(&root).status().unwrap().success());
-        let tools = Tools { folders: vec![Folder { name: "app".into(), path: root.clone() }], rg: search::ripgrep::rg_path(Path::new(env!("VSCODE_SRC"))), host: Vec::new() };
+        let tools = Tools { folders: vec![Folder { name: "app".into(), path: root.clone() }], rg: search::ripgrep::rg_path(Path::new(env!("VSCODE_SRC"))), ..Default::default() };
         (Project(root), tools)
     }
 

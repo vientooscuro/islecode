@@ -13,7 +13,7 @@ pub(in crate::workbench) struct Handover {
     pub draft: String,
     /// The folders the text comes from. The chat works while they are trusted.
     pub roots: Vec<PathBuf>,
-    pub image: Option<agent_runtime::ImageAttachment>,
+    pub image: Option<super::media::Picture>,
 }
 
 /// How much of a text is looked through for secrets on the main thread. Far more than is kept of it.

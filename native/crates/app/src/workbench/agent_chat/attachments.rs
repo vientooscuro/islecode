@@ -64,7 +64,7 @@ impl Session {
             Some("There is no text to attach.")
         } else if text.contains('\0') {
             Some("Binary attachments are unsupported.")
-        } else if self.attachments.len() >= 8
+        } else if self.attachments.iter().filter(|item| item.image.is_none()).count() >= 8
             || text.len() > MAX_CONTEXT
             || self.input.value.len() + self.attachments.iter().map(|a| a.label.len() + a.text.len() + 3).sum::<usize>() + label.len() + text.len() + 3 > LIMIT
         {
@@ -82,6 +82,11 @@ impl Session {
                 roots,
             });
         }
+    }
+
+    /// `text` stands for the picture in the message. A picture takes no place of an excerpt.
+    pub(super) fn attach_picture(&mut self, label: String, text: String, picture: super::media::Picture, roots: Vec<PathBuf>) {
+        self.attachments.push(ContextItem { image: Some(picture), path: None, label, text: text.into(), roots });
     }
 }
 
