@@ -70,6 +70,7 @@ Before you write a helper, look for its home here. Each row is the one place the
 | Border, fill, corners and gap of a text field, in both designs | `app/src/workbench/fields.rs::field_border`, `input_border`, `field_fill`, `field_corners`, `field_gap` |
 | Markdown of an agent, with tables, task lists and code blocks | `app/src/workbench/agent_chat/answer.rs::agent_prose`, from `app/src/markdown.rs::parse_answer` |
 | Quick pick under a button, in the Islands design | `app/src/quick_input.rs::Popover`, drawn by `app/src/workbench/popover.rs::popover` |
+| Surface of a card over the editor, in the Islands design | `app/src/workbench/popover.rs::editor_card`, with `editor_card_rule` between its parts and `completion_tile` for a symbol's kind |
 | Picture or initials of a commit's author | `app/src/workbench/avatars.rs::avatar_circle` |
 | Notification | `app/src/workbench/notifications_view.rs::notify`, `app/src/workbench/notifications_view.rs::notify_error`; Don't Show Again: `app/src/workbench/notifications_view.rs::NEVER_SHOW_AGAIN_COMMAND` |
 | What a view of the Islands design shows while it is empty | `app/src/workbench/empty_state.rs::empty_state` with `app/src/workbench/empty_state.rs::EmptyState` |

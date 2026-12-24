@@ -495,6 +495,35 @@ fn the_list_and_the_details_scroll_with_scrollbars(cx: &mut TestAppContext) {
     assert_eq!(wheel(ListId::Suggest, cx), (50. / crate::editor::LINE_HEIGHT).round() * crate::editor::LINE_HEIGHT);
 }
 
+/// The Islands design draws whole rows inside its card, and a list lower than a page still shows the focused row.
+#[gpui::test]
+fn the_islands_list_keeps_the_focused_row_in_its_card(cx: &mut TestAppContext) {
+    use crate::workbench::islands::tests::{Folder, shown as drawn, window};
+    let words: Vec<String> = (0..40).map(|index| format!("word{index:02}")).collect();
+    let folder = Folder::new("suggest");
+    let path = folder.0.join("OzmaBot/a.txt");
+    std::fs::write(&path, format!("{}\n", words.join(" "))).unwrap();
+    let (workbench, cx) = window(&folder, "islands", cx);
+    workbench.update_in(cx, |workbench, window, cx| {
+        workbench.pin_editor_font();
+        workbench.open_file(path, true, window, cx);
+    });
+    cx.run_until_parked();
+    run(&workbench, cx, "editor.action.triggerSuggest");
+    let card = drawn(cx, "suggest-widget").expect("the card is drawn");
+    let first = drawn(cx, "suggest-row-0").expect("the first row is drawn");
+    assert_eq!(f32::from(first.size.height), crate::editor::LINE_HEIGHT + 8.);
+    assert_eq!(first.left() - card.left(), first.top() - card.top(), "the corners of the row follow the card's");
+    let rows = (0..40).filter(|index| drawn(cx, &format!("suggest-row-{index}")).is_some()).count();
+    let last = drawn(cx, &format!("suggest-row-{}", rows - 1)).unwrap();
+    assert_eq!(card.bottom() - last.bottom(), first.top() - card.top(), "no part of a row is left");
+    for _ in 0..rows {
+        run(&workbench, cx, "selectNextSuggestion");
+    }
+    assert!(drawn(cx, &format!("suggest-row-{rows}")).is_some(), "the focused row scrolled into view");
+    assert!(drawn(cx, "suggest-row-0").is_none());
+}
+
 /// A completion provider of the reopenOnDelete cases: its handle, trigger characters, labels and `incomplete`.
 struct TestProvider {
     handle: u64,

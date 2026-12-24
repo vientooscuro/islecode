@@ -5,7 +5,13 @@ use crate::theme::ColorValue::{self, Hex, IfDefinedThenElse, Key, Transparent};
 
 /// `CompletionItemKinds.toIcon`: the codicon's SVG of a completion kind and the color key its CSS class takes.
 pub fn completion_kind_icon(kind: u64) -> (&'static str, Option<&'static str>) {
-    let name = match kind {
+    let name = completion_kind_codicon(kind);
+    (svg_name(name), color_key(name))
+}
+
+/// The codicon's own name, which tells a function from a method where they share an SVG.
+pub fn completion_kind_codicon(kind: u64) -> &'static str {
+    match kind {
         0 => "symbol-method",
         1 => "symbol-function",
         2 => "symbol-constructor",
@@ -35,8 +41,7 @@ pub fn completion_kind_icon(kind: u64) -> (&'static str, Option<&'static str>) {
         27 => "tools",
         28 => "symbol-snippet",
         _ => "symbol-property",
-    };
-    (svg_name(name), color_key(name))
+    }
 }
 
 /// codiconsLibrary.ts registers aliases under the code point of another icon; the SVG carries that icon's name.

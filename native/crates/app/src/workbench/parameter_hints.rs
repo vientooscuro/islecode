@@ -360,13 +360,14 @@ impl Workbench {
             docs.push(self.parameter_hints_docs("parameter-hints-signature-docs", &signature["documentation"], style, language, cx));
         }
         let has_docs = !docs.is_empty();
+        let islands = self.islands_layout();
         let signature_row = div()
-            .px(px(5.))
-            .py(px(4.))
+            .px(px(if islands { 14. } else { 5. }))
+            .py(px(if islands { 9. } else { 4. }))
             .font_family(font.family)
             .font_weight(font.weight)
             .child(code)
-            .when(has_docs, |row| row.border_b_1().border_color(border.opacity(0.5)));
+            .when(has_docs && !islands, |row| row.border_b_1().border_color(border.opacity(0.5)));
         let body = div()
             .id("parameter-hints-body")
             .flex_1()
@@ -376,7 +377,8 @@ impl Workbench {
             .overflow_y_scroll()
             .track_scroll(&self.parameter_hints.body_scroll)
             .child(signature_row)
-            .when(has_docs, |body| body.child(div().pl(px(5.)).pr(px(10.)).children(docs)));
+            .when(has_docs && islands, |body| body.child(self.editor_card_rule("editorHoverWidget.background")))
+            .when(has_docs, |body| body.child(div().pl(px(if islands { 14. } else { 5. })).pr(px(if islands { 14. } else { 10. })).children(docs)));
         let widget_bounds = self.parameter_hints.widget_bounds.clone();
         let measure = canvas(
             move |bounds, window, cx| {
@@ -421,10 +423,10 @@ impl Workbench {
             .overflow_hidden()
             .flex()
             .when(multiple, |widget| widget.min_h(px(3.3 * font.size)))
-            .border(px(if high_contrast { 2. } else { 1. }))
-            .border_color(border)
-            .rounded(px(self.ui_radius(RADIUS)))
-            .bg(self.color("editorHoverWidget.background"))
+            .map(|widget| match islands {
+                true => self.editor_card(widget, "editorHoverWidget.background"),
+                false => widget.border(px(if high_contrast { 2. } else { 1. })).border_color(border).rounded(px(RADIUS)).bg(self.color("editorHoverWidget.background")),
+            })
             .text_color(self.foreground_or("editorHoverWidget.foreground"))
             .font_family(UI_FONT)
             .text_size(px(font.size))
@@ -432,7 +434,7 @@ impl Workbench {
             .cursor_default()
             .occlude()
             .when(measured.is_none(), |widget| widget.invisible())
-            .when(!high_contrast, |widget| {
+            .when(!high_contrast && !islands, |widget| {
                 widget.shadow(vec![BoxShadow { color: rgba(0x00000024).into(), offset: point(px(0.), px(0.)), blur_radius: px(12.), spread_radius: px(0.), inset: false }])
             })
             .on_any_mouse_down(|_, _, cx| cx.stop_propagation())

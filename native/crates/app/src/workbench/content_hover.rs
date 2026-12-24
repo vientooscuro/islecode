@@ -617,9 +617,6 @@ impl Workbench {
             }
             return stops;
         };
-        if card.as_ref().is_some_and(|(documentation, (first, _))| *first == index && documentation.module.is_none()) {
-            stops.push(PartStop::DocumentationModule);
-        }
         match &part.content {
             PartContent::Markdown(contents) => {
                 if part.source.as_ref().is_some_and(|source| source.supports(1) || source.supports(-1)) {
@@ -636,7 +633,10 @@ impl Workbench {
             PartContent::ColorPicker | PartContent::InlineCompletions => return stops,
         }
         stops.push(PartStop::Copy);
-        if card.is_some_and(|(_, (_, last))| last == index) {
+        if let Some((documentation, _)) = card.filter(|(_, (_, last))| *last == index) {
+            if documentation.module.is_none() {
+                stops.push(PartStop::DocumentationModule);
+            }
             stops.extend([PartStop::DocumentationSource, PartStop::DocumentationMore]);
         }
         stops

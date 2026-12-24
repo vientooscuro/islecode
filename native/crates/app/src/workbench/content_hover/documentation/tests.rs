@@ -58,11 +58,15 @@ fn a_symbol_names_its_module_and_project_and_opens_its_source(cx: &mut TestAppCo
         let shown = workbench.content_hover.shown.as_ref().unwrap();
         let documentation = shown.documentation().expect("the card");
         assert_eq!((documentation.container.as_ref(), documentation.in_library, documentation.module.clone()), ("signbot.convert", false, None));
-        assert_eq!(documentation.owner.as_ref(), dir.file_name().unwrap().to_str().unwrap());
+        let project = dir.file_name().unwrap().to_str().unwrap();
+        assert_eq!(documentation.owner.as_ref(), project);
+        assert_eq!((documentation.title.as_ref(), documentation.place.as_ref()), ("signbot.convert", format!("{project}/signbot").as_str()));
         let stops = workbench.hover_part_stops(0);
-        assert_eq!(stops, [PartStop::DocumentationModule, PartStop::Copy, PartStop::DocumentationSource, PartStop::DocumentationMore]);
+        assert_eq!(stops, [PartStop::Copy, PartStop::DocumentationModule, PartStop::DocumentationSource, PartStop::DocumentationMore]);
     });
     let source = shown(cx, "documentation-source").expect("Edit Source is drawn");
+    let (card, file) = (shown(cx, "content-hover").unwrap(), shown(cx, "documentation-module").expect("the file is drawn"));
+    assert!(card.contains(&file.origin) && file.right() <= source.left() && source.right() < card.right(), "the buttons stand after the file, inside the card");
     cx.simulate_click(source.center(), Modifiers::default());
     cx.executor().advance_clock(Duration::from_secs(1));
     cx.run_until_parked();
@@ -106,4 +110,5 @@ fn a_library_symbol_is_owned_by_its_library() {
     let root = std::env::temp_dir().join("p");
     let documentation = describe(definition, &[(root, "p".into())]).unwrap();
     assert_eq!((documentation.owner.as_ref(), documentation.in_library), ("requests", true));
+    assert_eq!(documentation.place.as_ref(), "requests", "a library's own folders say nothing");
 }

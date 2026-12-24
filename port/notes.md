@@ -2530,6 +2530,13 @@ The command examples follow upstream extHostCommands.ts registerCommand. Zed's e
 - Differences from upstream's widget: a press on the control that opened the popover only closes it, a press anywhere outside closes it unless `ignoreFocusOut`, the input box shows its prompt without "(Press 'Enter' to confirm or 'Escape' to cancel)", and `pick_workspace_folder` answers with the only folder of a workspace without asking.
 - `Glyph` pictures are drawn by the popovers alone, so upstream's list keeps upstream's rows. High contrast themes draw them in the text color without the tile.
 
+## Cards over the editor in the Islands design (a fork's decision, 2026-12-24)
+
+- The owner asked for the completions and the hover in the look of the quick inputs. `native/crates/app/src/workbench/popover.rs::editor_card` gives the completion list, its details, the hover and the parameter hints the popover's glass, corners, rim and shadow. The classic design keeps upstream's boxes. The suggestions of the terminal and of the Debug Console keep theirs in both designs.
+- A completion's kind is the letter tile of Open Quickly (`popover.rs::completion_tile`), the focused row has a fill and no outline outside high contrast themes, and a row is 8px higher than an editor line unless `editor.suggestLineHeight` names a height. The list shows whole rows only. Its size is stored apart from the classic one, whose height counts lower rows; the first use takes the classic width.
+- The focused completion is brought into view as the list draws, in both designs: upstream's 12 rows were assumed before, so the focus left a list that the user or the window had made lower.
+- The documentation card names the file under the text, as a row of Open Quickly with its folder, in place of a path over the text and a project under it. Tab reaches it after the copy button.
+
 ## Filters, failures and the main view of the UserViews (a fork's decision, 2026-12-22)
 
 - OzmaCRM's `src/components/ArgumentEditor.vue::button` shows the filters of every view in its development mode, else only where the view sets `show_argument_editor` or `show_argument_button`. IsleCode is where views are developed, so `native/crates/app/src/workbench/ozma/arguments.rs::Arguments::root` shows them on every root page with arguments. Such a form waits for Apply. A view that asks for its editor itself keeps its own choice (`confirm_argument_changes`), and so does a related view inside a form, whose arguments mostly come from its link.

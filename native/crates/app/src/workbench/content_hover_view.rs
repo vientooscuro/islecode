@@ -111,7 +111,10 @@ impl Workbench {
             capped: self.content_hover.natural_width.get().is_some_and(|width| width + 2. >= max_width - 0.5),
         };
         let high_contrast = self.theme.kind.is_high_contrast();
-        let focused = self.content_hover_focus.is_focused(window);
+        let islands = self.islands_layout();
+        // A click into the card of the Islands design focuses it too, and needs no frame.
+        let focused = self.content_hover_focus.is_focused(window) && (!islands || window.last_input_was_keyboard());
+        let radius = if islands { super::popover::RADIUS } else { RADIUS };
         let widget_bounds = self.content_hover.widget_bounds.clone();
         let natural_width = self.content_hover.natural_width.clone();
         let set_width = natural_width.get();
@@ -144,9 +147,6 @@ impl Workbench {
                 // `handleContentsChanged` sets the contents to their rounded `offsetWidth` + 2, inside the 1px border.
                 None => widget.max_w(px(max_width)).when_some(set_width, |widget, width| widget.w(px(width.round() + 4.))),
             })
-            .border_1()
-            .border_color(self.color("editorHoverWidget.border"))
-            .rounded(px(self.ui_radius(RADIUS)))
             .text_color(self.foreground_or("editorHoverWidget.foreground"))
             .font_family(UI_FONT)
             .text_size(px(font.size))
@@ -154,10 +154,16 @@ impl Workbench {
             .cursor_default()
             .occlude()
             .when(measured.is_none(), |widget| widget.invisible())
-            .when(high_contrast, |widget| widget.bg(self.color("editorHoverWidget.background")))
-            .when(!high_contrast, |widget| {
+            .map(|widget| {
+                if islands {
+                    return self.editor_card(widget, "editorHoverWidget.background");
+                }
+                let widget = widget.border_1().border_color(self.color("editorHoverWidget.border")).rounded(px(RADIUS));
+                if high_contrast {
+                    return widget.bg(self.color("editorHoverWidget.background"));
+                }
                 // --vscode-shadow-lg under frostedGlass.css's `.monaco-resizable-hover`.
-                widget.child(self.frosted_glass("editorHoverWidget.background", self.ui_radius(RADIUS))).shadow(vec![BoxShadow {
+                widget.child(self.frosted_glass("editorHoverWidget.background", RADIUS)).shadow(vec![BoxShadow {
                     color: rgba(0x00000024).into(),
                     offset: point(px(0.), px(0.)),
                     blur_radius: px(12.),
@@ -185,7 +191,7 @@ impl Workbench {
             .child(measure)
             .child(self.content_hover_rows(shown, editor, user_size.map_or(max_width, |(width, _)| width), max_height, user_size.map(|(_, height)| height - 2.), window, cx))
             // workbench.css `[tabindex="0"]:focus`: a 1px focusBorder outline inside the focused widget.
-            .when(focused, |widget| widget.child(div().absolute().inset_0().rounded(px(self.ui_radius(RADIUS - 1.))).border_1().border_color(self.color("focusBorder"))))
+            .when(focused, |widget| widget.child(div().absolute().inset_0().rounded(px(radius - 1.)).border_1().border_color(self.color("focusBorder"))))
             .when_some(user_size.map(|(width, height)| Size { width, height }).or(measured), |widget, drawn| widget.children(self.content_hover_sashes(drawn, above, limits, cx)));
         let widget = widget.with_animation(("content-hover-fade-in", self.content_hover.shows), Animation::new(Duration::from_millis(100)), |widget, delta| widget.opacity(delta));
         Some(deferred(widget).with_priority(1).into_any_element())
@@ -200,6 +206,7 @@ impl Workbench {
         let focused_stop = self.focused_hover_stop(window);
         let stop_in = |index: usize| focused_stop.filter(|(part, _)| *part == index).map(|(_, stop)| stop);
         let card = shown.documentation().and_then(|documentation| Some((documentation, super::content_hover::documentation::card_rows(&parts)?)));
+        let islands = self.islands_layout();
         let mut rows = Vec::new();
         for (index, part) in parts.iter().enumerate() {
             let stop = stop_in(index);
@@ -229,9 +236,10 @@ impl Workbench {
                 Some((documentation, (first, last))) if (first..=last).contains(&index) => div()
                     .flex()
                     .flex_col()
-                    .when(index == first, |card| card.child(self.documentation_header(documentation, stop, font.line_height, cx)))
-                    .child(div().pl(px(4.)).child(row))
+                    .when(index == first, |card| card.children(self.documentation_header(documentation)))
+                    .child(row.pl(px(6.)).py(px(6.)))
                     .when(index == last, |card| card.child(self.documentation_footer(documentation, stop, font.line_height, cx))),
+                _ if islands => row.pl(px(6.)).py(px(6.)),
                 _ => row,
             });
         }
@@ -560,7 +568,11 @@ impl Workbench {
     /// placeholder of a writable editor.
     fn marker_hover_status_bar(&self, marker: std::sync::Arc<Marker>, stop: Option<PartStop>, window: &Window, cx: &mut Context<Self>) -> Div {
         let marker_for_fixes = marker.clone();
-        let mut actions = div().w_full().flex().px(px(8.)).bg(self.color("editorHoverWidget.statusBarBackground"));
+        // GPUI does not clip a fill to round corners, so the Islands card has none here.
+        let mut actions = match self.islands_layout() {
+            true => div().w_full().flex().px(px(14.)).py(px(4.)),
+            false => div().w_full().flex().px(px(8.)).bg(self.color("editorHoverWidget.statusBarBackground")),
+        };
         if matches!(marker.severity, ERROR | WARNING | INFO) {
             let label = self.hover_action_label(&crate::nls::localize_key(Some("vs/editor/contrib/hover/browser/markerHoverParticipant#view problem"), "View Problem"), "editor.action.marker.next", window);
             let action = div()

@@ -24,7 +24,7 @@ use placement::{EDGE, Edge};
 
 pub(super) const RADIUS: f32 = 14.;
 pub(super) const FIELD_RADIUS: f32 = 9.;
-const ROW_RADIUS: f32 = 8.;
+pub(super) const ROW_RADIUS: f32 = 8.;
 const HEADING_HEIGHT: f32 = 28.;
 const RULE_HEIGHT: f32 = 9.;
 const EMPTY_HEIGHT: f32 = 44.;
@@ -177,6 +177,26 @@ impl Workbench {
             true => vec![layer(0x0000001c, 8., 16.), layer(0x00000010, 1., 2.)],
             false => vec![layer(0x00000050, 10., 20.), layer(0x00000030, 1., 2.)],
         }
+    }
+
+    /// The surface of a card over the editor in the Islands design (completions, a hover, parameter hints), a popover's.
+    /// The glass lies under what the card gets after it.
+    pub(super) fn editor_card<E: gpui::Styled + gpui::ParentElement>(&self, card: E, surface: &str) -> E {
+        card.border_1().border_color(self.popover_border()).rounded(px(RADIUS)).shadow(self.popover_shadow()).child(self.frosted_glass(surface, RADIUS))
+    }
+
+    /// The line between the parts of a card, which ends before its edges.
+    pub(super) fn editor_card_rule(&self, surface: &str) -> Div {
+        div().flex_none().h(px(1.)).mx(px(14.)).bg(color_mix(self.foreground_or("editorHoverWidget.foreground"), 0.13, self.color(surface)))
+    }
+
+    /// The picture of a completion of the kind `codicon`: the letters Open Quickly gives a symbol, else the icon on its tile.
+    pub(super) fn completion_tile(&self, codicon: &str, size: f32, text: Rgba, row: Option<Rgba>) -> Div {
+        if glyph::is_symbol_kind(codicon) {
+            return glyph::symbol_tile(codicon, size).font_family(".SystemUIFont");
+        }
+        let icon = crate::symbol_icons::svg_name(codicon);
+        self.icon_tile(icon, self.tint_of(icon), size, text, row)
     }
 
     /// The button the shown quick input hangs from: its bar and its key there.
