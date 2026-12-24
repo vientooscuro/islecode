@@ -38,6 +38,15 @@ const ISLANDS_SIZE_KEY: &str = "suggestWidget.size/islands";
 const ISLANDS_INSET: f32 = popover::RADIUS - popover::ROW_RADIUS;
 const ISLANDS_ROW_SPACE: f32 = 8.;
 const ISLANDS_GAP: f32 = 4.;
+/// A row's own padding, its tile and the space between its parts.
+const ISLANDS_ROW_PADDING: f32 = 8.;
+const ISLANDS_TILE: f32 = 18.;
+const ISLANDS_ROW_GAP: f32 = 9.;
+/// The type at the end of a row is smaller than the name.
+const ISLANDS_DETAIL_SCALE: f32 = 0.92;
+/// The widest list that fits itself to its rows, and how many of them it looks at: all of a long list would cost each frame.
+const ISLANDS_MAX_WIDTH: f32 = 720.;
+const ISLANDS_MEASURED_ROWS: usize = 50;
 /// sash.ts `size`, centered on the widget's edges.
 const SASH_SIZE: f32 = 4.;
 /// `minSize`'s width.
@@ -407,6 +416,17 @@ impl Workbench {
         self.suggest_font().line_height + if own { ISLANDS_ROW_SPACE } else { 0. }
     }
 
+    /// The width that shows the parameters of the first rows, which scrolling does not change.
+    fn suggest_card_width(&self, char_width: f32) -> f32 {
+        let letters = |text: &Option<String>| text.as_ref().map_or(0, |text| text.chars().count()) as f32;
+        let row = |item: &CompletionItem| {
+            let (signature, details) = if item.string_label { (0., letters(&item.detail)) } else { (letters(&item.label_detail), letters(&item.label_description)) };
+            (item.label.chars().count() as f32 + signature + details * ISLANDS_DETAIL_SCALE) * char_width
+        };
+        let widest = self.suggest_items().iter().take(ISLANDS_MEASURED_ROWS).map(row).fold(0., f32::max);
+        (widest + 2. * (ISLANDS_INSET + ISLANDS_ROW_PADDING + ISLANDS_ROW_GAP) + ISLANDS_TILE + 4.).ceil().clamp(DEFAULT_WIDTH, ISLANDS_MAX_WIDTH)
+    }
+
     fn suggest_size_key(&self) -> &'static str {
         if self.islands_layout() { ISLANDS_SIZE_KEY } else { SIZE_KEY }
     }
@@ -448,7 +468,8 @@ impl Workbench {
         let space_below = window_size.height - cursor_bottom - gap - VERTICAL_PADDING;
         let space_above = editor_bounds.origin.y + line_top - gap - VERTICAL_PADDING;
         // The persisted 430px width is the list's; the 1px borders come on top (432px measured in 1.147.0).
-        let default_size = (DEFAULT_WIDTH, status_bar_height + VISIBLE_ITEMS as f32 * item_height);
+        let default_width = if islands { self.suggest_card_width(char_width * font.size / self.active_editor_font_info().size) } else { DEFAULT_WIDTH };
+        let default_size = (default_width, status_bar_height + VISIBLE_ITEMS as f32 * item_height);
         let (width, height, above, limits) = if message {
             (DEFAULT_WIDTH / 2. + 2., item_height + frame, false, None)
         } else {
@@ -1011,7 +1032,9 @@ impl Workbench {
         let muted = if focused { color_mix(text, 0.72, surface) } else { self.foreground_or("descriptionForeground") };
         let highlight = self.color(if focused { "editorSuggestWidget.focusHighlightForeground" } else { "editorSuggestWidget.highlightForeground" });
         let (signature, details) = self.suggestion_texts(item, focused);
-        let small = px(font.size * 0.92);
+        let small = px(font.size * ISLANDS_DETAIL_SCALE);
+        let label = suggestion_label(item, highlight, frozen);
+        let label = if signature.is_none() { label.flex_shrink(1.).min_w_0().truncate() } else { label };
         div()
             .id(("suggest-row", index))
             .debug_selector(move || format!("suggest-row-{index}"))
@@ -1019,8 +1042,8 @@ impl Workbench {
             .flex_none()
             .items_center()
             .h(px(height))
-            .px(px(8.))
-            .gap(px(9.))
+            .px(px(ISLANDS_ROW_PADDING))
+            .gap(px(ISLANDS_ROW_GAP))
             .rounded(px(popover::ROW_RADIUS))
             .overflow_hidden()
             .whitespace_nowrap()
@@ -1032,17 +1055,20 @@ impl Workbench {
                 workbench.focus_suggestion(Some(index), cx);
                 workbench.insert_suggestion(index, InsertFlags::default(), window, cx);
             }))
-            .child(self.completion_tile(completion_kind_codicon(item.kind), (height - 8.).clamp(12., 18.), text, focused.then_some(surface)))
+            .child(self.completion_tile(completion_kind_codicon(item.kind), (height - 8.).clamp(12., ISLANDS_TILE), text, focused.then_some(surface)))
             .child(
                 div()
+                    .debug_selector(move || format!("suggest-label-{index}"))
                     .flex()
-                    .flex_1()
+                    .flex_grow(1.)
+                    .flex_shrink(1.)
                     .min_w_0()
                     .overflow_hidden()
-                    .child(suggestion_label(item, highlight, frozen))
+                    .child(label)
                     .children(signature.map(|signature| div().min_w_0().truncate().text_color(muted).child(signature))),
             )
-            .children(details.map(|details| div().flex_shrink(4.).min_w_0().max_w(gpui::relative(0.6)).truncate().text_size(small).text_color(muted).child(details)))
+            // The name with its parameters keeps its width: the type gives way first.
+            .children(details.map(|details| div().debug_selector(move || format!("suggest-detail-{index}")).flex_shrink(1000.).min_w_0().truncate().text_size(small).text_color(muted).child(details)))
     }
 }
 

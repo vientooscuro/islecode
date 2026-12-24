@@ -524,6 +524,38 @@ fn the_islands_list_keeps_the_focused_row_in_its_card(cx: &mut TestAppContext) {
     assert!(drawn(cx, "suggest-row-0").is_none());
 }
 
+/// The parameters of a function stay in sight: the list widens for them, and in one too narrow the type gives way first.
+#[gpui::test]
+fn the_islands_list_shows_the_parameters_before_the_type(cx: &mut TestAppContext) {
+    use crate::workbench::islands::tests::{Folder, shown as drawn, window};
+    let folder = Folder::new("suggest-parameters");
+    let path = folder.0.join("OzmaBot/a.txt");
+    std::fs::write(&path, "word01 word02\n").unwrap();
+    let (workbench, cx) = window(&folder, "islands", cx);
+    workbench.update_in(cx, |workbench, window, cx| {
+        workbench.pin_editor_font();
+        workbench.open_file(path, true, window, cx);
+    });
+    cx.run_until_parked();
+    run(&workbench, cx, "editor.action.triggerSuggest");
+    let least = drawn(cx, "suggest-widget").unwrap().size.width;
+    let name = |label: &str, cx: &mut VisualTestContext| {
+        workbench.update(cx, |workbench, cx| {
+            let item = workbench.suggest.session.as_mut().unwrap().model.as_mut().unwrap().item_mut(0).unwrap();
+            item.label = label.into();
+            item.detail = Some("UnsafeMutablePointer<CChar>?".into());
+            cx.notify();
+        });
+        cx.run_until_parked();
+        (drawn(cx, "suggest-widget").unwrap().size.width, drawn(cx, "suggest-label-0").unwrap(), drawn(cx, "suggest-detail-0").unwrap())
+    };
+    let (fitting, label, detail) = name("copy(m: Method, index: UInt32, length: Int)", cx);
+    assert!(fitting > least && detail.size.width > gpui::px(0.) && label.right() < detail.left());
+    let (widest, label, detail) = name(&format!("copy({})", "index: UInt32, ".repeat(20)), cx);
+    assert_eq!(f32::from(widest), 722.);
+    assert!(label.size.width > widest * 0.9 && detail.size.width < gpui::px(1.), "{label:?} {detail:?}");
+}
+
 /// A completion provider of the reopenOnDelete cases: its handle, trigger characters, labels and `incomplete`.
 struct TestProvider {
     handle: u64,
