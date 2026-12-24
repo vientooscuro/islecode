@@ -2,6 +2,7 @@
 //! language, else the initials of its name.
 use std::collections::{HashMap, VecDeque};
 use std::path::{Path, PathBuf};
+use std::rc::Rc;
 
 use gpui::{Context, Div, div, img, prelude::*, px};
 
@@ -64,7 +65,8 @@ const SOURCES: [(&str, &str); 23] = [
 /// Folders whose files others wrote.
 const FOREIGN: [&str; 9] = ["node_modules", "Pods", "Carthage", "vendor", "target", "build", "dist", "venv", "__pycache__"];
 
-pub(super) type ProjectMarks = std::cell::RefCell<HashMap<PathBuf, Option<&'static str>>>;
+/// Shared with the looks under way: the tabs move to the workbench of the project shown next, a look's answer follows them.
+pub(super) type ProjectMarks = Rc<std::cell::RefCell<HashMap<PathBuf, Option<&'static str>>>>;
 
 /// The main language of a folder as a file name of it, which the icon theme knows how to draw. The build file nearest
 /// to the root decides, then the most common source file.
@@ -111,19 +113,19 @@ fn main_language(root: &Path) -> Option<&'static str> {
 
 impl Workbench {
     /// The language found for `path`. The first call for a path looks in the background and draws again when it knows.
-    fn project_language(&self, path: &Path, cx: &mut Context<Self>) -> Option<&'static str> {
+    pub(super) fn project_language(&self, path: &Path, cx: &mut Context<Self>) -> Option<&'static str> {
         if let Some(known) = self.project_tabs.marks.borrow().get(path) {
             return *known;
         }
         self.project_tabs.marks.borrow_mut().insert(path.to_owned(), None);
         let folder = path.to_owned();
         let look = cx.background_executor().spawn(async move { (main_language(&folder), folder) });
-        cx.spawn(async move |workbench, cx| {
+        let marks = self.project_tabs.marks.clone();
+        cx.spawn(async move |_, cx| {
             let (Some(language), folder) = look.await else { return };
-            let _ = workbench.update(cx, |workbench, cx| {
-                workbench.project_tabs.marks.borrow_mut().insert(folder, Some(language));
-                cx.notify();
-            });
+            marks.borrow_mut().insert(folder, Some(language));
+            // Another project's workbench may draw the tabs by now.
+            cx.update(|cx| cx.refresh_windows());
         })
         .detach();
         None

@@ -133,6 +133,7 @@ impl Workbench {
         self.cell_status_bar_content_changed(&scheme, &path, cx);
         self.code_lens_content_changed(&change.model, cx);
         self.agent_merge_content_changed(&change.model, cx);
+        self.auto_save_content_changed(&scheme, &path, cx);
         search
     }
 

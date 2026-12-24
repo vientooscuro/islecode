@@ -355,6 +355,20 @@ fn the_project_badge_shows_the_language_of_the_project(cx: &mut TestAppContext) 
     assert!(badge.contains(&icon.center()));
 }
 
+/// The tabs move to the workbench of the project shown next, also while a look at a folder is under way.
+#[gpui::test]
+fn a_project_shown_during_the_look_still_learns_the_language(cx: &mut TestAppContext) {
+    let folder = Folder::new("language-switch");
+    let (workbench, cx) = window(&folder, "islands", cx);
+    let other = folder.0.join("OzmaBot/api");
+    let moved = workbench.update(cx, |workbench, cx| {
+        assert_eq!(workbench.project_language(&other, cx), None);
+        std::mem::take(&mut workbench.project_tabs)
+    });
+    cx.run_until_parked();
+    assert_eq!(moved.marks.borrow().get(&other), Some(&Some("a.py")));
+}
+
 #[gpui::test]
 fn reveal_in_navigator_focuses_the_active_file_in_the_tree(cx: &mut TestAppContext) {
     let folder = Folder::new("reveal");

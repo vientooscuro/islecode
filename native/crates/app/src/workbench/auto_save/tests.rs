@@ -127,6 +127,36 @@ fn an_edit_saves_after_the_delay(cx: &mut TestAppContext) {
     cleanup(dir);
 }
 
+/// A covered window draws no frame: the edit schedules its save, and turning auto save on saves, before one.
+#[gpui::test]
+fn an_edit_and_the_setting_need_no_frame(cx: &mut TestAppContext) {
+    let (workbench, cx, dir) = open(cx, "{}");
+    workbench.update_in(cx, |workbench, window, cx| {
+        std::fs::write(dir.join(".vscode/settings.json"), r#"{ "files.autoSave": "afterDelay" }"#).unwrap();
+        workbench.reload_changed_settings_files(cx);
+        assert_eq!(workbench.auto_save.mode, Some(AutoSaveMode::AfterShortDelay));
+        _ = workbench.execute_command("type", vec![json!({ "text": "x" })], window, cx);
+        assert_eq!(workbench.auto_save.scheduled.len(), 1);
+    });
+    cleanup(dir);
+}
+
+/// abstractTaskService.ts `_saveBeforeRun`: a task reads the edited files from disk, unless `task.saveBeforeRun` is `never`.
+#[gpui::test]
+fn a_task_starts_after_the_unsaved_files_are_saved(cx: &mut TestAppContext) {
+    for (settings, on_disk) in [("{}", "xa"), (r#"{ "task.saveBeforeRun": "never" }"#, "a")] {
+        let (workbench, cx, dir) = open(cx, settings);
+        type_text(&workbench, cx, "x");
+        let execution = json!({ "process": "rscode-no-such-task-process", "args": [] });
+        let task = crate::tasks::configuration::Task { id: "t".into(), label: "t".into(), execution: Some(execution), ..Default::default() };
+        workbench.update_in(cx, |workbench, window, cx| drop(workbench.run_task(task, window, cx)));
+        cx.run_until_parked();
+        assert!(workbench.read_with(cx, |workbench, _| workbench.terminal_view.active_instance_id().is_some()), "the task ran");
+        assert_eq!(std::fs::read_to_string(dir.join("a.txt")).unwrap(), on_disk);
+        cleanup(dir);
+    }
+}
+
 /// editorAutoSave.test.ts 'editor auto saves on focus change if configured'.
 #[gpui::test]
 fn opening_another_editor_saves_on_focus_change(cx: &mut TestAppContext) {

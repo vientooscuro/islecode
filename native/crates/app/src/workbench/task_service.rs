@@ -9,7 +9,7 @@ use std::path::{Path, PathBuf};
 use exthost::session::ForwardedRequest;
 use futures::channel::oneshot;
 use futures::future::join_all;
-use gpui::{AsyncWindowContext, Context, WeakEntity, Window};
+use gpui::{AsyncWindowContext, Context, PromptLevel, WeakEntity, Window};
 use serde_json::{Value, json};
 
 use self::build_progress::BuildProgress;
@@ -668,8 +668,14 @@ impl Workbench {
         }
     }
 
-    /// `run`: dependencies first, then the task; the receiver gets its exit code once it ends.
+    /// abstractTaskService.ts `_executeTask`: the unsaved editors are saved, then the task runs (`run_saved_task`).
     pub(super) fn run_task(&mut self, task: Task, window: &mut Window, cx: &mut Context<Self>) -> oneshot::Receiver<Option<i32>> {
+        self.run_task_after(task, true, window, cx)
+    }
+
+    /// `run`: dependencies first, then the task; the receiver gets its exit code once it ends. With `save` the editors
+    /// are saved before, as `task.saveBeforeRun` says; the dependencies of a task find them saved.
+    fn run_task_after(&mut self, task: Task, save: bool, window: &mut Window, cx: &mut Context<Self>) -> oneshot::Receiver<Option<i32>> {
         let (reply, receiver) = oneshot::channel();
         // `CustomExecutionAccepted` (`reserveCustomExecution`): the host keeps a custom execution's callback from
         // the moment the run is accepted, before its dependencies, until `$OnDidEndTask` with the start id.
@@ -678,23 +684,28 @@ impl Workbench {
         if let Some(start_id) = &start_id {
             self.host.send("ExtHostTask", "$onWillStartTask", vec![json!(task.id), json!(start_id)]);
         }
-        if task.depends_on.is_empty() {
+        let save = save && self.setting("task.saveBeforeRun") != "never" && (!self.dirty_editors_in_groups().is_empty() || self.host.notebooks.models.iter().any(|model| model.dirty));
+        if !save && task.depends_on.is_empty() {
             self.start_task(task, start_id, reply, window, cx);
             return receiver;
         }
-        let fetched = self.fetch_tasks(None, cx);
         cx.spawn_in(window, async move |workbench, cx| {
-            let all = fetched.await.unwrap_or_default();
-            let dependencies: Vec<Task> = task.depends_on.iter().filter_map(|reference| find_task(&all, reference)).collect();
-            let ok = run_dependencies(&workbench, cx, dependencies, task.depends_in_sequence).await;
-            if !ok {
-                // `executeTask` resolves with no exit code when a dependency failed; `CustomExecutionFinished`.
-                if let Some(start_id) = start_id {
-                    let execution = json!({ "id": task.id, "task": task.to_dto() });
-                    let _ = workbench.update(cx, |workbench, _| workbench.host.send("ExtHostTask", "$OnDidEndTask", vec![execution, json!(start_id)]));
+            if save {
+                save_before_run(&workbench, cx).await;
+            }
+            if !task.depends_on.is_empty() {
+                let Ok(fetched) = workbench.update(cx, |workbench, cx| workbench.fetch_tasks(None, cx)) else { return };
+                let all = fetched.await.unwrap_or_default();
+                let dependencies: Vec<Task> = task.depends_on.iter().filter_map(|reference| find_task(&all, reference)).collect();
+                if !run_dependencies(&workbench, cx, dependencies, task.depends_in_sequence).await {
+                    // `executeTask` resolves with no exit code when a dependency failed; `CustomExecutionFinished`.
+                    if let Some(start_id) = start_id {
+                        let execution = json!({ "id": task.id, "task": task.to_dto() });
+                        let _ = workbench.update(cx, |workbench, _| workbench.host.send("ExtHostTask", "$OnDidEndTask", vec![execution, json!(start_id)]));
+                    }
+                    let _ = reply.send(None);
+                    return;
                 }
-                let _ = reply.send(None);
-                return;
             }
             let _ = workbench.update_in(cx, |workbench, window, cx| workbench.start_task(task, start_id, reply, window, cx));
         })
@@ -1258,10 +1269,37 @@ impl Workbench {
     }
 }
 
+/// abstractTaskService.ts `_saveBeforeRun`: with `prompt` the user is asked first. A task runs whatever the answer is,
+/// and also when a file could not be saved.
+async fn save_before_run(workbench: &WeakEntity<Workbench>, cx: &mut AsyncWindowContext) {
+    let asked = workbench.update_in(cx, |workbench, window, cx| {
+        if workbench.skip_dialogs || workbench.setting("task.saveBeforeRun") != "prompt" {
+            return None;
+        }
+        let text = |key: &str, text: &'static str| crate::nls::localize_key(Some(&format!("vs/workbench/contrib/tasks/browser/abstractTaskService#{key}")), text).into_owned();
+        let (message, detail) = (text("TaskSystem.saveBeforeRun.prompt.title", "Save all editors?"), text("detail", "Do you want to save all editors before running the task?"));
+        let buttons = [text("saveBeforeRun.save", "&&Save"), text("saveBeforeRun.dontSave", "Do&&n't Save")];
+        Some(crate::dialog::show_message_box(window, crate::dialog::InTests::Confirm, PromptLevel::Info, &message, Some(&detail), &[&buttons[0], &buttons[1]], None, cx))
+    });
+    let confirmed = match asked {
+        Ok(Some(answer)) => matches!(answer.await, Ok((0, _))),
+        Ok(None) => true,
+        Err(_) => false,
+    };
+    if !confirmed {
+        return;
+    }
+    if let Ok(saves) = workbench.update(cx, |workbench, cx| workbench.save_file_editors(false, cx)) {
+        join_all(saves).await;
+        // tasks.json or a settings file may be among them.
+        let _ = workbench.update(cx, |workbench, cx| workbench.reload_changed_settings_files(cx));
+    }
+}
+
 async fn run_dependencies(workbench: &WeakEntity<Workbench>, cx: &mut AsyncWindowContext, dependencies: Vec<Task>, in_sequence: bool) -> bool {
     if in_sequence {
         for task in dependencies {
-            let Ok(ended) = workbench.update_in(cx, |workbench, window, cx| workbench.run_task(task, window, cx)) else { return false };
+            let Ok(ended) = workbench.update_in(cx, |workbench, window, cx| workbench.run_task_after(task, false, window, cx)) else { return false };
             if ended.await.ok().flatten() != Some(0) {
                 return false;
             }
@@ -1270,7 +1308,7 @@ async fn run_dependencies(workbench: &WeakEntity<Workbench>, cx: &mut AsyncWindo
     }
     let mut started = Vec::new();
     for task in dependencies {
-        let Ok(ended) = workbench.update_in(cx, |workbench, window, cx| workbench.run_task(task, window, cx)) else { return false };
+        let Ok(ended) = workbench.update_in(cx, |workbench, window, cx| workbench.run_task_after(task, false, window, cx)) else { return false };
         started.push(ended);
     }
     join_all(started).await.into_iter().all(|code| code.ok().flatten() == Some(0))
