@@ -20,7 +20,7 @@ use super::media_preview::MediaPreview;
 use super::opener::{ContributedOpeners, OpenOptions, Target};
 use super::webview_views::WEBVIEW_VIEW_SCHEME;
 use crate::commands::Outcome;
-use crate::editor::{OpenEditor, TextDocument};
+use crate::editor::{MODAL_GROUP, OpenEditor, TextDocument};
 use crate::host_sync::WebviewTab;
 use crate::theme::ThemeKind;
 use crate::webview::{self, Webview, WebviewEvent};
@@ -216,7 +216,14 @@ impl Workbench {
         if let Some(kind) = database_page::Kind::of(view_type, &panel.extension_id) {
             panel.database = Some(self.add_database_page(handle, kind, cx));
         }
+        let sheet = super::modal_editor_group::sheet_size(&panel).is_some() && self.uses_modal_group();
         self.webview_panels.panels.push(panel);
+        if sheet {
+            self.enter_modal_group(window, cx);
+            self.open_in_group(MODAL_GROUP, false, |workbench| workbench.editors.open(document, false));
+            self.editors_changed(cx);
+            return self.focus_webview_panel(handle, window, cx);
+        }
         let column = &show["viewColumn"];
         // Output and Test Results have code editors, but no view column. Resolve even SIDE against
         // the last editor group without taking focus from the panel for a preserveFocus open.
@@ -1237,6 +1244,29 @@ mod tests {
                 assert_eq!(workbench.editors.id, if preserve { PANEL_GROUP } else { right });
                 assert!(workbench.editors.group_tabs(PANEL_GROUP).0.is_empty());
             }
+        });
+    }
+
+    /// The scheme editors are sheets over the window, as Xcode's; the same view type of another extension is a tab.
+    #[gpui::test]
+    fn the_scheme_editors_open_as_sheets(cx: &mut gpui::TestAppContext) {
+        let app_root = Path::new(env!("VSCODE_SRC")).to_path_buf();
+        let themes = exthost::scan::scan_extension(&app_root.join("extensions/theme-defaults"), true).unwrap();
+        let theme = crate::theme::load_theme(&[themes], "Dark Modern").unwrap();
+        let (workbench, cx) = cx.add_window_view(|_, cx| Workbench::new(theme, app_root, None, crate::languages::Languages::new(&[]), crate::default_settings(), crate::host_sync::HostSync::new(std::sync::mpsc::channel().0), cx));
+        workbench.update_in(cx, |workbench, window, cx| {
+            let main = workbench.editors.id;
+            let mut create = |workbench: &mut Workbench, extension: &str, handle: &str, view: &str| {
+                let init = json!({ "title": handle, "panelOptions": {}, "webviewOptions": {} });
+                drop(workbench.handle_webview_request("$createWebviewPanel", &[json!({ "id": extension }), json!(handle), json!(view), init, json!({ "viewColumn": ACTIVE_GROUP })], window, cx));
+                workbench.webview_editor_group(handle).unwrap().0
+            };
+            assert_eq!(create(workbench, "someone.else", "foreign", "rscode.schemeEditor"), main);
+            assert_eq!(create(workbench, "rscode.xcode", "edit", "rscode.schemeEditor"), MODAL_GROUP);
+            assert!(!workbench.modal_can_maximize() && !workbench.modal_can_move_to_editor_area());
+            let edit = workbench.modal_fit_content_size().unwrap();
+            assert_eq!(create(workbench, "rscode.xcode", "manage", "rscode.schemeManager"), MODAL_GROUP);
+            assert_ne!(workbench.modal_fit_content_size().unwrap(), edit);
         });
     }
 

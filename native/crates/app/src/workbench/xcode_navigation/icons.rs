@@ -210,10 +210,11 @@ impl Workbench {
             }
         };
         frame.child(match name {
-            "edit" | "manage" | "new" | "command" | "package" => {
+            "edit" | "manage" | "new" | "clear" | "command" | "package" => {
                 let icon = match name {
                     "manage" => "settings-gear",
                     "new" => "add",
+                    "clear" => "clear-all",
                     "command" => "terminal",
                     _ => name,
                 };

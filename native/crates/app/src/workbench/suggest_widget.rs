@@ -877,6 +877,9 @@ impl Workbench {
             let end = label.char_indices().nth(range.end).map_or(label.len(), |(offset, _)| offset);
             styles.push((start..end, HighlightStyle { color: Some(highlight.into()), font_weight: (!frozen).then_some(FontWeight::BOLD), ..Default::default() }));
         }
+        if let Some(parameters) = parameter_list(item.kind, &label) {
+            dim_parameters(&mut styles, parameters);
+        }
         let (signature, details) = match item.string_label {
             true => (None, item.detail.clone()),
             false => (item.label_detail.clone(), item.label_description.clone()),
@@ -918,6 +921,32 @@ impl Workbench {
             }))
             .child(div().flex_1().h_full().overflow_hidden().pl(px(2.)).child(div().flex().justify_between().overflow_hidden().child(left).child(right)))
     }
+}
+
+/// Where a method, function or constructor names its parameters in its label, as sourcekit-lsp and clangd do. Xcode
+/// draws them fainter than the name.
+fn parameter_list(kind: u64, label: &str) -> Option<std::ops::Range<usize>> {
+    let start = label.find('(').filter(|start| kind <= 2 && *start > 0)?;
+    Some(start..label.len())
+}
+
+/// Fades the parameters between the matches in `styles`, which are in order and keep their color. A translucent
+/// `color` would not do: GPUI blends it over the text's own.
+fn dim_parameters(styles: &mut Vec<(std::ops::Range<usize>, HighlightStyle)>, parameters: std::ops::Range<usize>) {
+    let dim = HighlightStyle { fade_out: Some(0.4), ..Default::default() };
+    let mut result = Vec::with_capacity(styles.len() + 2);
+    let mut at = parameters.start;
+    for (range, style) in styles.drain(..) {
+        if range.start > at {
+            result.push((at..range.start, dim));
+        }
+        at = at.max(range.end);
+        result.push((range, style));
+    }
+    if at < parameters.end {
+        result.push((at..parameters.end, dim));
+    }
+    *styles = result;
 }
 
 /// suggestWidgetDetails.ts `auto-wrap`: a detail without indented lines is laid out as `white-space: normal` with

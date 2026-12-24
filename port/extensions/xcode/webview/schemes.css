@@ -1,0 +1,32 @@
+@import url("ui/islands.css");
+
+#app { display: grid; grid-template-rows: auto minmax(0, 1fr) auto; height: 100vh; }
+header, footer { display: flex; align-items: center; gap: 8px; padding: 11px 16px; }
+header { justify-content: space-between; }
+footer { border-top: 1px solid var(--edge); }
+label { display: flex; align-items: center; gap: 8px; cursor: pointer; }
+main { overflow: auto; border-top: 1px solid var(--edge); }
+table { width: 100%; border-collapse: collapse; table-layout: fixed; }
+th { position: sticky; top: 0; z-index: 1; background: var(--surface); font-weight: 600; text-align: left; box-shadow: inset 0 -1px var(--edge); }
+th, td { padding: 6px 12px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+td { border-bottom: 1px solid color-mix(in srgb, var(--ink) 7%, transparent); }
+:is(th, td):is(:first-child, :last-child) { width: 74px; text-align: center; }
+:is(th, td):nth-child(3) { width: 36%; }
+tbody tr { cursor: default; }
+tbody tr:hover { background: var(--hover); }
+tbody tr[aria-selected=true] { background: var(--vscode-list-activeSelectionBackground, var(--tint)); color: var(--vscode-list-activeSelectionForeground, var(--ink)); }
+tbody:focus-visible { outline: none; }
+.off td:nth-child(n + 2) { color: var(--muted); }
+.empty { padding: 32px; text-align: center; }
+svg { width: 15px; height: 15px; flex: none; fill: none; stroke: currentColor; stroke-width: 1.6; stroke-linecap: round; stroke-linejoin: round; }
+.icon { display: inline-flex; align-items: center; justify-content: center; width: 28px; padding: 0; }
+footer input { width: 200px; }
+footer .status { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; text-align: right; }
+.error { color: var(--error); }
+dialog { width: 420px; max-width: calc(100vw - 32px); padding: 18px; border: 1px solid var(--edge); border-radius: var(--radius); background: var(--surface); color: var(--ink); box-shadow: 0 12px 40px #0006; }
+dialog::backdrop { background: #0006; }
+dialog h2 { margin-bottom: 14px; }
+dialog .field { display: grid; grid-template-columns: 76px minmax(0, 1fr); gap: 10px; margin-bottom: 10px; }
+dialog .field span { text-align: right; }
+dialog .check { margin-left: 86px; }
+dialog .buttons { display: flex; justify-content: flex-end; gap: 8px; margin-top: 18px; }

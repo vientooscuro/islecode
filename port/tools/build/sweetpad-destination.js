@@ -7,7 +7,7 @@ function share(vscode, item, manager, scheme, observeBuilds) {
 	if (!extension || !vscode.workspace.isTrusted) return item;
 
 	const reports = observeBuilds?.(vscode, manager);
-	let command, text = '', selection, api, subscription, disposed = false;
+	let command, text = '', selection, api, subscription, workspace, disposed = false;
 	function sync(explicit = false, schemes) {
 		if (disposed || !selection || !manager || !api?.syncBuildSelection || !vscode.workspace.isTrusted) return;
 		const value = scheme ? { scheme: manager.getDefaultSchemeForBuild() }
@@ -49,6 +49,14 @@ function share(vscode, item, manager, scheme, observeBuilds) {
 	extension.activate().then(exports => {
 		if (disposed) return;
 		api = exports;
+		// The scheme menu lists every workspace of the window. Both values are stored before SweetPad writes bsp.json.
+		if (scheme && manager?.workspaceState) {
+			workspace = api?.shareWorkspace?.(async (path, name) => {
+				manager.workspaceState.update('build.xcodeWorkspacePath', path);
+				await manager.persistSchemeForBuild(name);
+				manager.refreshSchemes?.();
+			});
+		}
 		subscription = api?.observeDestination?.(current => {
 			const opened = !selection && current;
 			selection = current;
@@ -67,6 +75,7 @@ function share(vscode, item, manager, scheme, observeBuilds) {
 			disposed = true;
 			for (const [event, listener] of Object.entries(listeners)) changes?.off(event, listener);
 			subscription?.dispose();
+			workspace?.dispose();
 			reports?.dispose();
 			item.dispose();
 		},

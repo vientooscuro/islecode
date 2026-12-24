@@ -18,6 +18,11 @@ exports.create = env => ({
 	syncBuildSelection(selection) {
 		return require('./ui').syncBuildSelection(env, selection);
 	},
+	/** SweetPad takes the workspace and scheme chosen in the scheme menu, so its build server indexes that workspace. */
+	shareWorkspace(listener) {
+		env.shareWorkspace = listener;
+		return { dispose() { if (env.shareWorkspace === listener) delete env.shareWorkspace; } };
+	},
 	/** The bundled Swift integration refreshes its own build server after a direct Build or Clean. */
 	observeBuildProducts(listener) {
 		env.syncProducts = listener;

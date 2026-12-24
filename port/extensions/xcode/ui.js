@@ -324,16 +324,56 @@ async function changeScheme(env, scheme, delegate, valid, current, signal) {
 	return current();
 }
 
+// The last list opens the menu at once, and a new one is made for the next time.
+async function knownSchemes(env, signal) {
+	const lists = require('./lib/scheme-list');
+	const { container } = env;
+	const known = lists.cached(env, container);
+	const listed = listContainer(env, signal).then(async info => {
+		await lists.remember(env, container, info);
+		return info;
+	});
+	if (!known) return listed;
+	listed.catch(error => { if (!signal?.aborted) env.output.appendLine(error.message); });
+	return known;
+}
+
+/** Makes another workspace or project of the window the selected one, for SweetPad and its index of Swift code too. */
+async function useContainer(env, file) {
+	const extension = vscode.extensions.getExtension(require('./lib/sweetpad').EXTENSION_ID);
+	if (extension && !extension.isActive) await extension.activate();
+	env.workspaceRequest = file;
+	if (!await selectWorkspace(env, file)) return false;
+	await env.context.workspaceState.update(KEY('container'), file);
+	env.updateTests?.();
+	env.refreshTree?.();
+	return true;
+}
+
 async function selectScheme(env, delegate, signal) {
 	if (!env.container) return;
 	const current = stillCurrent(env, signal);
-	const info = await listContainer(env, signal);
+	const info = await knownSchemes(env, signal);
 	if (!current()) return;
+	const lists = require('./lib/scheme-list');
 	const active = currentSelection(env, info).scheme;
 	const valid = () => current() && currentSelection(env, info).scheme === active;
-	const scheme = await require('./lib/scheme-picker').choose(env, info.schemes, active, signal, true);
-	if (!scheme || !valid()) return;
-	await changeScheme(env, scheme, delegate, valid, current, signal);
+	const pinned = !!vscode.workspace.getConfiguration('sweetpad.build').get('xcodeWorkspacePath');
+	const groups = await lists.groups(env, info.schemes, active, require('./project-edit').folders(), pinned);
+	if (!current()) return;
+	const choice = await require('./lib/scheme-picker').chooseFrom(env, groups, active, signal);
+	if (!choice || !valid()) return;
+	const { container, scheme } = choice;
+	if (container.path === env.container.path) {
+		if (!await changeScheme(env, scheme, delegate, valid, current, signal)) return;
+	} else {
+		if (!await useContainer(env, container.path)) return;
+		const moved = stillCurrent(env, signal);
+		// SweetPad takes the workspace and the scheme together: between the two it would index the old scheme in the new workspace.
+		const apply = env.shareWorkspace ? async name => { await env.shareWorkspace(container.path, name); return true; } : delegate;
+		if (!await changeScheme(env, scheme, apply, moved, moved, signal)) return;
+	}
+	await lists.useRecent(env, container.path, scheme);
 }
 
 // Xcode can return only a platform placeholder even with connected phones.

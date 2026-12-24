@@ -40,7 +40,7 @@ function createEnvironment(context) {
 				// An explicit workspace must not fall through to an unrelated project.
 				return undefined;
 			}
-			return preferred(this.containers, this.sweetpadWorkspace, '/');
+			return preferred(this.containers, this.sweetpadWorkspace ?? context.workspaceState?.get('rscode.xcode.container'), '/');
 		},
 	};
 }

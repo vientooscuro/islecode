@@ -93,3 +93,31 @@ footer span { margin-right: auto; max-height: 18vh; overflow: auto; overflow-wra
 	.field { grid-template-columns: 1fr; gap: 4px; }
 	.table { padding: 8px; }
 }
+
+/* Xcode's sheet: the action list with filled selection, centered tabs, labels right-aligned to one column. */
+.sheet nav { padding: 12px 10px; }
+.sheet button.action { min-height: 42px; padding: 5px 10px; margin-bottom: 2px; border-color: transparent; }
+.sheet button.action[aria-current=true] { background: var(--vscode-button-background, #196ac3); }
+.sheet .action[aria-current=true] :is(strong, small, svg) { color: var(--vscode-button-foreground, white); }
+.sheet header { padding: 12px var(--gutter) 10px; }
+.sheet header h1 { font-size: 1.12em; letter-spacing: 0; }
+.sheet header .muted { font-size: var(--small); margin-top: 1px; }
+.sheet [role=tablist] { margin: 10px auto 0; }
+.sheet main { padding-block: 18px; }
+.sheet .form { max-width: 620px; }
+.sheet .section { display: none; }
+.sheet .field { grid-template-columns: 190px minmax(0, 1fr); margin-bottom: 10px; }
+.sheet .field > span:first-child { color: var(--ink); text-align: right; }
+.sheet .form > .check { margin-left: 204px; padding-block: 4px; }
+.sheet .radio { align-items: start; }
+.sheet .radio .check { padding-block: 3px; }
+.sheet .radio > span:first-child { padding-top: 3px; }
+.sheet footer { padding: 11px 16px; }
+.sheet footer .check { padding: 0 6px; white-space: nowrap; }
+.sheet footer span { flex: 1; min-width: 0; text-align: right; }
+@media (max-width: 650px) {
+	.sheet .field { grid-template-columns: 1fr; }
+	.sheet .field > span:first-child { text-align: left; }
+	.sheet .form > .check { margin-left: 0; }
+}
+.radio input { width: 14px; min-height: 0; }

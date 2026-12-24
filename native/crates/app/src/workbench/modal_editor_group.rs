@@ -9,7 +9,7 @@ use serde_json::{Value, json};
 
 use super::Workbench;
 use super::keybindings_editor_view::ModalHeader;
-use super::webview_panels::WEBVIEW_PANEL_SCHEME;
+use super::webview_panels::{WEBVIEW_PANEL_SCHEME, WebviewPanel};
 use crate::editor::{MODAL_GROUP, OpenEditor, TextDocument};
 use crate::theme::ThemeKind;
 
@@ -28,6 +28,17 @@ pub(super) const PROFILES_EDITOR_PATH: &str = "/profileseditor";
 pub(super) const WORKSPACE_TRUST_EDITOR_PATH: &str = "/workspacetrusteditor";
 pub(super) const APPEARANCE_EDITOR_PATH: &str = "/appearanceeditor";
 const PREFERENCES_EDITOR_PATHS: [&str; 5] = [SETTINGS_EDITOR_PATH, KEYBINDINGS_EDITOR_PATH, PROFILES_EDITOR_PATH, WORKSPACE_TRUST_EDITOR_PATH, APPEARANCE_EDITOR_PATH];
+
+/// The content size of a page the port's extensions show as a sheet over the window, as Xcode does: Edit Scheme and
+/// Manage Schemes.
+pub(super) fn sheet_size(panel: &WebviewPanel) -> Option<(f32, f32)> {
+    let ours = ["rscode.xcode", "rscode.schemes"].iter().any(|id| id.eq_ignore_ascii_case(&panel.extension_id));
+    match panel.view_type.as_str() {
+        "rscode.schemeEditor" if ours => Some((960., 600.)),
+        "rscode.schemeManager" if ours => Some((800., 560.)),
+        _ => None,
+    }
+}
 
 impl Workbench {
     /// `getEditorGroupFromOptions`: the modal group unless `workbench.editor.useModal` is `off` or extension tests run.
@@ -256,9 +267,14 @@ impl Workbench {
         context.insert("editorPartModalCanMoveToEditorArea".into(), json!(self.modal_can_move_to_editor_area()));
     }
 
-    /// `IModalEditorOptions.canMaximize`: false for the Appearance editor.
+    fn modal_sheet_size(&self) -> Option<(f32, f32)> {
+        let editor = self.modal_active_editor()?;
+        self.webview_panels.panels.iter().find(|panel| panel.shows(editor)).and_then(sheet_size)
+    }
+
+    /// `IModalEditorOptions.canMaximize`: false for the Appearance editor and the sheets.
     pub(super) fn modal_can_maximize(&self) -> bool {
-        !self.modal_shows(APPEARANCE_EDITOR_PATH)
+        self.modal_fit_content_size().is_none()
     }
 
     /// `IModalEditorOptions.compactHeader`: true for the Appearance editor.
@@ -266,15 +282,18 @@ impl Workbench {
         self.modal_shows(APPEARANCE_EDITOR_PATH)
     }
 
-    /// `IModalEditorOptions.fitToContent`: preferred content `(width, height)` for the Appearance editor.
+    /// `IModalEditorOptions.fitToContent`: preferred content `(width, height)` for the Appearance editor and the sheets.
     pub(super) fn modal_fit_content_size(&self) -> Option<(f32, f32)> {
-        self.modal_shows(APPEARANCE_EDITOR_PATH).then(|| self.appearance_editor_content_size())
+        if self.modal_shows(APPEARANCE_EDITOR_PATH) {
+            return Some(self.appearance_editor_content_size());
+        }
+        self.modal_sheet_size()
     }
 
     /// mediaPlayerEditorInput.ts / appearanceEditor.ts `getModalEditorOptions`: an expanded video or the Appearance
     /// editor never moves to the editor area.
     pub(super) fn modal_can_move_to_editor_area(&self) -> bool {
-        if self.modal_shows(APPEARANCE_EDITOR_PATH) {
+        if self.modal_fit_content_size().is_some() {
             return false;
         }
         let Some(modal) = self.modal_active_editor() else { return true };

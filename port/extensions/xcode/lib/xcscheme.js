@@ -244,4 +244,4 @@ function renameTarget(text, id, oldName, newName, oldProduct, newProduct) {
 	});
 }
 
-module.exports = { read, create, addTestable, addBuildEntry, removeBuildEntry, removeTestable, removeTarget, setArguments, setEnvironment, setTestPlans, renameTarget, esc };
+module.exports = { read, create, addTestable, addBuildEntry, removeBuildEntry, removeTestable, removeTarget, setArguments, setEnvironment, setTestPlans, renameTarget, esc, unesc };

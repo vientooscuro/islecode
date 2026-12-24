@@ -15,7 +15,7 @@ test('the policy allows one nonce script, one style sheet and nothing else', () 
 	expect(escapeHtml(`<"'&>`)).toBe('&lt;&quot;&#39;&amp;&gt;');
 });
 
-for (const name of ['target-settings', 'signing']) {
+for (const name of ['target-settings', 'signing', 'schemes', '../../schemes/webview/editor']) {
 	test(`the ${name} script never parses project values as HTML`, () => {
 		const script = readFileSync(`${import.meta.dir}/../webview/${name}.js`, 'utf8');
 		expect(script).not.toMatch(/innerHTML|outerHTML|insertAdjacentHTML|document\.write|eval\(|new Function/);

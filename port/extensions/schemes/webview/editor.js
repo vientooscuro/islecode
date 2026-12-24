@@ -61,8 +61,37 @@ const cancel = button('Revert', 'secondary', () => {
 	actions = JSON.parse(baseline);
 	render();
 });
-const close = button('Close', 'secondary', () => host.postMessage({ type: 'close' }));
+const close = button('Close', 'secondary', () => act('close'));
 footer.append(notice, cancel, close, save);
+// A sheet, as Xcode's: each change is saved at once, and the last one before the button acts.
+let sheet, timer;
+const share = el('input');
+share.type = 'checkbox';
+share.onchange = () => act('share', { value: share.checked });
+function act(type, message) {
+	if (sheet) flush();
+	host.postMessage({ type, ...message });
+}
+function flush() {
+	clearTimeout(timer);
+	timer = undefined;
+	if (!actions || baseline === JSON.stringify(actions) || !complete()) return;
+	host.postMessage({ type: 'save', values: values() });
+}
+// A row without its name is still being typed.
+const complete = () => actions.every(action => action.fields.every(field => field.type !== 'environment' || field.value.every(row => row.key)));
+function useSheet(next) {
+	if (!sheet) {
+		document.body.classList.add('sheet');
+		const label = el('label', 'check');
+		label.append(share, 'Shared');
+		close.className = '';
+		footer.replaceChildren(button('Duplicate Scheme', 'secondary', () => act('duplicate')), button('Manage Schemes…', 'secondary', () => act('manage')), label, notice, close);
+	}
+	sheet = next;
+	share.checked = sheet.shared;
+}
+addEventListener('blur', () => { if (sheet) flush(); });
 app.append(rail, header, content, footer);
 
 let actions, baseline, active, tab, title, subtitle;
@@ -75,11 +104,15 @@ const summary = action => {
 };
 function status(message) {
 	const dirty = baseline !== JSON.stringify(actions);
+	if (sheet && dirty) {
+		clearTimeout(timer);
+		timer = setTimeout(flush, 350);
+	}
 	save.disabled = !dirty;
 	cancel.hidden = !dirty;
-	close.hidden = dirty;
+	close.hidden = dirty && !sheet;
 	notice.className = 'muted';
-	notice.textContent = message || (dirty ? 'Unsaved changes' : '');
+	notice.textContent = message || (dirty && !sheet ? 'Unsaved changes' : '');
 	actions.forEach((action, i) => {
 		const row = rail.children[i];
 		row.lastChild.lastChild.textContent = summary(action) || '';
@@ -136,6 +169,24 @@ function control(field) {
 			}, true), label);
 			box.append(row);
 		}
+		return box;
+	}
+	if (field.type === 'radio') {
+		const box = el('div', 'field radio');
+		box.setAttribute('role', 'radiogroup');
+		box.setAttribute('aria-label', field.label);
+		const choices = el('div');
+		for (const { label, value } of field.options) {
+			const row = el('label', 'check');
+			const radio = el('input');
+			radio.type = 'radio';
+			radio.name = field.key;
+			radio.checked = field.value === value;
+			radio.onchange = () => { field.value = value; status(); };
+			row.append(radio, label);
+			choices.append(row);
+		}
+		box.append(el('span', '', field.label), choices);
 		return box;
 	}
 	const label = el('label', field.type === 'boolean' ? 'check' : 'field');
@@ -215,6 +266,7 @@ window.addEventListener('message', ({ data }) => {
 			tab = undefined;
 		}
 		({ actions, title, subtitle } = data);
+		if (data.sheet) useSheet(data.sheet);
 		const saved = !!baseline;
 		baseline = JSON.stringify(actions);
 		render(saved ? 'Saved' : '');
@@ -222,8 +274,16 @@ window.addEventListener('message', ({ data }) => {
 		active = data.active;
 		tab = undefined;
 		render();
+	} else if (data?.type === 'saved') {
+		const saved = JSON.parse(baseline);
+		saved.forEach((action, i) => action.fields.forEach((field, j) => { field.value = data.values[i][j]; }));
+		baseline = JSON.stringify(saved);
+		status();
+	} else if (data?.type === 'shared') {
+		share.checked = data.value;
 	} else if (data?.type === 'error') {
 		app.inert = false;
+		if (sheet) share.checked = data.shared;
 		if (data.savedActions) {
 			baseline = JSON.stringify(data.savedActions);
 			actions = data.savedActions.map(item => item.id.startsWith('tasks') ? actions.find(a => a.id === item.id) : item);
@@ -236,7 +296,8 @@ window.addEventListener('message', ({ data }) => {
 window.addEventListener('keydown', event => {
 	if ((event.ctrlKey || event.metaKey) && event.key.toLowerCase() === 's') {
 		event.preventDefault();
-		if (!app.inert) save.click();
+		if (sheet) flush();
+		else if (!app.inert) save.click();
 	}
 });
 host.postMessage({ type: 'ready' });

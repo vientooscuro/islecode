@@ -4,7 +4,7 @@ const vscode = require('vscode');
 const CODICONS = {
 	app: 'window', framework: 'symbol-interface', library: 'library', tests: 'beaker', extension: 'extensions', package: 'package', command: 'terminal',
 	mac: 'device-desktop', iphone: 'device-mobile', ipad: 'device-mobile', watch: 'watch', tv: 'device-desktop', vision: 'device-mobile',
-	edit: 'edit', new: 'add', manage: 'settings-gear',
+	edit: 'edit', new: 'add', manage: 'settings-gear', clear: 'clear-all',
 };
 
 function productIcon(productType = '') {

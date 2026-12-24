@@ -191,6 +191,15 @@ set_up_build_server() {
     '\1finally{require(`./sweetpad-setup.js`)(\4,\2)}\3'
 }
 
+# One function drops Electron's variables from the login shell's environment, which every tool of SweetPad gets.
+# sweetpad-xcode.js puts the Xcode selected in the app back into it.
+use_selected_xcode() {
+  local name='[A-Za-z_$][A-Za-z0-9_$]*'
+  patch_sweetpad "$1" "$2" sweetpad-xcode.js \
+    "(function $name\($name\)\{let ($name)=\{\};for\(let\[$name,$name\]of Object\.entries\($name\)\)$name\.has\($name\)\|\|\($name\[$name\]=$name\);return )$name\}" \
+    '\1require(`./sweetpad-xcode.js`)(\2)}'
+}
+
 # Keep the status bar and title bar on the same selection. The build manager also owns the
 # lifecycle of builds initiated in SweetPad, including the build phase of a device launch.
 share_destination() {
@@ -303,6 +312,7 @@ jq -r --arg target "$target" --arg platform "${target%%-*}" '(.builtInExtensions
       patch_cli_lookup "$folder/$name" "$name $version"
       own_index_folder "$folder/$name" "$name $version"
       set_up_build_server "$folder/$name" "$name $version"
+      use_selected_xcode "$folder/$name" "$name $version"
       share_destination "$folder/$name" "$name $version"
       share_tests "$folder/$name" "$name $version"
       ;;

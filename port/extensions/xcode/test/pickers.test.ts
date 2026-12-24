@@ -551,7 +551,7 @@ test('a workspace picker resolves a workspace-level runnable from the selected p
 	exec.capture = async () => list('Run');
 	await command.chooseScheme(env);
 	expect(read).toEqual([work.xcodeproj]);
-	expect(picks[0].items[0]).toMatchObject({ label: 'Run', icon: 'app' });
+	expect(picks[0].items.find((row: any) => row.label === 'Run')).toMatchObject({ icon: 'app' });
 });
 
 test('an explicit SweetPad re-selection clears Catalyst even if the restored simulator ID is unchanged', async () => {
@@ -853,4 +853,50 @@ test('the Mac name and OS column keep native and Catalyst hosts distinct in Rece
 	expect(rows.map((row: any) => row.label)).toEqual(['Recent', 'My Mac (Mac Catalyst)', 'Devices', 'My Mac']);
 	expect(rows[1]).toMatchObject({ active: true, icon: 'mac', description: 'macOS 15.4' });
 	expect(rows[3]).toMatchObject({ active: false, icon: 'mac', description: 'macOS 15.4' });
+});
+
+const plist = (states: Record<string, { hidden?: boolean; order?: number }>) => '<?xml version="1.0" encoding="UTF-8"?>\n<plist version="1.0">\n<dict>\n<key>SchemeUserState</key>\n<dict>\n'
+	+ Object.entries(states).map(([key, { hidden, order }]) => `<key>${key}</key><dict>${hidden ? '<key>isShown</key><false/>' : ''}${order === undefined ? '' : `<key>orderHint</key><integer>${order}</integer>`}</dict>`).join('\n')
+	+ '\n</dict>\n</dict>\n</plist>\n';
+
+test('the scheme menu lists every workspace, hides and orders schemes as Xcode, and a choice moves SweetPad to its workspace', async () => {
+	const user = `${userInfo().username}.xcuserdatad`;
+	const scheme = readFileSync(work.xcodeproj + '/xcshareddata/xcschemes/GroupsApp.xcscheme', 'utf8');
+	const generated = { kind: 'workspace', path: work.dir + '/Generated.xcworkspace', name: 'Generated' };
+	const main = { kind: 'workspace', path: work.dir + '/App/Main.xcworkspace', name: 'Main' };
+	work.write('Generated.xcworkspace/contents.xcworkspacedata', '<Workspace/>');
+	work.write('App/Main.xcworkspace/contents.xcworkspacedata', '<Workspace><FileRef location="group:../GroupsApp.xcodeproj"/><FileRef location="group:Pods/Pods.xcodeproj"/></Workspace>');
+	work.write('App/Pods/Pods.xcodeproj/project.pbxproj', '');
+	work.write(`App/Pods/Pods.xcodeproj/xcuserdata/${user}/xcschemes/Pod.xcscheme`, scheme);
+	work.write(`App/Pods/Pods.xcodeproj/xcuserdata/${user}/xcschemes/xcschememanagement.plist`, plist({ 'Pod.xcscheme': { hidden: true, order: 0 } }));
+	work.write('GroupsApp.xcodeproj/xcshareddata/xcschemes/Another.xcscheme', scheme);
+	// Xcode made GroupsKit for its target and wrote no file.
+	work.write(`GroupsApp.xcodeproj/xcuserdata/${user}/xcschemes/xcschememanagement.plist`, plist({ 'GroupsApp.xcscheme_^#shared#^_': { order: 0 }, 'GroupsKit.xcscheme_^#shared#^_': { order: 1 } }));
+	env.containers = [generated, main, { kind: 'project', path: work.xcodeproj, name: 'GroupsApp' }];
+	Object.defineProperty(env, 'container', { get: () => env.containers.find((item: any) => item.path === (env.sweetpadWorkspace ?? generated.path)) });
+	const calls: string[][] = [];
+	exec.capture = async (_: string, args: string[]) => { calls.push(args); return list('Generated-Workspace'); };
+	const moved: string[][] = [];
+	env.shareWorkspace = async (...args: string[]) => void moved.push(args);
+	choose = ({ items }) => items.findIndex((row: any) => row.label === 'GroupsKit');
+	await command.chooseScheme(env);
+	expect(picks[0].items.filter((row: any) => !row.icon || !['edit', 'new', 'manage'].includes(row.icon)).map((row: any) => row.label))
+		.toEqual(['Generated Workspace', 'Generated-Workspace', 'Main Workspace', 'GroupsApp', 'GroupsKit', 'Another', '']);
+	expect(moved).toEqual([[main.path, 'GroupsKit']]);
+	expect(ui.currentSelection(env).scheme).toBe('GroupsKit');
+	expect(saved.get('rscode.xcode.container')).toBe(main.path);
+	// Only the selected container asks xcodebuild.
+	expect(calls.map(args => args.at(-1))).toEqual([generated.path]);
+
+	// The next menu has the package's scheme that only xcodebuild knows, and opens from the last list after that.
+	exec.capture = async () => list('GroupsApp', 'GroupsKit', 'Another', 'Pod', 'Package', 'Package2', 'Package3');
+	choose = () => null;
+	await command.chooseScheme(env);
+	exec.capture = () => new Promise(() => {});
+	choose = ({ items }) => items.findIndex((row: any) => row.icon === 'clear');
+	await command.chooseScheme(env);
+	const labels = picks[2].items.map((row: any) => row.label);
+	expect(labels.slice(0, 10)).toEqual(['Recent', 'GroupsKit', 'Main Workspace', 'GroupsApp', 'GroupsKit', 'Another', 'Package', 'Package2', 'Package3', 'Generated Workspace']);
+	expect(labels).not.toContain('Pod');
+	expect(saved.get('rscode.xcode.recentSchemes')).toBeUndefined();
 });

@@ -40,8 +40,7 @@ function primaryTarget(text) {
 
 // Read each scheme once, including workspace-level schemes with custom names.
 // A BlueprintIdentifier belongs to its project, not to the workspace.
-async function sourcesFor(env, schemes, current, metadataOnly = false) {
-	const { container } = env;
+async function sourcesFor(env, schemes, current, metadataOnly = false, container = env.container) {
 	if (!container || !current()) return;
 	const { schemeFiles } = require('../targets');
 	const projects = await localProjects(env, current, [container]);
@@ -65,8 +64,8 @@ async function sourcesFor(env, schemes, current, metadataOnly = false) {
 	return { files, projects };
 }
 
-async function products(env, schemes, current) {
-	const source = await sourcesFor(env, schemes, current, true);
+async function products(env, schemes, current, container) {
+	const source = await sourcesFor(env, schemes, current, true, container);
 	if (!source) return;
 	const { files, projects } = source;
 	const result = new Map();
@@ -88,26 +87,59 @@ async function products(env, schemes, current) {
 	return result;
 }
 
-async function choose(env, schemes, active, signal, commands = false) {
+async function choose(env, schemes, active, signal) {
+	return (await chooseFrom(env, [{ container: env.container, schemes }], active, signal, false))?.scheme;
+}
+
+const title = ({ name, kind }) => `${name} ${kind === 'workspace' ? 'Workspace' : 'Project'}`;
+
+function headings(groups, root) {
+	const names = groups.map(group => title(group.container));
+	return names.map((name, index) => names.indexOf(name) === names.lastIndexOf(name) ? name : path.relative(root, groups[index].container.path));
+}
+
+/**
+ * Xcode's scheme menu over `groups` of { container, schemes }, the selected container's first. Returns { container, scheme }.
+ * Short menus leave Recent out: every scheme is in sight there.
+ */
+async function chooseFrom(env, groups, active, signal, commands = true) {
 	const current = stillCurrent(env, signal);
-	const productsByName = await products(env, schemes, current);
-	if (!current() || !productsByName) return;
-	env.schemeProducts = productsByName;
+	const lists = require('./scheme-list');
+	const known = await Promise.all(groups.map(({ container, schemes }) => products(env, schemes, current, container)));
+	if (!current() || !known[0]) return;
+	env.schemeProducts = known[0];
 	env.productContainer = env.container.path;
-	const items = schemes.map(name => ({ ...productsByName.get(name), label: name, active: name === active, scheme: name }));
+	const item = (index, name) => ({
+		...known[index]?.get(name), label: name, active: index === 0 && name === active, scheme: name, container: groups[index].container,
+	});
+	const items = [];
+	const long = commands && groups.reduce((count, group) => count + group.schemes.length, 0) > 6;
+	for (const { container, scheme } of long ? lists.recent(env) : []) {
+		const index = groups.findIndex(group => group.container.path === container && group.schemes.includes(scheme));
+		if (index >= 0) items.push(item(index, scheme));
+	}
+	const recent = items.length > 0;
+	if (recent) items.unshift({ label: 'Recent', separator: true });
+	const labels = headings(groups, env.root ?? '/');
+	groups.forEach(({ schemes }, index) => {
+		if (groups.length > 1 || recent) items.push({ label: groups.length > 1 ? labels[index] : 'All', separator: true });
+		items.push(...schemes.map(name => item(index, name)));
+	});
 	if (commands) {
 		if (items.length) items.push({ label: '', separator: true });
-		if (productsByName.get(active)?.editable) items.push({ label: 'Edit Scheme…', icon: 'edit', command: 'editScheme' });
+		if (known[0].get(active)?.editable) items.push({ label: 'Edit Scheme…', icon: 'edit', command: 'editScheme' });
 		items.push({ label: 'New Scheme…', icon: 'new', command: 'newScheme' }, { label: 'Manage Schemes…', icon: 'manage', command: 'manageSchemes' });
+		if (recent) items.push({ label: 'Clear Recent', icon: 'clear', command: 'clearRecent' });
 	}
 	const choice = await pick('scheme', 'Choose Scheme', items, signal);
 	if (!choice || !current()) return;
+	if (choice.command === 'clearRecent') return void await lists.clearRecent(env);
 	if (choice.command) {
 		const args = choice.command === 'editScheme' ? [{ scheme: active }] : [];
 		await vscode.commands.executeCommand('rscode.xcode.' + choice.command, ...args);
 		return;
 	}
-	return choice.scheme;
+	return { container: choice.container, scheme: choice.scheme };
 }
 
-module.exports = { choose, products, sourcesFor, localProjects, launchConfiguration };
+module.exports = { choose, chooseFrom, products, sourcesFor, localProjects, launchConfiguration };

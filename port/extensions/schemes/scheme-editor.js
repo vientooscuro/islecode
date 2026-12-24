@@ -9,7 +9,8 @@ function checkValue(field, value) {
 	switch (field.type) {
 		case 'boolean': return typeof value === 'boolean';
 		case 'text': return text(value);
-		case 'select': return allowed(value);
+		case 'select':
+		case 'radio': return allowed(value);
 		case 'checklist': return Array.isArray(value) && value.every(allowed) && new Set(value).size === value.length;
 		case 'arguments': return Array.isArray(value) && value.every(row => text(row?.argument) && typeof row.enabled === 'boolean');
 		case 'environment': return Array.isArray(value) && value.every(row => text(row?.key) && /^[A-Za-z_][A-Za-z_0-9]*$/.test(row.key)
@@ -45,25 +46,49 @@ function open(env, adapter) {
 	const { webview } = panel;
 	panels.set(adapter.key, panel);
 	const post = message => webview.postMessage(message);
-	const load = () => post({ type: 'load', initial: adapter.active, title: adapter.title, subtitle: adapter.subtitle, actions: adapter.actions });
-	let busy = false;
-	const messages = webview.onDidReceiveMessage(async message => {
-		if (message?.type === 'ready') return load();
-		if (busy) return;
-		if (message?.type === 'close') return panel.dispose();
-		if (message?.type !== 'save') return;
+	const { sheet } = adapter;
+	const load = () => post({
+		type: 'load', initial: adapter.active, title: adapter.title, subtitle: adapter.subtitle, actions: adapter.actions,
+		...(sheet && { sheet: { shared: sheet.shared } }),
+	});
+	async function save(message) {
+		if (!vscode.workspace.isTrusted) throw new Error('Trust this workspace to edit schemes.');
+		const next = applyValues(adapter.actions, message.values);
+		adapter.actions = await adapter.save(next) ?? next;
+		// A sheet saves as the user types, so its page keeps the focus and the caret.
+		await (sheet ? post({ type: 'saved', values: message.values }) : load());
+	}
+	const handlers = {
+		save,
+		share: async ({ value }) => {
+			if (!vscode.workspace.isTrusted) throw new Error('Trust this workspace to edit schemes.');
+			await sheet.share(value === true);
+			sheet.shared = value === true;
+			await post({ type: 'shared', value: sheet.shared });
+		},
+		duplicate: async () => { await sheet.duplicate(); panel.dispose(); },
+		manage: async () => { await sheet.manage(); panel.dispose(); },
+	};
+	let busy = false, queue = Promise.resolve();
+	async function run(message) {
 		busy = true;
 		try {
-			if (!vscode.workspace.isTrusted) throw new Error('Trust this workspace to edit schemes.');
-			const next = applyValues(adapter.actions, message.values);
-			adapter.actions = await adapter.save(next) ?? next;
-			await load();
+			await handlers[message.type](message);
 		} catch (error) {
 			if (error.savedActions) adapter.actions = error.savedActions;
-			await post({ type: 'error', text: error.message, savedActions: error.savedActions });
+			await post({ type: 'error', text: error.message, savedActions: error.savedActions, ...(sheet && { shared: sheet.shared }) });
 		} finally {
 			busy = false;
 		}
+	}
+	const messages = webview.onDidReceiveMessage(message => {
+		if (message?.type === 'ready') return load();
+		const known = message?.type === 'save' || message?.type === 'close' || sheet && ['share', 'duplicate', 'manage'].includes(message?.type);
+		if (!known || busy && !sheet) return;
+		const next = () => message.type === 'close' ? panel.dispose() : run(message);
+		if (!sheet) return next();
+		// The last keystrokes are saved before Close, Duplicate or Shared acts on the file.
+		return queue = queue.then(next);
 	});
 	panel.onDidDispose(() => {
 		messages.dispose();
