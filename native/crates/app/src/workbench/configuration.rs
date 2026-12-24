@@ -278,6 +278,10 @@ impl Workbench {
         if ["files.readonlyInclude", "files.readonlyExclude", "files.readonlyFromPermissions"].iter().any(|key| affects(change, key)) {
             self.send_readonly_states();
         }
+        // editorAutoSave.ts `onDidChangeAutoSaveConfiguration`, also in a window that draws no frame.
+        if affects(change, "files.autoSave") {
+            self.auto_save_models_changed(cx);
+        }
         // webviewElement.ts restyles on `onDidChangeReducedMotion`.
         // multiEditorTabsControl.ts `updateOptions`: a new `labelFormat` computes the tab labels again.
         if affects(change, "workbench.editor.labelFormat") {

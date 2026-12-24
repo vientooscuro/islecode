@@ -224,6 +224,17 @@ impl Workbench {
         }
     }
 
+    /// editorAutoSave.ts `onDidChangeContent`: an edit schedules its delayed save itself. The frame after it finds the version
+    /// scheduled, and a window that is covered or hidden draws none.
+    pub(super) fn auto_save_content_changed(&mut self, scheme: &str, path: &Path, cx: &mut Context<Self>) {
+        let Some(model) = self.editors.model(scheme, path).filter(|model| model.is_dirty() && !self.untitled_working_copy(model)) else { return };
+        let version = model.text_model().version_id;
+        let key = (scheme.to_owned(), path.to_path_buf());
+        if self.auto_save.scheduled.get(&key).is_none_or(|(scheduled, _)| *scheduled != version) {
+            self.schedule_auto_save(key, version, cx);
+        }
+    }
+
     /// `scheduleAutoSave`: a save after `files.autoSaveDelay`, if one is configured for the model.
     fn schedule_auto_save(&mut self, key: Key, version: u32, cx: &mut Context<Self>) {
         let model = self.editors.model(&key.0, &key.1).expect("a dirty model");
