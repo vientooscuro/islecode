@@ -114,6 +114,15 @@ own_c_family() {
     patch_bundle "$folder/$name" "$name $version" swift-bsp.js \
       "(initialize\(\)\{this\.subscriptions\.push\()(this\.client\.onRequest\($id\.WorkspaceFoldersRequest\.type,)" \
       '\1require(`./swift-bsp.js`)(this.client),\2' "$bundle"
+    # The search for the toolchain drops the app's environment, and with it the DEVELOPER_DIR of the Xcode selected there:
+    # xcrun answered with the Xcode of xcode-select.
+    LC_ALL=C sed -E "s#(\[\"--find\",\"swift\"\],\{env:)($id\.swiftEnvironmentVariables)\}#\1{...process.env,...\2}}#" "$bundle" >"$bundle.tmp"
+    mv "$bundle.tmp" "$bundle"
+    if [[ $(LC_ALL=C grep -oF '["--find","swift"],{env:{...process.env,' "$bundle" | wc -l) -ne 1 ]]; then
+      echo "$name $version: the search for the Swift toolchain in $bundle moved" >&2
+      rm -rf "${folder:?}/$name"
+      exit 1
+    fi
   fi
 }
 

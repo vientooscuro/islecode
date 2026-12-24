@@ -125,8 +125,8 @@ test('swift-vscode and vscode-clangd take their vscode from the shared owner of 
 	const cases = [
 		{
 			name: 'swiftlang.swift-vscode', file: 'dist/src/extension.js', side: 'sourcekit',
-			rest: 'class F{initialize(){this.subscriptions.push(this.client.onRequest(Vu.WorkspaceFoldersRequest.type,()=>this.folders.map(hL)))}}',
-			patched: 'class F{initialize(){this.subscriptions.push(require(`./swift-bsp.js`)(this.client),this.client.onRequest(Vu.WorkspaceFoldersRequest.type,()=>this.folders.map(hL)))}}',
+			rest: 'class F{initialize(){this.subscriptions.push(this.client.onRequest(Vu.WorkspaceFoldersRequest.type,()=>this.folders.map(hL)))}}async function p(){return lr("xcrun",["--find","swift"],{env:te.swiftEnvironmentVariables})}',
+			patched: 'class F{initialize(){this.subscriptions.push(require(`./swift-bsp.js`)(this.client),this.client.onRequest(Vu.WorkspaceFoldersRequest.type,()=>this.folders.map(hL)))}}async function p(){return lr("xcrun",["--find","swift"],{env:{...process.env,...te.swiftEnvironmentVariables}})}',
 		},
 		{
 			name: 'llvm-vs-code-extensions.vscode-clangd', file: 'out/bundle.js', side: 'clangd',
