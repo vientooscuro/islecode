@@ -887,7 +887,16 @@
 					"type": "string",
 					"scope": "machine",
 					"default": "",
-					"description": "Absolute path to the Xcode application bundle. Leave empty to inherit the developer directory. Run Xcode: Select Xcode Version to switch, or restart extensions after editing this setting."
+					"description": "Absolute path to the Xcode application bundle for projects without their own. Leave empty to inherit the developer directory. Run Xcode: Select Xcode Version to choose one for the open project, or restart extensions after editing this setting."
+				},
+				"rscode.xcode.projectApplicationPaths": {
+					"type": "object",
+					"scope": "machine",
+					"default": {},
+					"additionalProperties": {
+						"type": "string"
+					},
+					"description": "The Xcode application bundle of each project, by the absolute path of the project folder. Projects not listed use `#rscode.xcode.applicationPath#`. Run Xcode: Select Xcode Version in a project to set it."
 				},
 				"rscode.xcode.titleBar": {
 					"type": "boolean",

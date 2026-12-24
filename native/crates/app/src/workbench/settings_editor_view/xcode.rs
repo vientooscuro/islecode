@@ -248,7 +248,7 @@ impl Workbench {
             }
             return;
         }
-        let chosen = crate::extension_host_start::xcode_environment(&self.settings.lock().unwrap().configuration, &mut Vec::new());
+        let chosen = crate::extension_host_start::xcode_environment(&self.settings.lock().unwrap().configuration, self.xcode_project(), &mut Vec::new());
         let xcode = &mut self.settings_editor.xcode;
         if xcode.shown == page && xcode.chosen == chosen {
             return;

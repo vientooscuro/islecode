@@ -1542,6 +1542,12 @@ impl Workbench {
         self.folder.as_ref().map(|tree| &tree.workspace)
     }
 
+    /// The folder `rscode.xcode.projectApplicationPaths` names this window's project by.
+    #[cfg(target_os = "macos")]
+    pub(crate) fn xcode_project(&self) -> Option<&std::path::Path> {
+        self.workspace()?.folders.first()?.local_path()
+    }
+
     /// A single click opens a preview editor and keeps the focus in the Explorer, a double click opens a pinned
     /// one and focuses it (`workbench.editor.enablePreview`).
     pub fn open_file(&mut self, path: PathBuf, pinned: bool, window: &mut Window, cx: &mut Context<Self>) {

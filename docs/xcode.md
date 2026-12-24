@@ -64,7 +64,9 @@ The category is Settings > Build, Execution, Debugging > Xcode, in the Islands d
 - **Components** shows the platforms of the Xcode in use, the Metal Toolchain and the simulator runtimes no SDK of that Xcode uses. Get downloads a missing platform or the toolchain with `xcodebuild`, and Cancel or closing the window ends the download. Delete asks first and names the size. Predictive Code Completion, Codex, Claude Agent and Developer Documentation have no tool, so their row opens Xcode.
 - **Apple Accounts** is below.
 
-Components belong to the Xcode of `rscode.xcode.applicationPath`, else to the inherited one. Command Line Tools is always the choice of `xcode-select`.
+Each project can have its own Xcode: **Select Xcode Version** saves it in the user setting `rscode.xcode.projectApplicationPaths` under the path of the window's first folder. Other projects use `rscode.xcode.applicationPath`. `app/src/extension_host_start.rs::xcode_environment` gives the choice to the extension host, and from there to SweetPad, sourcekit-lsp, terminals and tasks. It never reads workspace settings, or a repository could choose an executable.
+
+Components belong to the project's Xcode, else to the inherited one. Command Line Tools is always the choice of `xcode-select`.
 
 **Invariant:** a page reaches the system only through `app/src/xcode_settings.rs::Tools`, on the background executor. A test replaces it, so no test runs a tool, downloads, deletes or writes a preference.
 

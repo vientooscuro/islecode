@@ -8,7 +8,7 @@ Each row is ok, a warning or an error, with a one-line reason; expanding it show
 
 | Check | Reports | Actions |
 |---|---|---|
-| Xcode | The version and build `xcodebuild` reports with the extension host's `DEVELOPER_DIR` (what the Xcode commands use); an error when the developer directory is the Command Line Tools; a warning when `rscode.xcode.applicationPath` changed since the extension host started; where `xcode-select` points outside the editor | Select Xcode Version (the Xcode extension's command), Restart Extensions |
+| Xcode | The version and build `xcodebuild` reports with the extension host's `DEVELOPER_DIR` (what the Xcode commands use); an error when the developer directory is the Command Line Tools; a warning when the Xcode chosen for the project (`rscode.xcode.projectApplicationPaths`, else `rscode.xcode.applicationPath`) changed since the extension host started; where `xcode-select` points outside the editor | Select Xcode Version (the Xcode extension's command), Restart Extensions |
 | Command Line Tools | The `com.apple.pkg.CLTools_Executables` version against macOS (Homebrew requires the tools of the macOS major version) and against Xcode | Open Software Update, Show Install Command (`xcode-select --install`, copied, never run) |
 | Simulator Runtimes | `xcrun simctl list runtimes -j` against the project's lowest deployment target (build settings, Podfile `platform`, `Package.swift`) and against the iOS simulator SDK of the selected Xcode | Download iOS Platform (`xcodebuild -downloadPlatform iOS` in a task, after confirmation) |
 | Disk Space | Free space on the volumes of DerivedData and of the workspace, against `rscode.environment.disk.warningGB` and `rscode.environment.disk.errorGB` | Clean DerivedData Older Than N Days |

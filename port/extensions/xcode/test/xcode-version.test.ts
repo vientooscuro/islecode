@@ -30,6 +30,34 @@ test('switch and reset update the user setting before restarting extensions', as
 	expect(await choose(app, app, -1)).toEqual([]);
 });
 
+test('a project keeps its own choice, and its reset goes back to the common one', async () => {
+	const restart = 'workbench.action.restartExtensionHost', common = '/Applications/Xcode.app', other = { '/w/other': common };
+	const chooseIn = async (projects: Record<string, string>, active: string, index: number, current: string) => {
+		const calls: any[] = [];
+		const values: Record<string, unknown> = { applicationPath: common, projectApplicationPaths: projects };
+		await selectVersion({
+			workspace: {
+				workspaceFolders: [{ uri: { scheme: 'file', fsPath: '/w/one' } }],
+				getConfiguration: () => ({ inspect: (key: string) => ({ globalValue: values[key] }), update: async (...args: any[]) => { calls.push(args); } }),
+			},
+			ConfigurationTarget: { Global: 1 },
+			window: { showQuickPick: (items: any[]) => {
+				expect(items.filter(item => item.description === 'Current').map(item => item.app)).toEqual([current]);
+				return items[index];
+			} },
+			commands: { executeCommand: (id: string) => calls.push(id) },
+		}, async () => [{ label: 'Xcode 26', app }, { label: 'Xcode 27', app: common }], active);
+		return calls;
+	};
+	const key = 'projectApplicationPaths';
+	expect(await chooseIn(other, common, 0, '')).toEqual([[key, { ...other, '/w/one': app }, 1], restart]);
+	// Pinning the Xcode that already runs changes nothing in this window.
+	expect(await chooseIn(other, common, 1, '')).toEqual([[key, { ...other, '/w/one': common }, 1]]);
+	expect(await chooseIn({ ...other, '/w/one': app }, app, 2, app)).toEqual([[key, other, 1], restart]);
+	expect(await chooseIn({ '/w/one': app }, app, 2, app)).toEqual([[key, undefined, 1], restart]);
+	expect(await chooseIn({ '/w/one': app }, app, 0, app)).toEqual([]);
+});
+
 test('open uses the selected bundle and its Instruments, preserving default file associations on reset', () => {
 	expect(openArgs('Xcode', '/w/File.swift', app)).toEqual(['-a', app, '/w/File.swift']);
 	expect(openArgs('Instruments', '/w/a.trace', app)).toEqual(['-a', app + '/Contents/Applications/Instruments.app', '/w/a.trace']);

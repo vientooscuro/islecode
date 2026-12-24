@@ -47,20 +47,34 @@ async function installations(saved, active) {
 	return items.filter(Boolean).sort((a, b) => b.label.localeCompare(a.label, 'en', { numeric: true }));
 }
 
-async function selectVersion(vscode, discover = installations, active = process.env.RSCODE_XCODE_APP || '') {
+/** The Xcode saved for the project of this window and the one for all others, '' where nothing is. */
+function savedVersions(vscode) {
 	const config = vscode.workspace.getConfiguration('rscode.xcode');
-	const value = config.inspect('applicationPath')?.globalValue;
-	const saved = typeof value === 'string' ? value : '';
+	const text = value => typeof value === 'string' ? value : '';
+	const project = vscode.workspace.workspaceFolders?.[0]?.uri;
+	const root = project?.scheme === 'file' ? project.fsPath : undefined;
+	const projects = config.inspect('projectApplicationPaths')?.globalValue ?? {};
+	return { config, root, projects, own: root ? text(projects[root]) : '', common: text(config.inspect('applicationPath')?.globalValue) };
+}
+
+/** Saves the choice for the open project, or for all projects in a window without one. */
+async function selectVersion(vscode, discover = installations, active = process.env.RSCODE_XCODE_APP || '') {
+	const { config, root, projects, own, common } = savedVersions(vscode);
+	const saved = root ? own : common;
 	const items = await discover(saved, active);
 	const unavailable = active && !items.some(item => item.app === active);
-	items.push({ label: 'Use System Default', detail: unavailable ? `Reset unavailable Xcode at ${active}` : 'Inherit DEVELOPER_DIR or use xcode-select', app: '' });
+	const inherited = 'Inherit DEVELOPER_DIR or use xcode-select';
+	items.push(root
+		? { label: 'Use Default for All Projects', detail: common || inherited, app: '' }
+		: { label: 'Use System Default', detail: unavailable ? `Reset unavailable Xcode at ${active}` : inherited, app: '' });
+	const current = root && !own ? '' : active;
 	for (const item of items) {
-		if (item.app === active) item.description = 'Current';
+		if (item.app === current) item.description = 'Current';
 	}
 	items.push({ label: 'Browse for Xcode...' });
 	const picked = await vscode.window.showQuickPick(items, {
-		title: 'Select Xcode Version',
-		placeHolder: 'Switching Xcode restarts extensions in this window. Reload other windows to apply.',
+		title: root ? `Select Xcode Version for ${path.basename(root)}` : 'Select Xcode Version',
+		placeHolder: `Switching Xcode restarts extensions in this window.${root ? '' : ' Reload other windows to apply.'}`,
 		matchOnDetail: true,
 	});
 	if (!picked) return;
@@ -74,8 +88,14 @@ async function selectVersion(vscode, discover = installations, active = process.
 			return;
 		}
 	}
-	if (saved !== app) await config.update('applicationPath', app || undefined, vscode.ConfigurationTarget.Global);
-	if (active !== app) await vscode.commands.executeCommand('workbench.action.restartExtensionHost');
+	if (saved !== app && root) {
+		const { [root]: _, ...others } = projects;
+		const next = app ? { ...others, [root]: app } : others;
+		await config.update('projectApplicationPaths', Object.keys(next).length ? next : undefined, vscode.ConfigurationTarget.Global);
+	} else if (saved !== app) {
+		await config.update('applicationPath', app || undefined, vscode.ConfigurationTarget.Global);
+	}
+	if (active !== (app || (root ? common : ''))) await vscode.commands.executeCommand('workbench.action.restartExtensionHost');
 }
 
 module.exports = { openArgs, selectVersion, installation };

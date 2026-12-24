@@ -87,7 +87,7 @@ impl Workbench {
         #[cfg(target_os = "macos")]
         let host_debug = {
             let mut debug = host_debug;
-            self.xcode_developer_dir = xcode_environment(&self.settings.lock().unwrap().configuration, &mut debug.env);
+            self.xcode_developer_dir = xcode_environment(&self.settings.lock().unwrap().configuration, self.xcode_project(), &mut debug.env);
             debug
         };
         let window_state = WindowState {
@@ -322,12 +322,17 @@ pub(crate) fn workspace_watches(folders: &[WorkspaceFolder], settings: &Settings
     watched
 }
 
-/// Only the local user can select executables. Never take a toolchain from workspace or folder settings.
+/// The Xcode of `project` (its first folder), else the one for all projects. Only the local user can select
+/// executables. Never take a toolchain from workspace or folder settings.
 #[cfg(target_os = "macos")]
-pub(crate) fn xcode_environment(configuration: &config::configuration::Configuration, env: &mut Vec<(String, String)>) -> Option<String> {
+pub(crate) fn xcode_environment(configuration: &config::configuration::Configuration, project: Option<&Path>, env: &mut Vec<(String, String)>) -> Option<String> {
     // extHostConfiguration.ts inspect().globalValue includes settings applied to all profiles.
-    let key = Some("rscode.xcode.applicationPath");
-    let Value::String(app) = configuration.local_user.get_value(key).or_else(|| configuration.application.get_value(key))? else { return None };
+    let value = |key| configuration.local_user.get_value(Some(key)).or_else(|| configuration.application.get_value(Some(key)));
+    let own = project.and_then(Path::to_str).and_then(|project| value("rscode.xcode.projectApplicationPaths")?.get(project)?.as_str().filter(|app| !app.is_empty()).map(str::to_owned));
+    let app = match own {
+        Some(app) => app,
+        None => value("rscode.xcode.applicationPath")?.as_str()?.to_owned(),
+    };
     let path = Path::new(&app);
     if !path.is_absolute() || path.extension().is_none_or(|ext| ext != "app") || app.contains('\0') {
         return None;
@@ -340,6 +345,23 @@ pub(crate) fn xcode_environment(configuration: &config::configuration::Configura
 
 #[cfg(all(test, target_os = "macos"))]
 #[test]
+fn each_project_has_its_own_xcode_and_the_others_the_common_one() {
+    let mut config = config::configuration::Configuration::default();
+    let paths = "rscode.xcode.projectApplicationPaths";
+    config.has_workspace = true;
+    config.workspace.set_value(paths, json!({ "/w/one": "/workspace/Other.app" }));
+    let chosen = |config: &config::configuration::Configuration, project: Option<&str>| xcode_environment(config, project.map(Path::new), &mut vec![]);
+    assert_eq!(chosen(&config, Some("/w/one")), None, "a repository cannot choose an executable");
+    config.local_user.set_value("rscode.xcode.applicationPath", json!("/Applications/Xcode.app"));
+    config.local_user.set_value(paths, json!({ "/w/one": "/Applications/Xcode26.app", "/w/empty": "" }));
+    assert_eq!(chosen(&config, Some("/w/one")).as_deref(), Some("/Applications/Xcode26.app/Contents/Developer"));
+    for project in [Some("/w/two"), Some("/w/empty"), None] {
+        assert_eq!(chosen(&config, project).as_deref(), Some("/Applications/Xcode.app/Contents/Developer"));
+    }
+}
+
+#[cfg(all(test, target_os = "macos"))]
+#[test]
 fn xcode_environment_uses_only_the_user_selection_and_resets_to_inheritance() {
     let key = "rscode.xcode.applicationPath";
     let mut config = config::configuration::Configuration::default();
@@ -348,22 +370,22 @@ fn xcode_environment_uses_only_the_user_selection_and_resets_to_inheritance() {
     for selection in ["", "relative.app", "/Applications/Xcode.app/Contents/Developer", "/bad\0.app"] {
         config.local_user.set_value(key, json!(selection));
         let mut env = vec![];
-        assert_eq!(xcode_environment(&config, &mut env), None);
+        assert_eq!(xcode_environment(&config, None, &mut env), None);
         assert!(env.is_empty());
     }
     for version in [26, 27] {
         let app = format!("/Applications/Xcode {version}.app");
         config.local_user.set_value(key, json!(app));
         let mut env = vec![];
-        let terminal = xcode_environment(&config, &mut env).unwrap();
+        let terminal = xcode_environment(&config, None, &mut env).unwrap();
         assert_eq!(terminal, format!("{app}/Contents/Developer"));
         assert_eq!(env, [("RSCODE_XCODE_APP".into(), app), ("DEVELOPER_DIR".into(), terminal)]);
     }
     config.application.set_value(key, json!("/Applications/Shared.app"));
     config.local_user.remove_value(key);
-    assert_eq!(xcode_environment(&config, &mut vec![]).as_deref(), Some("/Applications/Shared.app/Contents/Developer"));
+    assert_eq!(xcode_environment(&config, None, &mut vec![]).as_deref(), Some("/Applications/Shared.app/Contents/Developer"));
     config.application.remove_value(key);
     let mut env = vec![];
-    assert_eq!(xcode_environment(&config, &mut env), None);
+    assert_eq!(xcode_environment(&config, None, &mut env), None);
     assert!(env.is_empty());
 }

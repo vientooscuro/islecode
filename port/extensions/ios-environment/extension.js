@@ -41,7 +41,8 @@ class Controller {
 	input() {
 		const xcode = vscode.extensions.getExtension('rscode.xcode');
 		const sweetpad = vscode.workspace.getConfiguration('sweetpad.build');
-		const configured = xcode ? vscode.workspace.getConfiguration('rscode.xcode').inspect('applicationPath')?.globalValue : undefined;
+		const saved = key => vscode.workspace.getConfiguration('rscode.xcode').inspect(key)?.globalValue;
+		const configured = xcode ? saved('projectApplicationPaths')?.[this.root()] || saved('applicationPath') : undefined;
 		const text = value => typeof value === 'string' && value ? value : undefined;
 		return {
 			root: this.root(),
@@ -145,7 +146,7 @@ exports.activate = async context => {
 			if (state.focused && vscode.workspace.getConfiguration('rscode.environment').get('refreshOnFocus', true)) onFocus();
 		}),
 		vscode.workspace.onDidChangeConfiguration(event => {
-			if (['rscode.environment', 'rscode.xcode.applicationPath', 'sweetpad.build'].some(section => event.affectsConfiguration(section))) controller.refresh({ force: true });
+			if (['rscode.environment', 'rscode.xcode.applicationPath', 'rscode.xcode.projectApplicationPaths', 'sweetpad.build'].some(section => event.affectsConfiguration(section))) controller.refresh({ force: true });
 		}),
 		vscode.workspace.onDidChangeWorkspaceFolders(() => controller.refresh({ force: true })),
 		vscode.tasks.onDidEndTaskProcess(event => controller.onTaskEnded(event.execution)),
