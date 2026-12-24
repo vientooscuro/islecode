@@ -17,9 +17,9 @@ const RETRY: Duration = Duration::from_secs(60);
 pub(super) enum HostSleep {
     #[default]
     Awake,
-    Waiting(Task<()>),
+    Waiting { _timer: Task<()> },
     /// `stop_extension_hosts` drains the extensions' locks: dropping it halfway would leave them closed.
-    Stopping(Task<()>),
+    Stopping { _stop: Task<()> },
     /// The stopped host's number.
     Asleep(u32),
 }
@@ -27,7 +27,7 @@ pub(super) enum HostSleep {
 impl Workbench {
     /// The tab went to the background.
     pub(super) fn schedule_host_sleep(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        if !matches!(self.host_sleep, HostSleep::Awake | HostSleep::Waiting(_)) {
+        if !matches!(self.host_sleep, HostSleep::Awake | HostSleep::Waiting { .. }) {
             return;
         }
         let minutes = self.setting(SETTING).as_u64().unwrap_or(0);
@@ -35,7 +35,7 @@ impl Workbench {
             self.host_sleep = HostSleep::Awake;
             return;
         }
-        self.host_sleep = HostSleep::Waiting(cx.spawn_in(window, async move |workbench, cx| {
+        let timer = cx.spawn_in(window, async move |workbench, cx| {
             let mut wait = Duration::from_secs(minutes * 60);
             loop {
                 cx.background_executor().timer(wait).await;
@@ -51,12 +51,13 @@ impl Workbench {
                     return;
                 }
             }
-        }));
+        });
+        self.host_sleep = HostSleep::Waiting { _timer: timer };
     }
 
     fn sleep_host(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let stopped = self.stop_extension_hosts("The project is in the background", window, cx);
-        self.host_sleep = HostSleep::Stopping(cx.spawn_in(window, async move |workbench, cx| {
+        let stop = cx.spawn_in(window, async move |workbench, cx| {
             let stopped = stopped.await;
             let _ = workbench.update_in(cx, |workbench, window, cx| {
                 workbench.host_sleep = if stopped { HostSleep::Asleep(workbench.extension_host_starts) } else { HostSleep::Awake };
@@ -65,13 +66,14 @@ impl Workbench {
                     workbench.wake_host(window, cx);
                 }
             });
-        }));
+        });
+        self.host_sleep = HostSleep::Stopping { _stop: stop };
     }
 
     /// The tab shows again.
     pub(super) fn wake_host(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         match self.host_sleep {
-            HostSleep::Stopping(_) => {}
+            HostSleep::Stopping { .. } => {}
             HostSleep::Asleep(start) => {
                 self.host_sleep = HostSleep::Awake;
                 // A profile switch or an installed extension may have started one since.
@@ -79,7 +81,7 @@ impl Workbench {
                     self.start_extension_hosts(window, cx);
                 }
             }
-            HostSleep::Awake | HostSleep::Waiting(_) => self.host_sleep = HostSleep::Awake,
+            HostSleep::Awake | HostSleep::Waiting { .. } => self.host_sleep = HostSleep::Awake,
         }
     }
 

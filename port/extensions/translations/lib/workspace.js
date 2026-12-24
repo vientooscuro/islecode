@@ -23,7 +23,8 @@ async function inside(root, file) {
 	}
 }
 
-async function readInside(root, file, limit, cache) {
+/** `scanned`: a cached scan will do, whose entry has no text any more. */
+async function readInside(root, file, limit, cache, scanned = false) {
 	const full = path.join(root, file);
 	try {
 		const stat = await inside(root, file);
@@ -31,7 +32,7 @@ async function readInside(root, file, limit, cache) {
 			return undefined;
 		}
 		const cached = cache.get(full);
-		if (cached?.mtime === stat.mtimeMs && cached.size === stat.size) {
+		if (cached?.mtime === stat.mtimeMs && cached.size === stat.size && (cached.text !== undefined || scanned && cached.scan)) {
 			return cached;
 		}
 		const text = (await fs.readFile(full, 'utf8')).replace(/^\uFEFF/, '');
@@ -81,13 +82,14 @@ async function load(root, { list, overlay, source, cache, parsed }) {
 	await Promise.all(Array.from({ length: 8 }, async () => {
 		while (next < files.length) {
 			const file = files[next++];
-			const read = await readInside(root, file, LIMITS.sourceBytes, cache);
+			const read = await readInside(root, file, LIMITS.sourceBytes, cache, true);
 			const dirty = read && overlay(path.join(root, file));
 			const entry = dirty === undefined ? read : { text: dirty };
 			if (entry) {
-				entry.scan ??= usages.scan(file, entry.text);
+				entry.scan ??= usages.summary(file, entry.text);
+				entry.text = undefined;
 				if (entry.scan.uses.length || entry.scan.prefixes.length || entry.scan.unknown.size || entry.scan.literals.length) {
-					scans.set(file, { ...entry.scan, text: entry.text });
+					scans.set(file, entry.scan);
 				}
 			}
 		}

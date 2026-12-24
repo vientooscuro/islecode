@@ -24,6 +24,30 @@ const NAMES = [
 
 const unescape = value => value.replace(/\\(.)/g, '$1');
 
+/** A copy of a slice: the slice itself keeps the whole text it was cut from in memory. */
+const own = slice => Buffer.from(slice).toString();
+
+/** `offset => [line, column]` in `text`. */
+function positions(text) {
+	const starts = [0];
+	for (let at = text.indexOf('\n'); at >= 0; at = text.indexOf('\n', at + 1)) {
+		starts.push(at + 1);
+	}
+	return offset => {
+		let low = 0;
+		let high = starts.length - 1;
+		while (low < high) {
+			const middle = (low + high + 1) >> 1;
+			if (starts[middle] <= offset) {
+				low = middle;
+			} else {
+				high = middle - 1;
+			}
+		}
+		return [low, offset - starts[low]];
+	};
+}
+
 /** { uses: [{key, kinds, offset, length, optional}], prefixes: [{prefix, kinds}], unknown: Set of kinds, literals, partial } */
 function scan(file, text) {
 	const uses = [];
@@ -74,4 +98,20 @@ function scan(file, text) {
 	return { uses, prefixes, unknown, literals, partial: /\b(?:keyPrefix|useI18n\(\{[^}]{0,100}useScope)\b/.test(text) || /\bt\(\s{0,8}["']\./.test(text) };
 }
 
-module.exports = { scan, CODE, PATTERN };
+/** What stays in memory of a file's scan: the places of its uses instead of its text. */
+function summary(file, text) {
+	const { uses, prefixes, unknown, literals, partial } = scan(file, text);
+	const position = uses.length ? positions(text) : undefined;
+	return {
+		uses: uses.map(use => {
+			const [line, column] = position(use.offset);
+			return { ...use, key: own(use.key), line, column };
+		}),
+		prefixes: prefixes.map(item => ({ ...item, prefix: own(item.prefix) })),
+		unknown,
+		literals: [...new Set(literals)].map(own),
+		partial,
+	};
+}
+
+module.exports = { scan, CODE, PATTERN, summary };

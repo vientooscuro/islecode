@@ -3,7 +3,7 @@ const test = require('node:test');
 const assert = require('node:assert');
 const { group, classify, absent } = require('../lib/detect');
 const { build, problems, reach, unknownKey } = require('../lib/catalog');
-const { scan } = require('../lib/usages');
+const { scan, summary } = require('../lib/usages');
 const { required } = require('../lib/plural');
 const { lacking, differences } = require('../lib/text');
 const { copyMissing, fromClipboard, plan, apply } = require('../lib/agent');
@@ -153,4 +153,18 @@ test('completion offers only keys that can be written there', () => {
 	assert.deepStrictEqual(['ok_1', 'a.b', 'a-b', 'x()'].map(key => completable(key, 'arb')), [true, false, false, false]);
 	assert.strictEqual(completable('pay);x', 'android'), false);
 	assert.deepStrictEqual(['`', '\''].map(quote => completable('a.${b}', 'json', quote)), [false, true]);
+});
+
+test('the scan of a source file is kept without the text of the file', () => {
+	const { heapStats } = require('bun:jsc');
+	const used = () => {
+		Bun.gc(true);
+		return heapStats().heapSize;
+	};
+	const before = used();
+	const kept = Array.from({ length: 40 }, (_, i) => summary('a.ts', `// ${'x'.repeat(200_000)}${i}\n  t('menu.open'); const labelKey = 'menu.close';\n`));
+	const { key, line, column } = kept[0].uses[0];
+	assert.deepStrictEqual({ key, line, column }, { key: 'menu.open', line: 1, column: 5 });
+	assert.ok(kept[0].literals.includes('menu.close'));
+	assert.ok(used() - before < 4_000_000);
 });
