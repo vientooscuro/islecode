@@ -61,7 +61,7 @@ fn a_host_restart_gives_the_extensions_the_proposals_its_window_allows(cx: &mut 
 
 /// A window whose host restarts run a silent host (`HostProcess::Silent`): each start sends its init data and the
 /// host's end of the connection to the returned receiver.
-fn silent_host_window<'a>(cx: &'a mut TestAppContext, name: &str) -> (gpui::Entity<Workbench>, &'a mut gpui::VisualTestContext, Receiver<(serde_json::Value, exthost::SilentPeer)>, PathBuf) {
+pub(in crate::workbench) fn silent_host_window<'a>(cx: &'a mut TestAppContext, name: &str) -> (gpui::Entity<Workbench>, &'a mut gpui::VisualTestContext, Receiver<(serde_json::Value, exthost::SilentPeer)>, PathBuf) {
     // The exthost-session thread wakes the window's status loop.
     cx.executor().allow_parking();
     let app_root = Path::new(env!("VSCODE_SRC")).to_path_buf();
@@ -78,7 +78,7 @@ fn silent_host_window<'a>(cx: &'a mut TestAppContext, name: &str) -> (gpui::Enti
 }
 
 /// Restart Extension Host, and the started host's init data and end of the connection.
-fn restart_silent_host(workbench: &gpui::Entity<Workbench>, cx: &mut gpui::VisualTestContext, host_opened: &Receiver<(serde_json::Value, exthost::SilentPeer)>) -> (serde_json::Value, exthost::SilentPeer) {
+pub(in crate::workbench) fn restart_silent_host(workbench: &gpui::Entity<Workbench>, cx: &mut gpui::VisualTestContext, host_opened: &Receiver<(serde_json::Value, exthost::SilentPeer)>) -> (serde_json::Value, exthost::SilentPeer) {
     workbench.update_in(cx, |workbench, window, cx| drop(workbench.execute_command("workbench.action.restartExtensionHost", Vec::new(), window, cx)));
     cx.run_until_parked();
     host_opened.recv_timeout(Duration::from_secs(10)).expect("the restart starts a host")

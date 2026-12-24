@@ -772,7 +772,7 @@ impl AgentChat {
     fn find_mut(&mut self, key: &str) -> Option<&mut Session> {
         self.chats.iter_mut().find(|s| s.key == key)
     }
-    fn running(&self) -> usize {
+    pub(super) fn running(&self) -> usize {
         self.chats.iter().filter(|s| s.job.is_some()).count() + self.several_running()
     }
     fn reset_view(&mut self) {

@@ -3,9 +3,10 @@
 //! schema, scope and default, and the defaults model built from them.
 
 use std::collections::{HashMap, HashSet};
+use std::hash::{DefaultHasher, Hash, Hasher};
 use std::path::Path;
 use std::sync::atomic::{AtomicBool, Ordering};
-use std::sync::{Arc, LazyLock};
+use std::sync::{Arc, LazyLock, Mutex};
 
 use serde_json::{Map, Value, json};
 
@@ -90,7 +91,7 @@ pub struct Property {
 #[derive(Clone, Default)]
 pub struct Registry {
     keys: Arc<Vec<String>>,
-    properties: Arc<HashMap<String, Property>>,
+    properties: Arc<HashMap<String, Arc<Property>>>,
     /// `configurationDefaultsOverrides`: the merged value each key's `configurationDefaults` contributions give it.
     default_overrides: Vec<(String, Value, Option<String>)>,
     /// `registerOverrideIdentifiers`: the language ids languagesRegistry.ts registers.
@@ -297,6 +298,16 @@ impl Registry {
             "section": { "id": "rscode.agentActivity", "title": "Agent Activity" },
         });
         registry.insert("rscode.agentActivity.prices".into(), Property { scope: Scope::Application, restricted: false, default: Value::Null, default_default: Some(json!({})), source: None, schema: Arc::new(schema) });
+        let schema = json!({
+            "type": "integer",
+            "default": 30,
+            "minimum": 0,
+            "maximum": 1440,
+            "scope": 1,
+            "markdownDescription": "The minutes a project tab stays in the background before its extensions and their language servers stop, which frees their memory. They start again when the tab shows. A tab with a running task, build, test run, debug session or agent, or an open extension page, keeps them. 0 keeps every tab's.",
+            "section": { "id": "rscode.projectTabs", "title": "Project Tabs" },
+        });
+        registry.insert("rscode.projectTabs.suspendAfter".into(), Property { scope: Scope::Application, restricted: false, default: Value::Null, default_default: Some(schema["default"].clone()), source: None, schema: Arc::new(schema) });
         for (key, mut schema) in [
             ("rscode.agentCheckpoints.enabled", json!({
                 "type": "boolean",
@@ -342,7 +353,21 @@ impl Registry {
             static EMPTY_STABLE: LazyLock<Registry> = LazyLock::new(|| Registry::build_with_extensions(true, &[]));
             return if STABLE_QUALITY.load(Ordering::Relaxed) { EMPTY_STABLE.clone() } else { EMPTY_OSS.clone() };
         }
-        Registry::build_with_extensions(STABLE_QUALITY.load(Ordering::Relaxed), extensions)
+        static LAST: Mutex<Option<(u64, Registry)>> = Mutex::new(None);
+        Registry::shared(&LAST, STABLE_QUALITY.load(Ordering::Relaxed), extensions)
+    }
+
+    /// The windows and project tabs of a process mostly run the same extensions: they share one registry, about 20 MB.
+    fn shared(last: &Mutex<Option<(u64, Registry)>>, stable: bool, extensions: &[(&str, &Value)]) -> Registry {
+        let mut hasher = DefaultHasher::new();
+        (stable, extensions).hash(&mut hasher);
+        let key = hasher.finish();
+        if let Some((_, registry)) = last.lock().unwrap().as_ref().filter(|(last, _)| *last == key) {
+            return registry.clone();
+        }
+        let registry = Registry::build_with_extensions(stable, extensions);
+        *last.lock().unwrap() = Some((key, registry.clone()));
+        registry
     }
 
     fn build_with_extensions(stable: bool, extensions: &[(&str, &Value)]) -> Registry {
@@ -421,7 +446,7 @@ impl Registry {
         let descriptions = Value::Array(themes.iter().map(|(_, _, description)| json!(description)).collect());
         let properties = Arc::make_mut(&mut self.properties);
         for key in COLOR_THEME_SETTINGS {
-            let Some(property) = properties.get_mut(key) else { continue };
+            let Some(property) = properties.get_mut(key).map(Arc::make_mut) else { continue };
             let schema = Arc::make_mut(&mut property.schema);
             schema["enum"] = ids.clone();
             schema["enumItemLabels"] = labels.clone();
@@ -445,7 +470,7 @@ impl Registry {
             labels.push(json!(description["displayName"].as_str().unwrap_or_default()));
             descriptions.push(json!(description["description"].as_str().unwrap_or_default()));
         }
-        let schema = Arc::make_mut(&mut property.schema);
+        let schema = Arc::make_mut(&mut Arc::make_mut(property).schema);
         schema["enum"] = Value::Array(ids);
         schema["enumItemLabels"] = Value::Array(labels);
         schema["markdownEnumDescriptions"] = Value::Array(descriptions);
@@ -459,7 +484,7 @@ impl Registry {
             if let Some(property) = Arc::make_mut(&mut self.properties).get_mut("editor.codeActionsOnSave")
                 && property.schema["properties"].get(*kind).is_none()
             {
-                Arc::make_mut(&mut property.schema)["properties"][*kind] = json!({
+                Arc::make_mut(&mut Arc::make_mut(property).schema)["properties"][*kind] = json!({
                     "type": "string",
                     "enum": ["always", "explicit", "never", true, false],
                     "enumDescriptions": [
@@ -476,7 +501,7 @@ impl Registry {
             if let Some(property) = Arc::make_mut(&mut self.properties).get_mut("notebook.codeActionsOnSave")
                 && property.schema["properties"].get(*kind).is_none()
             {
-                Arc::make_mut(&mut property.schema)["properties"][*kind] = json!({
+                Arc::make_mut(&mut Arc::make_mut(property).schema)["properties"][*kind] = json!({
                     "type": ["string", "boolean"],
                     "enum": ["explicit", "never", true, false],
                     "enumDescriptions": [
@@ -507,7 +532,7 @@ impl Registry {
             labels.push(json!(description["displayName"].as_str().unwrap_or_default()));
             descriptions.push(json!(description["description"].as_str().unwrap_or_default()));
         }
-        let schema = Arc::make_mut(&mut property.schema);
+        let schema = Arc::make_mut(&mut Arc::make_mut(property).schema);
         schema["enum"] = Value::Array(ids);
         schema["enumItemLabels"] = Value::Array(labels);
         schema["markdownEnumDescriptions"] = Value::Array(descriptions);
@@ -684,7 +709,7 @@ impl Registry {
         if !self.properties.contains_key(&key) {
             Arc::make_mut(&mut self.keys).push(key.clone());
         }
-        Arc::make_mut(&mut self.properties).insert(key, property);
+        Arc::make_mut(&mut self.properties).insert(key, Arc::new(property));
     }
 
     /// Resolves every default (`updatePropertyDefaultValue`) and adds a `[lang]` property per language default
@@ -707,11 +732,11 @@ impl Registry {
             }
         }
         let properties = Arc::make_mut(&mut self.properties);
-        for property in properties.values_mut() {
+        for property in properties.values_mut().map(Arc::make_mut) {
             property.default = property.default_default.clone().unwrap_or_else(|| default_for_type(&property.schema["type"]));
         }
         for (key, value, source) in &self.default_overrides {
-            let Some(property) = properties.get_mut(key) else { continue };
+            let Some(property) = properties.get_mut(key).map(Arc::make_mut) else { continue };
             if is_override_key(key) || property.schema["disallowConfigurationDefault"] != true || source.is_none() {
                 property.default = value.clone();
             }
@@ -719,7 +744,7 @@ impl Registry {
     }
 
     pub fn property(&self, key: &str) -> Option<&Property> {
-        self.properties.get(key)
+        self.properties.get(key).map(|property| &**property)
     }
 
     /// configuration.ts `isLayoutOverridableSetting` (1.151.0): a named layout can define the setting's value.
@@ -867,6 +892,23 @@ mod tests {
     use super::*;
 
     // The bundled JetBrains Mono (code_font.rs), then fontInfo.ts `EDITOR_FONT_DEFAULTS`, and terminalConfiguration.ts `defaultTerminalFontSize`: Menlo 12 on macOS only.
+
+    /// Two project tabs with the same extensions hold one set of settings schemas.
+    #[test]
+    fn windows_with_the_same_extensions_share_their_registry() {
+        let package = json!({ "contributes": { "configuration": { "properties": { "shared.key": { "type": "number", "default": 1 } } } } });
+        let last = Mutex::new(None);
+        let first = Registry::shared(&last, true, &[("pub.shared", &package)]);
+        let mut second = Registry::shared(&last, true, &[("pub.shared", &package.clone())]);
+        assert!(Arc::ptr_eq(&first.properties, &second.properties));
+        // A window that lists its own code actions still shares the other settings.
+        second.list_code_actions_on_save(&["source.test"]);
+        assert!(!Arc::ptr_eq(&first.properties["editor.codeActionsOnSave"], &second.properties["editor.codeActionsOnSave"]));
+        assert!(Arc::ptr_eq(&first.properties["shared.key"], &second.properties["shared.key"]));
+        let changed = json!({ "contributes": { "configuration": { "properties": { "shared.key": { "type": "number", "default": 2 } } } } });
+        let third = Registry::shared(&last, true, &[("pub.shared", &changed)]);
+        assert_eq!((&second.properties["shared.key"].default, &third.properties["shared.key"].default), (&json!(1), &json!(2)));
+    }
     #[test]
     fn the_font_defaults_follow_the_platform() {
         let registry = Registry::with_extensions(&[]);

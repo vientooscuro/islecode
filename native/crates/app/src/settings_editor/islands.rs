@@ -143,6 +143,7 @@ const TREE: &[Node] = &[
                 page: Page::Settings,
                 sections: &[
                     section("Startup and Closing", &["workbench.startupEditor", "window.restoreWindows", "window.restoreFullscreen", "window.confirmBeforeClose", "window.closeWhenEmpty", "window.confirmSaveUntitledWorkspace", "files.hotExit", "workbench.welcomePage.*"]),
+                    section("Project Tabs", &["rscode.projectTabs.*"]),
                     section("Opening Projects and Files", &["window.openFilesInNewWindow", "window.openFoldersInNewWindow", "window.openWithoutArgumentsInNewWindow", "window.newWindow*", "window.native*", "window.clickThroughInactive"]),
                     section("Other", &["window.*", "workbench.*", "application.*"]),
                 ],

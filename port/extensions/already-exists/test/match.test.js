@@ -107,3 +107,16 @@ test('text that looks like code does not break the tokens', () => {
 	const found = read('src/a.tsx', "const re = /[\"'`{]/g;\nexport function Note() { return <p>Don't {`a ${'}'} b`}</p>; }\nexport function afterwards(one, two) { return one.map(x => x.id).concat(two).join(2).trim(); }\n");
 	assert.ok(found.some(e => e.name === 'afterwards'), JSON.stringify(found.map(e => e.name)));
 });
+
+test('an indexed declaration does not keep the text of its file in memory', () => {
+	const { heapStats } = require('bun:jsc');
+	const body = 'const total = prices.map(price => price * rate).filter(price => price > limit).reduce((sum, price) => sum + price, 0); return total / prices.length;';
+	const used = () => {
+		Bun.gc(true);
+		return heapStats().heapSize;
+	};
+	const before = used();
+	const kept = Array.from({ length: 40 }, (_, i) => entries(`// ${'x'.repeat(200_000)}${i}\nfunction averagePrice${i}(prices, rate, limit) { ${body} }\n`, `${i}.js`, languageOf('a.js')));
+	assert.strictEqual(kept.flat().length, 40);
+	assert.ok(used() - before < 4_000_000);
+});

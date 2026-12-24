@@ -100,12 +100,9 @@ exports.activate = (context, vscode = require('vscode')) => {
 				}
 			}
 			for (const [file, found] of project.scans) {
-				let position;
 				for (const use of found.uses) {
 					if (unknownKey(project.catalogs, use, found.partial)) {
-						position ??= positions(found.text);
-						const [line, column] = position(use.offset);
-						add(project.root, file, new vscode.Range(line, column, line, column + use.length), { message: `No locale has the key ${use.key}.`, severity: 'warning', code: 'unknown' });
+						add(project.root, file, new vscode.Range(use.line, use.column, use.line, use.column + use.length), { message: `No locale has the key ${use.key}.`, severity: 'warning', code: 'unknown' });
 					}
 				}
 			}
@@ -114,26 +111,6 @@ exports.activate = (context, vscode = require('vscode')) => {
 		for (const [file, list] of byFile) {
 			diagnostics.set(vscode.Uri.file(file), list);
 		}
-	}
-
-	function positions(text) {
-		const starts = [0];
-		for (let at = text.indexOf('\n'); at >= 0; at = text.indexOf('\n', at + 1)) {
-			starts.push(at + 1);
-		}
-		return offset => {
-			let low = 0;
-			let high = starts.length - 1;
-			while (low < high) {
-				const middle = (low + high + 1) >> 1;
-				if (starts[middle] <= offset) {
-					low = middle;
-				} else {
-					high = middle - 1;
-				}
-			}
-			return [low, offset - starts[low]];
-		};
 	}
 
 	function schedule() {
@@ -417,7 +394,7 @@ exports.activate = (context, vscode = require('vscode')) => {
 			for (const [file, found] of project.scans) {
 				const use = found.uses.find(item => (item.key === key || item.key === full) && item.kinds.includes(catalog.kind));
 				if (use) {
-					return `${file}:${positions(found.text)(use.offset)[0] + 1}`;
+					return `${file}:${use.line + 1}`;
 				}
 			}
 			return undefined;

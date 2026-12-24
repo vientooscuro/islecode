@@ -17,6 +17,9 @@ const LIMITS = {
 	listSimilarity: 0.8,
 };
 
+/** A copy of a slice: the slice itself keeps the whole text it was cut from in memory. */
+const own = slice => Buffer.from(slice).toString();
+
 function fnv(text, seed = 0x811c9dc5) {
 	let hash = seed;
 	for (let i = 0; i < text.length; i++) {
@@ -169,7 +172,7 @@ function entries(text, file, language) {
 		}
 		const name = tokens[block.nameAt];
 		const entry = {
-			path: file, name: block.name, kind: block.kind, arity: block.arity, language,
+			path: file, name: own(block.name), kind: block.kind, arity: block.arity, language,
 			line: name.l, column: name.c, start: tokens[Math.min(block.nameAt, block.from)].l, end: tokens[block.to].l,
 		};
 		if (block.kind === 'function') {

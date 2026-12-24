@@ -32,6 +32,7 @@ mod menu_hide;
 mod appearance_customization;
 pub mod custom_editors;
 mod call_stack_menu;
+mod caret_blink;
 mod variable_menu;
 mod debug_commands;
 pub(crate) mod agent_activity;
@@ -117,6 +118,7 @@ mod extension_locks;
 mod user_data_profile;
 mod profiles_editor_view;
 mod project_mark;
+mod project_sleep;
 pub(crate) mod project_tabs;
 mod database_page;
 mod database_project;
@@ -625,6 +627,7 @@ pub struct Workbench {
     editor_focus_listeners: Vec<gpui::Subscription>,
     /// `--screenshot` hides the input carets, as ref-screenshot does in the reference, so the blink phase drops out.
     pub(crate) input_carets_hidden: bool,
+    caret_blink: caret_blink::CaretBlink,
     /// The IME's marked text: a UTF-16 range of the cursor's line.
     marked_text: Option<Range<usize>>,
     /// A left or middle press in the text or the gutter is held, so moves extend the selection.
@@ -762,6 +765,7 @@ pub struct Workbench {
     /// The folder is a database project. Read when it opens, never while drawing.
     database_project: bool,
     project_tabs: project_tabs::ProjectTabs,
+    host_sleep: project_sleep::HostSleep,
     avatars: avatars::Avatars,
     lifecycle: lifecycle::Lifecycle,
     text_file_editor_tracker: text_file_editor_tracker::TextFileEditorTracker,
@@ -1135,6 +1139,7 @@ impl Workbench {
             overtype: false,
             editor_focus_listeners: Vec::new(),
             input_carets_hidden: false,
+            caret_blink: Default::default(),
             marked_text: None,
             selecting_text: None,
             text_drag: None,
@@ -1231,6 +1236,7 @@ impl Workbench {
             commit_checks: Vec::new(),
             database_project,
             project_tabs: Default::default(),
+            host_sleep: Default::default(),
             avatars: Default::default(),
             lifecycle: Default::default(),
             text_file_editor_tracker: Default::default(),

@@ -1912,6 +1912,8 @@ impl Workbench {
             }
             workbench.trigger_code_actions_on_focus_change(cx);
             workbench.cursor_blink_window_activation_changed(cx);
+            workbench.caret_blink.window_activation_changed(cx);
+            workbench.terminal_window_activation_changed(cx);
         });
         self.editor_focus_listeners = vec![blur, banner_blur, text_blur, text_focus, window_deactivated];
     }

@@ -122,6 +122,11 @@ impl Workbench {
         self.root_ping.update(cx, |_, cx| cx.notify());
     }
 
+    /// The Workbench, and the entity `redraw_root` notifies in its place.
+    pub(super) fn root_ids(&self, cx: &Context<Self>) -> (gpui::EntityId, gpui::Entity<()>) {
+        (cx.entity_id(), self.root_ping.clone())
+    }
+
     /// Whether `part` drew again since the Workbench last drew. The render hooks that ask whether a part drew
     /// something last frame (a hover, a view) count a part that did not as still showing its last frame: the
     /// Workbench draws alone too (`redraw_root`), and a part view cached through it keeps what it drew.

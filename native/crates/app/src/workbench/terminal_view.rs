@@ -124,6 +124,8 @@ pub struct TerminalView {
     cursor_blinking: bool,
     cursor_blink_off: bool,
     cursor_blink_running: bool,
+    /// Whether a blinking cursor drew since the last toggle; the timer stops once none does.
+    cursor_blink_drawn: bool,
     /// The view that drew the Terminal view last: the panel's part view, or the part's it moved to.
     drawn_in: Option<gpui::EntityId>,
     /// The Cmd+trackpad zoom's fraction of a step not applied yet.
@@ -288,6 +290,7 @@ impl TerminalView {
             cursor_blinking: false,
             cursor_blink_off: false,
             cursor_blink_running: false,
+            cursor_blink_drawn: false,
             drawn_in: None,
             zoom_remainder: 0.,
             find: super::terminal_find::TerminalFind::new(cx),
@@ -971,7 +974,6 @@ impl Workbench {
         }
         self.terminal_opened(id, cx);
         self.start_title_poll(cx);
-        self.start_cursor_blink(cx);
         cx.notify();
     }
 
@@ -1377,7 +1379,17 @@ impl Workbench {
         }
     }
 
-    /// xterm.js `CursorBlinkStateManager`: the cursor toggles every 600 ms while the focused terminal blinks.
+    /// WebglRenderer.ts `handleBlur` and `handleFocus` for a window (de)activation: the cursor takes its inactive or its
+    /// focused look, and the blink stops or starts with the frame.
+    pub(super) fn terminal_window_activation_changed(&mut self, cx: &mut Context<Self>) {
+        self.terminal_view.cursor_blink_off = false;
+        if let Some(id) = self.terminal_view.active_instance_id() {
+            self.notify_terminal_parts(id, cx);
+        }
+    }
+
+    /// xterm.js `CursorBlinkStateManager`: the cursor toggles every 600 ms while frames draw the focused terminal's
+    /// blinking cursor.
     fn start_cursor_blink(&mut self, cx: &mut Context<Self>) {
         if self.terminal_view.cursor_blink_running {
             return;
@@ -1388,17 +1400,13 @@ impl Workbench {
                 cx.background_executor().timer(CURSOR_BLINK_INTERVAL).await;
                 let running = workbench.update(cx, |workbench, cx| {
                     let view = &mut workbench.terminal_view;
-                    view.cursor_blink_off = view.cursor_blinking && !view.cursor_blink_off;
-                    view.cursor_blink_running = !view.instances.is_empty();
-                    let running = view.cursor_blink_running;
-                    // The focused terminal's cursor: the view that draws it.
-                    if view.cursor_blinking {
-                        match view.active_instance_id() {
-                            Some(id) => workbench.notify_terminal_parts(id, cx),
-                            None => cx.notify(),
-                        }
+                    let id = view.active_instance_id().filter(|_| std::mem::take(&mut view.cursor_blink_drawn));
+                    view.cursor_blink_running = id.is_some();
+                    view.cursor_blink_off = id.is_some() && !view.cursor_blink_off;
+                    if let Some(id) = id {
+                        workbench.notify_terminal_parts(id, cx);
                     }
-                    running
+                    id.is_some()
                 });
                 if !matches!(running, Ok(true)) {
                     break;
@@ -2271,7 +2279,7 @@ impl Workbench {
         let colors = if self.terminal_view.editor_instances.contains(&id) { TerminalColors::in_editor(&self.theme) } else { TerminalColors::new(&self.theme) };
         let cursor_inactive_style = self.setting("terminal.integrated.cursorStyleInactive");
         let find_matches = if self.terminal_view.active_instance_id() == Some(id) { self.terminal_view.find.matches.clone() } else { Vec::new() };
-        let focused = self.terminal_view.focus.is_focused(window) && self.terminal_view.active_instance_id() == Some(id);
+        let focused = window.is_window_active() && self.terminal_view.focus.is_focused(window) && self.terminal_view.active_instance_id() == Some(id);
         let detached = self.terminal_view.detached.iter().any(|instance| instance.id == id);
         // xterm `isCursorInitialized`: no cursor until the terminal was focused, typed into or switched screens.
         let cursor_initialized = self.terminal_view.instance_mut(id).is_some_and(|instance| {
@@ -2285,6 +2293,10 @@ impl Workbench {
         if focused {
             // `cursorBlinking` is the default style's; a program's DECSCUSR overrides it.
             self.terminal_view.cursor_blinking = self.terminal_view.instance(id).is_some_and(|instance| instance.term.cursor_style().blinking);
+            if self.terminal_view.cursor_blinking {
+                self.terminal_view.cursor_blink_drawn = true;
+                self.start_cursor_blink(cx);
+            }
         }
         let link_underline = self.terminal_link_underline(id).map(<[_]>::to_vec).unwrap_or_default();
         let overview_ruler = self.terminal_overview_ruler(id);

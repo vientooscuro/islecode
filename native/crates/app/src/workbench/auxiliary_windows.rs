@@ -349,6 +349,10 @@ impl Workbench {
                     workbench: workbench.clone(),
                     part,
                     _activation: cx.observe_window_activation(window, move |_, window, cx| {
+                        let _ = activated.update(cx, |workbench, cx| {
+                            workbench.caret_blink.window_activation_changed(cx);
+                            workbench.terminal_window_activation_changed(cx);
+                        });
                         if window.is_window_active() {
                             let _ = activated.update(cx, |workbench, cx| workbench.window_activated(Some(part), cx));
                         } else {
