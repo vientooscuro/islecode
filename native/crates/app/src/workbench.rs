@@ -32,6 +32,7 @@ mod menu_hide;
 mod appearance_customization;
 pub mod custom_editors;
 mod call_stack_menu;
+mod caret_blink;
 mod variable_menu;
 mod debug_commands;
 pub(crate) mod agent_activity;
@@ -625,6 +626,7 @@ pub struct Workbench {
     editor_focus_listeners: Vec<gpui::Subscription>,
     /// `--screenshot` hides the input carets, as ref-screenshot does in the reference, so the blink phase drops out.
     pub(crate) input_carets_hidden: bool,
+    caret_blink: caret_blink::CaretBlink,
     /// The IME's marked text: a UTF-16 range of the cursor's line.
     marked_text: Option<Range<usize>>,
     /// A left or middle press in the text or the gutter is held, so moves extend the selection.
@@ -1135,6 +1137,7 @@ impl Workbench {
             overtype: false,
             editor_focus_listeners: Vec::new(),
             input_carets_hidden: false,
+            caret_blink: Default::default(),
             marked_text: None,
             selecting_text: None,
             text_drag: None,

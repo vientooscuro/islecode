@@ -699,3 +699,43 @@ fn a_workbench_render_builds_the_key_context_once_for_the_title_bar(cx: &mut Tes
     });
     let _ = std::fs::remove_dir_all(dir);
 }
+
+/// A focused input's caret draws its blink in the view that shows it, and only while the window is active: Chromium
+/// hides the caret of a window another app's window took the focus from, and an idle window draws no frame.
+#[gpui::test]
+fn an_input_caret_blinks_only_in_the_active_window(cx: &mut TestAppContext) {
+    let (dir, workbench, cx) = explorer("caret-blink", cx);
+    workbench.update_in(cx, |workbench, window, cx| workbench.watch_editor_focus(window, cx));
+    cx.update(|window, _| window.activate_window());
+    cx.run_until_parked();
+    let halves = |cx: &mut VisualTestContext| {
+        for _ in 0..4 {
+            cx.executor().advance_clock(std::time::Duration::from_millis(500));
+            cx.run_until_parked();
+            draw(cx);
+        }
+    };
+    workbench.update_in(cx, |workbench, window, cx| {
+        workbench.execute_command("workbench.action.quickOpen", Vec::new(), window, cx);
+    });
+    cx.run_until_parked();
+    draw(cx);
+    halves(cx);
+    let running = |cx: &mut VisualTestContext| workbench.read_with(cx, |workbench, _| workbench.caret_blink.running());
+    assert!(running(cx), "the focused input's caret blinks");
+    assert!(workbench.read_with(cx, |workbench, _| workbench.caret_blink.in_root()), "the Workbench draws the quick input");
+    let editor = part_renders(&workbench, Part::Editor, cx);
+    halves(cx);
+    assert!(running(cx), "each half's frame keeps it going");
+    assert_eq!(part_renders(&workbench, Part::Editor, cx), editor, "without drawing the cached parts");
+
+    cx.deactivate_window();
+    draw(cx);
+    halves(cx);
+    assert!(!running(cx), "no timer while the window is inactive");
+    cx.update(|window, _| window.activate_window());
+    cx.run_until_parked();
+    halves(cx);
+    assert!(running(cx), "the activation starts it again");
+    let _ = std::fs::remove_dir_all(dir);
+}

@@ -10,7 +10,7 @@ use std::time::{Duration, Instant};
 
 use gpui::{
     Context, DispatchPhase, ElementInputHandler, FocusHandle, Font, HitboxBehavior, KeyDownEvent, Modifiers, MouseButton, MouseDownEvent, MouseMoveEvent, Pixels, Rgba, ScrollDelta, ScrollEvent,
-    ShapedLine, Task, TextRun, UTF16Selection, UnderlineStyle, Window, canvas, div, fill, point, prelude::*, px, size,
+    ShapedLine, TextRun, UTF16Selection, UnderlineStyle, Window, canvas, div, fill, point, prelude::*, px, size,
 };
 
 use super::git_log_view::GitField;
@@ -151,7 +151,7 @@ pub struct InputView {
     selecting: bool,
     /// On the executor's clock, which the blink timer runs on: a test's clock in tests.
     caret_moved: Instant,
-    blink: Option<Task<()>>,
+    blink: bool,
     /// The caret's char offset while it shows at the end of a wrapped row, not at the start of the next one, which is the
     /// same offset (the view position's affinity).
     row_end: Option<usize>,
@@ -512,7 +512,7 @@ impl InputText {
 
 impl Default for InputView {
     fn default() -> Self {
-        InputView { marked: None, selecting: false, caret_moved: Instant::now(), blink: None, row_end: None, snippet: None, text: Rc::default() }
+        InputView { marked: None, selecting: false, caret_moved: Instant::now(), blink: false, row_end: None, snippet: None, text: Rc::default() }
     }
 }
 
@@ -523,11 +523,11 @@ impl InputView {
     }
 
     pub(super) fn blinks(&self) -> bool {
-        self.blink.is_some()
+        self.blink
     }
 
     pub(super) fn stop_blink(&mut self) {
-        self.blink = None;
+        self.blink = false;
     }
 
     pub(super) fn reveal_caret(&mut self) -> bool {
@@ -544,7 +544,7 @@ impl InputView {
     pub fn reset(&mut self) {
         self.marked = None;
         self.selecting = false;
-        self.blink = None;
+        self.blink = false;
         self.row_end = None;
         self.snippet = None;
         self.text = Rc::default();
@@ -891,6 +891,7 @@ impl Workbench {
         }
         self.input_view_mut(id).caret_moved = cx.background_executor().now();
         self.input_view_mut(id).row_end = None;
+        self.caret_blink.restart();
         match id {
             InputId::QuickInput => {
                 let before = self.quick_inputs.current().map(|input| input.input_box.value.clone());
@@ -1109,21 +1110,18 @@ impl Workbench {
     }
 
     /// The caret blinks while the input has focus; a key restarts the blink.
-    pub(super) fn blink_caret(&mut self, id: InputId, window: &mut Window, cx: &mut Context<Self>) {
-        self.input_view_mut(id).caret_moved = cx.background_executor().now();
-        self.input_view_mut(id).blink = Some(Self::caret_blink_task(window, cx));
+    pub(super) fn blink_caret(&mut self, id: InputId, _: &mut Window, cx: &mut Context<Self>) {
+        let view = self.input_view_mut(id);
+        view.caret_moved = cx.background_executor().now();
+        view.blink = true;
+        self.caret_blink.restart();
+        cx.notify();
     }
 
-    /// Redraws every half of a caret's blink until the task is dropped.
-    pub(super) fn caret_blink_task(window: &mut Window, cx: &mut Context<Self>) -> Task<()> {
-        cx.spawn_in(window, async move |workbench, cx| {
-            loop {
-                cx.background_executor().timer(Duration::from_millis(500)).await;
-                if workbench.update(cx, |_, cx| cx.notify()).is_err() {
-                    return;
-                }
-            }
-        })
+    /// Whether the focused `id`'s caret blinks: not a code editor's under "solid", nor any in a screenshot.
+    fn input_caret_blinks(&self, id: InputId) -> bool {
+        // Half a blink after a move only a caret that does not blink shows.
+        !self.input_carets_hidden && !self.input_caret_on(id, super::caret_blink::CARET_BLINK_INTERVAL)
     }
 
     /// The text commands of the focused input element by their editor ids (`MultiCommand`s fall back to the native input).
@@ -1617,6 +1615,8 @@ impl Workbench {
         let (tabstop, final_tabstop) = (snippet_colors("Tabstop"), snippet_colors("FinalTabstop"));
         let placeholders: Vec<_> = self.input_snippet(id).map(|snippet| snippet.placeholders()).unwrap_or_default().into_iter().map(|(range, is_final)| (byte_at(range.start)..byte_at(range.end), is_final)).collect();
         let caret_on = look.focused && self.input_caret_on(id, cx.background_executor().now().saturating_duration_since(view.caret_moved));
+        let caret_blink = (look.focused && self.input_caret_blinks(id)).then(|| self.caret_blink.clone());
+        let root = self.root_ids(cx);
         // A Monaco cursor is `lineHeight` tall; these inputs' elements are one editor line.
         let full_height_caret = matches!(id, InputId::SettingsSearch | InputId::DebugConsole);
         // The distance between the lines of a value that holds several: the SCM input editor's `lineHeight`, else the
@@ -2009,7 +2009,12 @@ impl Workbench {
                             }
                             let _ = line.paint(point(px(left), row_top), line_height, gpui::TextAlign::Left, None, window, cx);
                         }
-                        if caret_on && selection.is_empty() {
+                        // Another app's window with the focus blurs the input, which hides its caret.
+                        let caret_drawn = selection.is_empty() && window.is_window_active();
+                        if let Some(blink) = caret_blink.as_ref().filter(|_| caret_drawn) {
+                            blink.painted(&root, window, cx);
+                        }
+                        if caret_on && caret_drawn {
                             let caret_top = px(top + caret_entry.visual_row(caret_row) as f32 * pitch);
                             let (caret_y, caret_height) = if full_height_caret && !multiline { (bounds.origin.y, bounds.size.height) } else { (caret_top, line_height) };
                             window.paint_quad(fill(gpui::Bounds::new(point(px(left + caret_x), caret_y), size(px(1.), caret_height)), text_color));

@@ -1572,3 +1572,34 @@ fn the_focused_terminal_tells_its_shell_integration_and_shell_type(cx: &mut gpui
     cx.run_until_parked();
     assert_eq!(keys(true, Some("zsh"), cx), (Some(serde_json::json!(false)), Some(serde_json::json!("zsh"))));
 }
+
+/// WebglRenderer.ts `handleBlur` pauses the `CursorBlinkStateManager`: a terminal in an inactive window, or without the
+/// focus, draws no frames for its cursor.
+#[gpui::test]
+fn the_cursor_blink_stops_with_the_window(cx: &mut gpui::TestAppContext) {
+    let (workbench, cx) = workbench_with_terminals(1, cx);
+    workbench.update_in(cx, |workbench, window, cx| {
+        workbench.watch_editor_focus(window, cx);
+        workbench.update_user_setting("terminal.integrated.cursorBlinking", serde_json::json!(true));
+        let id = workbench.terminal_view.active_instance_id().unwrap();
+        workbench.terminal_view.instance_mut(id).unwrap().term.advance(b"\x1b[5 q");
+        window.focus(&workbench.terminal_view.focus.clone(), cx);
+        window.activate_window();
+    });
+    cx.run_until_parked();
+    let ticks = |cx: &mut gpui::VisualTestContext| {
+        for _ in 0..3 {
+            cx.executor().advance_clock(std::time::Duration::from_millis(600));
+            cx.update(|window, cx| drop(window.draw(cx)));
+        }
+    };
+    ticks(cx);
+    let running = |cx: &mut gpui::VisualTestContext| workbench.read_with(cx, |workbench, _| workbench.terminal_view.cursor_blink_running);
+    assert!(running(cx), "the focused terminal blinks");
+    cx.deactivate_window();
+    ticks(cx);
+    assert!(!running(cx), "the blink stops with the window");
+    cx.update(|window, _| window.activate_window());
+    ticks(cx);
+    assert!(running(cx), "and starts again");
+}
