@@ -69,6 +69,10 @@ impl Repository {
         format!("https://{}/{}/{}/pull/{number}", self.host, self.owner, self.name)
     }
 
+    pub fn is_github(&self) -> bool {
+        self.host == GITHUB
+    }
+
     /// The API of the remote's own host: the only place a token goes.
     fn rest(&self) -> String {
         if self.host == GITHUB { "https://api.github.com".to_owned() } else { format!("https://{}/api/v3", self.host) }
@@ -722,6 +726,29 @@ fn token(connection: &dyn Connection, git: &Git, host: &str) -> Option<Token> {
     let input = format!("protocol=https\nhost={host}\n\n");
     let output = connection.run(&Tool { program: &git.program, args: &[&GIT_CONFIG[..], &["credential", "fill"]].concat(), directory: Some(&git.root), env: &[], input: &input, timeout: Some(TOKEN_TIMEOUT) }).ok()?;
     std::str::from_utf8(&output).ok()?.lines().find_map(|line| line.strip_prefix("password=")).and_then(Token::new)
+}
+
+/// The id of the github.com account behind the commits of `email`: from a no-reply address, else GitHub is asked about a
+/// commit its remote already has, so no address and no unpublished commit leaves (extensions/github/src/
+/// historyItemDetailsProvider.ts `getUserIdFromNoReplyEmail`, `_getCommitAuthor`). None when no account has the address.
+pub fn account(connection: &dyn Connection, session: &Session, git: &Git, email: &str) -> Result<Option<u64>, Problem> {
+    let no_reply = email.strip_suffix("@users.noreply.github.com").and_then(|name| name.split_once('+')).and_then(|(id, _)| id.parse().ok());
+    if no_reply.is_some() {
+        return Ok(no_reply);
+    }
+    let repository = &session.repository;
+    let output = run_git(connection, git, &["rev-list", "--max-count=1", "--fixed-strings", &format!("--author=<{email}>"), &format!("--remotes={}", repository.remote)], READ)?;
+    let commit = output.trim();
+    if !is_object_id(commit) {
+        return Err(Problem::Other("The author has no published commit.".to_owned()));
+    }
+    // The list leaves out the patches that the commit's own address answers with.
+    let url = format!("{}/repos/{}/{}/commits?sha={commit}&per_page=1", repository.rest(), repository.owner, repository.name);
+    let answer = call(connection, session, &url, None)?;
+    if answer[0]["sha"] != commit {
+        return Err(unexpected());
+    }
+    Ok(answer[0]["author"]["id"].as_u64())
 }
 
 /// The first page and the ones after it until `count` pull requests came: a list as long as before.

@@ -610,3 +610,20 @@ fn a_program_that_hangs_is_stopped() {
     assert_eq!(answer, Err("sleep took too long.".into()));
     assert!(started.elapsed() < Duration::from_secs(10));
 }
+
+#[test]
+fn the_account_of_an_author_comes_from_a_published_commit() {
+    let commit = "c".repeat(40);
+    let listed = commit.clone();
+    let fake = Fake::new(
+        move |_, args, _| Ok(if args.contains(&"--author=<ann@example.com>") { format!("{commit}\n") } else { String::new() }),
+        move |_, _| (200, json!([{ "sha": listed, "author": { "id": 583231, "login": "octocat" } }])),
+    );
+    let ask = |email: &str| account(&fake, &session(Some(SECRET)), &git(), email);
+    assert_eq!(ask("ann@example.com"), Ok(Some(583231)));
+    assert!(ask("local@example.com").is_err(), "an author without a published commit is not asked about");
+    assert_eq!(ask("42+bob@users.noreply.github.com"), Ok(Some(42)));
+    let requests = fake.requests.lock().unwrap();
+    assert_eq!(requests.iter().map(|request| request.0.as_str()).collect::<Vec<_>>(), [format!("https://api.github.com/repos/acme/app/commits?sha={}&per_page=1", "c".repeat(40))]);
+    assert_eq!(fake.commands.lock().unwrap()[0], "git rev-list --max-count=1 --fixed-strings --author=<ann@example.com> --remotes=origin");
+}

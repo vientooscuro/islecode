@@ -296,6 +296,7 @@ impl Workbench {
             ListId::AgentChat | ListId::AgentAnswer(_) | ListId::KeybindingsTable | ListId::SettingsTree | ListId::CommentThread { .. } | ListId::ParameterHints | ListId::Page(_) | ListId::MultiDiff(_) => false,
             // multiDiffEditorFileList.ts creates its tree with `horizontalScrolling: false`.
             ListId::Scrollable("multi-diff-file-list") => false,
+            ListId::Scrollable(super::git_log_view::GRAPH_SCROLL) => true,
             ListId::Database(_, list) => list == super::database_page::DatabaseList::Structure,
             ListId::EditorTabs { .. } | ListId::MarkerMessage | ListId::AgentCard(_) => true,
             _ => self.setting("workbench.list.horizontalScrolling") == json!(true),
@@ -427,6 +428,10 @@ impl Workbench {
         let scroller = self.drawn_list_scroller(list);
         let (position, max) = (scroller.position(), scroller.max_position());
         let moves = |delta: f32, position: f32, max: f32| (delta < 0. && position > 0.) || (delta > 0. && position < max);
+        // The graph lies over its list, which takes every wheel that is not mostly sideways.
+        if list == ListId::Scrollable(super::git_log_view::GRAPH_SCROLL) {
+            return delta_left.abs() > delta_top.abs() && moves(delta_left, position.x, max.x);
+        }
         // The card's table is the only one of these that also scrolls sideways on its own.
         moves(delta_top, position.y, max.y) || (matches!(list, ListId::AgentCard(_)) && moves(delta_left, position.x, max.x))
     }
@@ -587,7 +592,7 @@ impl Workbench {
                         // ScrollableElement without `consumeMouseWheelIfScrollbarIsNeeded`: a wheel these cannot take goes
                         // on to what is under the pointer: the widget of the comments or the marker message, which
                         // scrolls the editor, or a code editor in a page or in the multi diff list (a sideways wheel).
-                        if matches!(list, ListId::AgentCard(_) | ListId::CommentThread { .. } | ListId::MarkerMessage | ListId::Page(_) | ListId::MultiDiff(_)) && !workbench_wheel.read(cx).list_takes_wheel(list, event) {
+                        if matches!(list, ListId::AgentCard(_) | ListId::CommentThread { .. } | ListId::MarkerMessage | ListId::Page(_) | ListId::MultiDiff(_) | ListId::Scrollable(super::git_log_view::GRAPH_SCROLL)) && !workbench_wheel.read(cx).list_takes_wheel(list, event) {
                             return;
                         }
                         cx.stop_propagation();

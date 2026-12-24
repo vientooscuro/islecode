@@ -1166,7 +1166,8 @@ fn screenshot_step(step: &str) -> anyhow::Result<Vec<gpui::PlatformInput>> {
         "move" => vec![gpui::PlatformInput::MouseMove(gpui::MouseMoveEvent { position: position()?, pressed_button: None, modifiers })],
         "scroll" => {
             let lines = parts.get(3).context("no lines")?.parse()?;
-            vec![gpui::PlatformInput::Scroll(gpui::ScrollEvent { position: position()?, delta: gpui::ScrollDelta::Lines(point(0., lines)), modifiers, ..Default::default() })]
+            let columns = parts.get(4).map_or(Ok(0.), |columns| columns.parse())?;
+            vec![gpui::PlatformInput::Scroll(gpui::ScrollEvent { position: position()?, delta: gpui::ScrollDelta::Lines(point(columns, lines)), modifiers, ..Default::default() })]
         }
         "key" => vec![key(parse_keystroke(parts.get(1).context("no key")?)?)],
         other => anyhow::bail!("unknown step {other}"),

@@ -3,6 +3,7 @@
 
 use super::*;
 use crate::workbench::avatars::initials;
+use gpui::ContentMask;
 
 const SUBJECT_MIN: f32 = 158.;
 const LABEL_PAD: f32 = 7.;
@@ -11,6 +12,12 @@ const WORKING_LANE: f32 = 16.;
 const FIRST_LANE: f32 = 38.;
 const LANE_WIDTH: f32 = 22.;
 const NODE_RADIUS: f32 = 10.;
+/// Closer lanes would run into the pictures. A graph that needs more room scrolls sideways.
+const LEAST_LANE_WIDTH: f32 = 18.;
+/// Beside the scrolled lanes: the nodes of the lanes out of sight, over the row's accent.
+const PINNED_WIDTH: f32 = 28.;
+const PINNED_LEFT: f32 = NODE_RADIUS + 3.;
+pub(in crate::workbench) const GRAPH_SCROLL: &str = "git-graph";
 
 #[derive(Clone, Copy)]
 pub(super) struct Columns {
@@ -21,6 +28,10 @@ pub(super) struct Columns {
     pub(super) hash: f32,
     pub(super) left: bool,
     spacing: f32,
+    /// The width of all lanes, and of the part of the column they show in.
+    content: f32,
+    lanes: f32,
+    scroll: f32,
 }
 
 impl Columns {
@@ -28,8 +39,10 @@ impl Columns {
         // A width the user dragged wins over the automatic one while the message keeps its least width.
         let chosen = |width: f32| (width > 0.).then_some(width);
         let mut budget = (width - SUBJECT_MIN - COLUMN_GAP * 2.).max(0.);
-        // Leave a gap between parallel strokes even with all the optional columns turned on.
-        let minimum = FIRST_LANE + NODE_RADIUS + 3. + 3. * f32::from(lanes.saturating_sub(1));
+        let edge = FIRST_LANE + NODE_RADIUS + 3.;
+        let gaps = f32::from(lanes.saturating_sub(1));
+        // With more lanes than fit, two and the pinned nodes keep their place.
+        let minimum = edge + (LEAST_LANE_WIDTH * gaps).min(LEAST_LANE_WIDTH + PINNED_WIDTH);
         let least_graph = if options.graph_width > 0. { COLUMN_MIN } else { minimum };
         let refs = chosen(options.refs_width).map_or_else(|| (width * 0.15).clamp(96., 240.), |refs| refs.max(COLUMN_MIN)).min((budget - least_graph).max(COLUMN_MIN)).min(budget);
         budget -= refs;
@@ -47,8 +60,18 @@ impl Columns {
         let date = take(options.date && width >= DATE_FROM, options.date_width, if width < LOG_ROOM { DATE_NARROW } else { DATE_WIDTH });
         let hash = take(options.hash, options.hash_width, HASH_WIDTH);
         let graph = chosen(options.graph_width).map_or_else(|| (width * 0.34).clamp(minimum, 420.), |graph| graph.max(COLUMN_MIN)).min(budget).floor();
-        let spacing = ((graph - FIRST_LANE - NODE_RADIUS - 3.) / f32::from(lanes.saturating_sub(1).max(1))).clamp(0., LANE_WIDTH);
-        Self { refs, graph, author, date, hash, left: options.labels_left, spacing }
+        let spacing = ((graph - edge) / gaps.max(1.)).clamp(LEAST_LANE_WIDTH, LANE_WIDTH);
+        let content = edge + spacing * gaps;
+        let lanes = if content > graph { (graph - PINNED_WIDTH).max(0.) } else { graph };
+        Self { refs, graph, author, date, hash, left: options.labels_left, spacing, content, lanes, scroll: 0. }
+    }
+
+    pub(super) fn scrolled(self, scroll: f32) -> Self {
+        Self { scroll: if self.overflows() { scroll.clamp(0., self.content - self.lanes) } else { 0. }, ..self }
+    }
+
+    fn overflows(self) -> bool {
+        self.content > self.graph
     }
 
     pub(super) fn width(self, sash: Sash) -> f32 {
@@ -63,14 +86,57 @@ impl Columns {
     }
 
     fn lane(self, column: u16) -> f32 {
-        FIRST_LANE + f32::from(column) * self.spacing
+        FIRST_LANE + f32::from(column) * self.spacing - self.scroll
+    }
+
+    /// Where a node on the lane at `x` shows, and whether that is at an edge because its lane is out of sight.
+    fn node(self, x: f32) -> (f32, bool) {
+        if !self.overflows() {
+            (x, false)
+        } else if x + NODE_RADIUS > self.lanes {
+            (self.graph - PINNED_WIDTH / 2. - 1., true)
+        } else {
+            (x.max(PINNED_LEFT), x < PINNED_LEFT)
+        }
+    }
+}
+
+impl Columns {
+    /// Paints what belongs to the lanes in the part of `bounds` they show in, with a shade where they go on under the
+    /// pinned nodes.
+    fn in_sight(self, bounds: Bounds<gpui::Pixels>, shade: Option<Rgba>, window: &mut Window, paint: impl FnOnce(&mut Window)) {
+        if !self.overflows() {
+            return paint(window);
+        }
+        let end = point(bounds.left() + px(self.lanes), bounds.bottom());
+        window.with_content_mask(Some(ContentMask { bounds: Bounds::from_corners(bounds.origin, end) }), |window| {
+            paint(window);
+            if let Some(shade) = shade {
+                let fade = gpui::linear_gradient(90., gpui::linear_color_stop(Rgba { a: 0., ..shade }, 0.), gpui::linear_color_stop(shade, 1.));
+                window.paint_quad(gpui::fill(Bounds::from_corners(point(end.x - px(8.), bounds.top()), end), fade));
+            }
+        });
     }
 }
 
 impl Workbench {
     pub(super) fn git_columns(&self, window: &Window) -> Columns {
         let [.., width] = self.git_pane_widths(window);
-        Columns::new(width, self.git.log.walk.lanes, self.git.options)
+        Columns::new(width, self.git.log.walk.lanes, self.git.options).scrolled(-f32::from(self.git.graph_scroll.offset().x))
+    }
+
+    /// Lies over the lanes for the sideways wheel and the scrollbar; the rows read the offset.
+    pub(super) fn graph_scroller(&self, columns: Columns, cx: &mut Context<Self>) -> Option<Div> {
+        columns.overflows().then(|| {
+            let content = div().id("git-graph-scroll").size_full().overflow_x_scroll().track_scroll(&self.git.graph_scroll)
+                .child(div().w(px(columns.content)).h_full().flex_none());
+            div().absolute().top_0().bottom_0().left(px(if columns.left { columns.refs } else { 0. })).w(px(columns.lanes))
+                .debug_selector(|| "git-graph-scroll".into()).child(content).child(self.scrollable_layer(GRAPH_SCROLL, &self.git.graph_scroll, cx))
+        })
+    }
+
+    fn lanes_shade(&self) -> Option<Rgba> {
+        (!self.theme.kind.is_high_contrast()).then(|| gpui::rgba(if self.theme.kind.is_light() { 0x00000018 } else { 0x00000050 }))
     }
 
     pub(super) fn log_heading(&self, window: &Window, cx: &mut Context<Self>) -> Div {
@@ -140,7 +206,7 @@ impl Workbench {
         let commit = &self.git.log.commits[row];
         let node = self.git.log.graph.get(row);
         let column = node.map_or(0, |node| node.column);
-        let x = columns.lane(column);
+        let (x, pinned) = columns.node(columns.lane(column));
         let lines = node.map(|node| node.lines.iter().map(|line| (*line, self.lane_color(line.color))).collect::<Vec<_>>()).unwrap_or_default();
         let hc = self.theme.kind.is_high_contrast();
         let merge = commit.parents.len() > 1;
@@ -149,8 +215,10 @@ impl Workbench {
         let ribbon = (!hc).then(|| color_mix(color, if marked { 0.16 } else { 0.085 }, background));
         let labeled = self.git.options.labels_left && self.git.labels.contains_key(&commit.id);
         let link = color_mix(color, 0.38, background);
-        let show_author = !merge && columns.spacing >= NODE_RADIUS * 1.8 && node.is_some();
+        let show_author = !merge && node.is_some();
         let radius = if show_author { NODE_RADIUS } else if head { 6. } else { 5. };
+        let node_color = if pinned { color_mix(color, 0.5, background) } else { color };
+        let shade = self.lanes_shade();
         let working = self.working_color();
         let pending = self.git.log.walk.head_row.is_some_and(|index| row <= index) && self.git.working.has_changes();
         let graph = canvas(
@@ -158,53 +226,55 @@ impl Workbench {
             move |bounds, _, window, _| {
                 let lane = |column: u16| bounds.left() + px(columns.lane(column));
                 let (top, middle, bottom) = (bounds.top(), bounds.center().y, bounds.bottom());
-                let center = point(lane(column), middle);
+                let center = point(bounds.left() + px(x), middle);
                 if let Some(ribbon) = ribbon {
                     band(bounds, center.x, ribbon, color, window);
                 }
                 if labeled {
                     window.paint_quad(gpui::fill(Bounds::from_corners(point(bounds.left(), middle - px(0.5)), center + point(px(0.), px(0.5))), link));
                 }
-                if pending {
-                    let end = if head { middle } else { bottom };
-                    let left = bounds.left() + px(WORKING_LANE);
-                    dashed(window, left, top, end, working);
-                    if head {
-                        window.paint_quad(gpui::fill(Bounds::from_corners(point(left, middle - px(0.75)), center + point(px(0.), px(0.75))), working));
-                    }
-                }
-                for (line, color) in lines {
-                    let (from, to) = match line.half {
-                        Half::Upper => (point(lane(line.from), top), point(lane(line.to), middle)),
-                        Half::Lower => (point(lane(line.from), middle), point(lane(line.to), bottom)),
-                    };
-                    if line.from == line.to {
-                        window.paint_quad(gpui::fill(Bounds::from_corners(from - point(px(0.9), px(0.)), to + point(px(0.9), px(0.))), color));
-                    } else {
-                        let mut path = PathBuilder::stroke(px(1.8));
-                        path.move_to(from);
-                        let bend = (to.y - from.y) * 0.76;
-                        match line.half {
-                            Half::Upper => path.cubic_bezier_to(to, point(from.x, from.y + bend), point(from.x, to.y)),
-                            Half::Lower => path.cubic_bezier_to(to, point(to.x, from.y), point(to.x, to.y - bend)),
-                        }
-                        if let Ok(path) = path.build() {
-                            window.paint_path(path, color);
+                columns.in_sight(bounds, shade, window, |window| {
+                    if pending {
+                        let end = if head { middle } else { bottom };
+                        let left = bounds.left() + px(WORKING_LANE - columns.scroll);
+                        dashed(window, left, top, end, working);
+                        if head {
+                            window.paint_quad(gpui::fill(Bounds::from_corners(point(left, middle - px(0.75)), point(lane(column), middle + px(0.75))), working));
                         }
                     }
-                }
-                disc(window, center, radius, color);
+                    for (line, color) in lines {
+                        let (from, to) = match line.half {
+                            Half::Upper => (point(lane(line.from), top), point(lane(line.to), middle)),
+                            Half::Lower => (point(lane(line.from), middle), point(lane(line.to), bottom)),
+                        };
+                        if line.from == line.to {
+                            window.paint_quad(gpui::fill(Bounds::from_corners(from - point(px(0.9), px(0.)), to + point(px(0.9), px(0.))), color));
+                        } else {
+                            let mut path = PathBuilder::stroke(px(1.8));
+                            path.move_to(from);
+                            let bend = (to.y - from.y) * 0.76;
+                            match line.half {
+                                Half::Upper => path.cubic_bezier_to(to, point(from.x, from.y + bend), point(from.x, to.y)),
+                                Half::Lower => path.cubic_bezier_to(to, point(to.x, from.y), point(to.x, to.y - bend)),
+                            }
+                            if let Ok(path) = path.build() {
+                                window.paint_path(path, color);
+                            }
+                        }
+                    }
+                });
+                disc(window, center, radius, node_color);
                 if show_author || head {
                     disc(window, center, radius - 2., background);
                     if !show_author {
-                        disc(window, center, 2.5, color);
+                        disc(window, center, 2.5, node_color);
                     }
                 }
             },
         );
         let mut frame = div().flex_none().relative().h_full().w(px(columns.graph)).overflow_hidden().child(graph.size_full());
         if show_author {
-            let node = div().absolute().left(px(x - radius)).top_0().w(px(radius * 2.)).h_full().flex().items_center().justify_center();
+            let node = div().absolute().left(px(x - radius)).top_0().w(px(radius * 2.)).h_full().flex().items_center().justify_center().when(pinned, |node| node.opacity(0.5));
             // The disc under the picture stays as its ring in the lane's color.
             let inner = px(radius * 2. - 3.);
             frame = frame.child(match self.avatar_picture(&commit.email) {
@@ -222,11 +292,14 @@ impl Workbench {
         let graph = canvas(
             |_, _, _| (),
             move |bounds, _, window, _| {
-                let center = point(bounds.left() + px(WORKING_LANE), bounds.center().y);
+                let lane = WORKING_LANE - columns.scroll;
+                let center = point(bounds.left() + px(columns.node(lane).0), bounds.center().y);
                 band(bounds, center.x, ribbon, color, window);
-                if connect {
-                    dashed(window, center.x, center.y, bounds.bottom(), color);
-                }
+                columns.in_sight(bounds, None, window, |window| {
+                    if connect {
+                        dashed(window, bounds.left() + px(lane), center.y, bounds.bottom(), color);
+                    }
+                });
                 disc(window, center, NODE_RADIUS, background);
                 for i in 0..14 {
                     let angle = i as f32 * std::f32::consts::TAU / 14.;
@@ -263,14 +336,27 @@ mod tests {
     use super::*;
 
     #[test]
-    fn narrow_graphs_keep_dense_lanes_distinct_before_optional_metadata() {
+    fn narrow_graphs_keep_lanes_apart_and_pin_the_nodes_out_of_sight() {
         let options = Options { author: true, date: true, hash: true, ..Options::default() };
         for (width, lanes) in [(544., 12), (LOG_MINIMUM, git_log::MAX_COLUMNS)] {
             let layout = Columns::new(width, lanes, options);
-            assert!(layout.spacing >= 3.);
-            assert!(layout.lane(lanes - 1) + NODE_RADIUS <= layout.graph);
+            assert_eq!(layout.spacing, LEAST_LANE_WIDTH);
+            assert_eq!(layout.node(layout.lane(0)), (FIRST_LANE, false));
+            let (pinned, out) = layout.node(layout.lane(lanes - 1));
+            assert!(out && pinned - NODE_RADIUS >= layout.lanes && pinned + NODE_RADIUS <= layout.graph);
+            let end = layout.scrolled(f32::MAX);
+            assert!(!end.node(end.lane(lanes - 1)).1, "the last lane scrolls into sight");
+            assert_eq!(end.node(end.lane(0)), (PINNED_LEFT, true));
             assert!(layout.graph + layout.refs + layout.author + layout.date + layout.hash + SUBJECT_MIN <= width);
         }
+    }
+
+    #[test]
+    fn lanes_that_fit_do_not_scroll() {
+        let layout = Columns::new(1200., 10, Options::default()).scrolled(50.);
+        assert!(layout.spacing > LEAST_LANE_WIDTH && !layout.overflows());
+        assert_eq!(layout.lane(0), FIRST_LANE);
+        assert!(layout.lane(9) + NODE_RADIUS <= layout.graph);
     }
 
     #[test]

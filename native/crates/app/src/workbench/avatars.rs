@@ -1,11 +1,12 @@
-//! The authors' pictures in the Islands Git window, from Gravatar. An address leaves the machine only as its SHA-256, the
-//! key Gravatar takes, and only with `rscode.git.avatars` on. Each one is asked for once and kept on the disk for a week,
-//! also when Gravatar has no picture for it. The initials stand in until then.
+//! The authors' pictures in the Islands Git window, from Gravatar, else from GitHub in a repository with a remote there.
+//! An address leaves the machine only as its SHA-256, the key Gravatar takes; GitHub is asked about a commit it has. Both
+//! only with `rscode.git.avatars` on. Each answer is kept on the disk for a week, also when there is no picture. The
+//! initials stand in until then.
 
 use std::cell::{Cell, RefCell};
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
-use std::sync::Arc;
+use std::sync::{Arc, OnceLock};
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::time::Duration;
 
@@ -13,6 +14,7 @@ use gpui::{Context, Div, FontWeight, Image, Rgba, div, img, prelude::*, px, rgb}
 use sha2::{Digest, Sha256};
 
 use super::Workbench;
+use crate::pull_requests::{self, Connection, Git, Session, System};
 
 const SETTING: &str = "rscode.git.avatars";
 const KEPT: Duration = Duration::from_secs(7 * 24 * 60 * 60);
@@ -31,6 +33,24 @@ pub(super) struct Avatars {
     pictures: RefCell<HashMap<Arc<str>, Option<Arc<Image>>>>,
     waiting: RefCell<Vec<Arc<str>>>,
     running: Cell<usize>,
+    github: RefCell<Option<GitHub>>,
+}
+
+/// The repository whose GitHub remote knows the authors. The first request finds the remote and the token.
+#[derive(Clone)]
+struct GitHub {
+    git: Git,
+    session: Arc<OnceLock<Option<Session>>>,
+}
+
+impl GitHub {
+    /// The address of the account's picture (extensions/github/src/links.ts `getAvatarLink`), None without an account.
+    fn picture_url(&self, connection: &dyn Connection, email: &str) -> anyhow::Result<Option<String>> {
+        let session = self.session.get_or_init(|| pull_requests::connect(connection, &self.git).ok().filter(|session| session.repository.is_github()));
+        let session = session.as_ref().ok_or_else(|| anyhow::anyhow!("no remote on GitHub"))?;
+        let id = pull_requests::account(connection, session, &self.git, email).map_err(|problem| anyhow::anyhow!("{problem}"))?;
+        Ok(id.map(|id| format!("https://avatars.githubusercontent.com/u/{id}?s={PIXELS}")))
+    }
 }
 
 fn hash(email: &str) -> String {
@@ -61,24 +81,36 @@ fn kept(folder: &Path, name: &str) -> Option<Vec<u8>> {
     fresh.then(|| std::fs::read(&file).ok()).flatten()
 }
 
-/// The bytes of the picture, from the disk or from Gravatar; empty when it has none.
-fn load(folder: &Path, email: &str) -> anyhow::Result<Vec<u8>> {
+/// The bytes of the picture, from the disk, Gravatar or GitHub; empty when there is none.
+fn load(folder: &Path, email: &str, github: Option<&GitHub>, connection: &dyn Connection) -> anyhow::Result<Vec<u8>> {
     let name = hash(email);
-    if let Some(bytes) = kept(folder, &name) {
+    let gravatar = load_from(folder, &name, || Ok(Some(format!("https://www.gravatar.com/avatar/{name}?s={PIXELS}&d=404&r=g"))));
+    match github {
+        Some(github) if !gravatar.as_ref().is_ok_and(|bytes| !bytes.is_empty()) => load_from(folder, &format!("{name}.github"), || github.picture_url(connection, email)).or(gravatar),
+        _ => gravatar,
+    }
+}
+
+/// The picture kept as `name`, else the one at `url`, which is None when there is none to ask for.
+fn load_from(folder: &Path, name: &str, url: impl FnOnce() -> anyhow::Result<Option<String>>) -> anyhow::Result<Vec<u8>> {
+    if let Some(bytes) = kept(folder, name) {
         return Ok(bytes);
     }
-    let url = format!("https://www.gravatar.com/avatar/{name}?s={PIXELS}&d=404&r=g");
-    let response = exthost::request::request(&exthost::request::Request { url: &url, method: "GET", headers: &[], body: None, timeout: Duration::from_secs(15), follow_redirects: true })?;
-    let bytes = match response.status {
-        200 if response.body.len() <= LARGEST => response.body,
-        404 => Vec::new(),
-        status => anyhow::bail!("status {status}, {} bytes", response.body.len()),
-    };
+    let bytes = url()?.map(|url| fetch(&url)).transpose()?.unwrap_or_default();
     // Without the copy on the disk the picture still shows; the next start asks again.
-    if let Err(error) = keep(folder, &name, &bytes) {
+    if let Err(error) = keep(folder, name, &bytes) {
         eprintln!("keeping an avatar: {error}");
     }
     Ok(bytes)
+}
+
+fn fetch(url: &str) -> anyhow::Result<Vec<u8>> {
+    let response = exthost::request::request(&exthost::request::Request { url, method: "GET", headers: &[], body: None, timeout: Duration::from_secs(15), follow_redirects: true })?;
+    match response.status {
+        200 if response.body.len() <= LARGEST => Ok(response.body),
+        404 => Ok(Vec::new()),
+        status => anyhow::bail!("status {status}, {} bytes", response.body.len()),
+    }
 }
 
 /// Writes through a file of its own, so that a reader in another window or tab sees the old answer or the whole new one.
@@ -98,6 +130,17 @@ impl Workbench {
 
     fn avatar_folder(cx: &gpui::App) -> Option<PathBuf> {
         Some(cx.try_global::<crate::AppState>()?.user_data.join("CachedData/avatars"))
+    }
+
+    /// The repository of the Git window, with the session found for it before.
+    fn avatar_repository(&self) -> Option<GitHub> {
+        let root = self.git.shown_root.clone().filter(|_| self.workspace_trust.is_trusted())?;
+        let git = Git { program: self.git_program(), root };
+        let mut github = self.avatars.github.borrow_mut();
+        if github.as_ref().is_none_or(|github| github.git != git) {
+            *github = Some(GitHub { git, session: Arc::default() });
+        }
+        github.clone()
     }
 
     /// Asks for the picture of `email` unless that was done before.
@@ -120,8 +163,8 @@ impl Workbench {
         let Some(email) = self.avatars.waiting.borrow_mut().pop() else { return };
         self.avatars.running.set(self.avatars.running.get() + 1);
         let loaded = cx.background_executor().spawn({
-            let email = email.clone();
-            async move { load(&folder, &email) }
+            let (email, github) = (email.clone(), self.avatar_repository());
+            async move { load(&folder, &email, github.as_ref(), &System) }
         });
         cx.spawn(async move |workbench, cx| {
             // Offline or refused: the initials stay until the next start.
@@ -173,9 +216,13 @@ mod tests {
         std::fs::create_dir_all(&folder).unwrap();
         std::fs::write(folder.join(hash("a@example.com")), b"picture").unwrap();
         std::fs::write(folder.join(hash("none@example.com")), b"").unwrap();
-        assert_eq!(load(&folder, "A@example.com").unwrap(), b"picture");
-        assert_eq!(load(&folder, "none@example.com").unwrap(), b"", "an address without a picture is remembered too");
+        assert_eq!(load(&folder, "A@example.com", None, &System).unwrap(), b"picture");
+        assert_eq!(load(&folder, "none@example.com", None, &System).unwrap(), b"", "an address without a picture is remembered too");
         assert_eq!(kept(&folder, "missing"), None);
+        std::fs::write(folder.join(format!("{}.github", hash("none@example.com"))), b"account").unwrap();
+        let github = GitHub { git: Git { program: "git".into(), root: folder.clone() }, session: Arc::default() };
+        assert_eq!(load(&folder, "none@example.com", Some(&github), &System).unwrap(), b"account", "GitHub's stands in for a missing Gravatar");
+        assert_eq!(load(&folder, "a@example.com", Some(&github), &System).unwrap(), b"picture");
         std::fs::remove_dir_all(folder).unwrap();
     }
 }

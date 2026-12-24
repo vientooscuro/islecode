@@ -1128,3 +1128,28 @@ fn refresh_opens_the_hidden_window_and_an_action_without_a_repository_says_so(cx
     act(&workbench, cx, |workbench, window, cx| workbench.fetch_git_remotes(window, cx));
     assert!(messages(&workbench, cx)[0].contains("Restricted Mode"));
 }
+
+/// Trackpads send a little of the other axis, so the larger one decides.
+#[gpui::test]
+fn the_wheel_over_the_graph_moves_the_list_down_and_the_lanes_sideways(cx: &mut TestAppContext) {
+    cx.executor().allow_parking();
+    let test = repository("graph-wheel");
+    test.git(&["tag", "base"]);
+    for branch in 0..git_log::MAX_COLUMNS {
+        test.git(&["checkout", "-q", "-b", &format!("side-{branch}"), "base"]);
+        test.commit(&format!("src/side-{branch}.rs"), "side", &format!("side {branch}"));
+        test.commit(&format!("src/side-{branch}.rs"), "more", &format!("more {branch}"));
+    }
+    let (workbench, cx) = window(&test, cx);
+    run(&workbench, TOGGLE, cx);
+    let position = cx.debug_bounds("git-graph-scroll").expect("the lanes do not fit").center();
+    let mut wheel = |x: f32, y: f32| {
+        cx.simulate_event(gpui::ScrollEvent { position, delta: gpui::ScrollDelta::Pixels(point(px(x), px(y))), ..Default::default() });
+        cx.run_until_parked();
+        workbench.read_with(cx, |workbench, _| (workbench.git_log_scrolled(), -f32::from(workbench.git.graph_scroll.offset().x)))
+    };
+    let (down, sideways) = wheel(-3., -60.);
+    assert!(down > 0. && sideways == 0., "{down} {sideways}");
+    let (still, sideways) = wheel(-60., -3.);
+    assert!(still == down && sideways > 0., "{still} {sideways}");
+}

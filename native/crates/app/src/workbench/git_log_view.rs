@@ -31,6 +31,7 @@ use crate::quick_input::{Entry, Glyph, Item, Kind, Look, Popover, QuickInput};
 use crate::theme::color_mix;
 
 mod graph;
+pub(super) use graph::GRAPH_SCROLL;
 mod working;
 pub(super) use working::WorkingScope;
 #[cfg(test)]
@@ -285,7 +286,7 @@ pub struct GitWindow {
     console_scroll: UniformListScrollHandle,
     /// The repository picked in the Root filter; else the active one.
     root: Option<PathBuf>,
-    shown_root: Option<PathBuf>,
+    pub(super) shown_root: Option<PathBuf>,
     pub(super) repository: Option<Arc<Repository>>,
     pub(super) refs: Arc<Refs>,
     labels: HashMap<Oid, Vec<Label>>,
@@ -307,6 +308,7 @@ pub struct GitWindow {
     /// A commit to select once its page is there.
     reveal: Option<Oid>,
     scroll: UniformListScrollHandle,
+    graph_scroll: gpui::ScrollHandle,
     pub(super) list_focus: FocusHandle,
     search: Field,
     search_task: Option<Task<()>>,
@@ -375,6 +377,7 @@ impl GitWindow {
             anchor: None,
             reveal: None,
             scroll: UniformListScrollHandle::new(),
+            graph_scroll: gpui::ScrollHandle::new(),
             list_focus: cx.focus_handle().tab_stop(true),
             search: Field::new(cx),
             search_task: None,
@@ -606,6 +609,7 @@ impl Workbench {
         git.tracking.clear();
         git.worktrees.clear();
         git.log = LogRows::default();
+        git.graph_scroll.set_offset(Default::default());
         git.filter = Filter { topological: git.filter.topological, ..Filter::default() };
         git.search.input.set_value(String::new());
         git.set_refs(Arc::default());
@@ -1686,6 +1690,7 @@ impl Workbench {
             }))
             .child(rows)
             .children(self.high_contrast_list_outline(focused, git.focused.is_some()))
+            .children(self.graph_scroller(self.git_columns(window), cx))
             .child(self.scrollable_layer("git-log", &handle, cx));
         div().flex_1().min_h_0().flex().flex_col().children(notice).child(list)
     }
