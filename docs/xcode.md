@@ -12,6 +12,7 @@ What the app itself does around Xcode. The extension `port/extensions/xcode` (pr
 | `port/extensions/xcode/lib/link-errors.js`, `port/extensions/xcode/lib/link-source.js` | What the linker's failure says, and which source it comes from. |
 | `port/extensions/xcode/size.js`, `port/extensions/xcode/lib/link-map.js` | Analyze Binary Size: the build, the link maps and the page. |
 | `port/extensions/xcode/lib/scheme-list.js`, `port/extensions/xcode/lib/scheme-picker.js` | The scheme menu: the schemes of every workspace, hidden and ordered as in Xcode, and Recent. |
+| `port/extensions/xcode/lib/shared-run.js` | One `xcodebuild -list` for everybody who asks at the same time (`ui.js::listContainer`). |
 | `port/extensions/xcode/manage-schemes.js`, `port/extensions/schemes/scheme-editor.js` | The Manage Schemes and Edit Scheme sheets. |
 | `app/src/xcode_settings.rs`, `app/src/xcode_settings` | What the settings pages read and every call they make, without drawing. |
 | `app/src/workbench/settings_editor_view/xcode.rs` and its folder | The three pages: Apple Accounts, Locations, Components. |

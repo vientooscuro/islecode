@@ -726,6 +726,7 @@ impl Workbench {
             self.layout_view_panes(self.top_tool_window_height(cards_height), cx);
         }
         self.sync_tree_views(cx);
+        self.sync_xcode_tests_visible();
         let mut section = div().relative().h(px(height)).flex_none();
         for &(part, rect) in &parts {
             let [left, top, right, bottom] = match style {

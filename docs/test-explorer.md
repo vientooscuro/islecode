@@ -4,7 +4,7 @@ The Testing view, test runs and test coverage: the tests extensions publish, the
 
 ## Xcode tests
 
-In Islands, open Testing in a trusted local Xcode project and select a scheme and a compatible destination. The Xcode navigator shows the project, test targets, suites and methods from XCTest and Swift Testing. Automatic discovery uses existing build products. Refresh permits a build for testing if enumeration needs it. When Xcode offers multiple test plans, choose the plan for the current selection.
+In Islands, open Testing in a trusted local Xcode project and select a scheme and a compatible destination. The Xcode navigator shows the project, test targets, suites and methods from XCTest and Swift Testing. Automatic discovery uses existing build products. It runs in macOS's background priority while Testing is hidden, and gets the normal one as soon as the view shows, a test run waits for it or the simulator it holds is needed (`port/extensions/xcode/lib/background.js`). Refresh permits a build for testing if enumeration needs it. When Xcode offers multiple test plans, choose the plan for the current selection.
 
 Open a test to reveal its declaration. Use the run action on a row for a single method or subtree. The header action runs visible tests, including the current filter. Rerun Failed Xcode Tests narrows the request to failed methods. Parameterized results belong to their parent method, which is the smallest selectable unit for a rerun. Cancelling a discovery and stopping a running test use separate actions. Use the test explorer switch to see other providers in the same workspace.
 

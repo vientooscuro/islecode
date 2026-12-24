@@ -3,7 +3,8 @@
 // asks for every target and its files again, and the compiler options of the file on screen waited behind that, so a
 // completion came late or not at all. Here a known question is answered at once with the last answer. A change notice
 // only marks answers as due: they are asked again in the background, and sourcekit-lsp hears of a target when its answer
-// is a different one. fetch-builtin-extensions copies this file beside SweetPad's bundle, sweetpad-launch.sh starts it.
+// is a different one. The builds of the server get the lowest priority. fetch-builtin-extensions copies this file beside
+// SweetPad's bundle, sweetpad-launch.sh starts it.
 'use strict';
 const { spawn } = require('node:child_process');
 
@@ -227,11 +228,69 @@ function createCache({ toServer, toClient, quiet = 3000, gather = 200 }) {
 	return { fromClient, fromServer };
 }
 
+const NICEST = 20;
+// Between two looks for a build, and how long to look after a message: xcodebuild starts its build service, whose
+// compilers inherit the priority, some hundred milliseconds after itself.
+const LOOK_MS = 200, LOOK_FOR_MS = 5000;
+
+/** The calls of macOS that list and slow down processes, without starting one. */
+function system() {
+	const { dlopen, FFIType: { i32, u32, u64, ptr } } = require('bun:ffi');
+	const { symbols } = dlopen('/usr/lib/libSystem.B.dylib', {
+		proc_listchildpids: { args: [i32, ptr, i32], returns: i32 },
+		proc_name: { args: [i32, ptr, u32], returns: i32 },
+		setpriority: { args: [i32, u32, i32], returns: i32 },
+	});
+	const pids = new Int32Array(1024), name = Buffer.alloc(64);
+	return {
+		children: pid => [...pids.subarray(0, Math.max(0, symbols.proc_listchildpids(pid, pids, pids.byteLength)))],
+		nameOf: pid => name.toString('utf8', 0, Math.max(0, symbols.proc_name(pid, name, name.length))),
+		slow: pid => void symbols.setpriority(0, pid, NICEST),
+	};
+}
+
+/**
+ * The server builds the whole scheme for the index, and nobody waits for that: the editor, the user's own builds and
+ * Xcode's answers about the project come first. `nice` leaves all cores to it while nothing else wants them. The server
+ * itself keeps its priority, as completion waits for it. Call the result when the server may start a build.
+ */
+function slowBuilds(server, { children, nameOf, slow }, { every = LOOK_MS, during = LOOK_FOR_MS } = {}) {
+	const known = new Set();
+	let until = 0;
+	let timer;
+	const look = () => {
+		const builds = children(server).filter(pid => nameOf(pid) === 'xcodebuild');
+		const found = [...builds, ...builds.flatMap(children)];
+		for (const pid of found) if (!known.has(pid)) slow(pid);
+		known.clear();
+		for (const pid of found) known.add(pid);
+		// The server may have the next build waiting behind this one.
+		if (builds.length) until = Date.now() + during;
+		if (Date.now() < until) timer = setTimeout(look, every).unref();
+		else timer = undefined;
+	};
+	return () => {
+		until = Date.now() + during;
+		timer ??= setTimeout(look, 0).unref();
+	};
+}
+
 function main([cli, ...args]) {
 	// The launcher leaves the project's folder, so that Bun reads no configuration of the project.
 	const server = spawn(cli, args, { cwd: process.env.SWEETPAD_BSP_FOLDER || undefined, stdio: ['pipe', 'pipe', 'inherit'] });
+	let mayBuild = () => { };
+	if (process.platform === 'darwin' && server.pid) {
+		try {
+			mayBuild = slowBuilds(server.pid, system());
+		} catch (error) {
+			console.error(`The priority of index builds stays: ${error.message}`);
+		}
+	}
 	const { fromClient, fromServer } = createCache({
-		toServer: body => server.stdin.write(frame(body)),
+		toServer: body => {
+			mayBuild();
+			server.stdin.write(frame(body));
+		},
 		toClient: body => process.stdout.write(frame(body)),
 	});
 	readFrames(process.stdin, fromClient);
@@ -247,5 +306,5 @@ function main([cli, ...args]) {
 	server.on('close', code => process.stdout.write('', () => process.exit(code ?? 1)));
 }
 
-module.exports = { createCache, readFrames, frame };
+module.exports = { createCache, readFrames, frame, slowBuilds, system };
 if (require.main === module) main(process.argv.slice(2));

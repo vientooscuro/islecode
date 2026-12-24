@@ -9,6 +9,7 @@ const selection = require('./lib/selection');
 const { pick, stillCurrent } = require('./lib/picker');
 const { deviceIcon, deviceName, destinationName, supports } = require('./lib/destination-picker');
 const { runWhenUnlocked } = require('./lib/build-lock');
+const { share } = require('./lib/shared-run');
 
 const TOOLS = { xcodebuild: '/usr/bin/xcodebuild', xcrun: '/usr/bin/xcrun', open: '/usr/bin/open' };
 
@@ -85,7 +86,7 @@ function runBuild(env, args, options, isCurrent) {
 }
 
 /** Spawns through the shared output channel; `signal` stops the whole process tree. */
-function runner(env, signal, isCurrent) {
+function runner(env, signal, isCurrent, background) {
 	const log = line => env.output.appendLine(line);
 	return {
 		stream: (file, args, options) => {
@@ -93,19 +94,23 @@ function runner(env, signal, isCurrent) {
 			const start = file === 'xcodebuild' && options.report
 				? all => runBuild(env, args, all, isCurrent)
 				: all => isCurrent && !isCurrent() ? { code: null, aborted: true } : exec.run(tool(file), args, all);
-			return waitForBuilds(env, start, { ...options, signal });
+			return waitForBuilds(env, start, { ...options, signal, background });
 		},
-		capture: (file, args, options) => exec.capture(tool(file), args, { ...options, signal }),
+		capture: (file, args, options) => exec.capture(tool(file), args, { ...options, signal, background }),
 		log,
 	};
 }
 
-/** A cancellable progress notification; cancelling aborts the children started with its signal. */
-function withProgress(env, title, task) {
-	return vscode.window.withProgress({ location: vscode.ProgressLocation.Notification, title, cancellable: true }, (_, token) => {
+/**
+ * A cancellable progress notification; cancelling aborts the children started with its signal. `quiet` work nobody asked
+ * for shows in the status bar instead.
+ */
+function withProgress(env, title, task, { quiet } = {}) {
+	const place = quiet ? { location: vscode.ProgressLocation.Window, title } : { location: vscode.ProgressLocation.Notification, title, cancellable: true };
+	return vscode.window.withProgress(place, (_, token) => {
 		const controller = new AbortController();
 		env.running.add(controller);
-		token.onCancellationRequested(() => controller.abort());
+		token?.onCancellationRequested(() => controller.abort());
 		return task(controller.signal).finally(() => env.running.delete(controller));
 	});
 }
@@ -278,9 +283,15 @@ function settingsSelection(overrides = {}) {
 	return { scheme: value('scheme'), configuration: value('configuration'), destination: overrides.destination ?? configuredDestination(build) };
 }
 
-async function listContainer(env, signal) {
+// Test discovery, the scheme menu and a build can ask for the list at the same moment, and it may take many seconds.
+// A changed project is a new `discovery` with new lists, so nobody gets one from before the change.
+async function listContainer(env, signal, background) {
 	const current = stillCurrent(env, signal);
-	const result = await exec.capture(tool('xcodebuild'), ['-list', '-json', ...xcodebuild.containerArgs(env.container)], { cwd: env.root, signal });
+	const file = tool('xcodebuild');
+	const { root, container, discovery } = env;
+	if (!env.listings || env.listings.discovery !== discovery) env.listings = { discovery, runs: new Map() };
+	const result = await share(env.listings.runs, JSON.stringify([file, root, container.path]), { signal, background },
+		(shared, priority) => exec.capture(file, ['-list', '-json', ...xcodebuild.containerArgs(container)], { cwd: root, signal: shared, background: priority }));
 	signal?.throwIfAborted();
 	if (result.code !== 0) {
 		throw new Error(`xcodebuild -list failed: ${result.stderr.trim().split('\n').at(-1)}`);
@@ -632,12 +643,12 @@ async function loadLaunchConfiguration(env, scheme, current) {
  * settings (sweetpad.build.*, then the launch configuration's own fields) first, else what the user chose before;
  * with `ask` the missing ones are asked once and remembered in workspaceState. Undefined when the user cancels.
  */
-async function resolveSelection(env, { ask, overrides, signal, allowGeneric = false, requireExactScheme = false, pickDestination: chooseDestination = pickDestination, acceptChoice = () => true }) {
+async function resolveSelection(env, { ask, overrides, signal, background, allowGeneric = false, requireExactScheme = false, pickDestination: chooseDestination = pickDestination, acceptChoice = () => true }) {
 	const current = stillCurrent(env, signal);
 	if (!current()) return;
 	if (env.checkingDestination) await env.checkingDestination.done;
 	if (!current()) return;
-	const info = await listContainer(env, signal);
+	const info = await listContainer(env, signal, background);
 	if (!current()) return;
 	if (requireExactScheme && overrides?.scheme !== undefined && !info.schemes.includes(overrides.scheme)) {
 		throw new Error('The scheme from launch.json is unavailable.');

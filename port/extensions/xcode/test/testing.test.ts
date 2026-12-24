@@ -5,6 +5,8 @@ import { join } from 'node:path';
 import { reset, state, vscode } from './vscode-mock';
 
 mock.module('vscode', () => vscode);
+const { Background } = require('../lib/background');
+const { started } = Background.prototype;
 // As in exec.test.ts: the first child of bun test can go unreported.
 beforeAll(async () => {
 	const child = require('node:child_process').spawn('/usr/bin/true');
@@ -38,8 +40,13 @@ esac`);
 	const ui = require('../ui');
 	ui.TOOLS.xcodebuild = join(dir, 'xcodebuild');
 	ui.TOOLS.xcrun = join(dir, 'xcrun');
+	// On a busy machine a tool in the background may not finish within a test.
+	Background.prototype.started = () => { };
 });
-afterAll(() => rmSync(dir, { recursive: true, force: true }));
+afterAll(() => {
+	Background.prototype.started = started;
+	rmSync(dir, { recursive: true, force: true });
+});
 
 function environment() {
 	const store = new Map<string, unknown>();
@@ -566,5 +573,34 @@ test('an obsolete refresh queued behind automatic discovery cannot build after r
 		release.resolve();
 		ui.resolveSelection = resolve;
 		for (const subscription of subscriptions) subscription.dispose();
+	}
+});
+
+test('an automatic lookup stays in the background until the Testing view shows', async () => {
+	const raise = Background.prototype.raise;
+	let raised = 0;
+	Background.prototype.raise = async function () {
+		if (!this.raised) raised++;
+		return raise.call(this);
+	};
+	try {
+		const env = environment();
+		require('../testing').register(env);
+		const visible = state.registered.get('_isle.xcode.testsVisible');
+		const quiet = state.controllers[0].resolveHandler(undefined);
+		expect(raised).toBe(0);
+		visible(true);
+		expect(raised).toBeGreaterThan(0);
+		await quiet;
+		expect(calls()).toContain('-enumerate-tests');
+		raised = 0;
+		visible(false);
+		await state.controllers[0].resolveHandler(undefined);
+		expect(raised).toBe(0);
+		visible(true);
+		await state.controllers[0].resolveHandler(undefined);
+		expect(raised).toBeGreaterThan(0);
+	} finally {
+		Background.prototype.raise = raise;
 	}
 });

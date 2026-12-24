@@ -274,3 +274,23 @@ fn xcode_test_navigator_retired_results_and_unbuilt_targets(cx: &mut TestAppCont
         .unwrap();
     assert_eq!(refresh.args, vec![json!(CONTROLLER)]);
 }
+
+#[gpui::test]
+fn the_xcode_extension_hears_when_testing_shows_and_hides(cx: &mut TestAppContext) {
+    let folder = Folder::new("test-navigator-visible");
+    let (wb, cx, host) = navigator(&folder, cx);
+    let told = || {
+        host.try_iter()
+            .filter(|message| message.method == "$executeContributedCommand" && message.args[0] == VISIBLE)
+            .map(|message| message.args[1].clone())
+            .collect::<Vec<_>>()
+    };
+    cx.run_until_parked();
+    assert_eq!(told(), [json!(true)]);
+    run(&wb, "workbench.view.explorer", cx);
+    cx.run_until_parked();
+    assert_eq!(told(), [json!(false)]);
+    wb.update(cx, |_, cx| cx.notify());
+    cx.run_until_parked();
+    assert!(told().is_empty());
+}

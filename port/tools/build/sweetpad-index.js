@@ -53,6 +53,22 @@ function defaultDerivedData(container, location = projectLocation(container) ?? 
 	return join(location || join(homedir(), 'Library/Developer/Xcode/DerivedData'), `${name}-${hashOf(container)}`);
 }
 
+// The index needs one architecture, and a build for a generic simulator makes every one: no device is chosen, so
+// ONLY_ACTIVE_ARCH has no active one. x86_64 is left out unless the target already excludes arm64, which older binary
+// frameworks ask for on the simulator. Only Xcode can read that, through $(inherited): ISLE_SKIP_<what is excluded> is
+// a name no architecture has when arm64 is among it, and else undefined, for which `default` answers.
+const ONE_ARCHITECTURE = [
+	'EXCLUDED_ARCHS=$(inherited) $(ISLE_SKIP_$(inherited:identifier):default=x86_64)',
+	'ISLE_SKIP_arm64=none', 'ISLE_SKIP_arm64_i386=none', 'ISLE_SKIP_i386_arm64=none',
+];
+const ARCHITECTURE = /^(?:-arch$|(?:ARCHS|EXCLUDED_ARCHS|ONLY_ACTIVE_ARCH|VALID_ARCHS)(?:\[|=))/;
+
+/** The arguments of the build server's xcodebuild. A user who chose architectures keeps them. */
+function buildArgs(args, arch = process.arch) {
+	const own = args ?? [];
+	return arch !== 'arm64' || own.some(arg => ARCHITECTURE.test(arg)) ? own : [...own, ...ONE_ARCHITECTURE];
+}
+
 /** `derivedDataPath` is SweetPad's own setting, already absolute, or null. */
 module.exports = (derivedDataPath, container) => join(derivedDataPath ?? defaultDerivedData(container), 'Index.noindex/SweetPad');
-Object.assign(module.exports, { defaultDerivedData, projectLocation });
+Object.assign(module.exports, { buildArgs, defaultDerivedData, projectLocation });

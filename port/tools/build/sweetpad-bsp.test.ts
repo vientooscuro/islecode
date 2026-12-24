@@ -2,7 +2,7 @@ import { expect, test } from 'bun:test';
 import { cpSync, mkdirSync, mkdtempSync, realpathSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import { createCache } from './sweetpad-bsp.js';
+import { createCache, slowBuilds, system } from './sweetpad-bsp.js';
 
 const id = (name: string) => ({ uri: `sweetpad://target?name=${name}` });
 const file = (name: string) => ({ uri: `file:///w/${name}` });
@@ -146,4 +146,42 @@ echo "$PWD $*"
 	const answer = JSON.stringify({ jsonrpc: '2.0', id: 7, result: { targets: [], at: project } });
 	expect([served.stdout.toString(), served.exitCode]).toEqual([`Content-Length: ${answer.length}\r\n\r\n${answer}`, 3]);
 	rmSync(tmp, { recursive: true, force: true });
+});
+
+test('the builds of the server and their children are slowed down once, the server and its other tools are not', async () => {
+	const tree = new Map<number, number[]>([[1, []]]);
+	const names = new Map([[2, 'xcodebuild'], [3, 'swiftc'], [4, 'SWBBuildService'], [5, 'xcodebuild']]);
+	const slowed: number[] = [];
+	const mayBuild = slowBuilds(1, { children: (pid: number) => tree.get(pid) ?? [], nameOf: (pid: number) => names.get(pid), slow: (pid: number) => slowed.push(pid) }, { every: 5, during: 40 });
+	mayBuild();
+	await Bun.sleep(10);
+	tree.set(1, [2, 3]);
+	await Bun.sleep(15);
+	expect(slowed).toEqual([2]);
+	tree.set(2, [4]);
+	// A running build is watched for as long as it takes.
+	await Bun.sleep(80);
+	expect(slowed).toEqual([2, 4]);
+	tree.set(1, []);
+	await Bun.sleep(80);
+	// Nothing looks any more until the next message.
+	tree.set(1, [5]);
+	await Bun.sleep(30);
+	expect(slowed).toEqual([2, 4]);
+	mayBuild();
+	await Bun.sleep(15);
+	expect(slowed).toEqual([2, 4, 5]);
+});
+
+test.if(process.platform === 'darwin')('macOS lists, names and slows down a child', () => {
+	const child = Bun.spawn(['/bin/sleep', '5']);
+	try {
+		const { children, nameOf, slow } = system();
+		expect(children(process.pid)).toContain(child.pid);
+		expect(nameOf(child.pid)).toBe('sleep');
+		slow(child.pid);
+		expect(Bun.spawnSync(['/bin/ps', '-o', 'nice=', '-p', String(child.pid)]).stdout.toString().trim()).toBe('20');
+	} finally {
+		child.kill();
+	}
 });

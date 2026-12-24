@@ -48,3 +48,14 @@ test("the project's own setting comes before Xcode's", () => {
 	expect(projectLocation(workspace)).toBe('/Volumes/Build');
 	remove();
 });
+
+test('an index build leaves out x86_64 unless the user chose the architectures', () => {
+	const { buildArgs } = require('./sweetpad-index.js');
+	const args = buildArgs(['-quiet'], 'arm64');
+	expect(args[0]).toBe('-quiet');
+	expect(args[1]).toStartWith('EXCLUDED_ARCHS=$(inherited) ');
+	expect(buildArgs(undefined, 'x64')).toEqual([]);
+	for (const own of ['ARCHS=x86_64', 'EXCLUDED_ARCHS[sdk=iphonesimulator*]=arm64', 'ONLY_ACTIVE_ARCH=NO', '-arch']) {
+		expect(buildArgs([own], 'arm64')).toEqual([own]);
+	}
+});

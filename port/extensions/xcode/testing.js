@@ -9,6 +9,7 @@ const tests = require('./lib/tests');
 const coverage = require('./lib/coverage');
 const diagnostics = require('./lib/diagnostics');
 const simulatorUse = require('./lib/simulator-use');
+const { Background } = require('./lib/background');
 const ui = require('./ui');
 
 const KEEP_BUNDLES = 3;
@@ -35,11 +36,17 @@ function register(env) {
 	};
 	env.updateTests = apply;
 	apply();
+	// The workbench tells whether the Testing view shows.
+	const visibility = vscode.commands.registerCommand('_isle.xcode.testsVisible', visible => {
+		env.testsVisible = visible === true;
+		if (env.testsVisible) env.tests?.raise();
+	});
 	const destination = env.destinationChanged?.event(apply);
 	return [
 		vscode.workspace.onDidChangeConfiguration(event => {
 			if (['rscode.xcode.tests', 'rscode.xcode.testPlan', 'sweetpad.build'].some(key => event.affectsConfiguration(key))) return apply();
 		}),
+		visibility,
 		{ dispose() { destination?.dispose(); env.updateTests = undefined; env.tests?.dispose(); } },
 	];
 }
@@ -110,7 +117,8 @@ function createController(env) {
 	let active, deferred, retry;
 	let selectionVersion = 0;
 
-	function selectionChanged() {
+	/** `awaited`: a test run needs the new tree. */
+	function selectionChanged(awaited = false) {
 		const next = discoveryTarget(env);
 		if (lifetime.signal.aborted || matches(observed, next)) return;
 		observed = next;
@@ -127,7 +135,7 @@ function createController(env) {
 			active.cancellation.abort();
 		}
 		deferred = undefined;
-		return Promise.resolve(discover({ ask: false, build: false })).catch(error => env.output.appendLine('Test discovery: ' + error.message));
+		return Promise.resolve(discover({ ask: false, build: false, awaited })).catch(error => env.output.appendLine('Test discovery: ' + error.message));
 	}
 
 	// Coalesce repeated root expansions and let a manual refresh upgrade a pending lookup.
@@ -135,9 +143,13 @@ function createController(env) {
 	function discover(options, token) {
 		if (!vscode.workspace.isTrusted || !env.container || lifetime.signal.aborted || token?.isCancellationRequested) return;
 		const target = discoveryTarget(env);
-		const lookup = { target, build: options.build, picked: {} };
+		// Nobody waits for an automatic lookup while the Testing view is closed. Opening the view raises it.
+		const quiet = !options.ask && !options.build && !options.awaited && !env.testsVisible;
+		const lookup = { target, build: options.build, picked: {}, background: new Background() };
+		if (!quiet) void lookup.background.raise();
 		const current = () => !lookup.stale && matches(target, discoveryTarget(env));
 		if (active) {
+			if (!quiet) void active.background.raise();
 			if (active.stale || !matches(active.target, target) || (options.build && !active.build)) {
 				const queuedAt = selectionVersion;
 				return active.promise.then(() => queuedAt === selectionVersion && current() ? discover(options, token) : undefined);
@@ -160,8 +172,8 @@ function createController(env) {
 		let signal;
 		const promise = ui.withProgress(env, 'Xcode: discovering tests', async progress => {
 			signal = ui.buildSignal(env, progress, lifetime.signal, cancellation.signal);
-			if (!signal.aborted && current()) await discoverTests(options, signal, defer, target, lookup.picked, current);
-		}).catch(error => {
+			if (!signal.aborted && current()) await discoverTests(options, signal, defer, target, lookup, current);
+		}, { quiet }).catch(error => {
 			if (!signal?.aborted && current()) throw error;
 		}).finally(() => {
 			listener?.dispose();
@@ -187,9 +199,9 @@ function createController(env) {
 		}, 750).unref();
 	}
 
-	async function discoverTests({ ask, build }, signal, defer, request, picked, current) {
+	async function discoverTests({ ask, build }, signal, defer, request, { picked, background }, current) {
 		const { acceptChoice } = selectionRequest(env, request, signal, picked);
-		const selection = await ui.resolveSelection(env, { ask, signal, acceptChoice });
+		const selection = await ui.resolveSelection(env, { ask, signal, background, acceptChoice });
 		if (signal.aborted || !selection || selection.missing.length > 0) return;
 		const selected = discoveryTarget(env);
 		if (!matches(request, selected, picked)) return;
@@ -199,11 +211,11 @@ function createController(env) {
 		const launch = async run => {
 			signal.throwIfAborted();
 			if (!current()) return;
-			const result = await simulatorUse.discover(env, id, run, defer);
+			const result = await simulatorUse.discover(env, id, run, defer, background);
 			signal.throwIfAborted();
 			if (current()) return result;
 		};
-		const runner = ui.runner(env, signal, current);
+		const runner = ui.runner(env, signal, current, background);
 		const testPlan = await chooseTestPlan(env, selection, runner, ask, signal, acceptChoice);
 		const planned = discoveryTarget(env);
 		if (testPlan === null || signal.aborted || !matches(request, planned, picked)) return;
@@ -380,8 +392,8 @@ function createController(env) {
 				// A plan picked for this request can have an entirely different tree.
 				// Rebind to its items before publishing any queued or running states.
 				Object.assign(initial, chosen);
-				if (!matches(observed, chosen)) await selectionChanged();
-				else if (active) await discover({ ask: false, build: false });
+				if (!matches(observed, chosen)) await selectionChanged(true);
+				else if (active) await discover({ ask: false, build: false, awaited: true });
 				if (!current()) return;
 				const fresh = runItems({});
 				if (all) {
@@ -553,6 +565,7 @@ function createController(env) {
 		},
 		simulatorIdle,
 		selectionChanged,
+		raise: () => active?.background.raise(),
 		// The Test command: every test through the Run profile.
 		runAll: () => run(new vscode.TestRunRequest(undefined, undefined, runProfile), new vscode.CancellationTokenSource().token, false),
 		discover,

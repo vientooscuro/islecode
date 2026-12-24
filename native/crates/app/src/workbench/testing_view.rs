@@ -66,6 +66,8 @@ pub struct TestingView {
     pub open_dropdown: Option<(&'static str, usize)>,
     pub filter: TestingFilter,
     navigator: xcode::Navigator,
+    /// Whether Testing shows, as last told to the Xcode extension.
+    told_visible: bool,
     /// The tree's selected (and focused) row, its focus and scroll, and a reveal waiting for the tree's next paint.
     pub selected: Option<String>,
     pub tree_focus: gpui::FocusHandle,
@@ -96,6 +98,7 @@ impl TestingView {
             open_dropdown: None,
             filter: TestingFilter::new(cx),
             navigator: xcode::Navigator::default(),
+            told_visible: false,
             selected: None,
             tree_focus: cx.focus_handle(),
             scroll: gpui::ScrollHandle::new(),

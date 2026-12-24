@@ -92,8 +92,8 @@ test('active with a project: key true, commands and a dynamic debug provider', a
 	const manifest = require('../package.json');
 	const declared = manifest.contributes.commands.map((c: any) => c.command).sort();
 	// The workbench's own command calls it, so no menu names it.
-	// The workbench's Stop calls cancel and its chats build: not declared, so no palette shows them.
-	expect([...registered.keys()].sort()).toEqual([...declared, 'rscode.xcode.cancel', 'rscode.xcode.cleanBuildFolder', '_isle.xcode.buildFor'].sort());
+	// The workbench's Stop calls cancel and its chats build, its Testing view calls testsVisible: not declared, so no palette shows them.
+	expect([...registered.keys()].sort()).toEqual([...declared, 'rscode.xcode.cancel', 'rscode.xcode.cleanBuildFolder', '_isle.xcode.buildFor', '_isle.xcode.testsVisible'].sort());
 	expect(debugProviders).toEqual([{ type: 'rscode-xcode', provider: expect.anything(), kind: 2 }]);
 });
 

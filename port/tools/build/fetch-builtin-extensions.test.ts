@@ -226,7 +226,7 @@ test("SweetPad's build server gets its own derived data folder and its test cont
 		expect(readFileSync(join(out, helper), 'utf8')).toBe(readFileSync(join(root, 'port/tools/build', helper), 'utf8'));
 	}
 	const helpers: Record<string, unknown> = {
-		'./sweetpad-index.js': (path: string | null, container: string) => `index of ${path} ${container}`,
+		'./sweetpad-index.js': Object.assign((path: string | null, container: string) => `index of ${path} ${container}`, { buildArgs: (args: string[]) => [...args, 'one'] }),
 		'./sweetpad-tests.js': (vscode: string, manager: object) => [vscode, manager],
 		'./sweetpad-destination.js': Object.assign((vscode: object, item: object) => [vscode, item], { scheme: (...args: unknown[]) => args }),
 		'./sweetpad-reports.js': 'subscribe',
@@ -236,8 +236,8 @@ test("SweetPad's build server gets its own derived data folder and its test cont
 	const setUp: unknown[] = [];
 	const { jd, Tw, Status, Scheme, Vp, Hp, Jd } = new Function('Md', 'Id', 'f', 'require', `${readFileSync(join(out, 'extension.js'), 'utf8')};return{jd,Tw,Status,Scheme,Vp,Hp,Jd}`)
 		.call({}, (workspace: string, container: string) => `${workspace}/${container}`, () => 'log', 'vscode', (name: string) => helpers[name]);
-	const written = { workspacePath: '/w', projectPath: '/w/App.xcodeproj', developerDir: '/x', scheme: 'App', configuration: 'Debug', destinationPlatform: null, derivedDataPath: 'index of /dd /w/App.xcodeproj', logPath: 'log', buildArgs: [] };
-	expect(jd({ ...written, xcworkspace: 'App.xcodeproj', derivedDataPath: '/dd' })).toEqual(written);
+	const written = { workspacePath: '/w', projectPath: '/w/App.xcodeproj', developerDir: '/x', scheme: 'App', configuration: 'Debug', destinationPlatform: null, derivedDataPath: 'index of /dd /w/App.xcodeproj', logPath: 'log', buildArgs: ['own'] };
+	expect(jd({ ...written, xcworkspace: 'App.xcodeproj', derivedDataPath: '/dd' })).toEqual({ ...written, buildArgs: ['own', 'one'] });
 	const state = { workspaceRoot: '/w' };
 	await Vp(state);
 	expect(setUp).toEqual([[Hp, state]]);

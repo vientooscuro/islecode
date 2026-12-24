@@ -20,6 +20,7 @@ use crate::testing::{
 use crate::workbench::hover::{HoverContent, HoverOptions};
 use crate::workbench::islands::TREE_ROW_HEIGHT;
 use crate::workbench::testing_service::CAPABILITY_REFRESH;
+use crate::workbench::view_locations::TESTING_CONTAINER;
 use crate::workbench::view_panes::ViewPane;
 
 mod actions;
@@ -34,6 +35,8 @@ const REFRESH: &str = "_testing.xcode.refresh";
 const CANCEL: &str = "_testing.xcode.cancel";
 const CANCEL_REFRESH: &str = "_testing.xcode.cancelRefresh";
 const SWITCH: &str = "_testing.xcode.switch";
+/// The extension looks for tests in the background until Testing shows.
+const VISIBLE: &str = "_isle.xcode.testsVisible";
 
 #[derive(Default)]
 pub(super) struct Navigator {
@@ -192,6 +195,19 @@ impl Projection {
 }
 
 impl Workbench {
+    /// Tells the Xcode extension when Testing shows or hides, once its controller is there to hear it.
+    pub(in crate::workbench) fn sync_xcode_tests_visible(&mut self) {
+        let visible = self.testing.controllers.contains_key(CONTROLLER)
+            && self.is_view_container_visible(TESTING_CONTAINER);
+        if std::mem::replace(&mut self.testing_view.told_visible, visible) != visible {
+            drop(self.host.call(
+                "ExtHostCommands",
+                "$executeContributedCommand",
+                vec![json!(VISIBLE), json!(visible)],
+            ));
+        }
+    }
+
     pub(super) fn has_xcode_tests(&self) -> bool {
         self.islands_design()
             && self.context_keys.get("rscode.xcode.active") == Some(&Value::Bool(true))

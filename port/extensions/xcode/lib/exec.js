@@ -62,14 +62,16 @@ function killGroup(child, signal) {
 }
 
 // Runs a tool with an argument array (never a shell), in its own process group. Aborting sends `stopSignal` to the
-// group, then SIGKILL after `graceMs`; a child that exited leaves no stragglers either.
-function run(file, args, { cwd, env, signal, stopSignal = 'SIGTERM', graceMs = 5000, onStdout, onStderr } = {}) {
+// group, then SIGKILL after `graceMs`; a child that exited leaves no stragglers either. `background` (lib/background.js)
+// decides the priority of the tool and its children.
+function run(file, args, { cwd, env, signal, stopSignal = 'SIGTERM', graceMs = 5000, background, onStdout, onStderr } = {}) {
 	return new Promise((resolve, reject) => {
 		if (signal?.aborted) {
 			resolve({ code: null, signal: null, aborted: true });
 			return;
 		}
 		const child = spawn(file, args, { cwd, env: env ?? process.env, stdio: ['ignore', 'pipe', 'pipe'], detached: process.platform !== 'win32' });
+		background?.started(child);
 		let aborted = false;
 		let timer;
 		const out = new LineSplitter(line => onStdout?.(line));

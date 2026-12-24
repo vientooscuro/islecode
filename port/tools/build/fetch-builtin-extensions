@@ -168,12 +168,12 @@ patch_sweetpad() {
 }
 
 # The build server's derived data folder: SweetPad writes it to bsp.json in one function (src/bsp), from the folder Run
-# uses. sweetpad-index.js answers with the build server's own.
+# uses. sweetpad-index.js answers with the build server's own, and with the arguments of its builds.
 own_index_folder() {
   local name='[A-Za-z_$][A-Za-z0-9_$]*'
   patch_sweetpad "$1" "$2" sweetpad-index.js \
-    "projectPath:($name\($name\.workspacePath,$name\.xcworkspace\)),(developerDir:[^{}()]*),derivedDataPath:($name\.derivedDataPath)," \
-    'projectPath:\1,\2,derivedDataPath:require(`./sweetpad-index.js`)(\3,\1),'
+    "projectPath:($name\($name\.workspacePath,$name\.xcworkspace\)),(developerDir:[^{}()]*),derivedDataPath:($name\.derivedDataPath),([^{}]*)buildArgs:($name\.buildArgs)\}" \
+    'projectPath:\1,\2,derivedDataPath:require(`./sweetpad-index.js`)(\3,\1),\4buildArgs:require(`./sweetpad-index.js`).buildArgs(\5)}'
   cp "$tools/sweetpad-config.js" "$1/out/"
   # buildApp restarts SourceKit on success. Capture the folder used by this build even if the settings have changed.
   patch_sweetpad "$1" "$2" sweetpad-build.js \

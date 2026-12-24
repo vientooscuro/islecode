@@ -437,6 +437,14 @@ impl Workbench {
         }
     }
 
+    /// `viewsService.isViewContainerVisible`.
+    pub(super) fn is_view_container_visible(&self, container: &str) -> bool {
+        match self.container_location(container) {
+            Part::SideBar => self.side_bar_visible_container() == Some(container),
+            part => self.is_part_visible(part) && self.active_container_in(part) == Some(container),
+        }
+    }
+
     fn side_bar_visible_container(&self) -> Option<&'static str> {
         self.side_bar_container().filter(|_| self.top_tool_window_shown())
     }
