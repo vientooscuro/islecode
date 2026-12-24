@@ -11,6 +11,9 @@ const LANGUAGES = new Set(['swift', 'objective-c', 'objective-cpp']);
 module.exports = (ensure, { workspaceState }, vscode = require('vscode'), files = disk) => {
 	const { workspace } = vscode;
 	const asked = new Set();
+	// SweetPad looks its CLI up again only when the link in buildServer.json leads nowhere. An update of the app in place
+	// keeps the old link alive, so it is renewed here.
+	require('./sweetpad-cli.js')();
 
 	async function opened({ languageId, uri }) {
 		if (!workspace.isTrusted || !LANGUAGES.has(languageId) || uri.scheme !== 'file') return;
