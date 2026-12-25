@@ -44,7 +44,7 @@
 
 ### Task 1: Pictures of any size
 
-**Files:** Modify `agent_chat/media.rs`, `agent_chat/attachments.rs`, `agent_chat/message.rs`, `agent_chat/message_view.rs`, `agent_chat/view.rs`, `agent_runtime/media.rs`, `agent_runtime/local.rs`, `agent_runtime.rs`. Create `agent_chat/media/clean.rs`.
+**Files:** Modify `app/src/workbench/agent_chat/media.rs`, `app/src/workbench/agent_chat/attachments.rs`, `app/src/workbench/agent_chat/message.rs`, `app/src/workbench/agent_chat/message_view.rs`, `app/src/workbench/agent_chat/view.rs`, `app/src/workbench/agent_runtime/media.rs`, `app/src/workbench/agent_runtime/local.rs`, `app/src/workbench/agent_runtime.rs`. Create `app/src/workbench/agent_chat/media/clean.rs`.
 
 **Interfaces:** Produces `media::Picture { full: ImageAttachment, preview: Option<ImageAttachment> }`, `media::read(bytes: Vec<u8>) -> Result<Picture, &'static str>`, `media::smaller(&ImageAttachment) -> Option<ImageAttachment>`, `clean::without_metadata(format: image::ImageFormat, bytes: Vec<u8>) -> Vec<u8>`; `ContextItem::preview`.
 
@@ -54,7 +54,7 @@
 
 ### Task 2: Failures that say what to do
 
-**Files:** Modify `agent_runtime.rs`, `agent_chat.rs`, `agent_chat/feed.rs`. Create `agent_runtime/failure.rs`, `agent_chat/trouble.rs`.
+**Files:** Modify `app/src/workbench/agent_runtime.rs`, `app/src/workbench/agent_chat.rs`, `app/src/workbench/agent_chat/feed.rs`. Create `app/src/workbench/agent_runtime/failure.rs`, `app/src/workbench/agent_chat/trouble.rs`.
 
 **Interfaces:** Produces `failure::said(provider: Provider, event: &Value) -> Option<String>`; `Turn::trouble: Option<SharedString>`; `trouble::Remedy { SmallerPictures, SignIn, Model }`, `trouble::remedy(text: &str, pictures: bool) -> Option<Remedy>`; `Workbench::retry_agent_turn(turn: u64, provider: Option<Provider>, smaller: bool, cx)`.
 
@@ -64,7 +64,7 @@
 
 ### Task 3: Switch the agent of a chat
 
-**Files:** Create `agent_chat/switch.rs`. Modify `agent_chat.rs` (`Turn::goes_to`), `agent_chat/teamwork.rs`, `agent_chat/mention.rs`, `agent_chat/review.rs`, `agent_chat/compare.rs`, `agent_chat/actions.rs`.
+**Files:** Create `app/src/workbench/agent_chat/switch.rs`. Modify `app/src/workbench/agent_chat.rs` (`Turn::goes_to`), `app/src/workbench/agent_chat/teamwork.rs`, `app/src/workbench/agent_chat/mention.rs`, `app/src/workbench/agent_chat/review.rs`, `app/src/workbench/agent_chat/compare.rs`, `app/src/workbench/agent_chat/actions.rs`.
 
 **Interfaces:** Produces `Workbench::switch_agent(next: Provider, window, cx)`, `Session::become_agent(next: Provider)`, `Turn::private_in(own: Provider) -> bool`.
 
@@ -74,7 +74,7 @@
 
 ### Task 4: The agent and model menu
 
-**Files:** Modify `agent_chat/models.rs`, `popover.rs`, `quick_input.rs` (only what the head needs), `agent_chat/view.rs`.
+**Files:** Modify `app/src/workbench/agent_chat/models.rs`, `app/src/workbench/popover.rs`, `app/src/quick_input.rs` (only what the head needs), `app/src/workbench/agent_chat/view.rs`.
 
 **Interfaces:** Consumes `switch_agent`. Produces `Workbench::agent_bar(&self, cx) -> Div` drawn at the head of `Look::Models`, the command `islecode.agents.agent` ("Switch Agent...").
 
@@ -83,7 +83,7 @@
 
 ### Task 5: Find Cursor and local servers
 
-**Files:** Create `agent_runtime/found.rs`, `agent_chat/setup.rs`. Modify `config/src/registry.rs`, `agent_chat.rs` (`provider_enabled`, `local_servers`), `agent_runtime/local.rs`.
+**Files:** Create `app/src/workbench/agent_runtime/found.rs`, `app/src/workbench/agent_chat/setup.rs`. Modify `config/src/registry.rs`, `app/src/workbench/agent_chat.rs` (`provider_enabled`, `local_servers`), `app/src/workbench/agent_runtime/local.rs`.
 
 **Interfaces:** Produces `found::look(ask_ports: bool) -> Found { installed: [bool; 4], servers: Vec<Server> }`, `Workbench::refresh_found_agents(cx)`, `setup::Step { Install, SignIn, AddServer }`.
 
@@ -93,7 +93,7 @@
 
 ### Task 6: Agents that help
 
-**Files:** Modify `agent_chat/mention.rs`, `agent_runtime/host.rs`, `agent_chat/host.rs`, `agent_chat.rs`. Create `agent_chat/host/helper.rs`, `agent_chat/relay.rs`.
+**Files:** Modify `app/src/workbench/agent_chat/mention.rs`, `app/src/workbench/agent_runtime/host.rs`, `app/src/workbench/agent_chat/host.rs`, `app/src/workbench/agent_chat.rs`. Create `app/src/workbench/agent_chat/host/helper.rs`, `app/src/workbench/agent_chat/relay.rs`.
 
 **Interfaces:** Produces `HostTool::Ask`, `Plan::Agent(Provider)`, `Session::relay: VecDeque<Provider>`, `mention::named(text: &str) -> Vec<Provider>` for names anywhere, `mention::addressed(text: &str) -> (Vec<Provider>, usize)` for names at the start.
 
@@ -103,7 +103,7 @@
 
 ### Task 7: The message field and the feed
 
-**Files:** Create `agent_chat/composer.rs` (out of `view.rs`). Modify `agent_chat/view.rs`, `agent_chat/feed.rs`, `agent_chat/start.rs`.
+**Files:** Create `app/src/workbench/agent_chat/composer.rs` (out of `app/src/workbench/agent_chat/view.rs`). Modify `app/src/workbench/agent_chat/view.rs`, `app/src/workbench/agent_chat/feed.rs`, `app/src/workbench/agent_chat/start.rs`.
 
 - [ ] One card: attachments with pictures as tiles, the text, then a row with Add Context, Attach Image, Call Another Agent, dictation, the agent button and Send. In a short panel the row stays one line high.
 - [ ] Sends When Ready: test that Enter while the agent works sends after the answer, that an edit takes it back, and that a failed or stopped turn does not send.

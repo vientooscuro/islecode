@@ -472,11 +472,29 @@ mod tests {
         answer(&wb, says("Two"), Ok(()), cx);
         assert_eq!(asked(&wb, cx), 3);
         last(&wb, cx, |request| assert!(request.prompt.ends_with("User: next")));
+        // A failure on the way keeps it for the user.
+        answer(&wb, says("Fine"), Ok(()), cx);
+        for text in ["@claude @codex again", "after"] {
+            cx.simulate_input(text);
+            cx.simulate_keystrokes("enter");
+            cx.run_until_parked();
+        }
+        answer(&wb, Vec::new(), Err("Claude Code: no"), cx);
+        wb.update(cx, |wb, cx| {
+            let session = wb.agent_chat.active_mut();
+            assert!(!session.waits && session.relay.is_some() && session.input.value == "after");
+            session.input = InputBox::default();
+            session.relay = None;
+            cx.notify();
+        });
+        let count = asked(&wb, cx);
+        cx.simulate_input("now");
+        cx.simulate_keystrokes("enter");
         // Under an open page nothing goes out unseen.
         cx.simulate_input("later");
         cx.simulate_keystrokes("enter");
         wb.update(cx, |wb, _| wb.agent_chat.active_mut().detail = Some(Attachment::default()));
         answer(&wb, says("Three"), Ok(()), cx);
-        assert!(asked(&wb, cx) == 3 && super::super::review::tests::notice(&wb, cx).starts_with("The answer is there"));
+        assert!(asked(&wb, cx) == count + 1 && super::super::review::tests::notice(&wb, cx).starts_with("The answer is there"));
     }
 }

@@ -23,6 +23,8 @@ impl Session {
         }
         // The next message brings the chat along: the new provider has none of it, the old one lacks what follows.
         (self.remote, self.origin) = (None, None);
+        // What was to go out by itself was meant for the agent of then.
+        (self.waits, self.relay) = (false, None);
         (self.prefer_extension, self.approved_extension) = (false, None);
         let chosen = (own, self.model.take(), self.effort.take());
         self.chosen.retain(|(provider, ..)| *provider != own);
