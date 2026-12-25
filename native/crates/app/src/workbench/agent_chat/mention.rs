@@ -177,6 +177,7 @@ impl Workbench {
     /// The draft that waited for the answer goes out. After a failure or a stop it stays for the user.
     pub(super) fn send_waiting_draft(&mut self, key: &str, cx: &mut Context<Self>) {
         let shown = self.agent_chat.active().key == key;
+        let composing = shown && self.agent_chat.input_view.marked.is_some();
         let Some(session) = self.agent_chat.find_mut(key).filter(|session| session.waits && session.job.is_none() && session.relay.is_none() && session.rounds.is_none()) else { return };
         session.waits = false;
         if !session.turns.last().is_some_and(|turn| turn.complete) {
@@ -186,7 +187,9 @@ impl Workbench {
         // What asks a question first, or connects a database, needs the user in this chat.
         let asks = !agents.is_empty() && session.databases().is_some() || !session.sources.is_empty() && !shown;
         let refused = agents.iter().any(|agent| self.agent_guest_refused(*agent).is_some());
-        if asks || refused || !shown && !agents.is_empty() {
+        // An open page covers the field, and a composition is no text yet.
+        let covered = composing || session.detail.is_some();
+        if asks || refused || covered || !shown && !agents.is_empty() {
             return self.set_agent_notice(key, "The answer is there. Press Enter to send your next message.".into(), cx);
         }
         match (agents.is_empty(), shown) {

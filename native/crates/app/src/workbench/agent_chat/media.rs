@@ -79,11 +79,19 @@ pub(super) fn read(bytes: Vec<u8>) -> Result<Picture, &'static str> {
 
 /// The picture as it stands, and whether its bytes hold it turned.
 fn pixels(bytes: &[u8]) -> Option<(image::DynamicImage, bool)> {
+    pixels_within(bytes, PIXELS)
+}
+
+fn pixels_within(bytes: &[u8], most: u64) -> Option<(image::DynamicImage, bool)> {
     let mut reader = image::ImageReader::new(Cursor::new(bytes)).with_guessed_format().ok()?;
     let mut limits = image::Limits::default();
-    limits.max_alloc = Some(PIXELS);
+    limits.max_alloc = Some(most);
     reader.limits(limits);
     let mut decoder = reader.into_decoder().ok()?;
+    // The reader checks this in `decode` alone, which knows no orientation.
+    if decoder.total_bytes() > most {
+        return None;
+    }
     let orientation = decoder.orientation().unwrap_or(image::metadata::Orientation::NoTransforms);
     let mut picture = image::DynamicImage::from_decoder(decoder).ok()?;
     picture.apply_orientation(orientation);
@@ -458,6 +466,8 @@ mod tests {
         let checksum = crc(&lie[12..29]);
         lie[29..33].copy_from_slice(&checksum.to_be_bytes());
         assert!(read(lie).unwrap().preview.is_none());
+        let whole = encoded(400, 300, image::ImageFormat::Png, false);
+        assert!(pixels_within(&whole, 400 * 300 * 3).is_some() && pixels_within(&whole, 400 * 300 * 3 - 1).is_none());
     }
 
     fn crc(bytes: &[u8]) -> u32 {

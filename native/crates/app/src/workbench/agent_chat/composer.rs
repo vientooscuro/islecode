@@ -456,4 +456,27 @@ mod tests {
         answer(&wb, Vec::new(), Err("Codex: no"), cx);
         assert!(!waits(cx) && asked(&wb, cx) == 2 && wb.read_with(cx, |wb, _| wb.agent_chat.input().value == "third"));
     }
+
+    #[gpui::test]
+    fn a_waiting_message_lets_every_named_agent_answer_first(cx: &mut gpui::TestAppContext) {
+        let folder = Folder::new("agent-waits-relay");
+        let (wb, cx) = chat(&folder, Provider::Codex, Vec::new(), cx);
+        for text in ["@claude @codex hi", "next"] {
+            cx.simulate_input(text);
+            cx.simulate_keystrokes("enter");
+            cx.run_until_parked();
+        }
+        answer(&wb, says("One"), Ok(()), cx);
+        assert_eq!(asked(&wb, cx), 2);
+        last(&wb, cx, |request| assert!(request.prompt.contains("Give your own view")));
+        answer(&wb, says("Two"), Ok(()), cx);
+        assert_eq!(asked(&wb, cx), 3);
+        last(&wb, cx, |request| assert!(request.prompt.ends_with("User: next")));
+        // Under an open page nothing goes out unseen.
+        cx.simulate_input("later");
+        cx.simulate_keystrokes("enter");
+        wb.update(cx, |wb, _| wb.agent_chat.active_mut().detail = Some(Attachment::default()));
+        answer(&wb, says("Three"), Ok(()), cx);
+        assert!(asked(&wb, cx) == 3 && super::super::review::tests::notice(&wb, cx).starts_with("The answer is there"));
+    }
 }

@@ -62,7 +62,9 @@ impl Workbench {
             return self.set_agent_notice(&key, super::review::STAYS_LOCAL.into(), cx);
         }
         let (question, sending) = (turn.question.to_string(), turn.sending.clone());
-        let call = Call { guest: asked.guest, model: asked.model, effort: asked.effort, share_chat: asked.share_chat, about: asked.about, follows: asked.follows, ..Default::default() };
+        // A guest that has the chat now answers as its own agent, with the chat's model.
+        let guest = asked.guest.filter(|guest| guest.role != Role::Answer || guest.provider != session.provider);
+        let call = Call { guest, model: asked.model, effort: asked.effort, share_chat: asked.share_chat, about: asked.about, follows: asked.follows, ..Default::default() };
         let images = asked.images;
         self.prepare_agent_call(
             &key,

@@ -1090,6 +1090,7 @@ fn build_workbench(prepared: PreparedWindow, window: &mut Window, cx: &mut gpui:
     }
     perf::mark("code/didStartWorkbench");
     workbench.restored_at = Some(std::time::Instant::now());
+    workbench.look_for_agents_soon(cx);
     workbench
 }
 

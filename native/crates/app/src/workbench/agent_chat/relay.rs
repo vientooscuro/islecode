@@ -118,7 +118,7 @@ impl Workbench {
         });
     }
 
-    fn send_to_other_agent(&mut self, key: &str, id: u64, agent: Provider, cx: &mut Context<Self>) {
+    pub(super) fn send_to_other_agent(&mut self, key: &str, id: u64, agent: Provider, cx: &mut Context<Self>) {
         let share_local = self.agent_local_shared();
         let Some(session) = self.agent_chat.find(key) else { return };
         let Some(turn) = session.turn(id) else { return };
@@ -126,10 +126,14 @@ impl Workbench {
             return self.set_agent_notice(key, STAYS_LOCAL.into(), cx);
         }
         let failed = !turn.complete && session.turns.last().is_some_and(|last| last.trail.id == id);
-        let images = if failed { session.asked.as_ref().map(|asked| asked.images.clone()).unwrap_or_default() } else { Vec::new() };
+        let images = if failed { session.asked.as_ref().map(|asked| asked.images.clone()).unwrap_or_default() } else { turn.sending.sent.iter().filter_map(|item| item.image.clone()).collect() };
         // What an earlier relay added is not the user's.
         let question = turn.question.strip_suffix(AFTER).unwrap_or(&turn.question).to_owned();
         let message = Prepared { question, sending: turn.sending.clone(), images };
+        if !failed && let Some(session) = self.agent_chat.find_mut(key) {
+            // Those that waited behind a failure were for another message.
+            session.relay = None;
+        }
         self.ask_after_agent(key, agent, message, failed.then_some(id), cx);
     }
 

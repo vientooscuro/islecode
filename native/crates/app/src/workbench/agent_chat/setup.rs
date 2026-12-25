@@ -17,9 +17,11 @@ pub(super) enum Step {
     Ollama,
     LmStudio,
     TurnOn,
+    /// It got ready while its setup showed.
+    Use,
 }
 
-const STEPS: [Step; 6] = [Step::Install, Step::SignIn, Step::AddServer, Step::Ollama, Step::LmStudio, Step::TurnOn];
+const STEPS: [Step; 7] = [Step::Install, Step::SignIn, Step::AddServer, Step::Ollama, Step::LmStudio, Step::TurnOn, Step::Use];
 
 impl Step {
     pub(super) fn of(handle: i64) -> Option<Self> {
@@ -35,6 +37,7 @@ impl Step {
             Self::Ollama => ("Get Ollama".to_owned(), "ollama.com · shows up here once it runs".to_owned(), "link-external"),
             Self::LmStudio => ("Get LM Studio".to_owned(), "lmstudio.ai · shows up here once its server runs".to_owned(), "link-external"),
             Self::TurnOn => (format!("Turn On {name}"), "It is off in Settings under Agents".to_owned(), "check"),
+            Self::Use => (format!("Switch to {name}"), "It is ready and goes on with this chat".to_owned(), "arrow-swap"),
         };
         let handle = FIRST + STEPS.iter().position(|step| *step == self).unwrap_or_default() as i64;
         Entry::Item(Item { handle, label, detail: Some(detail), icon: Some(icon.into()), always_show: true, ..Default::default() })
@@ -85,6 +88,7 @@ impl Workbench {
     /// What the menu shows in place of the models of an agent that is not ready.
     pub(super) fn agent_setup_rows(&self, provider: Provider) -> Vec<Entry> {
         let steps: &[Step] = match provider {
+            _ if self.agent_ready(provider) => &[Step::Use],
             Provider::Local => &[Step::Ollama, Step::LmStudio, Step::AddServer],
             Provider::Cursor if self.setting(CURSOR) == serde_json::json!(false) => &[Step::TurnOn],
             _ => &[Step::Install, Step::SignIn],
@@ -96,6 +100,7 @@ impl Workbench {
         match step {
             Step::Install => self.type_agent_command(install_command(provider), window, cx),
             Step::SignIn => self.sign_in_agent(provider, window, cx),
+            Step::Use => self.switch_agent(provider, window, cx),
             Step::Ollama => cx.open_url("https://ollama.com/download"),
             Step::LmStudio => cx.open_url("https://lmstudio.ai/download"),
             Step::TurnOn => {
@@ -135,6 +140,16 @@ impl Workbench {
         debug_assert!(self.local_servers().len() >= known);
         self.agent_chat.active_mut().notice = Some(format!("{name} is there. Choose Local and one of its models in the agent menu."));
         cx.notify();
+    }
+
+    /// The first look, a moment after the window has opened: a quick question can come before the panel was open.
+    pub(crate) fn look_for_agents_soon(&self, cx: &mut Context<Self>) {
+        let soon = cx.background_executor().timer(std::time::Duration::from_secs(3));
+        cx.spawn(async move |wb, cx| {
+            soon.await;
+            let _ = wb.update(cx, |wb, cx| wb.look_for_agents(false, cx));
+        })
+        .detach();
     }
 
     /// Finds out off the main thread which agents this computer has.

@@ -8,6 +8,8 @@ use gpui::Div;
 pub(super) fn handed(guest: Option<Guest>, own: Provider, next: Provider) -> Option<Guest> {
     match guest {
         None => Some(Guest { provider: own, role: Role::Answer }),
+        // The user went on with it for the agent of then. The next one gets it as any other of a local model: not at all.
+        Some(Guest { provider: Provider::Local, role: Role::Continued }) => (next != Provider::Local).then_some(Guest { provider: Provider::Local, role: Role::Answer }),
         Some(Guest { provider, role: Role::Answer }) if provider == next => None,
         guest => guest,
     }
@@ -51,7 +53,8 @@ impl Workbench {
         }
         let session = self.agent_chat.active();
         let key = session.key.clone();
-        if session.turns.is_empty() && session.shared.is_none() {
+        // Without messages too a draft or an attachment can hold copied rows.
+        if session.turns.is_empty() && session.shared.is_none() && session.databases().is_none() {
             return self.give_agent_chat(&key, next, window, cx);
         }
         if let Some(reason) = self.agent_guest_refused(next) {
@@ -119,7 +122,13 @@ impl Workbench {
 
     pub(super) fn share_local_answers(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let detail = "In this project, what you ask a local model and its answers go to the other agents of a chat as any other message does, with your next message. Those of before go along too.";
-        self.agent_question_box("Share @local Answers With All Agents?", detail, &["Share", "Cancel"], window, cx, |wb, _, _, _| wb.set_agent_local_shared(true));
+        self.agent_question_box("Share @local Answers With All Agents?", detail, &["Share", "Cancel"], window, cx, |wb, _, _, _| {
+            for chat in wb.agent_chat.chats.iter_mut().filter(|chat| chat.shared.is_none() && chat.withheld(false) > 0) {
+                // The provider's own chat lacks them, so the next message brings the whole chat along.
+                chat.remote = None;
+            }
+            wb.set_agent_local_shared(true);
+        });
     }
 }
 
@@ -213,6 +222,11 @@ mod tests {
         assert!(session.replay("Next", Provider::Codex, false).contains("one bug"), "Codex has it already");
         session.become_agent(Provider::Codex);
         assert!(session.prompt("Next", false).contains("one bug"));
+        // Nor does an answer the user went on with for the agent of then.
+        session.turns = vec![done("Name a color", "Teal", Some(Guest { provider: Provider::Local, role: Role::Continued }))];
+        assert!(session.prompt("Next", false).contains("Teal"));
+        session.become_agent(Provider::Claude);
+        assert_eq!(session.prompt("Next", false), "Next");
     }
 
     #[gpui::test]
@@ -222,6 +236,12 @@ mod tests {
         wb.update(cx, |wb, _| wb.agent_chat.active_mut().sources = vec![source("Shop")]);
         let own = |cx: &mut VisualTestContext| wb.read_with(cx, |wb, _| (wb.agent_chat.active().provider, wb.agent_chat.active().sources.len(), wb.agent_chat.chats.len()));
         let (codex, chats) = (own(cx).0, own(cx).2);
+        // Rows can be in a draft or an attachment of a chat without messages.
+        let turns = wb.update(cx, |wb, _| std::mem::take(&mut wb.agent_chat.active_mut().turns));
+        switch(&wb, Provider::Claude, cx);
+        assert!(dialog(&wb, cx).expect("a question").contains("Shop"));
+        press(&wb, 1, cx);
+        wb.update(cx, |wb, _| wb.agent_chat.active_mut().turns = turns);
         for (button, provider) in [(1, codex), (0, Provider::Claude)] {
             switch(&wb, Provider::Claude, cx);
             assert!(dialog(&wb, cx).expect("a question").contains("Shop"));

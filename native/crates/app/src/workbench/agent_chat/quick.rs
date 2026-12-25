@@ -62,7 +62,9 @@ impl Workbench {
         }
         let (provider, model, effort) = self.quick_agent();
         // Never another one in its place: the text may be meant for a local model only.
-        if let Some(reason) = self.agent_guest_refused(provider) {
+        // Until the first look at this computer Cursor's own error says what is missing.
+        let unknown = provider == Provider::Cursor && self.agent_chat.found.is_none() && self.setting(CURSOR) != serde_json::json!(false);
+        if let Some(reason) = self.agent_guest_refused(provider).filter(|_| !unknown) {
             return Err(reason.into());
         }
         // An extension's CLI belongs to a chat, which watches that the extension stays.

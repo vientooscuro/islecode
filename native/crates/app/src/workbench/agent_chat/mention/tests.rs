@@ -86,6 +86,21 @@ fn two_named_agents_answer_one_after_the_other(cx: &mut TestAppContext) {
     click("agents-retry", cx);
     answer(&wb, says("Yes"), Ok(()), cx);
     last(&wb, cx, |request| assert_eq!(request.provider, Provider::Cursor));
+    answer(&wb, Vec::new(), Err("Cursor: no"), cx);
+    // Another request does not wake a row that a failure left.
+    write(&wb, "@claude @cursor Once more?", cx);
+    cx.simulate_keystrokes("enter");
+    cx.run_until_parked();
+    answer(&wb, Vec::new(), Err("Claude Code: no"), cx);
+    let count = asked(&wb, cx);
+    let first = wb.read_with(cx, |wb, _| wb.agent_chat.active().turns[0].trail.id);
+    wb.update(cx, |wb, cx| {
+        let key = wb.agent_chat.active().key.clone();
+        wb.send_to_other_agent(&key, first, Provider::Claude, cx);
+    });
+    cx.run_until_parked();
+    answer(&wb, says("Mild"), Ok(()), cx);
+    assert_eq!(asked(&wb, cx), count + 1);
 }
 
 #[gpui::test]

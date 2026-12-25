@@ -969,7 +969,7 @@ impl Workbench {
                             }
                             session.generation = Arc::new(());
                             session.turns.clear();
-                            session.retry = None;
+                            (session.retry, session.asked, session.relay, session.waits) = (None, None, None, false);
                             session.context_roots.clear();
                             if session.input.value.is_empty() {
                                 session.input = InputBox::default();

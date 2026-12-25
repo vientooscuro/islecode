@@ -351,7 +351,8 @@ impl Workbench {
             false => (menu.chosen.clone(), menu.has_history),
         };
         let loaded = self.agent_chat.models[provider as usize].is_some();
-        let ready = self.agent_ready(provider);
+        // One that got ready while its setup showed has the chat only after a press.
+        let ready = self.agent_ready(provider) && (!own || session.provider == provider);
         let items = if ready { entries(self.agent_models(provider), provider, chosen.as_deref(), has_history) } else { self.agent_setup_rows(provider) };
         if let Some(input) = self.quick_inputs.current_mut().filter(|input| input.id == id) {
             // The active row stays, so Enter never takes one that just came.

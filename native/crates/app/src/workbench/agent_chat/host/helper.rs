@@ -39,9 +39,9 @@ pub(super) async fn plan(wb: &WeakEntity<Workbench>, cx: &mut AsyncApp, caller: 
         };
         let reads = wb.agent_project_reads().contains(&helper);
         // The text can repeat what the user keeps from others, so a name in the message is not enough there: rows, and
-        // whatever the agent that asks got of a chat that the helper would not.
+        // any turn the helper would not get. The agent that asks can know it from when it was shared.
         let share_local = wb.agent_local_shared();
-        let private = data || session.turns.iter().any(|turn| turn.goes_to(asks, session.provider, share_local) && !turn.goes_to(helper, session.provider, share_local));
+        let private = data || session.turns.iter().any(|turn| !turn.goes_to(helper, session.provider, share_local));
         Ok::<_, String>((asks, helper, reads, named.contains(&helper) && !private))
     });
     let (asks, helper, reads, free) = plan.map_err(|_| GONE)??;

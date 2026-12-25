@@ -1352,11 +1352,13 @@ impl Workbench {
         let quotes_local = call.about.and_then(|id| session.turn(id)).is_some_and(|turn| turn.local(session.provider) || turn.quotes_local);
         session.asked = Some(asked);
         // One that wrote files keeps its place: its changes can be looked at and taken back there.
-        // Another message is another row of agents.
-        if drafted {
+        // Another message is another row of agents, and what waits goes out by itself or with a press.
+        if !call.follows && call.replaces.is_none() {
             session.relay = None;
         }
-        session.waits = false;
+        if drafted {
+            session.waits = false;
+        }
         let replaced = session.turns.pop_if(|turn| Some(turn.trail.id) == call.replaces && !turn.complete && turn.checkpoint.is_none());
         let gone = session.push_turn(Turn {
             question: question.into(),
