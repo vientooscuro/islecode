@@ -10,6 +10,7 @@ use super::*;
 use crate::host_sync::HostSync;
 use crate::languages::Languages;
 use crate::theme::load_theme;
+use crate::workbench::agent_chat::PANEL as AGENTS;
 use crate::workbench::problems_view::{MARKERS_CONTAINER_ID, MARKERS_VIEW_ID};
 
 fn open(profile: Arc<Mutex<Storage>>, cx: &mut TestAppContext) -> (gpui::Entity<Workbench>, &mut VisualTestContext) {
@@ -139,6 +140,11 @@ fn panel_views_move_to_the_secondary_side_bar_and_back(cx: &mut TestAppContext) 
     let profile = Arc::new(Mutex::new(Storage::in_memory()));
     let (workbench, cx) = open(profile.clone(), cx);
     let panel_tabs = |workbench: &gpui::Entity<Workbench>, part, cx: &mut VisualTestContext| workbench.read_with(cx, |workbench, _| workbench.part_tabs(part).iter().map(|tab| tab.id).collect::<Vec<_>>());
+    // Agents starts at the right: with it in the panel the secondary side bar is empty, as upstream's.
+    workbench.update_in(cx, |workbench, window, cx| {
+        workbench.move_view_container(AGENTS, Part::Panel, window, cx);
+        workbench.hide_panel(cx);
+    });
     let in_panel = panel_tabs(&workbench, Part::Panel, cx);
     assert!(in_panel.contains(&MARKERS_CONTAINER_ID));
     cx.update(|window, cx| {
@@ -161,7 +167,7 @@ fn panel_views_move_to_the_secondary_side_bar_and_back(cx: &mut TestAppContext) 
     });
     cx.run_until_parked();
     assert_eq!(panel_tabs(&workbench, Part::Panel, cx), in_panel);
-    assert_eq!(stored(&profile)["viewContainerLocations"], json!({}));
+    assert_eq!(stored(&profile)["viewContainerLocations"], json!({ AGENTS: 1 }));
 }
 
 #[gpui::test]
@@ -805,6 +811,7 @@ fn auto_hide_hides_the_secondary_side_bar_tabs_with_one_container(cx: &mut TestA
     let dir = std::env::temp_dir().join(format!("rscode-{}-{}", crate::test_name(), std::process::id()));
     workbench.update_in(cx, |workbench, window, cx| {
         workbench.settings = Arc::new(Mutex::new(config::service::Settings::load(config::registry::Registry::with_extensions(&[]), dir.join("User"), None)));
+        workbench.move_view_container(AGENTS, Part::Panel, window, cx);
         workbench.drop_composite(MARKERS_CONTAINER_ID, Part::AuxiliaryBar, None, window, cx);
         workbench.set_part_hidden(Part::AuxiliaryBar, false, cx);
         workbench.set_part_hidden(Part::Panel, true, cx);
@@ -1035,6 +1042,8 @@ fn a_drop_past_the_items_goes_after_an_unpinned_last_item(cx: &mut TestAppContex
 #[gpui::test]
 fn a_panel_tab_held_at_the_editors_right_edge_opens_the_secondary_side_bar(cx: &mut TestAppContext) {
     let (workbench, cx) = open(Arc::new(Mutex::new(Storage::in_memory())), cx);
+    // An empty bar takes the container whole. Over a view, such as Agents, its views would join that one's container.
+    workbench.update_in(cx, |workbench, window, cx| workbench.move_view_container(AGENTS, Part::Panel, window, cx));
     workbench.update(cx, |workbench, cx| workbench.show_view_container(MARKERS_CONTAINER_ID, cx));
     cx.run_until_parked();
     let none = gpui::Modifiers::none();

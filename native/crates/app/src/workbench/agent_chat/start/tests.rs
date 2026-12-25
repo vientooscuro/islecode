@@ -204,6 +204,8 @@ fn the_first_screen_fits_a_short_panel_and_a_side_bar(cx: &mut TestAppContext) {
         cx.run_until_parked();
     };
     let rows = |cx: &mut VisualTestContext| [0, 1, 2, 3].map(|row| shown(cx, &format!("agents-start-{row}")).unwrap());
+    wb.update_in(cx, |wb, window, cx| wb.move_view_container(PANEL, Part::Panel, window, cx));
+    cx.run_until_parked();
     resize(Part::Panel, 240., cx);
     let field = shown(cx, "agents-input").unwrap();
     let wide = rows(cx);

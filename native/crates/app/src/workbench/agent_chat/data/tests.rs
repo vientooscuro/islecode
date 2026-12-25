@@ -505,6 +505,7 @@ fn a_question_from_the_databases_panel_only_fills_a_draft(cx: &mut TestAppContex
 fn a_tall_card_keeps_its_header_in_a_short_panel(cx: &mut TestAppContext) {
     let folder = Folder::new("agent-data-reveal");
     let (wb, host, cx) = chat(&folder, cx);
+    wb.update_in(cx, |wb, window, cx| wb.move_view_container(PANEL, Part::Panel, window, cx));
     let turn = working(&wb, cx);
     let _answer = propose(&wb, &host, &turn, query(json!({ "title": "Orders" })), cx);
     click("agents-query-show", cx);
@@ -824,6 +825,8 @@ fn a_card_copies_opens_and_runs_again(cx: &mut TestAppContext) {
 fn a_long_query_is_broken_for_the_eye_and_copied_as_it_was(cx: &mut TestAppContext) {
     let folder = Folder::new("agent-data-lines");
     let (wb, host, cx) = chat(&folder, cx);
+    // Wide enough that no clause wraps.
+    wb.update_in(cx, |wb, window, cx| wb.move_view_container(PANEL, Part::Panel, window, cx));
     let turn = working(&wb, cx);
     let mut long = query(json!({}));
     long.text =

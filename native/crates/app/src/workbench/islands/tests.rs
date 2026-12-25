@@ -1112,6 +1112,34 @@ fn xcode_navigation_picker_keeps_original_indices_after_filtering_and_esc_cancel
     assert!(wb.read_with(cx, |wb, _| wb.quick_inputs.current().is_some()));
 }
 
+/// Agents opens at the right, wide enough for an answer with code, and the panel stays closed. The bottom is a choice
+/// that a new window keeps.
+#[gpui::test]
+fn agents_opens_in_the_secondary_side_bar(cx: &mut TestAppContext) {
+    let folder = Folder::new("agents-right");
+    let (workbench, cx) = window(&folder, "islands", cx);
+    const AGENTS: &str = super::super::agent_chat::PANEL;
+    let visible = |cx: &mut VisualTestContext| workbench.read_with(cx, |workbench, _| [Part::Panel, Part::AuxiliaryBar].map(|part| workbench.is_part_visible(part)));
+    // As a window that starts in the design.
+    workbench.update(cx, |workbench, cx| {
+        workbench.part_grid.grid = None;
+        cx.notify();
+    });
+    cx.run_until_parked();
+    assert_eq!(visible(cx), [false, false]);
+    run(&workbench, "islecode.toolWindow.agents", cx);
+    assert_eq!(visible(cx), [false, true]);
+    let (editor, chat) = (shown(cx, "editor-part").unwrap(), shown(cx, "agents-panel").unwrap());
+    assert!(chat.left() >= editor.right(), "{chat:?} beside {editor:?}");
+    assert_eq!(workbench.read_with(cx, |workbench, _| workbench.part_grid.grid.as_ref().unwrap().size(Part::AuxiliaryBar)), 380.);
+    run(&workbench, "islecode.toolWindow.agents", cx);
+    assert_eq!(visible(cx), [false, false]);
+
+    workbench.update_in(cx, |workbench, window, cx| workbench.move_view_container(AGENTS, Part::Panel, window, cx));
+    cx.run_until_parked();
+    assert_eq!(workbench.read_with(cx, |workbench, _| (workbench.container_location(AGENTS), workbench.view_customizations()["viewContainerLocations"][AGENTS].as_u64())), (Part::Panel, Some(1)));
+}
+
 /// The stripe's Agents button drags its tool window from the panel to the hidden secondary side bar, and a drop on the
 /// stripe's own buttons leaves it where it is.
 #[gpui::test]
@@ -1127,6 +1155,11 @@ fn a_panel_stripe_button_drags_its_tool_window_to_the_right(cx: &mut TestAppCont
         cx.executor().advance_clock(std::time::Duration::from_millis(200));
         cx.run_until_parked();
     };
+    workbench.update_in(cx, |workbench, window, cx| {
+        workbench.move_view_container(AGENTS, Part::Panel, window, cx);
+        workbench.hide_panel(cx);
+    });
+    cx.run_until_parked();
     let button = shown(cx, "islecode.toolWindow.agents").unwrap().center();
     let problems = shown(cx, "rscode.toolWindow.problems").unwrap().center();
     drag(button, problems, cx);

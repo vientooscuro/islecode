@@ -18,6 +18,9 @@ use super::transition::{Transition, ease_out, next_frame, toggle};
 use crate::commands::Outcome;
 use crate::split_view::SashState;
 
+/// The secondary side bar's first width in the islands design: a quarter of the window within these. A narrower chat
+/// cannot name its agent.
+const AGENTS_WIDTH: std::ops::RangeInclusive<f32> = 300.0..=380.;
 /// The title bar height above the grid's middle row.
 const TITLE_BAR_HEIGHT: f32 = 35.;
 /// `workbench.sash.hoverDelay` and `workbench.sash.size` defaults.
@@ -603,7 +606,11 @@ impl Workbench {
     fn stored_part_sizes(&self, window_width: f32, window_height: f32, panel: Position) -> PartSizes {
         let storage = self.profile_storage.lock().unwrap();
         let stored = |key: &str, default: f32| storage.get(&format!("{STORAGE_PREFIX}{key}")).and_then(|value| value.parse::<f32>().ok()).unwrap_or(default);
-        let defaults = PartSizes::defaults(window_width, window_height, panel);
+        let mut defaults = PartSizes::defaults(window_width, window_height, panel);
+        // Agents opens there, and its answers hold code.
+        if self.islands_design() {
+            defaults.auxiliary_bar = (window_width / 4.).clamp(*AGENTS_WIDTH.start(), *AGENTS_WIDTH.end());
+        }
         PartSizes { side_bar: stored("sideBar.size", defaults.side_bar), panel: stored("panel.size", defaults.panel), auxiliary_bar: stored("auxiliaryBar.size", defaults.auxiliary_bar) }
     }
 

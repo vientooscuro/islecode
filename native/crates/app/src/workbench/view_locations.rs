@@ -268,6 +268,10 @@ impl Workbench {
         if let Some(contributed) = self.tree_views.containers.iter().find(|item| item.id == container) {
             return contributed.location;
         }
+        // The chat stands beside the code, away from the terminal and the problems.
+        if container == super::agent_chat::PANEL {
+            return Part::AuxiliaryBar;
+        }
         if self.panel.views.iter().any(|view| view.id == container) { Part::Panel } else { Part::SideBar }
     }
 

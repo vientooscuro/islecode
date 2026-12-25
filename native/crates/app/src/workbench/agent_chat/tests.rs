@@ -264,6 +264,8 @@ fn chat_history_opens_in_the_panel_and_answers_mouse_and_keys(cx: &mut gpui::Tes
     use super::super::islands::tests::{click, shown};
     let folder = Folder::new("agent-history-keys");
     let (wb, cx) = window(&folder, "islands", cx);
+    // Low enough that the chats scroll.
+    wb.update_in(cx, |wb, window, cx| wb.move_view_container(PANEL, super::super::layout::Part::Panel, window, cx));
     run(&wb, "islecode.agents.focus", cx);
     wb.update(cx, |wb, cx| {
         for i in 0..20 {

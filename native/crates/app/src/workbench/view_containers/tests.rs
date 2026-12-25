@@ -534,6 +534,8 @@ fn a_hidden_or_inactive_container_whose_extension_goes_leaves_the_side_bar_as_it
 fn a_part_without_its_default_opens_its_first_container_and_hides_when_none_is_left(cx: &mut TestAppContext) {
     let (workbench, cx, containers) = removable_containers(cx);
     workbench.update_in(cx, |workbench, window, cx| {
+        // Agents would stay behind in the secondary side bar.
+        workbench.move_view_container(crate::workbench::agent_chat::PANEL, Part::Panel, window, cx);
         workbench.move_view_container("workbench.view.explorer", Part::Panel, window, cx);
         workbench.move_view_container("workbench.view.extension.containersView", Part::AuxiliaryBar, window, cx);
         workbench.move_view_container("workbench.view.extension.portPanel", Part::AuxiliaryBar, window, cx);
