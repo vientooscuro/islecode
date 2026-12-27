@@ -2604,3 +2604,13 @@ The report: 1.05 GB in the window process, 760, 272 and 168 MB in the extension 
 - A project tab in the background stops its extension host after `rscode.projectTabs.suspendAfter` minutes (30, 0 is never), a port addition: `workbench/project_sleep.rs`. `host_in_use` lists what keeps it. A webview counts, as an agent may work behind it.
 - Not taken: `Bun.shrink()` on an idle host gave 25 MB of 407. SIGUSR1 ends a Bun host, it opens no inspector.
 - Open: `swiftlang.swift-vscode` asks every task provider again every 5 seconds (`pollTasks`), as it does upstream. The heap did not grow from it while idle.
+
+## Dock menu with developer tools (a fork's decision, 2026-12-27)
+
+The owner asked for Device Hub, the simulator, Instruments and other development tools in the Dock menu, on a picture of the menu of an app that does not run. Upstream's Dock menu has only New Window (menubar.ts `install`), and only while it runs. The area document is `docs/xcode.md`, "The Dock menu".
+
+- Two sources: `applicationDockMenu:` answers for a running app, an `NSDockTilePlugIn` for one that does not run. The plug-in is Objective-C, compiled by `port/tools/macos/package-app` like the other helpers, because a system process loads it.
+- Prior art for the plug-in: ScummVM (`backends/taskbar/macosx/dockplugin/dockplugin.m`, recent games started with NSWorkspace), PwrAgent (`PwrAgentDockTilePlugin.m`) and Zen (`ZenDockTilePlugin.m`). Taken from them: a strong reference to the menu, else the click is lost, and a class name of the app's own, because the plug-ins of several apps share a process.
+- `DeviceHub.app` in `Contents/Applications` as Expo CLI finds it (`SimulatorAppPrerequisite.ts`). Xcode 27 moved the tools there from `Contents/Developer/Applications`, so both folders are read.
+- Not taken: every application inside Xcode, read from the folders. The order and the titles would change with each Xcode.
+- Not proven: the plug-in was written without a Mac. Its source was checked against stub headers only, so the first package has to show that the Dock loads it and that its items open.

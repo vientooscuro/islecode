@@ -17,6 +17,7 @@ import { dirname, join, relative } from 'node:path';
 import { buildProduct, copyAppFiles, displayVersion, rebuildNativeModule, writeFeedEntries } from '../package/app-files.ts';
 import { portProduct } from '../lib/product.ts';
 import { vscodeSrc } from '../lib/vscode-src.ts';
+import { buildDockMenu, dockMenuBundle } from './dock-menu.ts';
 import { documentTypes } from './document-types.ts';
 import { buildProcessMetrics } from './process-metrics.ts';
 import { archs, machOFiles, thin } from './thin.ts';
@@ -83,6 +84,8 @@ async function prepare() {
 	await Bun.$`xcrun --sdk macosx clang -fobjc-arc -framework AppKit -arch ${machOArch} -mmacosx-version-min=13.0 -O2 ${symbols + '.m'} -o ${symbols}`;
 	rmSync(symbols + '.m');
 
+	await buildDockMenu(contents, machOArch, product.darwinBundleIdentifier, displayVersion(product));
+
 	const machO = await machOFiles(contents);
 	// The packages' native modules were built for the host by pnpm install: another arch's are rebuilt from their source.
 	// SweetPad's module and CLI are universal, and kerberos's binding.gyp builds x86_64 and arm64 on an arm64 host.
@@ -136,6 +139,8 @@ async function prepare() {
 		NSCameraUsageDescription: `${product.nameLong} needs access to the camera.`,
 		NSSupportsAutomaticGraphicsSwitching: true,
 		NSPrincipalClass: 'NSApplication',
+		// The Dock menu while the app does not run.
+		NSDockTilePlugIn: dockMenuBundle,
 		NSHumanReadableCopyright: `${product.nameLong} by vientooscuro (https://github.com/vientooscuro). ${product.licenseName}. Copyright (C) RSCode contributors (Apache-2.0) and Microsoft Corporation (MIT).`,
 	};
 	writeFileSync(join(contents, 'Info.plist.json'), JSON.stringify(plist));
@@ -198,7 +203,7 @@ const timestamp = identity === '-' ? '--timestamp=none' : '--timestamp';
 const keychain = identity === '-' ? '' : `--keychain ${shellQuote(signingKeychain ?? join(process.env.HOME!, 'Library/Keychains/login.keychain-db'))}`;
 const sign = (paths: string[], withEntitlements: boolean) =>
 	`codesign --force ${timestamp} --options runtime ${keychain} --sign ${shellQuote(identity)} ${withEntitlements ? `--entitlements ${shellQuote(entitlements)}` : ''} ${paths.map(shellQuote).join(' ')}`;
-const commands = [...(binaries.length ? [sign(binaries, false)] : []), sign([join(contents, 'Resources/bun')], true), sign([out], true)];
+const commands = [...(binaries.length ? [sign(binaries, false)] : []), sign([join(contents, 'PlugIns', dockMenuBundle)], false), sign([join(contents, 'Resources/bun')], true), sign([out], true)];
 const signed = signingKeychain || identity === '-' ? await Bun.$`bash -ec ${commands.join('\n')}`.nothrow() : await inGuiSession('sign', commands);
 rmSync(entitlements);
 if (signed.exitCode !== 0) {
@@ -223,7 +228,7 @@ if (process.env.NOTARIZE === '1') {
 	}
 }
 const verify = await Bun.$`codesign --verify --deep --strict --verbose=2 ${out}`.nothrow();
-console.log(`${out}: ${binaries.length + 2} signatures as ${identity}, codesign --verify ${verify.exitCode === 0 ? 'ok' : 'failed'}`);
+console.log(`${out}: ${binaries.length + 3} signatures as ${identity}, codesign --verify ${verify.exitCode === 0 ? 'ok' : 'failed'}`);
 console.log(verify.stderr.toString().trim());
 if (verify.exitCode === 0) {
 	const zip = join(dirname(out), `${product.nameShort}-${displayVersion(product)}-${platform}-${arch}.zip`);

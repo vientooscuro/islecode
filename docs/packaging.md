@@ -47,6 +47,7 @@ A package is two layers. The inner one is the app folder, which `port/tools/pack
 | Media under `src/vs/` | The upstream files the workbench reads at run time, listed in `copyAppFiles`, the tree-sitter highlights queries under `src/vs/editor/common/languages/highlights` among them. |
 | `ThirdPartyNotices.txt`, `LICENSE.txt`, `NOTICE.txt` | The IsleCode License 1.1 and Apache-2.0 in `LICENSE.txt`, attribution to [vientooscuro](https://github.com/vientooscuro) and the MIT terms in `NOTICE.txt`, plus the licenses of what the port adds, among them the registry crates the `treesitter` crate links, read from `cargo metadata` (`port/tools/package/app-files.ts::crateNotices`). |
 | `extensions/xcode/progress/build-progress` (macOS) | `port/tools/macos/package-app` compiles the Swift Build progress helper for the target architecture and signs it with the other bundled executables. |
+| `DockMenu.docktileplugin` in `Contents/PlugIns` (macOS) | `port/tools/macos/dock-menu.ts::buildDockMenu` compiles `port/macos/dock-menu/DockMenu.m`, the Dock menu while the app does not run. |
 | `bin/code` (macOS), `bin/<applicationName>` (Linux) | Upstream's `code.sh` with the port's names. |
 | Info.plist, icons | The reference build's Info.plist for the document types, or without a reference build upstream's `build/lib/electron.ts` (`port/tools/macos/document-types.ts`), upstream's `resources/darwin` for their icons, `port/macos/AppIcon.icon` compiled by `actool` for the app's. |
 
@@ -67,11 +68,12 @@ A package holds only what a hash in the repository names: `port/tools/build/fetc
 All of it is in `port/tools/macos/package-app`, in this order. The order is the contract: each step seals what the earlier ones wrote.
 
 1. Sign every Mach-O in the app folder (native modules, ripgrep, the `sweetpad` CLI), with the hardened runtime and no entitlements. The CLI is a native Rust program without a JIT, its author signs it without entitlements too, and it starts that way. Our signature replaces the author's.
-2. Sign `bun` with the entitlements `allow-jit`, `allow-unsigned-executable-memory` and `disable-library-validation`: JavaScriptCore needs the first two, and bun loads native modules signed by others.
-3. Sign the bundle, with the same entitlements.
-4. With `NOTARIZE=1`: zip, `notarytool submit --wait`, `stapler staple`.
-5. Run `codesign --verify --deep --strict` before creating the update ZIP and writing the feed entries. The macOS app checks the IsleCode GitHub releases feed (`app/src/update.rs::feed_url`). The script uses `ditto --norsrc --noextattr` and rejects any ZIP containing `._` files because extracting them into the bundle would break the code signature.
-6. `spctl -a`, as the exit code. Where Gatekeeper assessments are disabled it accepts any bundle, so the script reports "not assessed" and exits 3 instead of a pass.
+2. Sign the Dock menu plug-in, `Contents/PlugIns/DockMenu.docktileplugin`, with the hardened runtime and no entitlements. The Dock loads no plug-in without a valid signature.
+3. Sign `bun` with the entitlements `allow-jit`, `allow-unsigned-executable-memory` and `disable-library-validation`: JavaScriptCore needs the first two, and bun loads native modules signed by others.
+4. Sign the bundle, with the same entitlements.
+5. With `NOTARIZE=1`: zip, `notarytool submit --wait`, `stapler staple`.
+6. Run `codesign --verify --deep --strict` before creating the update ZIP and writing the feed entries. The macOS app checks the IsleCode GitHub releases feed (`app/src/update.rs::feed_url`). The script uses `ditto --norsrc --noextattr` and rejects any ZIP containing `._` files because extracting them into the bundle would break the code signature.
+7. `spctl -a`, as the exit code. Where Gatekeeper assessments are disabled it accepts any bundle, so the script reports "not assessed" and exits 3 instead of a pass.
 
 What it needs, by name. No private key and no password is in the repository; `port/notes.md`, "Signing", names the identity and its Team ID:
 

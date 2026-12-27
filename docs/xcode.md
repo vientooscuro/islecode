@@ -56,6 +56,17 @@ The command refuses, and says why, when it cannot know that a folder is build ou
 
 `app/src/workbench/clean_build.rs::keybindings` comes after every extension's keys and before the user's, so a key in `keybindings.json` still wins. Delete Line loses Cmd+Shift+K on macOS, also in the LLDB prompt.
 
+## The Dock menu
+
+The Dock menu opens Xcode, Simulator, Device Hub and Instruments, and under More Developer Tools the rest of Xcode's tools, Activity Monitor, Console, Derived Data and the archives. An item shows only when its tool or folder exists: Xcode 27 has Device Hub instead of Simulator, and an older Xcode beside it still gives its Simulator.
+
+The menu has two sources, because the Dock asks a running app for its menu and loads a plug-in for one that does not run. `app/src/workbench/menubar/dock.rs` is the first and also has New Window and New Terminal, `port/macos/dock-menu/DockMenu.m` the second. Change both together: `port/tools/macos/dock-menu.test.ts` compares their tools.
+
+- The running app takes a tool from the Xcode of the frontmost window's project, then the one of `xcode-select`, then any that has it. It looks for the installed tools once, after the start and in the background, so a new Xcode shows after a restart.
+- The plug-in knows no project. It looks at every opening of the menu, in a system process of macOS, and leaves out what that process cannot see.
+
+**Trap:** macOS loads the plug-in when the app gets its place in the Dock or at login, so an updated plug-in can need `killall Dock`. Only the packaged app has it, not `cargo run`.
+
 ## The settings pages
 
 The category is Settings > Build, Execution, Debugging > Xcode, in the Islands design. Its pages have no settings: `app/src/settings_editor/islands.rs::Page::stands_alone` keeps them in the tree and `app/src/settings_editor/islands.rs::matching_pages` lets a search find them. A new control is a variant of `app/src/workbench/settings_editor_view/xcode.rs::Control` and an entry in the page's `controls`, or the keyboard does not reach it.

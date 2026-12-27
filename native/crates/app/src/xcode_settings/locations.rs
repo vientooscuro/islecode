@@ -171,6 +171,17 @@ impl Locations {
     }
 }
 
+/// The folder of Derived Data or the archives when Finder can show it. A path from each workspace's folder has none.
+pub fn existing_folder(tools: &dyn Tools, home: &Path, location: Location) -> Option<PathBuf> {
+    let default = home.join("Library/Developer/Xcode").join(match location {
+        Location::DerivedData => "DerivedData",
+        Location::Archives => "Archives",
+        Location::CompilationCache => "DerivedData/CompilationCache.noindex",
+    });
+    let place = Place::new(string(tools, location.key()).ok()?, || default);
+    place.exists.then(|| place.path.into())
+}
+
 fn version_order(version: &str) -> Vec<u32> {
     version.split('.').map(|part| part.parse().unwrap_or(0)).collect()
 }

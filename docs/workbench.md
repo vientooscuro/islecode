@@ -62,6 +62,7 @@ Prism uses the same panel and tab geometry as Glass. In Islands, a blue wave fad
 |---|---|
 | Title bar and command center | `app/src/workbench.rs`, `app/src/workbench/title_bar_actions.rs`, `app/src/workbench/update_title_bar.rs` |
 | Native menu bar (macOS) | `app/src/workbench/menubar.rs` |
+| Dock menu (macOS) | `app/src/workbench/menubar/dock.rs` while the app runs, `port/macos/dock-menu/DockMenu.m` while it does not ([xcode.md](xcode.md#the-dock-menu)) |
 | Activity bar | `app/src/workbench/activity.rs`, `app/src/workbench/activity_bar_menu.rs` |
 | Side bar | `app/src/workbench/side_bar.rs` |
 | Panel and secondary side bar | `app/src/workbench/panel.rs` |

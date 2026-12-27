@@ -1,6 +1,8 @@
 //! The native macOS menu bar: `MenuId.MenubarMainMenu` as menubarControl.ts (electron-browser) sends it, built
 //! into the application menu as platform/menubar/electron-main/menubar.ts does, with its app and Window menus.
 
+#[cfg(target_os = "macos")]
+mod dock;
 mod focus;
 #[cfg(test)]
 mod tests;
@@ -119,13 +121,7 @@ pub fn install(cx: &mut App) {
     cx.on_action(|_: &HideOthers, cx| cx.hide_other_apps());
     cx.on_action(|_: &ShowAll, cx| cx.unhide_other_apps());
     #[cfg(target_os = "macos")]
-    cx.set_dock_menu(dock_menu());
-}
-
-/// menubar.ts `install`: the Dock menu's one item, New Window, opens an empty window.
-#[cfg(target_os = "macos")]
-fn dock_menu() -> Vec<MenuItem> {
-    vec![MenuItem::action(native_label(&main_label("miNewWindow", "New &&Window")), RunMenuCommand { id: "workbench.action.newWindow".into() })]
+    dock::install(cx);
 }
 
 /// The window menu actions go to: the active workbench or editor window, else the frontmost workbench window, else
