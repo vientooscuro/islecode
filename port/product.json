@@ -24,8 +24,8 @@
 	"updateUrl": null,
 	"downloadUrl": null,
 	"releaseNotesUrl": null,
-	"release": 11,
-	"displayVersion": "2.1.0",
+	"release": 12,
+	"displayVersion": "2.1.1",
 	"extensionEnabledApiProposals": {
 		"rscode.schemes": ["contribViewContainerTitle"],
 		"rscode.xcode": [
